@@ -51,3 +51,18 @@ fn zip_and_enumerate() {
     assert_eq!(interp(src), vec!["2", "1"]);
     assert_eq!(native(src), "2\n1");
 }
+
+#[test]
+fn structural_combinators_flatten_chunked_flatmap() {
+    let src = "func main() { let xs = [[1, 2], [3], [4, 5]]; let f = xs.flatten(); print(f.len()); print(f[0]); print(f[4]) }";
+    assert_eq!(interp(src), vec!["5", "1", "5"]);
+    assert_eq!(native(src), "5\n1\n5");
+
+    let src = "func main() { let xs = [1, 2, 3, 4, 5]; let c = xs.chunked(2); print(c.len()); print(c[0][0]); print(c[2][0]) }";
+    assert_eq!(interp(src), vec!["3", "1", "5"]);
+    assert_eq!(native(src), "3\n1\n5");
+
+    let src = "func main() { let xs = [1, 2, 3]; let r = xs.flatMap(|x| [x, x * 10]); print(r.len()); print(r[1]); print(r[3]) }";
+    assert_eq!(interp(src), vec!["6", "10", "20"]);
+    assert_eq!(native(src), "6\n10\n20");
+}

@@ -2318,26 +2318,39 @@ impl Checker {
             Stmt::If { cond, then, els } => {
                 let ct = self.check_expr(cond);
                 if ct != Ty::Bool { self.fail(format!("`if` condition must be bool, got `{}`", ct.show())); }
-                // null narrowing: `if x != null { ... }` narrows x from T? to T inside `then`.
-                let mut narrowed: Vec<(String, Option<(Ty, bool)>)> = Vec::new();
-                if let Expr::Bin(op, a, b) = cond {
-                    if op == "!=" {
-                        let var = match (&**a, &**b) {
-                            (Expr::Var(v), Expr::Null) | (Expr::Null, Expr::Var(v)) => Some(v.clone()),
-                            _ => None,
-                        };
-                        if let Some(v) = var {
-                            if let Some((Ty::Nullable(inner), mutbl)) = self.vars.get(&v).cloned() {
-                                narrowed.push((v.clone(), Some((*inner.clone(), mutbl))));
-                                self.vars.insert(v, (*inner, mutbl));
-                            }
-                        }
-                    }
-                }
+                // Null narrowing: `if x != null { then } else { els }` narrows x from T? to T in the
+                // `then` branch. Conversely `if x == null { then } else { els }` narrows x to T in the
+                // `else` branch. Additionally, when the `then` branch TERMINATES (eg. `if x == null {
+                // return }`), x is known non-null AFTER the if — early-return narrowing.
+                let neq_var = null_cmp(cond, "!=");
+                let eq_var = null_cmp(cond, "==");
+                let then_terminates = block_terminates(then);
+                let else_terminates = block_terminates(els);
+
+                // `then` narrowing: non-null if cond is `x != null`; null if cond is `x == null`.
+                let mut then_bind: Vec<(String, Ty)> = Vec::new();
+                if let Some(v) = &neq_var { if let Some((Ty::Nullable(inner), _)) = self.vars.get(v).cloned() { then_bind.push((v.clone(), *inner)); } }
+                let then_saved: Vec<(String, Ty)> = then_bind.iter().map(|(v, _)| (v.clone(), self.vars[v].0.clone())).collect();
+                for (v, t) in &then_bind { let m = self.vars[v].1; self.vars.insert(v.clone(), (t.clone(), m)); }
                 self.check_stmts(then);
-                // restore narrowing before checking else
-                for (v, orig) in narrowed.drain(..).rev() { if let Some(t) = orig { self.vars.insert(v, t); } }
+                for (v, t) in then_saved { let m = self.vars[&v].1; self.vars.insert(v, (t, m)); }
+
+                // `else` narrowing: non-null if cond is `x == null`; null if cond is `x != null`
+                // (a null there would be caught on use as non-null).
+                let mut else_bind: Vec<(String, Ty)> = Vec::new();
+                if let Some(v) = &eq_var { if let Some((Ty::Nullable(inner), _)) = self.vars.get(v).cloned() { else_bind.push((v.clone(), *inner)); } }
+                let else_saved: Vec<(String, Ty)> = else_bind.iter().map(|(v, _)| (v.clone(), self.vars[v].0.clone())).collect();
+                for (v, t) in &else_bind { let m = self.vars[v].1; self.vars.insert(v.clone(), (t.clone(), m)); }
                 self.check_stmts(els);
+                for (v, t) in else_saved { let m = self.vars[&v].1; self.vars.insert(v, (t, m)); }
+
+                // Early-return narrowing: `if x == null { <terminates> }` => x non-null afterwards;
+                // `if x != null { <terminates> }` with a non-terminating else => x non-null afterwards
+                // (the else branch is the one that continues).
+                let mut after: Option<String> = None;
+                if let Some(v) = &eq_var { if then_terminates && !else_terminates { after = Some(v.clone()); } }
+                if let Some(v) = &neq_var { if else_terminates && !then_terminates { after = Some(v.clone()); } }
+                if let Some(v) = after { if let Some((Ty::Nullable(inner), m)) = self.vars.get(&v).cloned() { self.vars.insert(v, (*inner, m)); } }
             }
             Stmt::While { cond, body } => {
                 let ct = self.check_expr(cond);
@@ -2472,6 +2485,31 @@ fn resolve_method_map(struct_defs: &[StructDef], parents: &BTreeMap<String, Stri
 
 /// Unify a declared param type (possibly containing `Ty::Param`) against an actual argument
 /// type, recording inferred bindings into `sub`.
+/// If `cond` is `x == null` / `x != null` (either order), return the variable name.
+fn null_cmp(cond: &Expr, op: &str) -> Option<String> {
+    if let Expr::Bin(o, a, b) = cond {
+        if o == op {
+            return match (&**a, &**b) {
+                (Expr::Var(v), Expr::Null) | (Expr::Null, Expr::Var(v)) => Some(v.clone()),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
+/// Does this block always terminate control flow (every path ends in return/break/continue)?
+fn block_terminates(stmts: &[Stmt]) -> bool {
+    match stmts.last() {
+        Some(Stmt::Return(_)) | Some(Stmt::Break) | Some(Stmt::Continue) => true,
+        Some(Stmt::If { then, els, .. }) => {
+            !els.is_empty() && block_terminates(then) && block_terminates(els)
+        }
+        Some(Stmt::Block(b)) => block_terminates(b),
+        _ => false,
+    }
+}
+
 fn unify_param(decl: &Ty, actual: &Ty, sub: &mut BTreeMap<String, Ty>) {
     match (decl, actual) {
         (Ty::Param(name), a) => { if !matches!(a, Ty::Param(_)) { sub.entry(name.clone()).or_insert(a.clone()); } }

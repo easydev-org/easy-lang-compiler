@@ -949,6 +949,46 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
                 return Ok(acc);
             }
             // partition(|x| pred) -> [matches, nonMatches] (a 2-element list of lists).
+            // associateBy(|x| key) -> map(key -> elem). Inline lambda.
+            if m == "associateBy" || m == "associateWith" || m == "groupBy" {
+                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
+                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => unreachable!() };
+                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let map = b.coll_op(crate::ssa::CollOp::NewDict, &[]);
+                    let list = rv;
+                    let pn = params.first().cloned().unwrap_or_else(|| "__x".to_string());
+                    let mut inner = vars.clone();
+                    let body2 = body.clone();
+                    let mm = m.clone();
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
+                            bb.define(&pn, elem); inner.insert(pn.clone(), elem);
+                            let r2 = g_expr(bb, &body2, fns, &inner).map_err(crate::ssa::SsaError::Msg)?;
+                            if mm == "groupBy" {
+                                // key = body; value = list of elements sharing the key
+                                let fresh = bb.coll_op(crate::ssa::CollOp::NewList, &[]);
+                                let grp = bb.coll_op(crate::ssa::CollOp::DictGetOr, &[map, r2, fresh]);
+                                bb.builtin(crate::ir::B::Append, &[grp, elem], STy::Unit);
+                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, r2, grp]);
+                            } else if mm == "associateWith" {
+                                // key = elem; value = body
+                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, elem, r2]);
+                            } else {
+                                // associateBy: key = body; value = elem
+                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, r2, elem]);
+                            }
+                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+                        },
+                    ).map_err(|e| format!("{}", e))?;
+                    return Ok(map);
+                }
+                return Err("graphite: associateBy/groupBy/associateWith need a lambda".into());
+            }
             if m == "partition" {
                 if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
                     let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => unreachable!() };

@@ -158,3 +158,21 @@ fn partition_evens_and_odds() {
     assert_eq!(interp(src), vec!["2", "3", "3", "2", "1"]);
     assert_eq!(native(src), "2\n3\n3\n2\n1");
 }
+
+#[test]
+fn associate_group_combinators() {
+    // associateBy(|x| x/10) of [10,20,30] -> {1:10, 2:20, 3:30}
+    let src = "fn main() { let xs: [i64] = [10, 20, 30]; let m: {i64: i64} = xs.associateBy(|x: i64| x / 10); print(m.len()); print(m.get(2)); print(m.get(3)); }";
+    assert_eq!(interp(src), vec!["3", "20", "30"]);
+    assert_eq!(native(src), "3\n20\n30");
+
+    // associateWith(|x| x*100) of [1,2,3] -> {1:100,2:200,3:300}
+    let src = "fn main() { let xs: [i64] = [1, 2, 3]; let m: {i64: i64} = xs.associateWith(|x: i64| x * 100); print(m.get(2)); }";
+    assert_eq!(interp(src), vec!["200"]);
+    assert_eq!(native(src), "200");
+
+    // groupBy(|x| x%2) of [1..6] -> {0:[2,4,6], 1:[1,3,5]}
+    let src = "fn main() { let xs: [i64] = [1, 2, 3, 4, 5, 6]; let g: {i64: [i64]} = xs.groupBy(|x: i64| x % 2); print(g.len()); print(g.get(0).len()); print(g.get(1).len()); }";
+    assert_eq!(interp(src), vec!["2", "3", "3"]);
+    assert_eq!(native(src), "2\n3\n3");
+}

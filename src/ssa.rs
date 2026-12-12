@@ -2431,6 +2431,11 @@ impl FnBuilder {
     pub fn ref_set(&mut self, cell: Reg, val: Reg) {
         self.push(Inst::RefSet(cell, val));
     }
+    /// Set a cell's value and return the cell handle (convenience for chained writes).
+    pub fn ref_set_ret(&mut self, cell: Reg, val: Reg) -> Reg {
+        self.push(Inst::RefSet(cell, val));
+        cell
+    }
     /// `dst = zeros(d0, …)`.
     pub fn zeros(&mut self, dims: &[Reg]) -> Reg {
         let r = self.fresh(Ty::Unit);

@@ -65,6 +65,7 @@ enum Stmt {
     Scope(Vec<Stmt>),
     Release(String),           // strong release (scope end for a var) — internal
     Yield(Expr),               // yield e; (inside a generator)
+    ExprStmt(Expr),            // a bare expression statement, e.g. `bump(a);`
     ForRange { var: String, lo: Expr, hi: Expr, body: Vec<Stmt> }, // for v in lo..hi { .. }
     ForIn { var: String, list: Expr, body: Vec<Stmt> },           // for v in list { .. }
 }
@@ -305,15 +306,28 @@ impl P {
             }
             Some(T::Sym(s)) if s == "{" => { self.bump(); let b = self.parse_block(cl, st)?; Ok(Some(Stmt::Scope(b))) }
             Some(T::Id(n)) => {
-                self.bump();
-                // field assign `x.f = e` (receiver is a simple var)
-                if self.at(".") {
-                    self.bump();
-                    let f = match self.bump() { Some(T::Id(f)) => f, o => return Err(format!("field name, got {:?}", o)) };
-                    self.eat("=")?;
+                // Bare call statement `foo(args);` — parse as an expression statement.
+                if matches!(self.t.get(self.i + 1), Some(T::Sym(s)) if s == "(") {
                     let e = self.parse_expr(cl, st)?;
                     self.eat(";")?;
-                    return Ok(Some(Stmt::FieldSet(Box::new(Expr::Var(n)), f, e)));
+                    return Ok(Some(Stmt::ExprStmt(e)));
+                }
+                self.bump();
+                // field assign `x.f = e` or nested `x.a.b = e` (receiver is a var or field chain)
+                if self.at(".") {
+                    // build the base expression from the var + `.f` chain, then `= e`
+                    let mut base = Expr::Var(n);
+                    loop {
+                        self.eat(".")?;
+                        let f = match self.bump() { Some(T::Id(f)) => f, o => return Err(format!("field name, got {:?}", o)) };
+                        if self.at(".") { base = Expr::Field(Box::new(base), f); }
+                        else {
+                            self.eat("=")?;
+                            let e = self.parse_expr(cl, st)?;
+                            self.eat(";")?;
+                            return Ok(Some(Stmt::FieldSet(Box::new(base), f, e)));
+                        }
+                    }
                 }
                 if self.at("=") { self.bump(); let e = self.parse_expr(cl, st)?; self.eat(";")?; Ok(Some(Stmt::Assign(n, e))) }
                 else { Err(format!("unexpected `{}`", n)) }
@@ -584,6 +598,7 @@ impl<'a> Ck<'a> {
             Stmt::Scope(b) => { self.check_stmts(b); }
             Stmt::Release(_) => {}
             Stmt::Yield(e) => { let _ = self.check_expr(e); }
+            Stmt::ExprStmt(e) => { let _ = self.check_expr(e); }
         }
     }
 }
@@ -641,6 +656,7 @@ struct QCtx<'a> {
     fns: &'a alloc::collections::BTreeMap<String, u16>,
     classes: &'a [ClassDef],
     structs: &'a [StructDef],
+    rets: &'a alloc::collections::BTreeMap<String, Kind>,
 }
 
 fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<String, (Reg, K)>) -> Result<(Reg, K), String> {
@@ -1100,7 +1116,13 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                 Some(fi) => b.call(*fi, &regs, STy::I64),
                 None => b.call_extern(name, &regs, STy::I64),
             };
-            (r, K::Int)
+            let rk = match cx.rets.get(name) {
+                Some(Kind::Struct(ix)) => K::Struct(*ix),
+                Some(Kind::Class(_)) => K::Class,
+                Some(Kind::Str) => K::Str,
+                _ => K::Int,
+            };
+            (r, rk)
         }
     })
 }
@@ -1123,6 +1145,7 @@ fn q_stmts(b: &mut Sb, stmts: &[Stmt], cx: &QCtx, vars: &mut alloc::collections:
                     let refs: alloc::vec::Vec<(&str, Reg)> = pairs.iter().map(|(k, r)| (k.as_str(), *r)).collect();
                     let nrec = b.new_rec(&refs);
                     let fresh = b.ref_new(nrec);
+                    b.define(name, fresh);
                     vars.insert(name.clone(), (fresh, K::Struct(ix)));
                 } else {
                     b.define(name, r);
@@ -1140,11 +1163,37 @@ fn q_stmts(b: &mut Sb, stmts: &[Stmt], cx: &QCtx, vars: &mut alloc::collections:
                 }
             }
             Stmt::FieldSet(rbase, f, e) => {
-                let (rv, k) = qf!(rbase);
-                let (ev, _) = qf!(e);
-                match k {
-                    K::Struct(_) => { let rec = b.ref_get(rv); let nr = b.field_set(rec, f, ev); b.ref_set(rv, nr); }
-                    _ => b.obj_set(rv, f, ev),
+                // Resolve the base to a mutable cell handle. For a plain var it's the var's cell;
+                // for a nested field `a.i` we need the sub-record stored in field `i` of `a`, held in
+                // its own cell so `a.i.v = x` can mutate it independently (value semantics).
+                let ev0 = qf!(e);
+                match &**rbase {
+                    Expr::Field(outer, subfield) => {
+                        // inner-base = outer (must be a struct var/field); get its cell + record
+                        let (ov, ok) = qf!(outer);
+                        match ok {
+                            K::Struct(oix) => {
+                                let orec = b.ref_get(ov);
+                                // A nested struct field is stored as a cell (its own ref cell), so we
+                                // mutate it in place through that cell — true independent sub-object.
+                                let subcell = b.field_get(orec, subfield);
+                                let evr = ev0.0;
+                                let sub_now = b.ref_get(subcell);
+                                let nr = b.field_set(sub_now, f, evr);
+                                b.ref_set(subcell, nr);
+                                let _ = oix;
+                            }
+                            _ => { let _ = b.obj_set(ov, subfield, ev0.0); }
+                        }
+                    }
+                    _ => {
+                        let (rv, k) = qf!(rbase);
+                        let ev = ev0.0;
+                        match k {
+                            K::Struct(_) => { let rec = b.ref_get(rv); let nr = b.field_set(rec, f, ev); b.ref_set(rv, nr); }
+                            _ => b.obj_set(rv, f, ev),
+                        }
+                    }
                 }
             }
             Stmt::Print(e) => { let (r, _) = qf!(e); b.print(r); }
@@ -1169,6 +1218,7 @@ fn q_stmts(b: &mut Sb, stmts: &[Stmt], cx: &QCtx, vars: &mut alloc::collections:
             Stmt::Scope(body) => { q_stmts(b, body, cx, vars)?; }
             Stmt::Release(_) => {}
             Stmt::Yield(e) => { let (r, _) = qf!(e); b.yield_val(r); }
+            Stmt::ExprStmt(e) => { let _ = qf!(e); }
             Stmt::ForIn { var, list, body } => {
                 let (list_r, _) = qf!(list);
                 let len = b.coll_op(crate::ssa::CollOp::Len, &[list_r]);
@@ -1282,7 +1332,8 @@ pub fn lower_ssa(src: &str) -> Result<SP, String> {
     let mut idx: alloc::collections::BTreeMap<String, u16> = alloc::collections::BTreeMap::new();
     for (i, f) in order.iter().enumerate() { idx.insert(f.name.clone(), i as u16); }
     let gens: alloc::collections::BTreeSet<u16> = order.iter().enumerate().filter(|(_, f)| f.is_gen).map(|(i, _)| i as u16).collect();
-    let cx = QCtx { fns: &idx, classes: &classes, structs: &structs };
+    let rets: alloc::collections::BTreeMap<String, Kind> = order.iter().map(|f| (f.name.clone(), f.ret)).collect();
+    let cx = QCtx { fns: &idx, classes: &classes, structs: &structs, rets: &rets };
     let mut pb = SPB::new();
     for f in &order {
         let params: alloc::vec::Vec<(&str, STy)> = f.params.iter().map(|(n, _)| (n.as_str(), STy::I64)).collect();
@@ -1291,7 +1342,22 @@ pub fn lower_ssa(src: &str) -> Result<SP, String> {
         let mut vars: alloc::collections::BTreeMap<String, (Reg, K)> = alloc::collections::BTreeMap::new();
         for (i, (n, k)) in f.params.iter().enumerate() {
             let kind = match k { Kind::Class(_) => K::Class, Kind::Struct(_) => K::Struct(0), Kind::Str => K::Str, _ => K::Int };
-            vars.insert(n.clone(), (i as Reg, kind));
+            if let Kind::Struct(ix0) = k {
+                // VALUE semantics: copy the incoming struct record into a fresh cell in THIS frame,
+                // so mutations in the callee never affect the caller's value.
+                let ix = *ix0;
+                let rec = b.ref_get(i as Reg);
+                let fields = &cx.structs[ix].fields;
+                let mut pairs: alloc::vec::Vec<(String, Reg)> = alloc::vec::Vec::new();
+                for (fname, _) in fields { let v = b.field_get(rec, fname); pairs.push((fname.clone(), v)); }
+                let refs: alloc::vec::Vec<(&str, Reg)> = pairs.iter().map(|(kk, r)| (kk.as_str(), *r)).collect();
+                let nrec = b.new_rec(&refs);
+                let fresh = b.ref_new(nrec);
+                b.define(n, fresh);
+                vars.insert(n.clone(), (fresh, K::Struct(ix)));
+            } else {
+                vars.insert(n.clone(), (i as Reg, kind));
+            }
         }
         q_stmts(&mut b, &f.body, &cx, &mut vars).map_err(|e| format!("{}", e))?;
         // ARC: release object locals at function exit (reproduces live=0 at main exit)

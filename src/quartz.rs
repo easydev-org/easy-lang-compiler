@@ -485,7 +485,7 @@ impl<'a> Ck<'a> {
                 for a in args { let _ = self.check_expr(a); }
                 // String/collection methods: case/trim/replace return Str; len/find/bytes/index-of Int.
                 match m.as_str() {
-                    "reversed" | "reverse" | "sorted" | "enumerate" | "distinct" | "take" | "drop" | "skip" | "zip" => Kind::List,
+                    "reversed" | "reverse" | "sorted" | "enumerate" | "distinct" | "take" | "drop" | "skip" | "zip" | "flatten" | "chunked" | "flatMap" => Kind::List,
                     _ => Kind::Int,
                 }
             }
@@ -645,9 +645,10 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
             (b.coll_op(crate::ssa::CollOp::DictGet, &[cv, iv]), K::Int)
         }
         Expr::Var(n) => {
-            let (r, k) = *vars.get(n).ok_or_else(|| format!("quartz ssa: undefined `{}`", n))?;
-            let reg = b.load(n).unwrap_or(r);
-            (reg, k)
+            match vars.get(n) {
+                Some((r, k)) => (b.load(n).unwrap_or(*r), *k),
+                None => (b.load(n).map_err(|e| format!("{}", e))?, K::Int), // lambda-bound param lives only in the builder env
+            }
         }
         Expr::New(cn) => {
             let c = cx.classes.iter().find(|c| c.name == *cn).ok_or_else(|| format!("no class {}", cn))?;
@@ -732,7 +733,7 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                 return Ok((acc, K::Int));
             }
             let mut aregs = alloc::vec::Vec::new();
-            for a in args { aregs.push(q_expr(b, a, cx, vars)?.0); }
+            for a in args { if matches!(a, Expr::Lambda(..)) { continue; } aregs.push(q_expr(b, a, cx, vars)?.0); }
             // String/collection methods -> shared SSA builtins (same as every language).
             use crate::ir::B;
             let out = match m.as_str() {
@@ -767,6 +768,92 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                             let z = bb.const_i64(0);
                             let present = bb.bin(crate::ssa::BinOp::Ge, idx, z);
                             bb.if_else(present, |_| Ok(()), |c| { c.builtin(crate::ir::B::Append, &[acc, elem], STy::Unit); Ok(()) })?;
+                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+                        },
+                    ).map_err(|e| format!("{}", e))?;
+                    acc
+                }
+                "flatten" => {
+                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let list = rv;
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let sub = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
+                            let slen = bb.coll_op(crate::ssa::CollOp::Len, &[sub]);
+                            let jc = bb.ref_new(zero);
+                            bb.while_loop(
+                                |c| { let j = c.ref_get(jc); Ok(c.bin(crate::ssa::BinOp::Lt, j, slen)) },
+                                |c| {
+                                    let j = c.ref_get(jc);
+                                    let e2 = c.coll_op(crate::ssa::CollOp::ListGet, &[sub, j]);
+                                    c.builtin(crate::ir::B::Append, &[acc, e2], STy::Unit);
+                                    let one = c.const_i64(1); let nj = c.bin(crate::ssa::BinOp::Add, j, one); c.ref_set(jc, nj); Ok(())
+                                },
+                            ).map_err(|e| format!("{}", e))?;
+                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+                        },
+                    ).map_err(|e| format!("{}", e))?;
+                    acc
+                }
+                "chunked" => {
+                    let n = aregs[0];
+                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let out = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let list = rv;
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let grp = bb.coll_op(crate::ssa::CollOp::NewList, &[]);
+                            let jcell = bb.ref_new(zero);
+                            bb.while_loop(
+                                |c| { let j = c.ref_get(jcell); let inrange = c.bin(crate::ssa::BinOp::Lt, j, n); let idx = c.bin(crate::ssa::BinOp::Add, i, j); let inb = c.bin(crate::ssa::BinOp::Lt, idx, len); Ok(c.bin(crate::ssa::BinOp::And, inrange, inb)) },
+                                |c| {
+                                    let j = c.ref_get(jcell);
+                                    let idx = c.bin(crate::ssa::BinOp::Add, i, j);
+                                    let elem = c.coll_op(crate::ssa::CollOp::ListGet, &[list, idx]);
+                                    c.builtin(crate::ir::B::Append, &[grp, elem], STy::Unit);
+                                    let one = c.const_i64(1); let nj = c.bin(crate::ssa::BinOp::Add, j, one); c.ref_set(jcell, nj); Ok(())
+                                })?;
+                            bb.builtin(crate::ir::B::Append, &[out, grp], STy::Unit);
+                            let ni = bb.bin(crate::ssa::BinOp::Add, i, n); bb.ref_set(icell, ni); Ok(())
+                        }).map_err(|e| format!("{}", e))?;
+                    out
+                }
+                "flatMap" => {
+                    let (params, body) = match &args[0] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => return Err("quartz: flatMap needs a lambda".into()) };
+                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let list = rv;
+                    let pn = params.first().cloned().unwrap_or_else(|| "__x".to_string());
+                    let inner = vars.clone();
+                    let body2 = body.clone();
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
+                            bb.define(&pn, elem);
+                            let (r2, _) = q_expr(bb, &body2, cx, &inner).map_err(crate::ssa::SsaError::Msg)?;
+                            let slen = bb.coll_op(crate::ssa::CollOp::Len, &[r2]);
+                            let jc = bb.ref_new(zero);
+                            bb.while_loop(
+                                |c| { let j = c.ref_get(jc); Ok(c.bin(crate::ssa::BinOp::Lt, j, slen)) },
+                                |c| {
+                                    let j = c.ref_get(jc);
+                                    let e2 = c.coll_op(crate::ssa::CollOp::ListGet, &[r2, j]);
+                                    c.builtin(crate::ir::B::Append, &[acc, e2], STy::Unit);
+                                    let one = c.const_i64(1); let nj = c.bin(crate::ssa::BinOp::Add, j, one); c.ref_set(jc, nj); Ok(())
+                                })?;
                             let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
                         },
                     ).map_err(|e| format!("{}", e))?;

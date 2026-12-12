@@ -77,3 +77,13 @@ fn combinator_result_read_twice_in_one_expression() {
     let src = "fn main() -> i64 { let xs: [i64] = [1, 2, 2, 3, 1]; let d: [i64] = xs.distinct(); let a = d.len(); let b = d.sum(); print(a * 100 + b); return 0; }";
     assert_eq!(native_out(src), "306");
 }
+
+#[test]
+fn structural_combinators_flatten_chunked_flatmap() {
+    // flatten: [[1,2],[3],[4,5]] -> [1,2,3,4,5]
+    assert_eq!(native_out("fn main() -> i64 { let xs: [[i64]] = [[1, 2], [3], [4, 5]]; let f: [i64] = xs.flatten(); print(f.len()); print(f[0]); print(f[4]); return 0; }"), "5\n1\n5");
+    // chunked(2): [1,2,3,4,5] -> [[1,2],[3,4],[5]] (len 3); inner read via an intermediate var
+    assert_eq!(native_out("fn main() -> i64 { let xs: [i64] = [1, 2, 3, 4, 5]; let c: [[i64]] = xs.chunked(2); print(c.len()); let g: [i64] = c[0]; print(g[0]); print(g[1]); return 0; }"), "3\n1\n2");
+    // flatMap(|x| [x, x*10]): [1,2,3] -> [1,10,2,20,3,30]
+    assert_eq!(native_out("fn main() -> i64 { let xs: [i64] = [1, 2, 3]; let r: [i64] = xs.flatMap(|x| [x, x * 10]); print(r.len()); print(r[1]); print(r[3]); return 0; }"), "6\n10\n20");
+}

@@ -73,7 +73,7 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
         Expr::Method { recv, name, args } => {
             let rv = lower_expr(b, recv, cx)?;
             // map/filter/fold take an inline lambda — expand as a loop (no closure runtime).
-            let lam_ix = if matches!(name.as_str(), "map" | "filter" | "fold") {
+            let lam_ix = if matches!(name.as_str(), "map" | "filter" | "fold" | "flatMap") {
                 args.iter().position(|a| matches!(a, Expr::Lambda(..)))
             } else { None };
             if let Some(li) = lam_ix {
@@ -118,6 +118,13 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                         let res = lower_expr(bb, &body, &mut cxi).map_err(crate::ssa::SsaError::Msg)?;
                         match nm.as_str() {
                             "map" => { bb.builtin(B::Append, &[acc, res], STy::Unit); }
+                            "flatMap" => {
+                                let rlen = bb.coll_op(crate::ssa::CollOp::Len, &[res]);
+                                let jc = bb.ref_new(zero);
+                                bb.while_loop(
+                                    |cc| { let j = cc.ref_get(jc); Ok(cc.bin(SBin::Lt, j, rlen)) },
+                                    |cc| { let j = cc.ref_get(jc); let e2 = cc.coll_op(crate::ssa::CollOp::DictGet, &[res, j]); cc.builtin(B::Append, &[acc, e2], STy::Unit); let one = cc.const_i64(1); let nj = cc.bin(SBin::Add, j, one); cc.ref_set(jc, nj); Ok(()) })?;
+                            }
                             _ => { bb.if_else(res, |c| { c.builtin(B::Append, &[acc, elem], STy::Unit); Ok(()) }, |_| Ok(()))?; }
                         }
                         let one = bb.const_i64(1); let ni = bb.bin(SBin::Add, i, one); bb.ref_set(icell, ni); Ok(())
@@ -156,6 +163,31 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                             bb.if_else(pres, |_| Ok(()), |c| { c.builtin(B::Append, &[acc, elem], STy::Unit); Ok(()) })?;
                             let one = bb.const_i64(1); let ni = bb.bin(SBin::Add, i, one); bb.ref_set(icell, ni); Ok(()) }).map_err(|e| format!("{}", e))?;
                     acc
+                }
+                "flatten" => {
+                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let list = rv;
+                    b.while_loop(|bb| { let i = bb.ref_get(icell); Ok(bb.bin(SBin::Lt, i, len)) },
+                        |bb| { let i = bb.ref_get(icell); let sub = bb.coll_op(crate::ssa::CollOp::DictGet, &[list, i]);
+                            let slen = bb.coll_op(crate::ssa::CollOp::Len, &[sub]); let jc = bb.ref_new(zero);
+                            bb.while_loop(|c| { let j = c.ref_get(jc); Ok(c.bin(SBin::Lt, j, slen)) },
+                                |c| { let j = c.ref_get(jc); let e2 = c.coll_op(crate::ssa::CollOp::DictGet, &[sub, j]); c.builtin(B::Append, &[acc, e2], STy::Unit); let one = c.const_i64(1); let nj = c.bin(SBin::Add, j, one); c.ref_set(jc, nj); Ok(()) })?;
+                            let one = bb.const_i64(1); let ni = bb.bin(SBin::Add, i, one); bb.ref_set(icell, ni); Ok(()) }).map_err(|e| format!("{}", e))?;
+                    acc
+                }
+                "chunked" => {
+                    let n = aregs[0]; let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let zero = b.const_i64(0); let icell = b.ref_new(zero); let out = b.coll_op(crate::ssa::CollOp::NewList, &[]); let list = rv;
+                    b.while_loop(|bb| { let i = bb.ref_get(icell); Ok(bb.bin(SBin::Lt, i, len)) },
+                        |bb| { let i = bb.ref_get(icell); let grp = bb.coll_op(crate::ssa::CollOp::NewList, &[]); let jcell = bb.ref_new(zero);
+                            bb.while_loop(|c| { let j = c.ref_get(jcell); let inr = c.bin(SBin::Lt, j, n); let idx = c.bin(SBin::Add, i, j); let inb = c.bin(SBin::Lt, idx, len); Ok(c.bin(SBin::And, inr, inb)) },
+                                |c| { let j = c.ref_get(jcell); let idx = c.bin(SBin::Add, i, j); let elem = c.coll_op(crate::ssa::CollOp::DictGet, &[list, idx]); c.builtin(B::Append, &[grp, elem], STy::Unit); let one = c.const_i64(1); let nj = c.bin(SBin::Add, j, one); c.ref_set(jcell, nj); Ok(()) })?;
+                            bb.builtin(B::Append, &[out, grp], STy::Unit);
+                            let ni = bb.bin(SBin::Add, i, n); bb.ref_set(icell, ni); Ok(()) }).map_err(|e| format!("{}", e))?;
+                    out
                 }
                 "take" | "drop" | "skip" => {
                     let n = aregs[0]; let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);

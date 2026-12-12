@@ -254,6 +254,7 @@ is backed by a `tests/*` regression.
 | `sum/min/max/contains/indexOf/count/first/last` | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `reversed/sorted/isEmpty` | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `distinct/take/drop/zip/enumerate` | ✔ | ✔ | ✔ (`skip` aliases `drop`) | ✔ | ✔ |
+| structural combinators `flatten/chunked/flatMap` | ✔ | ✔ | ✔ | ✔ | ✔ |
 | higher-order `map/filter/fold` (inline lambda) | ✔ | ✔ | ✔ | ✔ | ✔ |
 | maps `{k:v}` + `get/insert/keys/values` | ✔ | ✔ | ✔ | ✔ | (dict via vec/dict builtins) |
 | fixed arrays `[T; N]` | ✔ | — | — | — | — |

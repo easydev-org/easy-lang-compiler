@@ -74,7 +74,7 @@ impl<'a> Checker<'a> {
             Expr::MapLit(items) => { for (k, v) in items { let _ = self.expr(k, false)?; let _ = self.expr(v, false)?; } Ok(Ty::I64) }
             Expr::Method { recv, name, args } => {
                 let rt = self.expr(recv, false)?;
-                if matches!(name.as_str(), "map" | "filter" | "fold" | "any" | "all") {
+                if matches!(name.as_str(), "map" | "filter" | "fold" | "any" | "all" | "flatMap") {
                     if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
                         let elem = match &rt { Ty::Array(e, _) | Ty::List(e) => (**e).clone(), _ => Ty::I64 };
                         // The lambda body is checked by the SSA lowering with the params bound to the
@@ -82,7 +82,7 @@ impl<'a> Checker<'a> {
                         if let Expr::Lambda(_, body) = &args[li] { let _ = self.expr(body, false); }
                         for (i, a) in args.iter().enumerate() { if i != li && !matches!(a, Expr::Lambda(..)) { let _ = self.expr(a, false)?; } }
                         return Ok(match name.as_str() {
-                            "map" | "filter" => Ty::List(alloc::boxed::Box::new(elem)),
+                            "map" | "filter" | "flatMap" => Ty::List(alloc::boxed::Box::new(elem)),
                             "any" | "all" => Ty::Bool,
                             _ => elem,
                         });

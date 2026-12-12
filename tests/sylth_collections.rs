@@ -133,3 +133,18 @@ fn partition_evens_and_odds() {
     assert_eq!(interp(src)[0..5].to_vec(), vec!["2", "3", "3", "2", "1"]);
     assert_eq!(native(src), "2\n3\n3\n2\n1");
 }
+
+#[test]
+fn associate_group_combinators() {
+    let src = "func main() { let xs: [Int] = [10, 20, 30]; let m: {Int: Int} = xs.associateBy({ x in x / 10 }); print(m.len()); print(m.get(2)); print(m.get(3)); }";
+    assert_eq!(interp(src)[0..3].to_vec(), vec!["3", "20", "30"]);
+    assert_eq!(native(src), "3\n20\n30");
+
+    let src = "func main() { let xs: [Int] = [1, 2, 3]; let m: {Int: Int} = xs.associateWith({ x in x * 100 }); print(m.get(2)); }";
+    assert_eq!(interp(src)[0], "200");
+    assert_eq!(native(src), "200");
+
+    let src = "func main() { let xs: [Int] = [1, 2, 3, 4, 5, 6]; let g: {Int: [Int]} = xs.groupBy({ x in x % 2 }); print(g.len()); print(g.get(0).len()); print(g.get(1).len()); }";
+    assert_eq!(interp(src)[0..3].to_vec(), vec!["2", "3", "3"]);
+    assert_eq!(native(src), "2\n3\n3");
+}

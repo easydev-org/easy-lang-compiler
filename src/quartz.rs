@@ -466,7 +466,7 @@ impl<'a> Ck<'a> {
             }
             Expr::Method(r, m, args) => {
                 let recv_k = self.check_expr(r);
-                if matches!(m.as_str(), "map" | "filter" | "fold" | "forEach" | "any" | "all" | "zipWith" | "partition") {
+                if matches!(m.as_str(), "map" | "filter" | "fold" | "forEach" | "any" | "all" | "zipWith" | "partition" | "associateBy" | "associateWith" | "groupBy") {
                     if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
                         if let Expr::Lambda(params, body) = &args[li] {
                             let saved: Vec<(String, bool)> = params.iter().map(|p| (p.clone(), self.vars.contains_key(p))).collect();
@@ -477,6 +477,7 @@ impl<'a> Ck<'a> {
                         for (i, a) in args.iter().enumerate() { if i != li { let _ = self.check_expr(a); } }
                         return match m.as_str() {
                             "map" | "filter" | "zipWith" | "partition" => Kind::List,
+                            "associateBy" | "associateWith" | "groupBy" => Kind::Map,
                             "any" | "all" => Kind::Bool,
                             _ => Kind::Int,
                         };
@@ -731,6 +732,42 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                 ).map_err(|e| format!("{}", e))?;
                 if matches!(m.as_str(), "any" | "all") { return Ok((b.ref_get(acc), K::Int)); }
                 return Ok((acc, K::Int));
+            }
+            if m == "associateBy" || m == "associateWith" || m == "groupBy" {
+                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
+                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => return Err("quartz: need a lambda".into()) };
+                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let map = b.coll_op(crate::ssa::CollOp::NewDict, &[]);
+                    let list = rv;
+                    let pn = params.first().cloned().unwrap_or_else(|| "__x".to_string());
+                    let mut inner = vars.clone();
+                    let body2 = body.clone();
+                    let mm = m.clone();
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
+                            bb.define(&pn, elem); inner.insert(pn.clone(), (elem, K::Int));
+                            let (r2, _) = q_expr(bb, &body2, cx, &inner).map_err(crate::ssa::SsaError::Msg)?;
+                            if mm == "groupBy" {
+                                let fresh = bb.coll_op(crate::ssa::CollOp::NewList, &[]);
+                                let grp = bb.coll_op(crate::ssa::CollOp::DictGetOr, &[map, r2, fresh]);
+                                bb.builtin(crate::ir::B::Append, &[grp, elem], STy::Unit);
+                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, r2, grp]);
+                            } else if mm == "associateWith" {
+                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, elem, r2]);
+                            } else {
+                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, r2, elem]);
+                            }
+                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+                        },
+                    ).map_err(|e| format!("{}", e))?;
+                    return Ok((map, K::Int));
+                }
+                return Err("quartz: need a lambda".into());
             }
             if m == "partition" {
                 if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {

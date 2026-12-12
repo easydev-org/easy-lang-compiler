@@ -137,3 +137,16 @@ fn structural_combinators_flatten_chunked_flatmap() {
     assert_eq!(interp(src), vec!["6", "1", "10", "20"]);
     assert_eq!(native(src), "6\n1\n10\n20");
 }
+
+#[test]
+fn windowed_and_zipwith() {
+    // windowed(2) of [1,2,3,4] = [[1,2],[2,3],[3,4]] (len 3)
+    let src = "fn main() { let xs: [i64] = [1, 2, 3, 4]; let w: [[i64]] = xs.windowed(2); print(w.len()); print(w[0][0]); print(w[0][1]); print(w[2][0]); print(w[2][1]); }";
+    assert_eq!(interp(src), vec!["3", "1", "2", "3", "4"]);
+    assert_eq!(native(src), "3\n1\n2\n3\n4");
+
+    // zipWith: [1,2,3] zipWith [10,20,30] |x,y| x+y = [11,22,33]
+    let src = "fn main() { let a: [i64] = [1, 2, 3]; let b: [i64] = [10, 20, 30]; let r: [i64] = a.zipWith(b, |x: i64, y: i64| x + y); print(r.len()); print(r[0]); print(r[2]); }";
+    assert_eq!(interp(src), vec!["3", "11", "33"]);
+    assert_eq!(native(src), "3\n11\n33");
+}

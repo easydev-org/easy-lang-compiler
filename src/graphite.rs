@@ -461,7 +461,7 @@ impl Ck {
                     // bool-returning: membership / predicates
                     "contains" | "any" | "all" | "isEmpty" | "is_empty" => Ty::Bool,
                     // list-returning: transforms
-                    "reverse" | "reversed" | "sorted" | "enumerate" | "keys" | "values" | "distinct" | "take" | "drop" | "skip" | "zip" | "flatten" | "chunked" | "flatMap" => Ty::List(Box::new(Ty::Int)),
+                    "reverse" | "reversed" | "sorted" | "enumerate" | "keys" | "values" | "distinct" | "take" | "drop" | "skip" | "zip" | "flatten" | "chunked" | "flatMap" | "windowed" | "zipWith" => Ty::List(Box::new(Ty::Int)),
                     "isEmpty" => Ty::Bool,
                     // str-returning: case/trim/replace/join
                     _ => Ty::Str,
@@ -948,6 +948,43 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
                 if matches!(m.as_str(), "any" | "all") { return Ok(b.ref_get(acc)); }
                 return Ok(acc);
             }
+            // zipWith(other, |a, b| ..) -> [f(a_i, b_i)] up to the shorter length. Inline lambda.
+            if m == "zipWith" {
+                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
+                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => unreachable!() };
+                    let other_ix = if li == 0 { 1 } else { 0 };
+                    let other = g_expr(b, args.get(other_ix).ok_or("zipWith needs another list")?, fns, vars)?;
+                    let la = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let lb = b.coll_op(crate::ssa::CollOp::Len, &[other]);
+                    let lt = b.bin(crate::ssa::BinOp::Lt, la, lb);
+                    let endc = b.ref_new(lb);
+                    b.if_else(lt, |c| { c.ref_set(endc, la); Ok(()) }, |c| { c.ref_set(endc, lb); Ok(()) }).map_err(|e| format!("{}", e))?;
+                    let end = b.ref_get(endc);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let a1 = rv; let b1 = other;
+                    let pa = params.first().cloned().unwrap_or_else(|| "__a".to_string());
+                    let pb = params.get(1).cloned().unwrap_or_else(|| "__b".to_string());
+                    let mut inner = vars.clone();
+                    let body2 = body.clone();
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, end)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let ea = bb.coll_op(crate::ssa::CollOp::ListGet, &[a1, i]);
+                            let eb = bb.coll_op(crate::ssa::CollOp::ListGet, &[b1, i]);
+                            bb.define(&pa, ea); bb.define(&pb, eb);
+                            inner.insert(pa.clone(), ea); inner.insert(pb.clone(), eb);
+                            let res = g_expr(bb, &body2, fns, &inner).map_err(crate::ssa::SsaError::Msg)?;
+                            bb.builtin(crate::ir::B::Append, &[acc, res], STy::Unit);
+                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+                        },
+                    ).map_err(|e| format!("{}", e))?;
+                    return Ok(acc);
+                }
+                return Err("graphite: zipWith needs a lambda".into());
+            }
             let mut aregs = alloc::vec::Vec::new();
             for a in args { if matches!(a, Expr::Lambda(..)) { continue; } aregs.push(g_expr(b, a, fns, vars)?); }
             use crate::ir::B;
@@ -1090,6 +1127,31 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
                         return Ok(acc);
                     }
                     return Err("graphite: flatMap needs a lambda".into());
+                }
+                "windowed" => {
+                    // [[T]]: sliding windows of size n (step 1).
+                    let n = aregs[0];
+                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let out = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let list = rv;
+                    let one0 = b.const_i64(1);
+                    let last = b.bin(crate::ssa::BinOp::Sub, len, n);
+                    let count = b.bin(crate::ssa::BinOp::Add, last, one0);
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, count)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let grp = bb.coll_op(crate::ssa::CollOp::NewList, &[]);
+                            let jcell = bb.ref_new(zero);
+                            bb.while_loop(
+                                |c| { let j = c.ref_get(jcell); Ok(c.bin(crate::ssa::BinOp::Lt, j, n)) },
+                                |c| { let j = c.ref_get(jcell); let idx = c.bin(crate::ssa::BinOp::Add, i, j); let elem = c.coll_op(crate::ssa::CollOp::ListGet, &[list, idx]); c.builtin(crate::ir::B::Append, &[grp, elem], STy::Unit); let one = c.const_i64(1); let nj = c.bin(crate::ssa::BinOp::Add, j, one); c.ref_set(jcell, nj); Ok(()) })?;
+                            bb.builtin(crate::ir::B::Append, &[out, grp], STy::Unit);
+                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+                        }).map_err(|e| format!("{}", e))?;
+                    out
                 }
                 "take" | "drop" | "skip" => {
                     let n = aregs[0];

@@ -126,3 +126,10 @@ fn windowed_and_zipwith() {
     assert_eq!(interp(src)[0..3].to_vec(), vec!["3", "11", "33"]);
     assert_eq!(native(src), "3\n11\n33");
 }
+
+#[test]
+fn partition_evens_and_odds() {
+    let src = "func main() { let xs: [Int] = [1, 2, 3, 4, 5, 6]; let p: [[Int]] = xs.partition({ x in x % 2 == 0 }); print(p.len()); print(p[0].len()); print(p[1].len()); print(p[0][0]); print(p[1][0]); }";
+    assert_eq!(interp(src)[0..5].to_vec(), vec!["2", "3", "3", "2", "1"]);
+    assert_eq!(native(src), "2\n3\n3\n2\n1");
+}

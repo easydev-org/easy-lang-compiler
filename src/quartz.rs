@@ -466,7 +466,7 @@ impl<'a> Ck<'a> {
             }
             Expr::Method(r, m, args) => {
                 let recv_k = self.check_expr(r);
-                if matches!(m.as_str(), "map" | "filter" | "fold" | "forEach" | "any" | "all" | "zipWith") {
+                if matches!(m.as_str(), "map" | "filter" | "fold" | "forEach" | "any" | "all" | "zipWith" | "partition") {
                     if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
                         if let Expr::Lambda(params, body) = &args[li] {
                             let saved: Vec<(String, bool)> = params.iter().map(|p| (p.clone(), self.vars.contains_key(p))).collect();
@@ -476,7 +476,7 @@ impl<'a> Ck<'a> {
                         }
                         for (i, a) in args.iter().enumerate() { if i != li { let _ = self.check_expr(a); } }
                         return match m.as_str() {
-                            "map" | "filter" | "zipWith" => Kind::List,
+                            "map" | "filter" | "zipWith" | "partition" => Kind::List,
                             "any" | "all" => Kind::Bool,
                             _ => Kind::Int,
                         };
@@ -485,7 +485,7 @@ impl<'a> Ck<'a> {
                 for a in args { let _ = self.check_expr(a); }
                 // String/collection methods: case/trim/replace return Str; len/find/bytes/index-of Int.
                 match m.as_str() {
-                    "reversed" | "reverse" | "sorted" | "enumerate" | "distinct" | "take" | "drop" | "skip" | "zip" | "flatten" | "chunked" | "flatMap" | "windowed" | "zipWith" => Kind::List,
+                    "reversed" | "reverse" | "sorted" | "enumerate" | "distinct" | "take" | "drop" | "skip" | "zip" | "flatten" | "chunked" | "flatMap" | "windowed" | "zipWith" | "partition" => Kind::List,
                     _ => Kind::Int,
                 }
             }
@@ -731,6 +731,37 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                 ).map_err(|e| format!("{}", e))?;
                 if matches!(m.as_str(), "any" | "all") { return Ok((b.ref_get(acc), K::Int)); }
                 return Ok((acc, K::Int));
+            }
+            if m == "partition" {
+                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
+                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => return Err("quartz: partition needs a lambda".into()) };
+                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let yes = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let no = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let list = rv;
+                    let pn = params.first().cloned().unwrap_or_else(|| "__x".to_string());
+                    let mut inner = vars.clone();
+                    let body2 = body.clone();
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
+                            bb.define(&pn, elem);
+                            inner.insert(pn.clone(), (elem, K::Int));
+                            let (res, _) = q_expr(bb, &body2, cx, &inner).map_err(crate::ssa::SsaError::Msg)?;
+                            bb.if_else(res,
+                                |c| { c.builtin(crate::ir::B::Append, &[yes, elem], STy::Unit); Ok(()) },
+                                |c| { c.builtin(crate::ir::B::Append, &[no, elem], STy::Unit); Ok(()) })?;
+                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+                        },
+                    ).map_err(|e| format!("{}", e))?;
+                    let out = b.coll_op(crate::ssa::CollOp::NewList, &[yes, no]);
+                    return Ok((out, K::Int));
+                }
+                return Err("quartz: partition needs a lambda".into());
             }
             if m == "zipWith" {
                 if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {

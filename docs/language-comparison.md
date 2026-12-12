@@ -168,7 +168,7 @@ The five languages are **not five islands**. The family is built so they compose
 | **IPC byte codec** | `src/marshal.rs` | all five (cross-process) |
 | **typed boundary stubs** | `src/stub.rs` (schema interface → client/server) | all five |
 | **shared Type IR (IDL)** | `src/types.rs`, `src/schema.rs` | all five (boundary types defined once) |
-| **SSA IR + optimiser + cranelift → ELF** | `src/ssa.rs`, `src/ssa_native.rs` | Faleth, Ruven, Gorn (+ AOT for Sylth/Kael) |
+| **SSA IR + cranelift → ELF** (no optimisation passes yet) | `src/ssa.rs`, `src/ssa_native.rs` | Faleth, Ruven, Gorn (+ AOT for Sylth/Kael) |
 | **SSA interpreter + GC policies + fibers** | `src/ssa.rs::Interp`, `src/nodule.rs` | all five (EarthVM domains) |
 | **collections / string algorithms** | Kael prelude (`import collections/strings`) | all five (surface wrappers only) |
 | **GC (mark-sweep / refcount+cycle / generational)** | `src/managed.rs`, `src/nodule.rs` | managed languages on one VM |
@@ -256,6 +256,7 @@ is backed by a `tests/*` regression.
 | `distinct/take/drop/zip/enumerate` | ✔ | ✔ | ✔ (`skip` aliases `drop`) | ✔ | ✔ |
 | structural combinators `flatten/chunked/flatMap` | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `windowed/zipWith/partition` | ✔ | ✔ | ✔ | ✔ | ✔ |
+| `associateBy/associateWith/groupBy` | ✔ | ✔ | ✔ | ✔ | ✔ |
 | nested indexing `c[0][0]` | ✔ | ✔ | ✔ | ✔ | ✔ |
 | higher-order `map/filter/fold` (inline lambda) | ✔ | ✔ | ✔ | ✔ | ✔ |
 | maps `{k:v}` + `get/insert/keys/values` | ✔ | ✔ | ✔ | ✔ | (dict via vec/dict builtins) |
@@ -276,3 +277,17 @@ Known IR-level limitations (documented, not hidden):
 The **EarthVM** layer (shared `Nodule`, per-domain GC policy, cross-domain `send`/`recv` for all five,
 multi-domain concurrency, and OTP-style supervision) is covered by
 `tests/earthvm_core_matrix.rs`, `earthvm_core_concurrency.rs`, and `earthvm_supervision.rs`.
+
+---
+
+## 11. Known immaturities (honest, not hidden)
+
+- **List operations are eager, not fused.** `xs.map(f).filter(g)` allocates a fresh list per step; the
+  SSA has no optimisation passes, so there is no loop/map-filter fusion or intermediate-list elision.
+  The merged `CollOp`/`B` IR makes a shared fusion pass feasible, but it is not written yet.
+- **Combinator coverage is near-, not full-, parity.** `associate` (pair-returning) and `sortedBy`
+  (comparator / lazy sort) are Kael-only; the other four have everything else (map/filter/fold,
+  flatten/chunked/flatMap, distinct/take/drop/zip/enumerate, windowed/zipWith, partition,
+  associateBy/associateWith/groupBy). Two silent native gaps: `set` builtins and `Sorted` return 0 on
+  the native backend (integer `sorted`), by design of the "other builtins -> 0" fallback.
+- **Per-language idiom polish** (naming, error messages) is uneven.

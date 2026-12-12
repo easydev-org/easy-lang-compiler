@@ -80,6 +80,8 @@ enum Stmt {
     Expr(Expr),
     /// `yield e;` — suspend the enclosing generator, producing `e`.
     Yield(Expr),
+    /// `for var in lo..hi { body }` — exclusive range.
+    ForRange { var: String, lo: Expr, hi: Expr, body: Vec<Stmt> },
 }
 
 
@@ -113,10 +115,11 @@ fn lex(src: &str) -> Result<Vec<T>, String> {
         if c.is_ascii_alphabetic() || c == b'_' {
             let s = i; while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
             let w = core::str::from_utf8(&b[s..i]).unwrap_or("").to_string();
-            let kw = matches!(w.as_str(), "fn"|"let"|"mut"|"return"|"if"|"else"|"while"|"true"|"false"|"drop"|"print"|"yield"|"async"|"await"|"struct");
+            let kw = matches!(w.as_str(), "fn"|"let"|"mut"|"return"|"if"|"else"|"while"|"true"|"false"|"drop"|"print"|"yield"|"async"|"await"|"struct"|"for"|"in");
             o.push(if kw { T::Kw(w) } else { T::Id(w) }); continue;
         }
         let two = if i + 1 < b.len() { &src[i..i + 2] } else { "" };
+        if two == ".." { o.push(T::Sym("..".into())); i += 2; continue; }
         if matches!(two, "->"|"=="|"!="|"<="|">="|"&&"|"||") { o.push(T::Sym(two.to_string())); i += 2; continue; }
         o.push(T::Sym((c as char).to_string())); i += 1;
     }
@@ -264,6 +267,16 @@ impl P {
             Some(T::Kw(k)) if k == "while" => {
                 self.bump(); let cond = self.parse_expr()?; self.eat("{")?; let body = self.parse_block()?;
                 Ok(Some(Stmt::While { cond, body }))
+            }
+            Some(T::Kw(k)) if k == "for" => {
+                self.bump();
+                let var = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("for var, got {:?}", o)) };
+                if !matches!(self.bump(), Some(T::Kw(x)) if x == "in") { return Err("expected `in` in for".into()); }
+                let lo = self.parse_expr()?;
+                self.eat("..")?;
+                let hi = self.parse_expr()?;
+                self.eat("{")?; let body = self.parse_block()?;
+                Ok(Some(Stmt::ForRange { var, lo, hi, body }))
             }
             Some(T::Sym(s)) if s == "{" => {
                 self.bump(); let b = self.parse_block()?; Ok(Some(Stmt::Block(b)))
@@ -692,6 +705,13 @@ impl Ck {
             }
             Stmt::Expr(e) => { let _ = self.check_expr(e); }
             Stmt::Yield(e) => { let _ = self.check_expr(e); }
+            Stmt::ForRange { var, lo, hi, body } => {
+                let lt = self.check_expr(lo); let ht = self.check_expr(hi);
+                if lt != Ty::Int || ht != Ty::Int { self.fail("for-range bounds must be i64".into()); }
+                let prev = self.vars.insert(var.clone(), VarInfo { ty: Ty::Int, mutable: false, st: St::Owned, borrow: Borrow::None });
+                self.check_stmts(body);
+                match prev { Some(p) => { self.vars.insert(var.clone(), p); }, None => { self.vars.remove(var); } }
+            }
             Stmt::Block(body) => {
                 let save = self.vars.clone();
                 self.check_stmts(body);
@@ -810,6 +830,7 @@ fn lower_to_flint(src: &str) -> Result<String, String> {
             Stmt::Block(b) => { for s in b { st(s, out, ind); } }
             Stmt::Expr(e) => { out.push_str(&pad); ex(e, out); out.push_str(";\n"); }
             Stmt::Yield(e) => { out.push_str(&pad); out.push_str("__last = "); ex(e, out); out.push_str(";\n"); }
+            Stmt::ForRange { .. } => { out.push_str(&pad); out.push_str(";\n"); }
         }
     }
     let mut p = P { t: lex(src)?, i: 0, structs: alloc::collections::BTreeMap::new() };
@@ -1399,6 +1420,19 @@ fn g_stmts(b: &mut Sb, stmts: &[Stmt], fns: &alloc::collections::BTreeMap<String
             Stmt::Block(inner) => { g_stmts(b, inner, fns, vars)?; }
             Stmt::Expr(e) => { let _ = gf!(e); }
             Stmt::Yield(e) => { let r = gf!(e); b.yield_val(r); }
+            Stmt::ForRange { var, lo, hi, body } => {
+                let lo_r = gf!(lo); let hi_r = gf!(hi);
+                let icell = b.ref_new(lo_r);
+                let body2 = body.clone(); let var2 = var.clone();
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, hi_r)) },
+                    |bb| {
+                        let i = bb.ref_get(icell);
+                        bb.define(&var2, i);
+                        let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni);
+                        g_stmts(bb, &body2, fns, vars)
+                    })?;
+            }
         }
     }
     Ok(())

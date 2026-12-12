@@ -42,3 +42,14 @@ fn struct_in_function() {
     assert_eq!(interp(src), vec!["42"]);
     assert_eq!(native(src), "42");
 }
+
+#[test]
+fn for_range_loop() {
+    let src = "fn main() { let mut s: i64 = 0; for i in 0..5 { s = s + i; } print(s); }";
+    assert_eq!(interp(src), vec!["10"]);
+    assert_eq!(native(src), "10");
+
+    let src = "fn main() { let a: [i64] = [10, 20, 30]; let mut s: i64 = 0; for i in 0..a.len() { s = s + a[i]; } print(s); }";
+    assert_eq!(interp(src), vec!["60"]);
+    assert_eq!(native(src), "60");
+}

@@ -20,13 +20,14 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Ty { Int, Bool, Str, List(Box<Ty>), Map(Box<Ty>, Box<Ty>), Ref(Box<Ty>), RefMut(Box<Ty>) }
+pub enum Ty { Int, Bool, Str, List(Box<Ty>), Map(Box<Ty>, Box<Ty>), Struct(String), Ref(Box<Ty>), RefMut(Box<Ty>) }
 impl Ty {
     fn show(&self) -> String {
         match self {
             Ty::Int => "i64".into(), Ty::Bool => "bool".into(), Ty::Str => "str".into(),
             Ty::List(t) => format!("[{}]", t.show()),
             Ty::Map(k, v) => format!("{{{}: {}}}", k.show(), v.show()),
+            Ty::Struct(n) => n.clone(),
             Ty::Ref(t) => format!("&{}", t.show()), Ty::RefMut(t) => format!("&mut {}", t.show()),
         }
     }
@@ -56,6 +57,10 @@ enum Expr {
     Closure(u16),
     /// `await expr` — run an async call's task to completion and yield its result.
     Await(Box<Expr>),
+    /// `Name { field: expr, ... }` — a struct literal.
+    StructLit(String, Vec<(String, Expr)>),
+    /// `base.field` — struct field access.
+    Field(Box<Expr>, String),
     Borrow(String),     // &x
     BorrowMut(String),  // &mut x
     Deref(Box<Expr>),   // *r
@@ -108,7 +113,7 @@ fn lex(src: &str) -> Result<Vec<T>, String> {
         if c.is_ascii_alphabetic() || c == b'_' {
             let s = i; while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
             let w = core::str::from_utf8(&b[s..i]).unwrap_or("").to_string();
-            let kw = matches!(w.as_str(), "fn"|"let"|"mut"|"return"|"if"|"else"|"while"|"true"|"false"|"drop"|"print"|"yield"|"async"|"await");
+            let kw = matches!(w.as_str(), "fn"|"let"|"mut"|"return"|"if"|"else"|"while"|"true"|"false"|"drop"|"print"|"yield"|"async"|"await"|"struct");
             o.push(if kw { T::Kw(w) } else { T::Id(w) }); continue;
         }
         let two = if i + 1 < b.len() { &src[i..i + 2] } else { "" };
@@ -120,7 +125,7 @@ fn lex(src: &str) -> Result<Vec<T>, String> {
 
 // ---------------- Parser ----------------
 
-struct P { t: Vec<T>, i: usize }
+struct P { t: Vec<T>, i: usize, structs: alloc::collections::BTreeMap<String, Vec<(String, Ty)>> }
 impl P {
     fn peek(&self) -> Option<&T> { self.t.get(self.i) }
     fn bump(&mut self) -> Option<T> { let v = self.t.get(self.i).cloned(); self.i += 1; v }
@@ -151,6 +156,7 @@ impl P {
             Some(T::Id(n)) if n == "i64" => Ok(Ty::Int),
             Some(T::Id(n)) if n == "bool" => Ok(Ty::Bool),
             Some(T::Id(n)) if n == "str" => Ok(Ty::Str),
+            Some(T::Id(n)) => Ok(Ty::Struct(n)), // a user-declared struct name
             o => Err(format!("expected type, got {:?}", o)),
         }
     }
@@ -176,6 +182,19 @@ impl P {
                     let body = self.parse_block()?;
                     let is_gen = body.iter().any(stmt_has_yield);
                     funcs.push(Func { name, params, ret, body, is_gen, is_async: true });
+                }
+                Some(T::Kw(k)) if k == "struct" => {
+                    let name = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("struct name, got {:?}", o)) };
+                    self.eat("{")?;
+                    let mut fields: Vec<(String, Ty)> = Vec::new();
+                    while !self.at("}") {
+                        let fname = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("field name, got {:?}", o)) };
+                        self.eat(":")?; let fty = self.parse_type()?;
+                        fields.push((fname, fty));
+                        if self.at(",") { self.bump(); }
+                    }
+                    self.eat("}")?;
+                    self.structs.insert(name, fields);
                 }
                 Some(T::Kw(k)) if k == "fn" => {
                     let name = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("fn name, got {:?}", o)) };
@@ -303,11 +322,15 @@ impl P {
             if self.at(".") {
                 self.bump();
                 let m = match self.bump() { Some(T::Id(m)) => m, o => return Err(format!("method name, got {:?}", o)) };
-                self.eat("(")?;
-                let mut args = Vec::new();
-                while !self.at(")") { args.push(self.parse_expr()?); if self.at(",") { self.bump(); } }
-                self.eat(")")?;
-                e = Expr::Method(Box::new(e), m, args);
+                if self.at("(") {
+                    self.bump();
+                    let mut args = Vec::new();
+                    while !self.at(")") { args.push(self.parse_expr()?); if self.at(",") { self.bump(); } }
+                    self.eat(")")?;
+                    e = Expr::Method(Box::new(e), m, args);
+                } else {
+                    e = Expr::Field(Box::new(e), m); // field access
+                }
             } else if self.at("[") {
                 self.bump();
                 let idx = self.parse_expr()?;
@@ -328,6 +351,17 @@ impl P {
                     self.bump(); let mut args = Vec::new();
                     while !self.at(")") { args.push(self.parse_expr()?); if self.at(",") { self.bump(); } }
                     self.eat(")")?; Ok(Expr::Call(n, args))
+                } else if self.at("{") && self.structs.contains_key(&n) {
+                    self.bump();
+                    let mut fields: Vec<(String, Expr)> = Vec::new();
+                    while !self.at("}") {
+                        let fname = match self.bump() { Some(T::Id(f)) => f, o => return Err(format!("field name, got {:?}", o)) };
+                        self.eat(":")?; let v = self.parse_expr()?;
+                        fields.push((fname, v));
+                        if self.at(",") { self.bump(); }
+                    }
+                    self.eat("}")?;
+                    Ok(Expr::StructLit(n, fields))
                 } else { Ok(Expr::Var(n)) }
             }
             Some(T::Sym(s)) if s == "(" => { let e = self.parse_expr()?; self.eat(")")?; Ok(e) }
@@ -382,6 +416,7 @@ impl core::fmt::Display for OwErr { fn fmt(&self, f: &mut core::fmt::Formatter<'
 struct Ck {
     vars: BTreeMap<String, VarInfo>,
     sigs: BTreeMap<String, (Vec<Ty>, Ty)>,
+    structs: BTreeMap<String, Vec<(String, Ty)>>,
     cur_ret: Ty,
     err: Option<String>,
 }
@@ -502,6 +537,24 @@ impl Ck {
                     Ty::List(e) => { if it != Ty::Int { self.fail(format!("list index must be i64, got `{}`", it.show())); } *e }
                     Ty::Map(k, v) => { if it != *k && !(k.is_owned() && it.is_owned()) { self.fail(format!("map key `{}` vs `{}`", it.show(), k.show())); } *v }
                     other => { self.fail(format!("index on non-list/map `{}`", other.show())); Ty::Int }
+                }
+            }
+            Expr::StructLit(name, fields) => {
+                let decl = self.structs.get(name).cloned();
+                let decl = match decl { Some(d) => d, None => { self.fail(format!("unknown struct `{}`", name)); return Ty::Struct(name.clone()); } };
+                for (f, e) in fields { let _ = self.check_expr(e); if !decl.iter().any(|(df, _)| df == f) { self.fail(format!("no field `{}` on struct `{}`", f, name)); } }
+                Ty::Struct(name.clone())
+            }
+            Expr::Field(base, field) => {
+                let bt = self.check_expr(base);
+                match &bt {
+                    Ty::Struct(sname) => {
+                        match self.structs.get(sname).and_then(|fs| fs.iter().find(|(f, _)| f == field).map(|(_, t)| t.clone())) {
+                            Some(t) => t,
+                            None => { self.fail(format!("no field `{}` on `{}`", field, sname)); Ty::Int }
+                        }
+                    }
+                    _ => { self.fail(format!("field access `.{}` on non-struct", field)); Ty::Int }
                 }
             }
             Expr::Int(_) => Ty::Int,
@@ -657,7 +710,7 @@ impl Ck {
 
 /// Type-check + ownership-check a Graphite program.
 pub fn check(src: &str) -> Result<(), OwErr> {
-    let mut p = P { t: lex(src).map_err(OwErr)?, i: 0 };
+    let mut p = P { t: lex(src).map_err(OwErr)?, i: 0, structs: alloc::collections::BTreeMap::new() };
     let funcs = p.parse_program().map_err(OwErr)?;
     let mut sigs = BTreeMap::new();
     for f in &funcs {
@@ -665,7 +718,7 @@ pub fn check(src: &str) -> Result<(), OwErr> {
         sigs.insert(f.name.clone(), (f.params.iter().map(|(_, t)| t.clone()).collect(), ret));
     }
     for f in &funcs {
-        let mut ck = Ck { vars: BTreeMap::new(), sigs: sigs.clone(), cur_ret: f.ret.clone(), err: None };
+        let mut ck = Ck { vars: BTreeMap::new(), sigs: sigs.clone(), structs: p.structs.clone(), cur_ret: f.ret.clone(), err: None };
         for (n, t) in &f.params { ck.vars.insert(n.clone(), VarInfo { ty: t.clone(), mutable: false, st: St::Owned, borrow: Borrow::None }); }
         ck.check_stmts(&f.body);
         if let Some(e) = ck.err.take() { return Err(OwErr(format!("in fn `{}`: {}", f.name, e))); }
@@ -690,7 +743,7 @@ pub fn run(src: &str) -> Result<Vec<String>, String> {
 /// heap string), `i64`/`bool` are native. Borrows `&x`/`&mut x`/`*r` are erased to `x`/`r`
 /// for codegen (ownership was already verified).
 fn lower_to_flint(src: &str) -> Result<String, String> {
-    fn ty_s(t: &Ty) -> &'static str { match t { Ty::Int => "i64", Ty::Bool => "bool", Ty::Str => "str", Ty::List(_) => "i64", Ty::Map(..) => "i64", Ty::Ref(_) => "i64", Ty::RefMut(_) => "i64" } }
+    fn ty_s(t: &Ty) -> &'static str { match t { Ty::Int => "i64", Ty::Bool => "bool", Ty::Str => "str", Ty::List(_) => "i64", Ty::Map(..) => "i64", Ty::Struct(_) => "i64", Ty::Ref(_) => "i64", Ty::RefMut(_) => "i64" } }
     fn ex(e: &Expr, out: &mut String) {
         match e {
             Expr::Int(i) => out.push_str(&alloc::format!("{}", i)),
@@ -715,6 +768,8 @@ fn lower_to_flint(src: &str) -> Result<String, String> {
             Expr::Lambda(_, _) => out.push_str("0"), // lambdas are lowered inline for map/filter
             Expr::Closure(_) => out.push_str("0"),   // lifted closures are not on the Flint path
             Expr::Await(inner) => ex(inner, out),
+            Expr::StructLit(_, _) => out.push_str("0"),
+            Expr::Field(b, _) => ex(b, out),
             Expr::MapLit(items) => {
                 out.push('{');
                 for (i, (k, v)) in items.iter().enumerate() { if i > 0 { out.push_str(", "); } ex(k, out); out.push_str(": "); ex(v, out); }
@@ -757,7 +812,7 @@ fn lower_to_flint(src: &str) -> Result<String, String> {
             Stmt::Yield(e) => { out.push_str(&pad); out.push_str("__last = "); ex(e, out); out.push_str(";\n"); }
         }
     }
-    let mut p = P { t: lex(src)?, i: 0 };
+    let mut p = P { t: lex(src)?, i: 0, structs: alloc::collections::BTreeMap::new() };
     let funcs = p.parse_program()?;
     let mut out = alloc::string::String::new();
     for f in &funcs {
@@ -870,6 +925,14 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
         }
         Expr::Lambda(_, _) => return Err("graphite ssa: a lambda is only valid as a map/filter/fold argument".into()),
         Expr::Closure(fi) => b.make_closure(*fi, &[]),
+        Expr::StructLit(_name, fields) => {
+            // Build an SSA record (name-indexed fields).
+            let mut regs: alloc::vec::Vec<(String, Reg)> = alloc::vec::Vec::new();
+            for (fname, fe) in fields { let r = g_expr(b, fe, fns, vars)?; regs.push((fname.clone(), r)); }
+            let refs: alloc::vec::Vec<(&str, Reg)> = regs.iter().map(|(k, r)| (k.as_str(), *r)).collect();
+            b.new_rec(&refs)
+        }
+        Expr::Field(base, field) => { let br = g_expr(b, base, fns, vars)?; b.field_get(br, field) }
         Expr::Await(inner) => {
             // `await f(args)` -> spawn f(args) as a task, then await its result.
             if let Expr::Call(name, args) = &**inner {
@@ -1349,7 +1412,7 @@ fn g_stmts(b: &mut Sb, stmts: &[Stmt], fns: &alloc::collections::BTreeMap<String
 /// empty (scalar/str/ref signatures produce a valid, cross-language-comparable descriptor).
 pub fn abi_surface(src: &str) -> Result<crate::library::AbiSurface, String> {
     check(src).map_err(|e| format!("{}", e))?;
-    let mut p = P { t: lex(src)?, i: 0 };
+    let mut p = P { t: lex(src)?, i: 0, structs: alloc::collections::BTreeMap::new() };
     let funcs = p.parse_program()?;
     let env = crate::types::TypeEnv::new();
     let mut exports = alloc::vec::Vec::new();
@@ -1376,6 +1439,7 @@ fn g_ty_to_shared(t: &Ty) -> (crate::types::Type, bool) {
         Ty::Str => (T::Str, false),
         Ty::List(e) => (T::List(alloc::boxed::Box::new(g_ty_to_shared(e).0)), false),
         Ty::Map(_, _) => (T::Named("Map".into()), false), // maps cross as an opaque handle
+        Ty::Struct(n) => (T::Named(n.clone()), false),
         Ty::Ref(i) => (g_ty_to_shared(i).0, true),
         Ty::RefMut(i) => (g_ty_to_shared(i).0, true),
     }
@@ -1415,7 +1479,7 @@ fn lift_closures(funcs: &mut alloc::vec::Vec<Func>) -> alloc::collections::BTree
 
 pub fn lower_ssa(src: &str) -> Result<SP, String> {
     check(src).map_err(|e| format!("{}", e))?;
-    let mut p = P { t: lex(src)?, i: 0 };
+    let mut p = P { t: lex(src)?, i: 0, structs: alloc::collections::BTreeMap::new() };
     let mut funcs = p.parse_program()?;
     // First-class closures: lift `let f = |x| ..` to a top-level fn; `f(..)` becomes an indirect call.
     let closure_vars = lift_closures(&mut funcs);

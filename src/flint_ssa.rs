@@ -713,6 +713,27 @@ fn lower_stmt(b: &mut Sb, s: &Stmt, cx: &mut Cx) -> Result<(), String> {
             b.ret(r);
         }
         Stmt::Expr(e) => { let _ = lower_expr(b, e, cx)?; }
+        Stmt::ForIn { var, list, body } => {
+            let list_r = lower_expr(b, list, cx)?;
+            let len = b.coll_op(crate::ssa::CollOp::Len, &[list_r]);
+            let zero = b.const_i64(0);
+            let icell = b.ref_new(zero);
+            let body2 = body.clone();
+            let kinds = cx.aggs.kinds.clone();
+            let mut body_cx = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone() };
+            let var2 = var.clone();
+            b.while_loop(
+                |bb| { let i = bb.ref_get(icell); Ok(bb.bin(SBin::Lt, i, len)) },
+                |bb| {
+                    let i = bb.ref_get(icell);
+                    let elem = bb.coll_op(crate::ssa::CollOp::DictGet, &[list_r, i]);
+                    bb.define(&var2, elem);
+                    let one = bb.const_i64(1); let ni = bb.bin(SBin::Add, i, one); bb.ref_set(icell, ni);
+                    lower_block(bb, &body2, &mut body_cx).map_err(crate::ssa::SsaError::Msg)
+                },
+            ).map_err(|e| format!("{}", e))?;
+            cx.aggs = body_cx.aggs;
+        }
         Stmt::For { var, start, end, inclusive, body } => {
             let start_r = lower_expr(b, start, cx)?;
             let end_r = lower_expr(b, end, cx)?;
@@ -902,6 +923,7 @@ fn qualify_calls(blk: &mut Block, module: &str) {
             Stmt::If { cond, then, els } => { qualify_expr(cond, module); qualify_calls_block(then, module); if let Some(e) = els { qualify_calls_block(e, module); } }
             Stmt::While { cond, body } => { qualify_expr(cond, module); qualify_calls_block(body, module); }
             Stmt::For { start, end, body, .. } => { qualify_expr(start, module); qualify_expr(end, module); qualify_calls_block(body, module); }
+            Stmt::ForIn { list, body, .. } => { qualify_expr(list, module); qualify_calls_block(body, module); }
             _ => {}
         }
     }

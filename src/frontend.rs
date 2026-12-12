@@ -101,6 +101,8 @@ pub enum Stmt {
     Switch { subject: Expr, arms: Vec<SwitchArm> },
     /// `for i in a..b { .. }` (exclusive) / `for i in a..=b { .. }` (inclusive).
     For { var: String, start: Expr, end: Expr, inclusive: bool, body: Block },
+    /// `for x in list { body }` — iterate list elements.
+    ForIn { var: String, list: Expr, body: Block },
     /// `import name;` — bring another module (same language) into scope.
     Import { name: String },
 }
@@ -430,14 +432,19 @@ fn parse_stmt(p: &mut P) -> Result<Stmt, String> {
                 o => return Err(alloc::format!("flint: expected 'in' in for, got {:?}", o)),
             }
             let start = parse_expr(p)?;
-            let inclusive = match p.bump() {
-                Some(Tok::DotDotEq) => true,
-                Some(Tok::DotDot) => false,
-                o => return Err(alloc::format!("flint: expected '..'/'..=' in for, got {:?}", o)),
-            };
-            let end = parse_expr(p)?;
-            let body = parse_block(p)?;
-            Ok(Stmt::For { var, start, end, inclusive, body })
+            match p.peek() {
+                Some(Tok::DotDotEq) | Some(Tok::DotDot) => {
+                    let inclusive = matches!(p.bump(), Some(Tok::DotDotEq));
+                    let end = parse_expr(p)?;
+                    let body = parse_block(p)?;
+                    Ok(Stmt::For { var, start, end, inclusive, body })
+                }
+                _ => {
+                    // for-each: the first expr is the list
+                    let body = parse_block(p)?;
+                    Ok(Stmt::ForIn { var, list: start, body })
+                }
+            }
         }
         Some(Tok::Switch) => {
             p.i += 1;

@@ -424,6 +424,12 @@ impl<'a> Checker<'a> {
                     self.block(&arm.body)?;
                 }
             }
+            Stmt::ForIn { var, list, body } => {
+                let _lt = self.expr(list, false)?;
+                self.vars.insert(var.clone(), Ty::I64);
+                self.block(body)?;
+                self.vars.remove(var);
+            }
             Stmt::For { var, start, end, body, .. } => {
                 for e in [start, end] {
                     let t = self.expr(e, false)?;

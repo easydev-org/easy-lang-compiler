@@ -65,6 +65,7 @@ enum Stmt {
     Scope(Vec<Stmt>),
     Release(String),           // strong release (scope end for a var) — internal
     Yield(Expr),               // yield e; (inside a generator)
+    ForRange { var: String, lo: Expr, hi: Expr, body: Vec<Stmt> }, // for v in lo..hi { .. }
 }
 
 fn q_stmt_has_yield(s: &Stmt) -> bool {
@@ -72,6 +73,7 @@ fn q_stmt_has_yield(s: &Stmt) -> bool {
         Stmt::Yield(_) => true,
         Stmt::If { then, els, .. } => then.iter().any(q_stmt_has_yield) || els.iter().any(q_stmt_has_yield),
         Stmt::While { body, .. } => body.iter().any(q_stmt_has_yield),
+        Stmt::ForRange { body, .. } => body.iter().any(q_stmt_has_yield),
         Stmt::Scope(b) => b.iter().any(q_stmt_has_yield),
         _ => false,
     }
@@ -97,10 +99,11 @@ fn lex(src: &str) -> Result<Vec<T>, String> {
         if c.is_ascii_alphabetic() || c == b'_' {
             let s = i; while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
             let w = core::str::from_utf8(&b[s..i]).unwrap_or("").to_string();
-            let kw = matches!(w.as_str(), "class"|"struct"|"var"|"let"|"weak"|"func"|"return"|"if"|"else"|"while"|"true"|"false"|"init"|"deinit"|"print"|"in"|"yield"|"async"|"await");
+            let kw = matches!(w.as_str(), "class"|"struct"|"var"|"let"|"weak"|"func"|"return"|"if"|"else"|"while"|"true"|"false"|"init"|"deinit"|"print"|"in"|"yield"|"async"|"await"|"for");
             o.push(if kw { T::Kw(w) } else { T::Id(w) }); continue;
         }
         let two = if i + 1 < b.len() { &src[i..i + 2] } else { "" };
+        if two == ".." { o.push(T::Sym("..".into())); i += 2; continue; }
         if matches!(two, "->"|"=="|"!="|"<="|">="|"&&"|"||") { o.push(T::Sym(two.to_string())); i += 2; continue; }
         o.push(T::Sym((c as char).to_string())); i += 1;
     }
@@ -283,6 +286,16 @@ impl P {
             Some(T::Kw(k)) if k == "while" => {
                 self.bump(); let cond = self.parse_expr(cl, st)?; self.eat("{")?; let body = self.parse_block(cl, st)?;
                 Ok(Some(Stmt::While { cond, body }))
+            }
+            Some(T::Kw(k)) if k == "for" => {
+                self.bump();
+                let var = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("for var, got {:?}", o)) };
+                if !matches!(self.bump(), Some(T::Kw(x)) if x == "in") { return Err("expected `in` in for".into()); }
+                let lo = self.parse_expr(cl, st)?;
+                self.eat("..")?;
+                let hi = self.parse_expr(cl, st)?;
+                self.eat("{")?; let body = self.parse_block(cl, st)?;
+                Ok(Some(Stmt::ForRange { var, lo, hi, body }))
             }
             Some(T::Sym(s)) if s == "{" => { self.bump(); let b = self.parse_block(cl, st)?; Ok(Some(Stmt::Scope(b))) }
             Some(T::Id(n)) => {
@@ -550,6 +563,12 @@ impl<'a> Ck<'a> {
             Stmt::Return(e) => { let t = self.check_expr(e); if t != self.cur_ret { self.fail(format!("return {:?} != {:?}", t, self.cur_ret)); } }
             Stmt::If { cond, then, els } => { let c = self.check_expr(cond); if c != Kind::Bool { self.fail("if cond must be Bool".into()); } self.check_stmts(then); self.check_stmts(els); }
             Stmt::While { cond, body } => { let c = self.check_expr(cond); if c != Kind::Bool { self.fail("while cond must be Bool".into()); } self.check_stmts(body); }
+            Stmt::ForRange { var, lo, hi, body } => {
+                let _ = self.check_expr(lo); let _ = self.check_expr(hi);
+                let prev = self.vars.insert(var.clone(), (Kind::Int, false));
+                self.check_stmts(body);
+                match prev { Some(p) => { self.vars.insert(var.clone(), p); }, None => { self.vars.remove(var); } }
+            }
             Stmt::Scope(b) => { self.check_stmts(b); }
             Stmt::Release(_) => {}
             Stmt::Yield(e) => { let _ = self.check_expr(e); }
@@ -1138,6 +1157,19 @@ fn q_stmts(b: &mut Sb, stmts: &[Stmt], cx: &QCtx, vars: &mut alloc::collections:
             Stmt::Scope(body) => { q_stmts(b, body, cx, vars)?; }
             Stmt::Release(_) => {}
             Stmt::Yield(e) => { let (r, _) = qf!(e); b.yield_val(r); }
+            Stmt::ForRange { var, lo, hi, body } => {
+                let (lo_r, _) = qf!(lo); let (hi_r, _) = qf!(hi);
+                let icell = b.ref_new(lo_r);
+                let body2 = body.clone(); let var2 = var.clone();
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, hi_r)) },
+                    |bb| {
+                        let i = bb.ref_get(icell);
+                        bb.define(&var2, i);
+                        let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni);
+                        q_stmts(bb, &body2, cx, vars)
+                    })?;
+            }
         }
     }
     Ok(())

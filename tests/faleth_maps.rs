@@ -83,15 +83,15 @@ fn structural_combinators_flatten_chunked_flatmap() {
     // flatten: [[1,2],[3],[4,5]] -> [1,2,3,4,5]
     assert_eq!(native_out("fn main() -> i64 { let xs: [[i64]] = [[1, 2], [3], [4, 5]]; let f: [i64] = xs.flatten(); print(f.len()); print(f[0]); print(f[4]); return 0; }"), "5\n1\n5");
     // chunked(2): [1,2,3,4,5] -> [[1,2],[3,4],[5]] (len 3); inner read via an intermediate var
-    assert_eq!(native_out("fn main() -> i64 { let xs: [i64] = [1, 2, 3, 4, 5]; let c: [[i64]] = xs.chunked(2); print(c.len()); let g: [i64] = c[0]; print(g[0]); print(g[1]); return 0; }"), "3\n1\n2");
+    assert_eq!(native_out("fn main() -> i64 { let xs: [i64] = [1, 2, 3, 4, 5]; let c: [[i64]] = xs.chunked(2); print(c.len()); print(c[0][0]); print(c[0][1]); print(c[2][0]); return 0; }"), "3\n1\n2\n5");
     // flatMap(|x| [x, x*10]): [1,2,3] -> [1,10,2,20,3,30]
     assert_eq!(native_out("fn main() -> i64 { let xs: [i64] = [1, 2, 3]; let r: [i64] = xs.flatMap(|x| [x, x * 10]); print(r.len()); print(r[1]); print(r[3]); return 0; }"), "6\n10\n20");
 }
 
 #[test]
 fn windowed_and_zipwith() {
-    // windowed(2) of [1,2,3,4] -> len 3; inner read via an intermediate var (Faleth nested index subset)
-    assert_eq!(native_out("fn main() -> i64 { let xs: [i64] = [1, 2, 3, 4]; let w: [[i64]] = xs.windowed(2); print(w.len()); let g: [i64] = w[0]; print(g[0]); print(g[1]); return 0; }"), "3\n1\n2");
+    // windowed(2) of [1,2,3,4] -> len 3; direct nested indexing w[0][1], w[2][1]
+    assert_eq!(native_out("fn main() -> i64 { let xs: [i64] = [1, 2, 3, 4]; let w: [[i64]] = xs.windowed(2); print(w.len()); print(w[0][0]); print(w[0][1]); print(w[2][1]); return 0; }"), "3\n1\n2\n4");
     // zipWith([1,2,3],[10,20,30], x+y) -> [11,22,33]
     assert_eq!(native_out("fn main() -> i64 { let a: [i64] = [1, 2, 3]; let b: [i64] = [10, 20, 30]; let r: [i64] = a.zipWith(b, |x, y| x + y); print(r.len()); print(r[0]); print(r[2]); return 0; }"), "3\n11\n33");
 }

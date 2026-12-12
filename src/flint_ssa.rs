@@ -356,7 +356,13 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                 let addr = b.bin(SBin::Add, faddr, off);
                 b.mem_load(addr)
             }
-            _ => return Err("flint ssa: nested index base not in subset".into()),
+            // Nested index `c[0][0]` (or index on any list-valued expression): evaluate the base
+            // to its (list) value, then DictGet the element. CollOp::DictGet reads lists/strings.
+            _ => {
+                let br = lower_expr(b, base, cx)?;
+                let ir = lower_expr(b, idx, cx)?;
+                b.coll_op(crate::ssa::CollOp::DictGet, &[br, ir])
+            }
         },
         Expr::Call { name, args } => {
             if name == "print" {

@@ -62,7 +62,7 @@ pub struct Dialect { pub print_kw: &'static str }
 
 /// What kind of storage a name refers to.
 #[derive(Clone)]
-enum Var { Scalar, Array(u16), Vec, StrList, List, ListOfList, Closure } // Closure = a function value
+enum Var { Scalar, Array(u16), Vec, StrList, List, ListOfList, Closure, Dict } // Closure = a function value
 
 struct Ci {
     toks: Vec<Tk>,
@@ -337,15 +337,17 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
             }
             // Detect `... .split(...)` initialiser -> mark the var as a string-list (so later [i]/.len()
             // use list ops, giving string elements) rather than a numeric array.
+            let is_vec = { let mut q = p; let mut found = false; while let Some(t) = ci.peek(q) { match t { Tk::Op(o) if o == ";" || o == "}" => break, Tk::Id(id) if id == "vec_new" => { found = true; break; }, _ => {} } q += 1; } found };
             let is_split = { let mut q = p; let mut found = false; while let Some(t) = ci.peek(q) { match t { Tk::Op(o) if o == ";" || o == "}" => break, Tk::Id(id) if id == "split" => { found = true; break; }, _ => {} } q += 1; } found };
             let is_list_lit = matches!(ci.peek(p), Some(Tk::Op(o)) if o == "[");
             // Producing methods that yield a list (reversed/sorted) also mark the var as a list.
             let is_gen_call = { if let (Some(Tk::Id(fname)), Some(Tk::Op(o))) = (ci.peek(p).cloned(), ci.peek(p + 1).cloned()) { if o == "(" { ci.fns.get(&fname).map(|fi| ci.gens.contains(fi)).unwrap_or(false) } else { false } } else { false } };
+            let is_dict = { let mut q = p; let mut found = false; while let Some(t) = ci.peek(q) { match t { Tk::Op(o) if o == ";" || o == "}" => break, Tk::Id(id) if id == "associateBy" || id == "associateWith" || id == "groupBy" => { found = true; break; }, _ => {} } q += 1; } found };
             let is_listoflist = { let mut q = p; let mut found = false; while let Some(t) = ci.peek(q) { match t { Tk::Op(o) if o == ";" || o == "}" => break, Tk::Id(id) if id == "zip" || id == "enumerate" || id == "chunked" || id == "windowed" || id == "partition" => { found = true; break; }, _ => {} } q += 1; } found };
             let is_list_method = { let mut q = p; let mut found = false; while let Some(t) = ci.peek(q) { match t { Tk::Op(o) if o == ";" || o == "}" => break, Tk::Id(id) if id == "reversed" || id == "reverse" || id == "sorted" || id == "map" || id == "filter" || id == "distinct" || id == "take" || id == "drop" || id == "skip" || id == "zip" || id == "enumerate" || id == "flatten" || id == "flatMap" || id == "zipWith" => { found = true; break; }, _ => {} } q += 1; } found };
             let (r, np) = bool_expr(b, ci, p)?;
             b.define(&name, r);
-            ci.vars.insert(name, if is_split { Var::StrList } else if is_listoflist { Var::ListOfList } else if is_list_lit || is_list_method || is_gen_call { Var::List } else { Var::Scalar });
+            ci.vars.insert(name, if is_vec { Var::Vec } else if is_split { Var::StrList } else if is_dict { Var::Dict } else if is_listoflist { Var::ListOfList } else if is_list_lit || is_list_method || is_gen_call { Var::List } else { Var::Scalar });
             Ok(np)
         }
         Some(Tk::Id(w)) if w == "send" => {
@@ -676,7 +678,7 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                     q = ci.expect(q, "(")?;
                     let recv = b.load(&n).unwrap_or_else(|_| b.const_i64(0));
                     match m.as_str() {
-                        "len" => { q = ci.expect(q, ")")?; if matches!(ci.vars.get(&n), Some(Var::StrList) | Some(Var::List) | Some(Var::ListOfList)) { return Ok((b.coll_op(crate::ssa::CollOp::Len, &[recv]), q)); } return Ok((b.vec_op(VecOp::Len, &[recv]), q)); }
+                        "len" => { q = ci.expect(q, ")")?; let v = if matches!(ci.vars.get(&n), Some(Var::Vec)) { b.vec_op(VecOp::Len, &[recv]) } else { b.coll_op(crate::ssa::CollOp::Len, &[recv]) }; return chain_method(b, ci, v, Var::Scalar, q); }
                         "chars" => { q = ci.expect(q, ")")?; return Ok((b.str_char_count(recv), q)); }
                         // String methods (shared SSA builtins): upper/lower/trim/find/replace/split/bytes.
                         "upper" | "uppercase" => { q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Upper, &[recv], crate::ssa::Ty::Str), q)); }
@@ -685,7 +687,7 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                         "find" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Find, &[recv, a], crate::ssa::Ty::I64), q)); }
                         "replace" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ",")?; let (c, nq2) = bool_expr(b, ci, q)?; q = nq2; q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Replace, &[recv, a, c], crate::ssa::Ty::Str), q)); }
                         "split" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Split, &[recv, a], crate::ssa::Ty::Unit), q)); }
-                        "get" => { let (i, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; if matches!(ci.vars.get(&n), Some(Var::StrList) | Some(Var::List) | Some(Var::ListOfList)) { return Ok((b.coll_op(crate::ssa::CollOp::ListGet, &[recv, i]), q)); } return Ok((b.vec_op(VecOp::Get, &[recv, i]), q)); }
+                        "get" => { let (i, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; let v = if matches!(ci.vars.get(&n), Some(Var::Dict)) { b.coll_op(crate::ssa::CollOp::DictGet, &[recv, i]) } else if matches!(ci.vars.get(&n), Some(Var::Vec)) { b.vec_op(VecOp::Get, &[recv, i]) } else { b.coll_op(crate::ssa::CollOp::ListGet, &[recv, i]) }; return chain_method(b, ci, v, Var::List, q); }
                         "sum" => { q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Sum, &[recv], crate::ssa::Ty::I64), q)); }
                         "min" => { q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::MinList, &[recv], crate::ssa::Ty::I64), q)); }
                         "max" => { q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::MaxList, &[recv], crate::ssa::Ty::I64), q)); }
@@ -805,6 +807,52 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                                 },
                             ).map_err(|e| alloc::format!("{}", e))?;
                             return chain_method(b, ci, acc, Var::List, q);
+                        }
+                        "associateBy" | "associateWith" | "groupBy" => {
+                            // associateBy(|x| key) / associateWith(|x| v) / groupBy(|x| key) -> dict
+                            let mut lp = q;
+                            if !matches!(ci.peek(lp), Some(Tk::Op(o)) if o == "|") { return Err(alloc::format!("`{}` needs a lambda", m)); }
+                            lp += 1;
+                            let mut params: Vec<String> = Vec::new();
+                            while !matches!(ci.peek(lp), Some(Tk::Op(o)) if o == "|") { if let Some(Tk::Id(id)) = ci.peek(lp).cloned() { params.push(id); } lp += 1; }
+                            lp += 1;
+                            let body_start = lp;
+                            let mut depth = 0i32;
+                            while let Some(t) = ci.peek(lp) { match t { Tk::Op(o) if o == "(" || o == "[" || o == "{" => depth += 1, Tk::Op(o) if o == ")" || o == "]" || o == "}" => { if depth == 0 { break; } depth -= 1; }, _ => {} } lp += 1; }
+                            let body_toks: Vec<Tk> = ci.toks[body_start..lp].to_vec();
+                            let close = ci.expect(lp, ")")?;
+                            let len = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
+                            let zero = b.const_i64(0);
+                            let icell = b.ref_new(zero);
+                            let map = b.coll_op(crate::ssa::CollOp::NewDict, &[]);
+                            let list = recv;
+                            let pn = params.first().cloned().unwrap_or_else(|| "__x".into());
+                            let body2 = body_toks.clone();
+                            let mm = m.clone();
+                            b.while_loop(
+                                |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                                |bb| {
+                                    let i = bb.ref_get(icell);
+                                    let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
+                                    bb.define(&pn, elem);
+                                    let mut ci2 = operand_ci(ci, body2.clone());
+                                    ci2.vars.insert(pn.clone(), Var::Scalar);
+                                    let mut bq = 0usize; let mut r2 = bb.const_i64(0);
+                                    while bq < ci2.toks.len() { let (r, nq) = bool_expr(bb, &mut ci2, bq).map_err(|e| crate::ssa::SsaError::Msg(e))?; r2 = r; bq = nq; if nq == bq { break; } }
+                                    if mm == "groupBy" {
+                                        let fresh = bb.coll_op(crate::ssa::CollOp::NewList, &[]);
+                                        let grp = bb.coll_op(crate::ssa::CollOp::DictGetOr, &[map, r2, fresh]);
+                                        bb.builtin(crate::ir::B::Append, &[grp, elem], crate::ssa::Ty::Unit);
+                                        bb.coll_op(crate::ssa::CollOp::DictSet, &[map, r2, grp]);
+                                    } else if mm == "associateWith" {
+                                        bb.coll_op(crate::ssa::CollOp::DictSet, &[map, elem, r2]);
+                                    } else {
+                                        bb.coll_op(crate::ssa::CollOp::DictSet, &[map, r2, elem]);
+                                    }
+                                    let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+                                },
+                            ).map_err(|e| alloc::format!("{}", e))?;
+                            return chain_method(b, ci, map, Var::Dict, close);
                         }
                         "partition" => {
                             // partition(|x| pred) -> [matches, nonMatches]
@@ -974,10 +1022,10 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                             ).map_err(|e| alloc::format!("{}", e))?;
                             return chain_method(b, ci, acc, Var::List, close);
                         }
-                        "first" => { q = ci.expect(q, ")")?; let z = b.const_i64(0); if matches!(ci.vars.get(&n), Some(Var::StrList) | Some(Var::List) | Some(Var::ListOfList)) { return Ok((b.coll_op(crate::ssa::CollOp::ListGet, &[recv, z]), q)); } return Ok((b.vec_op(VecOp::Get, &[recv, z]), q)); }
-                        "last" => { q = ci.expect(q, ")")?; let one = b.const_i64(1); if matches!(ci.vars.get(&n), Some(Var::StrList) | Some(Var::List) | Some(Var::ListOfList)) { let ln = b.coll_op(crate::ssa::CollOp::Len, &[recv]); let ix = b.bin(BinOp::Sub, ln, one); return Ok((b.coll_op(crate::ssa::CollOp::ListGet, &[recv, ix]), q)); } let ln = b.vec_op(VecOp::Len, &[recv]); let ix = b.bin(BinOp::Sub, ln, one); return Ok((b.vec_op(VecOp::Get, &[recv, ix]), q)); }
-                        "push" => { let (v, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; let h = b.vec_op(VecOp::Push, &[recv, v]); b.define(&n, h); return Ok((h, q)); }
-                        "set" => { let (i, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ",")?; let (v, nq2) = bool_expr(b, ci, q)?; q = nq2; q = ci.expect(q, ")")?; let _ = b.vec_op(VecOp::Set, &[recv, i, v]); return Ok((b.const_i64(0), q)); }
+                        "first" => { q = ci.expect(q, ")")?; let z = b.const_i64(0); let v = b.coll_op(crate::ssa::CollOp::ListGet, &[recv, z]); return chain_method(b, ci, v, Var::List, q); }
+                        "last" => { q = ci.expect(q, ")")?; let one = b.const_i64(1); let ln = b.coll_op(crate::ssa::CollOp::Len, &[recv]); let ix = b.bin(BinOp::Sub, ln, one); let v = b.coll_op(crate::ssa::CollOp::ListGet, &[recv, ix]); return chain_method(b, ci, v, Var::List, q); }
+                        "push" => { let (v, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; if matches!(ci.vars.get(&n), Some(Var::Vec)) { let h = b.vec_op(VecOp::Push, &[recv, v]); b.define(&n, h); return Ok((h, q)); } b.builtin(crate::ir::B::Append, &[recv, v], crate::ssa::Ty::Unit); return Ok((recv, q)); }
+                        "set" => { let (i, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ",")?; let (v, nq2) = bool_expr(b, ci, q)?; q = nq2; q = ci.expect(q, ")")?; if matches!(ci.vars.get(&n), Some(Var::Vec)) { let _ = b.vec_op(VecOp::Set, &[recv, i, v]); } else { let _ = b.coll_op(crate::ssa::CollOp::DictSet, &[recv, i, v]); } return Ok((b.const_i64(0), q)); }
                         _ => return Err(alloc::format!("unknown method `{}`", m)),
                     }
                 }
@@ -985,12 +1033,15 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
             // index [i] — supports nesting (`z[0][1]`) and postfix methods on the element, for
             // list-of-list values (zip/enumerate) as well as plain string/number lists.
             if matches!(ci.peek(p + 1), Some(Tk::Op(o)) if o == "[") {
-                let listlike = matches!(ci.vars.get(&n), Some(Var::StrList) | Some(Var::List) | Some(Var::ListOfList));
+                // One runtime collection model: `x[i]` is a faithful ListGet (handles SVal::List,
+                // SVal::Cell(list), str, ...). Only true fixed-numeric arrays ([T;N], Var::Array) keep
+                // the 1-based ArrOp address path.
+                let is_num_array = matches!(ci.vars.get(&n), Some(Var::Array(_)));
                 let listoflist = matches!(ci.vars.get(&n), Some(Var::ListOfList));
                 let mut cur = b.load(&n).map_err(|e| alloc::format!("{}", e))?;
                 let mut q = p + 1;
-                let mut cur_is_list = listlike;      // current value is itself a list (can index further)
-                let mut cur_is_strlist = matches!(ci.vars.get(&n), Some(Var::StrList));
+                let mut cur_is_list = !is_num_array;      // current value is itself a list (can index further)
+                let mut cur_is_strlist = false;
                 loop {
                     if matches!(ci.peek(q), Some(Tk::Op(o)) if o == "[") {
                         let mut rq = q + 1;

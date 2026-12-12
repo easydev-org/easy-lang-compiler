@@ -95,3 +95,9 @@ fn windowed_and_zipwith() {
     // zipWith([1,2,3],[10,20,30], x+y) -> [11,22,33]
     assert_eq!(native_out("fn main() -> i64 { let a: [i64] = [1, 2, 3]; let b: [i64] = [10, 20, 30]; let r: [i64] = a.zipWith(b, |x, y| x + y); print(r.len()); print(r[0]); print(r[2]); return 0; }"), "3\n11\n33");
 }
+
+#[test]
+fn partition_evens_and_odds() {
+    // partition(|x| x%2==0) of [1..6] -> [[2,4,6],[1,3,5]]
+    assert_eq!(native_out("fn main() -> i64 { let xs: [i64] = [1, 2, 3, 4, 5, 6]; let p: [[i64]] = xs.partition(|x| x % 2 == 0); print(p.len()); print(p[0].len()); print(p[1].len()); print(p[0][0]); print(p[1][0]); return 0; }"), "2\n3\n3\n2\n1");
+}

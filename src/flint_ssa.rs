@@ -72,6 +72,37 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
         }
         Expr::Method { recv, name, args } => {
             let rv = lower_expr(b, recv, cx)?;
+            // partition(|x| pred) -> [matches, nonMatches] (2-element list of lists).
+            if name == "partition" {
+                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
+                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => unreachable!() };
+                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let yes = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let no = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let list = rv;
+                    let pn = params.first().cloned().unwrap_or_else(|| String::from("__x"));
+                    let cx2 = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: cx.aggs.kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone() };
+                    let body2 = body.clone();
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(SBin::Lt, i, len)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let elem = bb.coll_op(crate::ssa::CollOp::DictGet, &[list, i]);
+                            bb.define(&pn, elem);
+                            let mut cxi = Cx { fns: cx2.fns, structs: cx2.structs, aggs: Agg { kinds: cx2.aggs.kinds.clone() }, defer_stack: cx2.defer_stack.clone(), int_kind: cx2.int_kind.clone() };
+                            let res = lower_expr(bb, &body2, &mut cxi).map_err(crate::ssa::SsaError::Msg)?;
+                            bb.if_else(res,
+                                |c| { c.builtin(B::Append, &[yes, elem], STy::Unit); Ok(()) },
+                                |c| { c.builtin(B::Append, &[no, elem], STy::Unit); Ok(()) })?;
+                            let one = bb.const_i64(1); let ni = bb.bin(SBin::Add, i, one); bb.ref_set(icell, ni); Ok(())
+                        },
+                    ).map_err(|e| format!("{}", e))?;
+                    return Ok(b.coll_op(crate::ssa::CollOp::NewList, &[yes, no]));
+                }
+                return Err("flint ssa: partition needs a lambda".into());
+            }
             // zipWith(other, |a, b| ..) -> [f(a_i, b_i)] up to the shorter length.
             if name == "zipWith" {
                 if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {

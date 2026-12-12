@@ -82,6 +82,8 @@ enum Stmt {
     Yield(Expr),
     /// `for var in lo..hi { body }` — exclusive range.
     ForRange { var: String, lo: Expr, hi: Expr, body: Vec<Stmt> },
+    /// `for var in list { body }` — iterate list elements.
+    ForIn { var: String, list: Expr, body: Vec<Stmt> },
 }
 
 
@@ -272,11 +274,16 @@ impl P {
                 self.bump();
                 let var = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("for var, got {:?}", o)) };
                 if !matches!(self.bump(), Some(T::Kw(x)) if x == "in") { return Err("expected `in` in for".into()); }
-                let lo = self.parse_expr()?;
-                self.eat("..")?;
-                let hi = self.parse_expr()?;
-                self.eat("{")?; let body = self.parse_block()?;
-                Ok(Some(Stmt::ForRange { var, lo, hi, body }))
+                let first = self.parse_expr()?;
+                if self.at("..") {
+                    self.bump();
+                    let hi = self.parse_expr()?;
+                    self.eat("{")?; let body = self.parse_block()?;
+                    Ok(Some(Stmt::ForRange { var, lo: first, hi, body }))
+                } else {
+                    self.eat("{")?; let body = self.parse_block()?;
+                    Ok(Some(Stmt::ForIn { var, list: first, body }))
+                }
             }
             Some(T::Sym(s)) if s == "{" => {
                 self.bump(); let b = self.parse_block()?; Ok(Some(Stmt::Block(b)))
@@ -705,6 +712,12 @@ impl Ck {
             }
             Stmt::Expr(e) => { let _ = self.check_expr(e); }
             Stmt::Yield(e) => { let _ = self.check_expr(e); }
+            Stmt::ForIn { var, list, body } => {
+                let _lt = self.check_expr(list);
+                let prev = self.vars.insert(var.clone(), VarInfo { ty: Ty::Int, mutable: false, st: St::Owned, borrow: Borrow::None });
+                self.check_stmts(body);
+                match prev { Some(p) => { self.vars.insert(var.clone(), p); }, None => { self.vars.remove(var); } }
+            }
             Stmt::ForRange { var, lo, hi, body } => {
                 let lt = self.check_expr(lo); let ht = self.check_expr(hi);
                 if lt != Ty::Int || ht != Ty::Int { self.fail("for-range bounds must be i64".into()); }
@@ -830,7 +843,7 @@ fn lower_to_flint(src: &str) -> Result<String, String> {
             Stmt::Block(b) => { for s in b { st(s, out, ind); } }
             Stmt::Expr(e) => { out.push_str(&pad); ex(e, out); out.push_str(";\n"); }
             Stmt::Yield(e) => { out.push_str(&pad); out.push_str("__last = "); ex(e, out); out.push_str(";\n"); }
-            Stmt::ForRange { .. } => { out.push_str(&pad); out.push_str(";\n"); }
+            Stmt::ForRange { .. } | Stmt::ForIn { .. } => { out.push_str(&pad); out.push_str(";\n"); }
         }
     }
     let mut p = P { t: lex(src)?, i: 0, structs: alloc::collections::BTreeMap::new() };
@@ -1429,6 +1442,22 @@ fn g_stmts(b: &mut Sb, stmts: &[Stmt], fns: &alloc::collections::BTreeMap<String
                     |bb| {
                         let i = bb.ref_get(icell);
                         bb.define(&var2, i);
+                        let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni);
+                        g_stmts(bb, &body2, fns, vars)
+                    })?;
+            }
+            Stmt::ForIn { var, list, body } => {
+                let list_r = gf!(list);
+                let len = b.coll_op(crate::ssa::CollOp::Len, &[list_r]);
+                let zero = b.const_i64(0);
+                let icell = b.ref_new(zero);
+                let body2 = body.clone(); let var2 = var.clone();
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
+                    |bb| {
+                        let i = bb.ref_get(icell);
+                        let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list_r, i]);
+                        bb.define(&var2, elem);
                         let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni);
                         g_stmts(bb, &body2, fns, vars)
                     })?;

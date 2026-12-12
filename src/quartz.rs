@@ -66,6 +66,7 @@ enum Stmt {
     Release(String),           // strong release (scope end for a var) — internal
     Yield(Expr),               // yield e; (inside a generator)
     ForRange { var: String, lo: Expr, hi: Expr, body: Vec<Stmt> }, // for v in lo..hi { .. }
+    ForIn { var: String, list: Expr, body: Vec<Stmt> },           // for v in list { .. }
 }
 
 fn q_stmt_has_yield(s: &Stmt) -> bool {
@@ -73,7 +74,7 @@ fn q_stmt_has_yield(s: &Stmt) -> bool {
         Stmt::Yield(_) => true,
         Stmt::If { then, els, .. } => then.iter().any(q_stmt_has_yield) || els.iter().any(q_stmt_has_yield),
         Stmt::While { body, .. } => body.iter().any(q_stmt_has_yield),
-        Stmt::ForRange { body, .. } => body.iter().any(q_stmt_has_yield),
+        Stmt::ForRange { body, .. } | Stmt::ForIn { body, .. } => body.iter().any(q_stmt_has_yield),
         Stmt::Scope(b) => b.iter().any(q_stmt_has_yield),
         _ => false,
     }
@@ -291,11 +292,16 @@ impl P {
                 self.bump();
                 let var = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("for var, got {:?}", o)) };
                 if !matches!(self.bump(), Some(T::Kw(x)) if x == "in") { return Err("expected `in` in for".into()); }
-                let lo = self.parse_expr(cl, st)?;
-                self.eat("..")?;
-                let hi = self.parse_expr(cl, st)?;
-                self.eat("{")?; let body = self.parse_block(cl, st)?;
-                Ok(Some(Stmt::ForRange { var, lo, hi, body }))
+                let first = self.parse_expr(cl, st)?;
+                if self.at("..") {
+                    self.bump();
+                    let hi = self.parse_expr(cl, st)?;
+                    self.eat("{")?; let body = self.parse_block(cl, st)?;
+                    Ok(Some(Stmt::ForRange { var, lo: first, hi, body }))
+                } else {
+                    self.eat("{")?; let body = self.parse_block(cl, st)?;
+                    Ok(Some(Stmt::ForIn { var, list: first, body }))
+                }
             }
             Some(T::Sym(s)) if s == "{" => { self.bump(); let b = self.parse_block(cl, st)?; Ok(Some(Stmt::Scope(b))) }
             Some(T::Id(n)) => {
@@ -563,6 +569,12 @@ impl<'a> Ck<'a> {
             Stmt::Return(e) => { let t = self.check_expr(e); if t != self.cur_ret { self.fail(format!("return {:?} != {:?}", t, self.cur_ret)); } }
             Stmt::If { cond, then, els } => { let c = self.check_expr(cond); if c != Kind::Bool { self.fail("if cond must be Bool".into()); } self.check_stmts(then); self.check_stmts(els); }
             Stmt::While { cond, body } => { let c = self.check_expr(cond); if c != Kind::Bool { self.fail("while cond must be Bool".into()); } self.check_stmts(body); }
+            Stmt::ForIn { var, list, body } => {
+                let _ = self.check_expr(list);
+                let prev = self.vars.insert(var.clone(), (Kind::Int, false));
+                self.check_stmts(body);
+                match prev { Some(p) => { self.vars.insert(var.clone(), p); }, None => { self.vars.remove(var); } }
+            }
             Stmt::ForRange { var, lo, hi, body } => {
                 let _ = self.check_expr(lo); let _ = self.check_expr(hi);
                 let prev = self.vars.insert(var.clone(), (Kind::Int, false));
@@ -1157,6 +1169,22 @@ fn q_stmts(b: &mut Sb, stmts: &[Stmt], cx: &QCtx, vars: &mut alloc::collections:
             Stmt::Scope(body) => { q_stmts(b, body, cx, vars)?; }
             Stmt::Release(_) => {}
             Stmt::Yield(e) => { let (r, _) = qf!(e); b.yield_val(r); }
+            Stmt::ForIn { var, list, body } => {
+                let (list_r, _) = qf!(list);
+                let len = b.coll_op(crate::ssa::CollOp::Len, &[list_r]);
+                let zero = b.const_i64(0);
+                let icell = b.ref_new(zero);
+                let body2 = body.clone(); let var2 = var.clone();
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
+                    |bb| {
+                        let i = bb.ref_get(icell);
+                        let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list_r, i]);
+                        bb.define(&var2, elem);
+                        let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni);
+                        q_stmts(bb, &body2, cx, vars)
+                    })?;
+            }
             Stmt::ForRange { var, lo, hi, body } => {
                 let (lo_r, _) = qf!(lo); let (hi_r, _) = qf!(hi);
                 let icell = b.ref_new(lo_r);

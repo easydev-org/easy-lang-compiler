@@ -30,3 +30,10 @@ fn for_range_over_list_index() {
     assert_eq!(interp(src)[0], "60");
     assert_eq!(native(src), "60");
 }
+
+#[test]
+fn for_each_over_list() {
+    let src = "func main() { let xs: [Int] = [10, 20, 30]; var s: Int = 0; for x in xs { s = s + x; } print(s); }";
+    assert_eq!(interp(src)[0], "60");
+    assert_eq!(native(src), "60");
+}

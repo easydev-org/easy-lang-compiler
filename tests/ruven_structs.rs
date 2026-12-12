@@ -53,3 +53,10 @@ fn for_range_loop() {
     assert_eq!(interp(src), vec!["60"]);
     assert_eq!(native(src), "60");
 }
+
+#[test]
+fn for_each_over_list() {
+    let src = "fn main() { let xs: [i64] = [10, 20, 30]; let mut s: i64 = 0; for x in xs { s = s + x; } print(s); }";
+    assert_eq!(interp(src), vec!["60"]);
+    assert_eq!(native(src), "60");
+}

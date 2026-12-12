@@ -461,7 +461,7 @@ impl Ck {
                     // bool-returning: membership / predicates
                     "contains" | "any" | "all" | "isEmpty" | "is_empty" => Ty::Bool,
                     // list-returning: transforms
-                    "reverse" | "reversed" | "sorted" | "enumerate" | "keys" | "values" | "distinct" | "take" | "drop" | "skip" | "zip" | "flatten" | "chunked" | "flatMap" | "windowed" | "zipWith" => Ty::List(Box::new(Ty::Int)),
+                    "reverse" | "reversed" | "sorted" | "enumerate" | "keys" | "values" | "distinct" | "take" | "drop" | "skip" | "zip" | "flatten" | "chunked" | "flatMap" | "windowed" | "zipWith" | "partition" => Ty::List(Box::new(Ty::Int)),
                     "isEmpty" => Ty::Bool,
                     // str-returning: case/trim/replace/join
                     _ => Ty::Str,
@@ -947,6 +947,38 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
                 ).map_err(|e| format!("{}", e))?;
                 if matches!(m.as_str(), "any" | "all") { return Ok(b.ref_get(acc)); }
                 return Ok(acc);
+            }
+            // partition(|x| pred) -> [matches, nonMatches] (a 2-element list of lists).
+            if m == "partition" {
+                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
+                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => unreachable!() };
+                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let yes = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let no = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let list = rv;
+                    let pn = params.first().cloned().unwrap_or_else(|| "__x".to_string());
+                    let mut inner = vars.clone();
+                    let body2 = body.clone();
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
+                            bb.define(&pn, elem);
+                            inner.insert(pn.clone(), elem);
+                            let res = g_expr(bb, &body2, fns, &inner).map_err(crate::ssa::SsaError::Msg)?;
+                            bb.if_else(res,
+                                |c| { c.builtin(crate::ir::B::Append, &[yes, elem], STy::Unit); Ok(()) },
+                                |c| { c.builtin(crate::ir::B::Append, &[no, elem], STy::Unit); Ok(()) })?;
+                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+                        },
+                    ).map_err(|e| format!("{}", e))?;
+                    let out = b.coll_op(crate::ssa::CollOp::NewList, &[yes, no]);
+                    return Ok(out);
+                }
+                return Err("graphite: partition needs a lambda".into());
             }
             // zipWith(other, |a, b| ..) -> [f(a_i, b_i)] up to the shorter length. Inline lambda.
             if m == "zipWith" {

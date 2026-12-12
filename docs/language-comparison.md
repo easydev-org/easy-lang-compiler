@@ -255,6 +255,7 @@ is backed by a `tests/*` regression.
 | `reversed/sorted/isEmpty` | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `distinct/take/drop/zip/enumerate` | ✔ | ✔ | ✔ (`skip` aliases `drop`) | ✔ | ✔ |
 | structural combinators `flatten/chunked/flatMap` | ✔ | ✔ | ✔ | ✔ | ✔ |
+| `windowed/zipWith` | ✔ | ✔ | ✔ | ✔ | ✔ |
 | higher-order `map/filter/fold` (inline lambda) | ✔ | ✔ | ✔ | ✔ | ✔ |
 | maps `{k:v}` + `get/insert/keys/values` | ✔ | ✔ | ✔ | ✔ | (dict via vec/dict builtins) |
 | fixed arrays `[T; N]` | ✔ | — | — | — | — |

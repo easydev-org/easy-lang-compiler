@@ -72,6 +72,43 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
         }
         Expr::Method { recv, name, args } => {
             let rv = lower_expr(b, recv, cx)?;
+            // zipWith(other, |a, b| ..) -> [f(a_i, b_i)] up to the shorter length.
+            if name == "zipWith" {
+                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
+                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => unreachable!() };
+                    let other_ix = if li == 0 { 1 } else { 0 };
+                    let other = lower_expr(b, args.get(other_ix).ok_or("zipWith needs another list")?, cx)?;
+                    let la = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let lb = b.coll_op(crate::ssa::CollOp::Len, &[other]);
+                    let lt = b.bin(SBin::Lt, la, lb);
+                    let endc = b.ref_new(lb);
+                    b.if_else(lt, |c| { c.ref_set(endc, la); Ok(()) }, |c| { c.ref_set(endc, lb); Ok(()) }).map_err(|e| format!("{}", e))?;
+                    let end = b.ref_get(endc);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let a1 = rv; let b1 = other;
+                    let pa = params.first().cloned().unwrap_or_else(|| String::from("__a"));
+                    let pb = params.get(1).cloned().unwrap_or_else(|| String::from("__b"));
+                    let cx2 = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: cx.aggs.kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone() };
+                    let body2 = body.clone();
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(SBin::Lt, i, end)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let ea = bb.coll_op(crate::ssa::CollOp::DictGet, &[a1, i]);
+                            let eb = bb.coll_op(crate::ssa::CollOp::DictGet, &[b1, i]);
+                            bb.define(&pa, ea); bb.define(&pb, eb);
+                            let mut cxi = Cx { fns: cx2.fns, structs: cx2.structs, aggs: Agg { kinds: cx2.aggs.kinds.clone() }, defer_stack: cx2.defer_stack.clone(), int_kind: cx2.int_kind.clone() };
+                            let res = lower_expr(bb, &body2, &mut cxi).map_err(crate::ssa::SsaError::Msg)?;
+                            bb.builtin(B::Append, &[acc, res], STy::Unit);
+                            let one = bb.const_i64(1); let ni = bb.bin(SBin::Add, i, one); bb.ref_set(icell, ni); Ok(())
+                        },
+                    ).map_err(|e| format!("{}", e))?;
+                    return Ok(acc);
+                }
+                return Err("flint ssa: zipWith needs a lambda".into());
+            }
             // map/filter/fold take an inline lambda — expand as a loop (no closure runtime).
             let lam_ix = if matches!(name.as_str(), "map" | "filter" | "fold" | "flatMap") {
                 args.iter().position(|a| matches!(a, Expr::Lambda(..)))
@@ -187,6 +224,18 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                                 |c| { let j = c.ref_get(jcell); let idx = c.bin(SBin::Add, i, j); let elem = c.coll_op(crate::ssa::CollOp::DictGet, &[list, idx]); c.builtin(B::Append, &[grp, elem], STy::Unit); let one = c.const_i64(1); let nj = c.bin(SBin::Add, j, one); c.ref_set(jcell, nj); Ok(()) })?;
                             bb.builtin(B::Append, &[out, grp], STy::Unit);
                             let ni = bb.bin(SBin::Add, i, n); bb.ref_set(icell, ni); Ok(()) }).map_err(|e| format!("{}", e))?;
+                    out
+                }
+                "windowed" => {
+                    let n = aregs[0]; let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let zero = b.const_i64(0); let icell = b.ref_new(zero); let out = b.coll_op(crate::ssa::CollOp::NewList, &[]); let list = rv;
+                    let one0 = b.const_i64(1); let last = b.bin(SBin::Sub, len, n); let count = b.bin(SBin::Add, last, one0);
+                    b.while_loop(|bb| { let i = bb.ref_get(icell); Ok(bb.bin(SBin::Lt, i, count)) },
+                        |bb| { let i = bb.ref_get(icell); let grp = bb.coll_op(crate::ssa::CollOp::NewList, &[]); let jcell = bb.ref_new(zero);
+                            bb.while_loop(|c| { let j = c.ref_get(jcell); Ok(c.bin(SBin::Lt, j, n)) },
+                                |c| { let j = c.ref_get(jcell); let idx = c.bin(SBin::Add, i, j); let elem = c.coll_op(crate::ssa::CollOp::DictGet, &[list, idx]); c.builtin(B::Append, &[grp, elem], STy::Unit); let one = c.const_i64(1); let nj = c.bin(SBin::Add, j, one); c.ref_set(jcell, nj); Ok(()) })?;
+                            bb.builtin(B::Append, &[out, grp], STy::Unit);
+                            let one = bb.const_i64(1); let ni = bb.bin(SBin::Add, i, one); bb.ref_set(icell, ni); Ok(()) }).map_err(|e| format!("{}", e))?;
                     out
                 }
                 "take" | "drop" | "skip" => {

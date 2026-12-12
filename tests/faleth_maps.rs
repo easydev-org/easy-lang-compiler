@@ -87,3 +87,11 @@ fn structural_combinators_flatten_chunked_flatmap() {
     // flatMap(|x| [x, x*10]): [1,2,3] -> [1,10,2,20,3,30]
     assert_eq!(native_out("fn main() -> i64 { let xs: [i64] = [1, 2, 3]; let r: [i64] = xs.flatMap(|x| [x, x * 10]); print(r.len()); print(r[1]); print(r[3]); return 0; }"), "6\n10\n20");
 }
+
+#[test]
+fn windowed_and_zipwith() {
+    // windowed(2) of [1,2,3,4] -> len 3; inner read via an intermediate var (Faleth nested index subset)
+    assert_eq!(native_out("fn main() -> i64 { let xs: [i64] = [1, 2, 3, 4]; let w: [[i64]] = xs.windowed(2); print(w.len()); let g: [i64] = w[0]; print(g[0]); print(g[1]); return 0; }"), "3\n1\n2");
+    // zipWith([1,2,3],[10,20,30], x+y) -> [11,22,33]
+    assert_eq!(native_out("fn main() -> i64 { let a: [i64] = [1, 2, 3]; let b: [i64] = [10, 20, 30]; let r: [i64] = a.zipWith(b, |x, y| x + y); print(r.len()); print(r[0]); print(r[2]); return 0; }"), "3\n11\n33");
+}

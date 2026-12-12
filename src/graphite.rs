@@ -458,6 +458,8 @@ impl Ck {
                     St::Dropped => self.fail(format!("use of dropped value `{}`", n)),
                     St::Owned => {}
                 }
+                // Borrow checker: reading a value while it is MUTABLY borrowed is a conflict.
+                if let Borrow::Mut = v.borrow { self.fail(format!("cannot read `{}` while it is mutably borrowed", n)); }
                 v.ty
             }
             None => Ty::Int,

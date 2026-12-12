@@ -54,6 +54,17 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
         Expr::Bool(v) => b.const_bool(*v),
         Expr::Lambda(_, _) => return Err("flint ssa: a lambda is only valid as a map/filter/fold argument".into()),
         Expr::Closure(fi) => b.make_closure(*fi, &[]),
+        Expr::Await(inner) => {
+            if let Expr::Call { name, args } = &**inner {
+                if let Some(fi) = cx.fns.get(name).copied() {
+                    let mut regs = Vec::new();
+                    for a in args { regs.push(lower_expr(b, a, cx)?); }
+                    let h = b.spawn_task(fi, &regs);
+                    return Ok(b.await_task(h));
+                }
+            }
+            lower_expr(b, inner, cx)?
+        }
         Expr::MapLit(items) => {
             let mut regs = Vec::new();
             for (k, v) in items { regs.push(lower_expr(b, k, cx)?); regs.push(lower_expr(b, v, cx)?); }
@@ -640,7 +651,7 @@ fn lift_closures(prog: &mut Program) {
                 Stmt::Let { name, ty, init: Expr::Lambda(params, bexpr) } => {
                     let fidx = lifted.len() as u16; // fixed up after extend below
                     let fparams: alloc::vec::Vec<(String, String)> = params.iter().map(|p| (p.clone(), String::from("i64"))).collect();
-                    lifted.push(Func { name: alloc::format!("__closure_{}_{}", f.name, name), params: fparams, ret_ty: String::from("i64"), body: crate::frontend::Block { stmts: alloc::vec![Stmt::Return(Some(*bexpr))] }, type_params: alloc::vec::Vec::new(), is_export: false, is_gen: false });
+                    lifted.push(Func { name: alloc::format!("__closure_{}_{}", f.name, name), params: fparams, ret_ty: String::from("i64"), body: crate::frontend::Block { stmts: alloc::vec![Stmt::Return(Some(*bexpr))] }, type_params: alloc::vec::Vec::new(), is_export: false, is_gen: false, is_async: false });
                     nb.push(Stmt::Let { name, ty, init: Expr::Closure(fidx) });
                 }
                 other => nb.push(other),

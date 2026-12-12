@@ -66,6 +66,11 @@ impl<'a> Checker<'a> {
             // checking here would require binding params into the immutable `vars`, so accept as i64.
             Expr::Lambda(_, _) => Ok(Ty::I64),
             Expr::Closure(_) => Ok(Ty::I64),
+            Expr::Await(inner) => {
+                let _ = self.expr(inner, false)?;
+                if let Expr::Call { name, .. } = &**inner { if let Some((_, ret)) = self.sigs.get(name).cloned() { return Ok(ret); } }
+                Ok(Ty::I64)
+            }
             Expr::MapLit(items) => { for (k, v) in items { let _ = self.expr(k, false)?; let _ = self.expr(v, false)?; } Ok(Ty::I64) }
             Expr::Method { recv, name, args } => {
                 let rt = self.expr(recv, false)?;

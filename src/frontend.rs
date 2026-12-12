@@ -64,6 +64,8 @@ pub struct Func {
     pub body: Block,
     /// True if this function contains a `yield` (a generator).
     pub is_gen: bool,
+    /// True if this function is declared `async fn`.
+    pub is_async: bool,
     /// `export fn` — part of the library's typed-ABI surface (linkable by other
     /// easy languages with zero marshalling).
     pub is_export: bool,
@@ -144,6 +146,8 @@ pub enum Expr {
     Closure(u16),
     /// `{k: v, ...}` — a map literal (in expression position).
     MapLit(Vec<(Expr, Expr)>),
+    /// `await expr` — spawn an async call as a task and await its result.
+    Await(alloc::boxed::Box<Expr>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,7 +156,7 @@ pub enum BinOp { Add, Sub, Mul, Div, Rem, Eq, Ne, Lt, Gt, Le, Ge }
 // ---------------- lexer ----------------
 #[derive(Clone, PartialEq, Debug)]
 enum Tok {
-    Fn, Let, If, Else, While, Return, Yield, True, False, Struct, Ref, Export, Defer,
+    Fn, Let, If, Else, While, Return, Yield, Async, Await, True, False, Struct, Ref, Export, Defer,
     Switch, Case, Default, For, Break, Continue, As, Import,
     Ident(String), Int(i64),
     LParen, RParen, LBrace, RBrace, LBracket, RBracket, Semi, Comma, Colon, Arrow,
@@ -208,7 +212,7 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
                 let w = core::str::from_utf8(&b[s..i]).unwrap();
                 out.push(match w {
                     "export" => Tok::Export, "defer" => Tok::Defer, "fn" => Tok::Fn, "let" => Tok::Let, "if" => Tok::If, "else" => Tok::Else,
-                    "while" => Tok::While, "return" => Tok::Return, "yield" => Tok::Yield,
+                    "while" => Tok::While, "return" => Tok::Return, "yield" => Tok::Yield, "async" => Tok::Async, "await" => Tok::Await,
                     "switch" => Tok::Switch, "case" => Tok::Case, "default" => Tok::Default,
                     "for" => Tok::For, "break" => Tok::Break, "continue" => Tok::Continue,
                     "as" => Tok::As, "import" => Tok::Import,
@@ -313,6 +317,8 @@ pub fn parse(src: &str) -> Result<Program, String> {
             continue;
         }
         let is_export = if let Some(Tok::Export) = p.peek() { p.i += 1; true } else { false };
+        let mut is_async = false;
+        if let Some(Tok::Async) = p.peek() { p.i += 1; is_async = true; }
         p.eat(&Tok::Fn)?;
         let name = p.ident()?;
         let mut type_params: Vec<String> = Vec::new();
@@ -336,7 +342,7 @@ pub fn parse(src: &str) -> Result<Program, String> {
         let ret_ty = if let Some(Tok::Arrow) = p.peek() { p.i += 1; parse_type_text(&mut p)? } else { "i64".into() };
         let body = parse_block(&mut p)?;
         let is_gen = block_has_yield(&body);
-        funcs.push(Func { name, params, ret_ty, type_params, body, is_export, is_gen });
+        funcs.push(Func { name, params, ret_ty, type_params, body, is_export, is_gen, is_async });
     }
     if funcs.is_empty() { return Err("flint: no functions".to_string()); }
     Ok(Program { funcs, structs, entry_off: 0 })
@@ -541,6 +547,11 @@ fn parse_mul(p: &mut P) -> Result<Expr, String> {
 }
 
 fn parse_unary(p: &mut P) -> Result<Expr, String> {
+    if let Some(Tok::Await) = p.peek() {
+        p.i += 1;
+        let e = parse_unary(p)?;
+        return Ok(Expr::Await(alloc::boxed::Box::new(e)));
+    }
     if let Some(Tok::Minus) = p.peek() {
         p.i += 1;
         let e = parse_unary(p)?;

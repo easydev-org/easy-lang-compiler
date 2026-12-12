@@ -291,3 +291,25 @@ multi-domain concurrency, and OTP-style supervision) is covered by
   associateBy/associateWith/groupBy). Two silent native gaps: `set` builtins and `Sorted` return 0 on
   the native backend (integer `sorted`), by design of the "other builtins -> 0" fallback.
 - **Per-language idiom polish** (naming, error messages) is uneven.
+
+---
+
+## 12. Each language's DISTINCTIVE feature (and how it is guarded)
+
+The five core languages are not five spellings of one language; each has one defining idea, and each
+now has a dedicated adversarial regression suite that pins the guarantee (bug-hunting, not just
+happy-path).
+
+| language | distinctive feature | guarantee pinned by | suite |
+|---|---|---|---|
+| **Ruven** (Rust) | compile-time **ownership / borrow checker** | use-after-move, double-move, use-after-drop, move-while-borrowed, two `&mut`, `&mut`-then-`&`, read-while-`&mut` all REJECTED; Copy use, shared borrows, read-through-`&mut` ACCEPTED | `tests/ruven_ownership.rs` |
+| **Sylth** (Swift) | **value semantics + ARC** | struct copy independence, pass-by-value, struct return value, class reference sharing, class alias sees mutation, two structs don't share | `tests/sylth_value_semantics.rs` |
+| **Faleth** (C/Zig) | **`defer`** deterministic cleanup | LIFO order, runs on `return`, captures args at defer time (Go semantics), nested-block scope order | `tests/faleth_defer.rs` |
+| **Kael** (Kotlin) | **null safety via flow narrowing** | nullable-as-nonnull rejected, then/else narrowing sound, early-return narrowing complete, narrowed program runs | `tests/kael_null_narrowing.rs` |
+| **Gorn** (Go) | **goroutine-style send/recv + EarthVM domains** | ordered message delivery, sum of N messages, cross-language messaging | `tests/earthvm_core_*.rs`, `tests/gorn_foreach.rs`, `tests/gorn_structs.rs` |
+
+Fixes landed while doing this (real bugs, not new features): Sylth struct pass was by-reference
+(violated value semantics), struct return lost its value, borrow-checker allowed reading a mutably
+borrowed value, `defer` read args at run time (not defer time) and couldn't appear in nested blocks
+or call internal functions, Kael narrowing was both unsound (else of `!=`) and incomplete
+(early-return / else of `==`).

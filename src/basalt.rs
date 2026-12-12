@@ -912,7 +912,7 @@ pub fn to_ir_src(src: &str) -> Result<String, String> {
     // rendered text is directly consumable. Reject constructs the IR can't express.
     for t in &lowered {
         if let Tk::Word(w) = t {
-            if w == "struct" || w == "ref" || w == "import" || w == "export" || w == "defer"
+            if w == "import" || w == "export" || w == "defer"
                || w == "vec" || w == "str" {
                 return Err(alloc::format!("basalt->ir: `{}` not supported on the IR tier (use the Flint backend: --basalt)", w));
             }

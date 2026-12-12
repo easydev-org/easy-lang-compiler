@@ -62,7 +62,7 @@ pub struct Dialect { pub print_kw: &'static str }
 
 /// What kind of storage a name refers to.
 #[derive(Clone)]
-enum Var { Scalar, Array(u16), Vec, StrList, List, ListOfList, Closure, Dict } // Closure = a function value
+enum Var { Scalar, Array(u16), Vec, StrList, List, ListOfList, Closure, Dict, Record } // Closure = a function value
 
 struct Ci {
     toks: Vec<Tk>,
@@ -72,6 +72,7 @@ struct Ci {
     vars: BTreeMap<String, Var>,
     print_kw: String,
     gens: alloc::collections::BTreeSet<u16>,
+    structs: alloc::collections::BTreeMap<String, alloc::vec::Vec<String>>,
 }
 
 impl Ci {
@@ -93,8 +94,9 @@ fn binop_of(op: &str) -> Option<BinOp> {
 pub fn compile_program(src: &str, d: &Dialect) -> Result<SsaProgram, String> {
     let toks = lex(src);
     // Pass 1: signatures
-    struct Def { name: String, params: Vec<String>, bs: usize, be: usize, is_gen: bool, is_async: bool }
+    struct Def { name: String, params: Vec<String>, ptypes: Vec<Option<String>>, bs: usize, be: usize, is_gen: bool, is_async: bool }
     let mut defs: Vec<Def> = Vec::new();
+    let mut structs: alloc::collections::BTreeMap<String, alloc::vec::Vec<String>> = alloc::collections::BTreeMap::new();
     let mut p = 0usize;
     while p < toks.len() {
         if let Some(Tk::Id(w)) = toks.get(p) {
@@ -115,18 +117,48 @@ pub fn compile_program(src: &str, d: &Dialect) -> Result<SsaProgram, String> {
                 let mut depth = 1;
                 while q < toks.len() { match toks.get(q) { Some(Tk::Op(o)) if o == "{" => depth += 1, Some(Tk::Op(o)) if o == "}" => { depth -= 1; if depth == 0 { break; } }, _ => {} } q += 1; }
                 let is_gen = (bs..q).any(|t| matches!(toks.get(t), Some(Tk::Id(w)) if w == "yield"));
-                defs.push(Def { name, params, bs, be: q, is_gen, is_async: true });
+                let ptypes: alloc::vec::Vec<Option<String>> = params.iter().map(|_| None).collect(); defs.push(Def { name, params, ptypes, bs, be: q, is_gen, is_async: true });
                 p = q + 1;
+                continue;
+            }
+            if w == "struct" {
+                // `struct Name { f: T, g: U }` — collect field names (types are i64-ish/untyped here).
+                let sname = match toks.get(p + 1) { Some(Tk::Id(n)) => n.clone(), _ => return Err("struct name expected".into()) };
+                let mut q = p + 2;
+                while !matches!(toks.get(q), Some(Tk::Op(o)) if o == "{") { q += 1; }
+                q += 1;
+                let mut fields: alloc::vec::Vec<String> = alloc::vec::Vec::new();
+                // fields separated by `,`/`;`; each `name : type`
+                let mut expect_name = true;
+                while q < toks.len() {
+                    match toks.get(q).cloned() {
+                        Some(Tk::Op(o)) if o == "}" => { q += 1; break; }
+                        Some(Tk::Op(o)) if o == "," || o == ";" => { expect_name = true; q += 1; }
+                        Some(Tk::Id(n)) if expect_name => { fields.push(n); expect_name = false; q += 1; }
+                        Some(_) => { q += 1; }
+                        None => break,
+                    }
+                }
+                structs.insert(sname, fields);
+                p = q;
                 continue;
             }
             if w == "func" || w == "fn" {
                 let name = match toks.get(p + 1) { Some(Tk::Id(n)) => n.clone(), _ => return Err("func name expected".into()) };
                 let mut q = p + 2;
                 let mut params = Vec::new();
+                let mut ptypes: alloc::vec::Vec<Option<String>> = alloc::vec::Vec::new();
                 if matches!(toks.get(q), Some(Tk::Op(o)) if o == "(") {
                     q += 1;
                     while !matches!(toks.get(q), Some(Tk::Op(o)) if o == ")") {
-                        if let Some(Tk::Id(pn)) = toks.get(q) { params.push(pn.clone()); }
+                        if matches!(toks.get(q), Some(Tk::Op(o)) if o == ",") { q += 1; continue; }
+                        if let Some(Tk::Id(pn)) = toks.get(q) { params.push(pn.clone());
+                            let mut t = q + 1; let mut ptype: Option<String> = None;
+                            if matches!(toks.get(t), Some(Tk::Op(o)) if o == ":") { t += 1; if matches!(toks.get(t), Some(Tk::Id(r)) if r == "ref") { t += 1; } if let Some(Tk::Id(tn)) = toks.get(t) { ptype = Some(tn.clone()); t += 1; } }
+                            ptypes.push(ptype);
+                            q = t; // skip past `: [ref] Type`
+                            continue;
+                        }
                         q += 1;
                     }
                     q += 1;
@@ -140,7 +172,7 @@ pub fn compile_program(src: &str, d: &Dialect) -> Result<SsaProgram, String> {
                     q += 1;
                 }
                 let is_gen = (bs..q).any(|t| matches!(toks.get(t), Some(Tk::Id(w)) if w == "yield"));
-                defs.push(Def { name, params, bs, be: q, is_gen, is_async: false });
+                defs.push(Def { name, params, ptypes, bs, be: q, is_gen, is_async: false });
                 p = q + 1;
                 continue;
             }
@@ -160,8 +192,11 @@ pub fn compile_program(src: &str, d: &Dialect) -> Result<SsaProgram, String> {
         let params: Vec<(&str, Ty)> = d.params.iter().map(|p| (p.as_str(), Ty::I64)).collect();
         let mut b = FnBuilder::new(&d.name, &params);
         b.gens = gens.clone();
-        let mut ci = Ci { toks: toks[d.bs..d.be].to_vec(), fns: fns.clone(), vars: BTreeMap::new(), print_kw: dialect_pk.to_string(), gens: gens.clone() };
-        for pn in &d.params { ci.vars.insert(pn.clone(), Var::Scalar); }
+        let mut ci = Ci { toks: toks[d.bs..d.be].to_vec(), fns: fns.clone(), vars: BTreeMap::new(), print_kw: dialect_pk.to_string(), gens: gens.clone(), structs: structs.clone() };
+        for (idx, pn) in d.params.iter().enumerate() {
+            let is_rec = d.ptypes.get(idx).and_then(|t| t.as_ref()).map(|t| ci.structs.contains_key(t)).unwrap_or(false);
+            ci.vars.insert(pn.clone(), if is_rec { Var::Record } else { Var::Scalar });
+        }
         let mut q = 0usize;
         while q < ci.toks.len() { q = stmt(&mut b, &mut ci, q)?; }
         // fall-through returns 0 (Halt handled by finish)
@@ -171,6 +206,17 @@ pub fn compile_program(src: &str, d: &Dialect) -> Result<SsaProgram, String> {
 }
 
 fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
+    if matches!(ci.peek(p), Some(Tk::Id(w)) if w == "struct") {
+        // skip `struct Name { ... }` inside a block
+        let mut q = p + 1;
+        while q < ci.toks.len() && !matches!(ci.peek(q), Some(Tk::Op(o)) if o == "{") { q += 1; }
+        let mut depth = 0i32;
+        while q < ci.toks.len() {
+            match ci.peek(q) { Some(Tk::Op(o)) if o == "{" => depth += 1, Some(Tk::Op(o)) if o == "}" => { depth -= 1; if depth == 0 { q += 1; break; } }, _ => {} }
+            q += 1;
+        }
+        return Ok(q);
+    }
     match ci.peek(p) {
         Some(Tk::Id(w)) if w == "if" => {
             let mut p = p + 1;
@@ -208,12 +254,12 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
             let mut result: Result<(), String> = Ok(());
             // We need two closures; but FnBuilder::if_else takes FnOnce each. Use a shared
             // collected error via the closure return.
-            let mut then_ci = Ci { toks: then_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone() };
+            let mut then_ci = Ci { toks: then_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone() };
             // For else-if, lower the remainder after `else` as a nested if by capturing it.
             let ei_toks = else_if_pos.map(|s| base_toks[s..].to_vec());
             let mut else_ci = Ci {
                 toks: match &else_toks { Some(t) => t.clone(), None => ei_toks.clone().unwrap_or_default() },
-                fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(),
+                fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone(),
             };
             b.if_else(cond,
                 |bb| { let mut q = 0usize; while q < then_ci.toks.len() { q = stmt(bb, &mut then_ci, q).map_err(crate::ssa::SsaError::Msg)?; } Ok(()) },
@@ -235,8 +281,8 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
             let body_toks = ci.toks[body_start..body_end].to_vec();
             let vars_snap = ci.vars.clone();
             let fns = ci.fns.clone(); let pk = ci.print_kw.clone();
-            let mut cond_ci = Ci { toks: cond_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone() };
-            let mut body_ci = Ci { toks: body_toks, fns: fns, vars: vars_snap, print_kw: pk, gens: ci.gens.clone() };
+            let mut cond_ci = Ci { toks: cond_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone() };
+            let mut body_ci = Ci { toks: body_toks, fns: fns, vars: vars_snap, print_kw: pk, gens: ci.gens.clone(), structs: ci.structs.clone() };
             b.while_loop(
                 |bb| {
                     let (c, _) = bool_expr(bb, &mut cond_ci, 0).map_err(crate::ssa::SsaError::Msg)?;
@@ -275,9 +321,9 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
             let body_toks = ci.toks[body_start..body_end].to_vec();
             let vars_snap = ci.vars.clone();
             let fns = ci.fns.clone(); let pk = ci.print_kw.clone();
-            let mut cond_ci = Ci { toks: cond_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone() };
-            let mut body_ci = Ci { toks: body_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone() };
-            let mut post_ci = Ci { toks: post_toks, fns, vars: vars_snap, print_kw: pk, gens: ci.gens.clone() };
+            let mut cond_ci = Ci { toks: cond_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone() };
+            let mut body_ci = Ci { toks: body_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone() };
+            let mut post_ci = Ci { toks: post_toks, fns, vars: vars_snap, print_kw: pk, gens: ci.gens.clone(), structs: ci.structs.clone() };
             // `for_loop` puts `post` in a dedicated latch block, so `continue` still runs it.
             b.for_loop(
                 |bb| { let (c, _) = bool_expr(bb, &mut cond_ci, 0).map_err(crate::ssa::SsaError::Msg)?; Ok(c) },
@@ -322,6 +368,22 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
                 ci.vars.insert(name, Var::Array(n));
                 return Ok(q);
             }
+            // `let p: StructName;` or `let p: StructName = ...` — a record local.
+            if matches!(ci.peek(p), Some(Tk::Op(o)) if o == ":") {
+                if let Some(Tk::Id(tname)) = ci.peek(p + 1).cloned() {
+                    if ci.structs.contains_key(&tname) {
+                        let fields = ci.structs.get(&tname).cloned().unwrap_or_default();
+                        let mut regs: alloc::vec::Vec<(String, Reg)> = alloc::vec::Vec::new();
+                        for f in &fields { let z = b.const_i64(0); regs.push((f.clone(), z)); }
+                        let refs: alloc::vec::Vec<(&str, Reg)> = regs.iter().map(|(k, r)| (k.as_str(), *r)).collect();
+                        let rec = b.new_rec(&refs);
+                        let cell = b.ref_new(rec);
+                        b.define(&name, cell);
+                        ci.vars.insert(name, Var::Record);
+                        return Ok(p + 2);
+                    }
+                }
+            }
             if matches!(ci.peek(p), Some(Tk::Op(o)) if o == "=") { p += 1; }
             // `let f = nameOfFunction` -> a first-class closure value (function pointer).
             if let Some(Tk::Id(fname)) = ci.peek(p).cloned() {
@@ -337,6 +399,7 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
             }
             // Detect `... .split(...)` initialiser -> mark the var as a string-list (so later [i]/.len()
             // use list ops, giving string elements) rather than a numeric array.
+            let is_record_lit = { if let (Some(Tk::Id(tn)), Some(Tk::Op(o))) = (ci.peek(p).cloned(), ci.peek(p + 1).cloned()) { o == "{" && ci.structs.contains_key(&tn) } else { false } };
             let is_vec = { let mut q = p; let mut found = false; while let Some(t) = ci.peek(q) { match t { Tk::Op(o) if o == ";" || o == "}" => break, Tk::Id(id) if id == "vec_new" => { found = true; break; }, _ => {} } q += 1; } found };
             let is_split = { let mut q = p; let mut found = false; while let Some(t) = ci.peek(q) { match t { Tk::Op(o) if o == ";" || o == "}" => break, Tk::Id(id) if id == "split" => { found = true; break; }, _ => {} } q += 1; } found };
             let is_list_lit = matches!(ci.peek(p), Some(Tk::Op(o)) if o == "[");
@@ -347,7 +410,7 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
             let is_list_method = { let mut q = p; let mut found = false; while let Some(t) = ci.peek(q) { match t { Tk::Op(o) if o == ";" || o == "}" => break, Tk::Id(id) if id == "reversed" || id == "reverse" || id == "sorted" || id == "map" || id == "filter" || id == "distinct" || id == "take" || id == "drop" || id == "skip" || id == "zip" || id == "enumerate" || id == "flatten" || id == "flatMap" || id == "zipWith" => { found = true; break; }, _ => {} } q += 1; } found };
             let (r, np) = bool_expr(b, ci, p)?;
             b.define(&name, r);
-            ci.vars.insert(name, if is_vec { Var::Vec } else if is_split { Var::StrList } else if is_dict { Var::Dict } else if is_listoflist { Var::ListOfList } else if is_list_lit || is_list_method || is_gen_call { Var::List } else { Var::Scalar });
+            ci.vars.insert(name, if is_record_lit { Var::Record } else if is_vec { Var::Vec } else if is_split { Var::StrList } else if is_dict { Var::Dict } else if is_listoflist { Var::ListOfList } else if is_list_lit || is_list_method || is_gen_call { Var::List } else { Var::Scalar });
             Ok(np)
         }
         Some(Tk::Id(w)) if w == "send" => {
@@ -393,6 +456,20 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
                 let idx1 = b.bin(BinOp::Add, idx, one);
                 b.arr_set(&[base, idx1, val]);
                 return Ok(q);
+            }
+            // field-set: `name . field = val` on a record
+            if matches!(ci.peek(p + 1), Some(Tk::Op(o)) if o == ".") && matches!(ci.vars.get(&name), Some(Var::Record)) {
+                if let Some(Tk::Id(field)) = ci.peek(p + 2).cloned() {
+                    if matches!(ci.peek(p + 3), Some(Tk::Op(o)) if o == "=") {
+                        let mut q = p + 4;
+                        let (v, nq) = bool_expr(b, ci, q)?; q = nq;
+                        let cell = b.load(&name).map_err(|e| alloc::format!("{}", e))?;
+                        let rec = b.ref_get(cell);
+                        let nrec = b.field_set(rec, &field, v);
+                        b.ref_set(cell, nrec);
+                        return Ok(q);
+                    }
+                }
             }
             // method statement a.push(v)
             if matches!(ci.peek(p + 1), Some(Tk::Op(o)) if o == ".") {
@@ -464,7 +541,7 @@ fn scan_operand(toks: &[Tk], mut p: usize) -> usize {
 }
 
 fn operand_ci(ci: &Ci, toks: Vec<Tk>) -> Ci {
-    Ci { toks, fns: ci.fns.clone(), vars: ci.vars.clone(), print_kw: ci.print_kw.clone(), gens: ci.gens.clone() }
+    Ci { toks, fns: ci.fns.clone(), vars: ci.vars.clone(), print_kw: ci.print_kw.clone(), gens: ci.gens.clone(), structs: ci.structs.clone() }
 }
 
 /// After a list-producing method (map/filter/…), support a DIRECT postfix chain
@@ -670,6 +747,38 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                 let (_cap, nq) = bool_expr(b, ci, q)?; q = nq;
                 q = ci.expect(q, ")")?;
                 return Ok((b.vec_op(VecOp::New, &[]), q));
+            }
+            // field-read: `name . field` (not followed by `(`) on a record
+            if matches!(ci.vars.get(&n), Some(Var::Record)) && matches!(ci.peek(p + 1), Some(Tk::Op(o)) if o == ".") {
+                if let Some(Tk::Id(field)) = ci.peek(p + 2).cloned() {
+                    if !matches!(ci.peek(p + 3), Some(Tk::Op(o)) if o == "(") {
+                        let cell = b.load(&n).map_err(|e| alloc::format!("{}", e))?;
+                        let rec = b.ref_get(cell);
+                        let v = b.field_get(rec, &field);
+                        return Ok((v, p + 3));
+                    }
+                }
+            }
+            // struct literal: `Name { field: expr, ... }` when Name is a known struct
+            if ci.structs.contains_key(&n) && matches!(ci.peek(p + 1), Some(Tk::Op(o)) if o == "{") {
+                let fields = ci.structs.get(&n).cloned().unwrap_or_default();
+                let mut q = p + 2;
+                // default all fields to 0, override by the literal
+                let mut vals: alloc::vec::Vec<(String, Reg)> = alloc::vec::Vec::new();
+                for f in &fields { let z = b.const_i64(0); vals.push((f.clone(), z)); }
+                while !matches!(ci.peek(q), Some(Tk::Op(o)) if o == "}") {
+                    if matches!(ci.peek(q), Some(Tk::Op(o)) if o == ";" || o == ",") { q += 1; continue; }
+                    let fname = match ci.peek(q) { Some(Tk::Id(f)) => f.clone(), _ => return Err("field name expected".into()) };
+                    q += 1; q = ci.expect(q, ":")?;
+                    let (v, nq) = bool_expr(b, ci, q)?; q = nq;
+                    if let Some(slot) = vals.iter_mut().find(|(k, _)| *k == fname) { slot.1 = v; }
+                    if matches!(ci.peek(q), Some(Tk::Op(o)) if o == ",") { q += 1; }
+                }
+                q += 1;
+                let refs: alloc::vec::Vec<(&str, Reg)> = vals.iter().map(|(k, r)| (k.as_str(), *r)).collect();
+                let rec = b.new_rec(&refs);
+                let cell = b.ref_new(rec);
+                return Ok((cell, q));
             }
             // method call
             if matches!(ci.peek(p + 1), Some(Tk::Op(o)) if o == ".") {

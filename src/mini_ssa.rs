@@ -297,6 +297,40 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
             Ok(body_end + 1)
         }
         Some(Tk::Id(w)) if w == "for" => {
+            // `for x in list { body }` (Go/for-each) vs C-style `for init; cond; post { }`.
+            {
+                let mut k = p + 1;
+                if matches!(ci.peek(k), Some(Tk::Id(x)) if x == "let" || x == "var" || x == "val") { k += 1; }
+                if let (Some(Tk::Id(_v)), Some(Tk::Id(kw))) = (ci.peek(k).cloned(), ci.peek(k + 1).cloned()) {
+                    if kw == "in" {
+                        let vname = match ci.peek(k) { Some(Tk::Id(n)) => n.clone(), _ => unreachable!() };
+                        // parse the list expression up to '{'
+                        let mut q = k + 2; // after `in`
+                        let (list_r, nq) = bool_expr(b, ci, q)?; q = nq;
+                        let body_start = ci.expect(q, "{")?;
+                        let body_end = match_brace(&ci.toks, body_start)?;
+                        let body_toks = ci.toks[body_start..body_end].to_vec();
+                        let len = b.coll_op(crate::ssa::CollOp::Len, &[list_r]);
+                        let zero = b.const_i64(0);
+                        let icell = b.ref_new(zero);
+                        let mut body_ci = operand_ci(ci, body_toks);
+                        body_ci.vars.insert(vname.clone(), Var::Scalar);
+                        b.while_loop(
+                            |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                            |bb| {
+                                let i = bb.ref_get(icell);
+                                let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list_r, i]);
+                                bb.define(&vname, elem);
+                                let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                                let mut q = 0usize;
+                                while q < body_ci.toks.len() { q = stmt(bb, &mut body_ci, q).map_err(crate::ssa::SsaError::Msg)?; }
+                                Ok(())
+                            },
+                        ).map_err(|e| alloc::format!("{}", e))?;
+                        return Ok(body_end + 1);
+                    }
+                }
+            }
             // C-style: `for init; cond; post { body }`  (init: name := expr / = expr / let name = expr)
             let mut p = p + 1;
             let init_is_decl = matches!(ci.peek(p), Some(Tk::Id(k)) if k == "let" || k == "var" || k == "val");

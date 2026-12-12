@@ -570,6 +570,24 @@ fn lower_for(toks: &[Tk], for_idx: usize, out: &mut Vec<Tk>, ssa_mode: bool) -> 
         if let Tk::Op(o) = &toks[i] { if o == "(" || o == "[" { depth += 1; } if o == ")" || o == "]" { depth -= 1; } }
         i += 1;
     }
+    // `for x in list { .. }` (for-each): pass the whole construct through for mini_ssa to lower.
+    if segs.len() == 1 {
+        let is_foreach = matches!(segs[0].get(0), Some(Tk::Word(_))) && matches!(segs[0].get(1), Some(Tk::Word(w)) if w == "in");
+        if is_foreach {
+            // copy `for` .. closing `}` verbatim
+            let mut j = for_idx;
+            // find the '{' then its matching '}'
+            while j < toks.len() && !matches!(toks.get(j), Some(Tk::Op(o)) if o == "{") { out.push(toks[j].clone()); j += 1; }
+            if j < toks.len() { out.push(toks[j].clone()); j += 1; } // '{'
+            let mut d = 1i32;
+            while j < toks.len() {
+                match &toks[j] { Tk::Op(o) if o == "{" => d += 1, Tk::Op(o) if o == "}" => { d -= 1; if d == 0 { out.push(toks[j].clone()); j += 1; break; } }, _ => {} }
+                if d > 0 { out.push(toks[j].clone()); }
+                j += 1;
+            }
+            return Ok(j);
+        }
+    }
     if segs.len() != 3 { return Err("basalt: for-header must be `init; cond; post`".into()); }
     // body tokens: from i (after '{') to matching '}'
     let body_start = i;

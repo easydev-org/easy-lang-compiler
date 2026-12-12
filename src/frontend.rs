@@ -94,6 +94,8 @@ pub enum Stmt {
     Expr(Expr),
     /// `defer <stmt>;` — runs at block exit and on return (LIFO).
     Defer(alloc::boxed::Box<Stmt>),
+    /// A nested block statement `{ ... }`.
+    Block(Block),
     /// `break;` / `continue;` inside a loop.
     Break,
     Continue,
@@ -376,6 +378,10 @@ fn parse_stmt(p: &mut P) -> Result<Stmt, String> {
             p.i += 1;
             let inner = parse_stmt(p)?;
             return Ok(Stmt::Defer(alloc::boxed::Box::new(inner)));
+        }
+        Some(Tok::LBrace) => {
+            let b = parse_block(p)?;
+            return Ok(Stmt::Block(b));
         }
         Some(Tok::Let) => {
             p.i += 1;

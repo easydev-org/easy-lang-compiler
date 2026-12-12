@@ -179,6 +179,7 @@ impl<'a> Checker<'a> {
             }
             Stmt::For { body, .. } => self.check_block(body, env)?,
             Stmt::ForIn { body, .. } => self.check_block(body, env)?,
+            Stmt::Block(b) => self.check_block(b, env)?,
             Stmt::Import { .. } => {}
         }
         Ok(())

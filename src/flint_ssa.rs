@@ -33,13 +33,21 @@ enum Kind { Struct, Array, RawArr, List }
 /// Aggregates (struct/array) are identity values with a stable register; tracked here.
 struct Agg { kinds: BTreeMap<String, (Reg, Kind, Vec<(String, i64, String)>)> }
 
+/// A registered deferred action. Its arguments are captured (evaluated) at defer-time so the
+/// deferred call sees the values that were live at registration (Go semantics), not later ones.
+#[derive(Clone)]
+enum Deferred {
+    Call(String, Vec<Reg>),
+    Stmt(Stmt),
+}
+
 struct Cx<'a> {
     fns: &'a BTreeMap<String, u16>,
     structs: &'a BTreeMap<String, Vec<(String, i64, String)>>,
     aggs: Agg,
     /// Active defers (outermost..innermost, in registration order). A block records its base
     /// length on entry, runs its own tail LIFO on exit; `return` unwinds the whole stack LIFO.
-    defer_stack: Vec<Stmt>,
+    defer_stack: Vec<Deferred>,
     /// integer kind per scalar local: 0=signed, 1=unsigned, 2=byte(u8-truncate)
     int_kind: BTreeMap<String, u8>,
 }
@@ -524,19 +532,45 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
     })
 }
 
+fn run_deferred(b: &mut Sb, d: &Deferred, cx: &mut Cx) -> Result<(), String> {
+    match d {
+        Deferred::Call(name, regs) => {
+            match name.as_str() {
+                "print" => { if let Some(&a) = regs.first() { b.print(a); } }
+                _ => {
+                    if let Some(fi) = cx.fns.get(name).copied() { let _ = b.call(fi, regs, STy::I64); }
+                    else { let _ = b.call_extern(name, regs, STy::I64); }
+                }
+            }
+            Ok(())
+        }
+        Deferred::Stmt(s) => lower_stmt(b, s, cx),
+    }
+}
+
 fn lower_block(b: &mut Sb, blk: &Block, cx: &mut Cx) -> Result<(), String> {
     let base = cx.defer_stack.len();
     for s in &blk.stmts {
         match s {
-            Stmt::Defer(inner) => cx.defer_stack.push((**inner).clone()),
+            Stmt::Defer(inner) => {
+                let d = match &**inner {
+                    Stmt::Expr(Expr::Call { name, args }) => {
+                        let mut regs = Vec::new();
+                        for a in args { regs.push(lower_expr(b, a, cx)?); }
+                        Deferred::Call(name.clone(), regs)
+                    }
+                    _ => Deferred::Stmt((**inner).clone()),
+                };
+                cx.defer_stack.push(d);
+            }
             _ => lower_stmt(b, s, cx)?,
         }
     }
     // block natural exit: run this block's defers LIFO, then discard them
     if !b.is_terminated() {
-        let own: Vec<Stmt> = cx.defer_stack[base..].to_vec();
+        let own: Vec<Deferred> = cx.defer_stack[base..].to_vec();
         cx.defer_stack.truncate(base);
-        for d in own.iter().rev() { lower_stmt(b, d, cx)?; }
+        for d in own.iter().rev() { run_deferred(b, d, cx)?; }
     } else {
         cx.defer_stack.truncate(base);
     }
@@ -709,10 +743,11 @@ fn lower_stmt(b: &mut Sb, s: &Stmt, cx: &mut Cx) -> Result<(), String> {
         Stmt::Return(e) => {
             let r = match e { Some(x) => lower_expr(b, x, cx)?, None => b.const_i64(0) };
             let ds = cx.defer_stack.clone();
-            for d in ds.iter().rev() { lower_stmt(b, d, cx)?; }
+            for d in ds.iter().rev() { run_deferred(b, d, cx)?; }
             b.ret(r);
         }
         Stmt::Expr(e) => { let _ = lower_expr(b, e, cx)?; }
+        Stmt::Block(blk) => { lower_block(b, blk, cx)?; }
         Stmt::ForIn { var, list, body } => {
             let list_r = lower_expr(b, list, cx)?;
             let len = b.coll_op(crate::ssa::CollOp::Len, &[list_r]);
@@ -924,6 +959,7 @@ fn qualify_calls(blk: &mut Block, module: &str) {
             Stmt::While { cond, body } => { qualify_expr(cond, module); qualify_calls_block(body, module); }
             Stmt::For { start, end, body, .. } => { qualify_expr(start, module); qualify_expr(end, module); qualify_calls_block(body, module); }
             Stmt::ForIn { list, body, .. } => { qualify_expr(list, module); qualify_calls_block(body, module); }
+            Stmt::Block(b) => { qualify_calls_block(b, module); }
             _ => {}
         }
     }

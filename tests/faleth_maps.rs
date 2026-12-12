@@ -101,3 +101,10 @@ fn partition_evens_and_odds() {
     // partition(|x| x%2==0) of [1..6] -> [[2,4,6],[1,3,5]]
     assert_eq!(native_out("fn main() -> i64 { let xs: [i64] = [1, 2, 3, 4, 5, 6]; let p: [[i64]] = xs.partition(|x| x % 2 == 0); print(p.len()); print(p[0].len()); print(p[1].len()); print(p[0][0]); print(p[1][0]); return 0; }"), "2\n3\n3\n2\n1");
 }
+
+#[test]
+fn associate_group_combinators() {
+    assert_eq!(native_out("fn main() -> i64 { let xs: [i64] = [10, 20, 30]; let m = xs.associateBy(|x| x / 10); print(m.len()); print(m.get(2)); print(m.get(3)); return 0; }"), "3\n20\n30");
+    assert_eq!(native_out("fn main() -> i64 { let xs: [i64] = [1, 2, 3]; let m = xs.associateWith(|x| x * 100); print(m.get(2)); return 0; }"), "200");
+    assert_eq!(native_out("fn main() -> i64 { let xs: [i64] = [1, 2, 3, 4, 5, 6]; let g = xs.groupBy(|x| x % 2); print(g.len()); print(g.get(0).len()); print(g.get(1).len()); return 0; }"), "2\n3\n3");
+}

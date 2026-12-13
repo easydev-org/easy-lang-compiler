@@ -1216,6 +1216,13 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                         "lower" | "lowercase" => { q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Lower, &[recv], crate::ssa::Ty::Str), q)); }
                         "trim" | "trimSpace" | "strip" => { q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Strip, &[recv], crate::ssa::Ty::Str), q)); }
                         "find" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Find, &[recv, a], crate::ssa::Ty::I64), q)); }
+                        "substring" => {
+                            let (a, nq) = bool_expr(b, ci, q)?; q = nq;
+                            q = ci.expect(q, ",")?;
+                            let (c, nq2) = bool_expr(b, ci, q)?; q = nq2;
+                            q = ci.expect(q, ")")?;
+                            return Ok((b.coll_op(crate::ssa::CollOp::Slice, &[recv, a, c]), q));
+                        }
                         "replace" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ",")?; let (c, nq2) = bool_expr(b, ci, q)?; q = nq2; q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Replace, &[recv, a, c], crate::ssa::Ty::Str), q)); }
                         "split" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Split, &[recv, a], crate::ssa::Ty::Unit); return chain_method(b, ci, v, Var::List, q); }
                         "get" => { let (i, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; let v = if matches!(ci.vars.get(&n), Some(Var::Dict)) { b.coll_op(crate::ssa::CollOp::DictGet, &[recv, i]) } else if matches!(ci.vars.get(&n), Some(Var::Vec)) { b.vec_op(VecOp::Get, &[recv, i]) } else { b.coll_op(crate::ssa::CollOp::ListGet, &[recv, i]) }; return chain_method(b, ci, v, Var::List, q); }

@@ -2060,6 +2060,7 @@ impl Checker {
                         "sumOf" => { if args.len() != 1 { self.fail("`sumOf(lambda)` takes 1 lambda".into()); } let at = self.check_expr(&args[0]); if let Ty::Fn(_, r) = &at { if !self.assignable(r, &Ty::Int) && !self.assignable(&Ty::Int, r) { self.fail("`sumOf` lambda must return an int".into()); } } return Ty::Int; }
                         "distinctBy" => { if args.len() != 1 { self.fail("`distinctBy(lambda)` takes 1 lambda".into()); } let _ = self.check_expr(&args[0]); return Ty::List(Box::new(elem)); }
                         "indexOf" => { if args.len() != 1 { self.fail("`indexOf(x)` takes 1 arg".into()); } let at = self.check_expr(&args[0]); if !self.assignable(&at, &elem) { self.fail(format!("`indexOf` arg `{}` vs [{}]", at.show(), elem.show())); } return Ty::Int; }
+                        "intersect" | "union" | "subtract" => { if args.len() != 1 { self.fail("`{}` takes 1 list".into()); } let _ = self.check_expr(&args[0]); return Ty::List(Box::new(elem)); }
                         "take" | "drop" | "takeLast" | "dropLast" => { if args.len() != 1 { self.fail(format!("`{}`(n) takes 1 arg", mname)); } let at = self.check_expr(&args[0]); if at != Ty::Int { self.fail(format!("`{}` needs an i64", mname)); } return Ty::List(Box::new(elem)); }
                         "zip" => {
                             if args.len() != 1 { self.fail("`zip(other)` takes 1 list".into()); }
@@ -5031,6 +5032,45 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                         Ok(())
                     }).map_err(|e| format!("{}", e))?;
                 acc
+            } else if mname == "intersect" || mname == "union" || mname == "subtract" {
+                let other = jssa_expr(b, &args[0], fns)?;
+                let len = b.coll_op(CollOp::Len, &[r]);
+                let olen = b.coll_op(CollOp::Len, &[other]);
+                let zero = b.const_i64(0);
+                let acc = b.coll_op(CollOp::NewList, &[]);
+                let ic = b.ref_new(zero);
+                let list = r;
+                let is_union = mname == "union";
+                if is_union {
+                    // union: self elements then other elements not already present.
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(ic); Ok(bb.bin(BinOp::Lt, i, len)) },
+                        |bb| { let i = bb.ref_get(ic); let e = bb.coll_op(CollOp::ListGet, &[list, i]);
+                            let idx = bb.builtin(B::IndexOf, &[acc, e], STy::I64);
+                            let present = bb.bin(BinOp::Ge, idx, zero);
+                            bb.if_else(present, |_| Ok(()), |c| { c.builtin(B::Append, &[acc, e], STy::Unit); Ok(()) })?;
+                            let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(ic, ni); Ok(()) }).map_err(|e| format!("{}", e))?;
+                    let ic2 = b.ref_new(zero);
+                    b.while_loop(
+                        |bb| { let j = bb.ref_get(ic2); Ok(bb.bin(BinOp::Lt, j, olen)) },
+                        |bb| { let j = bb.ref_get(ic2); let e = bb.coll_op(CollOp::ListGet, &[other, j]);
+                            let idx = bb.builtin(B::IndexOf, &[acc, e], STy::I64);
+                            let present = bb.bin(BinOp::Ge, idx, zero);
+                            bb.if_else(present, |_| Ok(()), |c| { c.builtin(B::Append, &[acc, e], STy::Unit); Ok(()) })?;
+                            let one = bb.const_i64(1); let nj = bb.bin(BinOp::Add, j, one); bb.ref_set(ic2, nj); Ok(()) }).map_err(|e| format!("{}", e))?;
+                    return Ok(acc);
+                }
+                // intersect / subtract: keep self element iff (present in other) == is_intersect.
+                let want_present = mname == "intersect";
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(ic); Ok(bb.bin(BinOp::Lt, i, len)) },
+                    |bb| { let i = bb.ref_get(ic); let e = bb.coll_op(CollOp::ListGet, &[list, i]);
+                        let idx = bb.builtin(B::IndexOf, &[other, e], STy::I64);
+                        let present = bb.bin(BinOp::Ge, idx, zero);
+                        let keep = if want_present { present } else { bb.bin(BinOp::Eq, present, zero) };
+                        bb.if_else(keep, |c| { c.builtin(B::Append, &[acc, e], STy::Unit); Ok(()) }, |_| Ok(()))?;
+                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(ic, ni); Ok(()) }).map_err(|e| format!("{}", e))?;
+                return Ok(acc);
             } else if mname == "indexOf" {
                 let a = jssa_expr(b, &args[0], fns)?;
                 b.builtin(B::IndexOf, &[r, a], STy::I64)

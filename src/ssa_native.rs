@@ -2647,6 +2647,8 @@ fn list_regs(f: &Func, ret_list: &alloc::collections::BTreeSet<u16>, global_list
             for ins in &b.insts {
                 match ins {
                     Inst::CollOp(r, CollOp::NewList, _) | Inst::CollOp(r, CollOp::Concat, _) => seeds.push(*r),
+                    // `a + b` of two lists concatenates into a fresh list (BinOp::Add).
+                    Inst::Bin(r, BinOp::Add, a, b2) => { if is_list.contains(a) && is_list.contains(b2) { seeds.push(*r); } }
                     Inst::Copy(r, a) => if is_list.contains(a) { seeds.push(*r); },
                     // A ListGet/DictGet yields a list ONLY when the base is itself a list-of-lists.
                     // (For a flat list the element is a scalar/str; marking it a list made Print

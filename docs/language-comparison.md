@@ -237,8 +237,8 @@ The five languages are **not five islands**. The family is built so they compose
   `{"Err":null}` (`tests/abi_result_payload.rs`). A string RETURNED from a function prints correctly
   on the AOT backend for Kael, Gorn and Sylth (params are typed by their declared kind and the
   backend marks a call result string when its callee returns one) — `tests/xlang_string_return.rs`,
-  `tests/sylth_string_return.rs`; Faleth (C/Zig tier) has no string literals in its frontend, a
-  separate feature.
+  `tests/sylth_string_return.rs`; **a list prints as `[e0, e1, ...]` on the AOT backend, including a
+  list RETURNED from a function** (interprocedural; `tests/list_return_print.rs`).
 - **Five languages ABI-parity:** the same `add(i64,i64)->i64` is byte-identical across Faleth, Kael,
   Ruven, Sylth and Gorn (`tests/abi_cross_language.rs`).
 - **Cross-language in one ELF:** a Ruven/Gorn/Sylth/Kael program calls a Faleth `export fn` by its

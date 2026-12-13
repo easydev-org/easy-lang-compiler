@@ -1752,7 +1752,20 @@ impl Checker {
                         }
                         None => has_else = true,
                     }
+                    // Type-test narrowing: inside an `is Sub -> body` arm, the subject (when it is a
+                    // simple variable) is known to be `Sub`, so its fields are accessible.
+                    let mut narrowed: Option<(String, Ty)> = None;
+                    if let (Expr::Var(vn), Some(Expr::IsType(_, Ty::Struct(tn)))) = (&**subj, cond) {
+                        if let Some(old) = self.vars.get(vn).cloned() {
+                            self.vars.insert(vn.clone(), (Ty::Struct(tn.clone()), old.1));
+                            narrowed = Some((vn.clone(), old.0));
+                        }
+                    }
                     let bt = self.check_expr(body);
+                    if let Some((vn, old)) = narrowed {
+                        let m = self.vars.get(&vn).map(|x| x.1).unwrap_or(false);
+                        self.vars.insert(vn, (old, m));
+                    }
                     match &result {
                         None => result = Some(bt),
                         Some(rt) => {

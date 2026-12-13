@@ -1389,6 +1389,96 @@ fn emit_list_reverse_native(fb: &mut FunctionBuilder, base: ir::Value, data_va: 
     out
 }
 
+/// `xs.sorted()` -> a new ascending-sorted list. Copies the input into a fresh heap list, then
+/// insertion-sorts it in place (O(n^2), fine for the native subset). Layout [len@0][cap@8][e @16+8i].
+fn emit_list_sorted_native(fb: &mut FunctionBuilder, base: ir::Value, data_va: u64) -> ir::Value {
+    let len = fb.ins().load(types::I64, ir::MemFlags::new(), base, 0);
+    let words = fb.ins().iadd_imm(len, 2);
+    let nbytes = fb.ins().imul_imm(words, 8);
+    let out = emit_str_alloc(fb, data_va, nbytes);
+    fb.ins().store(ir::MemFlags::new(), len, out, 0);
+    fb.ins().store(ir::MemFlags::new(), len, out, 8);
+    // copy input elements
+    let st = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let i_a = fb.ins().stack_addr(types::I64, st, 0);
+    let zero = fb.ins().iconst(types::I64, 0);
+    fb.ins().store(ir::MemFlags::new(), zero, i_a, 0);
+    let chdr = fb.create_block(); let cbody = fb.create_block(); let cexit = fb.create_block();
+    fb.ins().jump(chdr, &[]);
+    fb.switch_to_block(chdr);
+    let i = fb.ins().load(types::I64, ir::MemFlags::new(), i_a, 0);
+    let lt = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, i, len);
+    fb.ins().brif(lt, cbody, &[], cexit, &[]);
+    fb.switch_to_block(cbody);
+    let off = fb.ins().imul_imm(i, 8);
+    let o16 = fb.ins().iadd_imm(off, 16);
+    let saddr = fb.ins().iadd(base, o16);
+    let v = fb.ins().load(types::I64, ir::MemFlags::new(), saddr, 0);
+    let daddr = fb.ins().iadd(out, o16);
+    fb.ins().store(ir::MemFlags::new(), v, daddr, 0);
+    let ni = fb.ins().iadd_imm(i, 1);
+    fb.ins().store(ir::MemFlags::new(), ni, i_a, 0);
+    fb.ins().jump(chdr, &[]);
+    fb.switch_to_block(cexit);
+
+    // insertion sort over `out`: for i in 1..len { key=out[i]; j=i-1; while j>=0 && out[j]>key { out[j+1]=out[j]; j-=1 } out[j+1]=key }
+    let islot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 16, 3));
+    let is_a = fb.ins().stack_addr(types::I64, islot, 0);
+    let one = fb.ins().iconst(types::I64, 1);
+    fb.ins().store(ir::MemFlags::new(), one, is_a, 0);
+    let ohdr = fb.create_block(); let obody = fb.create_block(); let oexit = fb.create_block();
+    fb.ins().jump(ohdr, &[]);
+    fb.switch_to_block(ohdr);
+    let oi = fb.ins().load(types::I64, ir::MemFlags::new(), is_a, 0);
+    let olt = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, oi, len);
+    fb.ins().brif(olt, obody, &[], oexit, &[]);
+    fb.switch_to_block(obody);
+    // key = out[oi]
+    let koff = fb.ins().imul_imm(oi, 8);
+    let ko16 = fb.ins().iadd_imm(koff, 16);
+    let kaddr = fb.ins().iadd(out, ko16);
+    let key = fb.ins().load(types::I64, ir::MemFlags::new(), kaddr, 0);
+    // j = oi - 1 (stack slot)
+    let jslot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let j_a = fb.ins().stack_addr(types::I64, jslot, 0);
+    let oim1 = fb.ins().isub(oi, one);
+    fb.ins().store(ir::MemFlags::new(), oim1, j_a, 0);
+    let whdr = fb.create_block(); let wbody = fb.create_block(); let wexit = fb.create_block();
+    fb.ins().jump(whdr, &[]);
+    fb.switch_to_block(whdr);
+    let j = fb.ins().load(types::I64, ir::MemFlags::new(), j_a, 0);
+    let jge = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThanOrEqual, j, 0);
+    // load out[j]
+    let joff = fb.ins().imul_imm(j, 8);
+    let jo16 = fb.ins().iadd_imm(joff, 16);
+    let jaddr = fb.ins().iadd(out, jo16);
+    let jval = fb.ins().load(types::I64, ir::MemFlags::new(), jaddr, 0);
+    let gt = fb.ins().icmp(ir::condcodes::IntCC::SignedGreaterThan, jval, key);
+    let both = fb.ins().band(jge, gt);
+    fb.ins().brif(both, wbody, &[], wexit, &[]);
+    fb.switch_to_block(wbody);
+    // out[j+1] = out[j]
+    let jo1off = fb.ins().iadd_imm(jo16, 8);
+    let dest = fb.ins().iadd(out, jo1off);
+    fb.ins().store(ir::MemFlags::new(), jval, dest, 0);
+    let jm1 = fb.ins().iadd_imm(j, -1);
+    fb.ins().store(ir::MemFlags::new(), jm1, j_a, 0);
+    fb.ins().jump(whdr, &[]);
+    fb.switch_to_block(wexit);
+    // out[j+1] = key
+    let j = fb.ins().load(types::I64, ir::MemFlags::new(), j_a, 0);
+    let joff = fb.ins().imul_imm(j, 8);
+    let jo16 = fb.ins().iadd_imm(joff, 24); // (j+1)*8 + 16
+    let dest = fb.ins().iadd(out, jo16);
+    fb.ins().store(ir::MemFlags::new(), key, dest, 0);
+    let noi = fb.ins().iadd_imm(oi, 1);
+    fb.ins().store(ir::MemFlags::new(), noi, is_a, 0);
+    fb.ins().jump(ohdr, &[]);
+    fb.switch_to_block(oexit);
+
+    out
+}
+
 /// dict keys() -> list of keys, values() -> list of values. Dict layout: [count@0][cap@8][k,v from 16]
 /// with pairs at 16 + 16*i (k) and 24 + 16*i (v).
 fn emit_dict_project_native(fb: &mut FunctionBuilder, base: ir::Value, data_va: u64, keys: bool) -> ir::Value {
@@ -2416,6 +2506,9 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
             } else if matches!(b, crate::ir::B::Reversed) && args.len()==1 {
                 let base = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_list_reverse_native(fb, base, data_va));
+            } else if matches!(b, crate::ir::B::Sorted) && args.len()==1 {
+                let base = get(reg_val, args[0])?;
+                reg_val.insert(*r, emit_list_sorted_native(fb, base, data_va));
             } else if matches!(b, crate::ir::B::Enumerate) && args.len()==1 {
                 let base = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_enumerate_native(fb, base, data_va));

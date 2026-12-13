@@ -93,3 +93,18 @@ fn capturing_closure_with_two_captures_crosses_boundary() {
     assert_eq!(jade::run(src).unwrap(), vec!["35"]);
     assert_eq!(native(src, "cap2"), "35");
 }
+
+#[test]
+fn five_captures_cross_boundary() {
+    // >4 captures used to fall back to the 4-capture case (wrong args). Now unrolled up to 16.
+    let src = "fun ap(f: (i64) -> i64, x: i64) -> i64 { return f(x) }\nfun main() { val a=1\nval b=2\nval c=3\nval d=4\nval e=5\nprintln(ap({ n -> n + a + b + c + d + e }, 10)) }";
+    assert_eq!(jade::run(src).unwrap(), vec!["25"]);
+    assert_eq!(native(src, "cap5"), "25");
+}
+
+#[test]
+fn ten_captures_cross_boundary() {
+    let src = "fun ap(f: (i64) -> i64, x: i64) -> i64 { return f(x) }\nfun main() { val a=1\nval b=2\nval c=3\nval d=4\nval e=5\nval g=6\nval h=7\nval i=8\nval j=9\nval l=10\nprintln(ap({ n -> n + a+b+c+d+e+g+h+i+j+l }, 0)) }";
+    assert_eq!(jade::run(src).unwrap(), vec!["55"]);
+    assert_eq!(native(src, "cap10"), "55");
+}

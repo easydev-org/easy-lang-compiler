@@ -975,8 +975,10 @@ fn emit_dynamic_apply(fb: &mut FunctionBuilder, clo: ir::Value, args: &[ir::Valu
     let res_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
     let res_a = fb.ins().stack_addr(types::I64, res_slot, 0);
     let merge = fb.create_block();
-    // Case k captures: prepend caps[0..k] then args.
-    for k in 0..=4usize {
+    // Case k captures: prepend caps[0..k] then args. Unrolled up to MAX_CAPS because a
+    // call_indirect signature is fixed at compile time and cannot be built from a runtime count.
+    const MAX_CAPS: usize = 16;
+    for k in 0..=MAX_CAPS {
         let is_k = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, ncaps, k as i64);
         let kblk = fb.create_block();
         let nxt = fb.create_block();
@@ -998,14 +1000,15 @@ fn emit_dynamic_apply(fb: &mut FunctionBuilder, clo: ir::Value, args: &[ir::Valu
         fb.ins().jump(merge, &[]);
         fb.switch_to_block(nxt);
     }
-    // More captures than the unrolled cases: best effort, treat as 4 (>4 is not seen here).
+    // More captures than MAX_CAPS: unreachable for compiled programs (MakeClosure rejects it at
+    // compile time), but emit a well-formed call so the IR verifies.
     {
         let mut csig = Signature::new(fb.func.signature.call_conv);
-        for _ in 0..(4 + args.len()) { csig.params.push(AbiParam::new(types::I64)); }
+        for _ in 0..(MAX_CAPS + args.len()) { csig.params.push(AbiParam::new(types::I64)); }
         csig.returns.push(AbiParam::new(types::I64));
         let sr = fb.import_signature(csig);
-        let mut cargs: Vec<ir::Value> = Vec::with_capacity(4 + args.len());
-        for i in 0..4 { let v = fb.ins().load(types::I64, ir::MemFlags::new(), clo, 16 + 8 * i as i32); cargs.push(v); }
+        let mut cargs: Vec<ir::Value> = Vec::with_capacity(MAX_CAPS + args.len());
+        for i in 0..MAX_CAPS { let v = fb.ins().load(types::I64, ir::MemFlags::new(), clo, 16 + 8 * i as i32); cargs.push(v); }
         for a in args { cargs.push(*a); }
         let c = fb.ins().call_indirect(sr, code, &cargs);
         let v = fb.inst_results(c)[0];
@@ -3013,6 +3016,7 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
         }
         Inst::ObjRoot(_) | Inst::Schedule(_) | Inst::LocalSet(_, _, _) => { /* gated out of native subset */ }
         Inst::MakeClosure(r, fidx, caps) => {
+            if caps.len() > 16 { return Err(alloc::format!("native: closure captures {} variables; at most 16 are supported on this backend", caps.len())); }
             // Record the static target + its captured registers for same-function APPLY sites (which
             // can call the target directly). Also materialise a closure VALUE (a heap block
             // [code_ptr][ncaps][caps...]) so the value can cross a function boundary.

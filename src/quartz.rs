@@ -496,7 +496,14 @@ impl P {
                 if self.at("(") {
                     self.bump();
                     let mut args = alloc::vec::Vec::new();
-                    while !self.at(")") { args.push(self.parse_expr(cl, st)?); if self.at(",") { self.bump(); } }
+                    while !self.at(")") {
+                        // Swift argument labels: `sort(by: { .. })` — an `Id :` prefix is the label;
+                        // skip it and keep the value positional (labels are documentation here).
+                        if matches!(self.peek(), Some(T::Id(_))) && matches!(self.t.get(self.i + 1), Some(T::Sym(x)) if x == ":") {
+                            self.bump(); self.bump();
+                        }
+                        args.push(self.parse_expr(cl, st)?); if self.at(",") { self.bump(); }
+                    }
                     self.eat(")")?;
                     // Trailing closure: `xs.fold(0) { a, x in .. }` — a `{` right after `)` whose
                     // contents look like a lambda (params then `in`). Append it as the last argument.
@@ -1013,6 +1020,46 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                 }
             }
             // map/filter/fold take an inline lambda `{ x in ... }` — lowered as a loop.
+            // `sorted(by:)` / `sort(by:)` with a comparator closure: a custom bubble sort.
+            if matches!(m.as_str(), "sorted" | "sort") {
+                if let Some((params, body)) = args.iter().find_map(|a| if let Expr::Lambda(p, b2) = a { Some((p.clone(), (**b2).clone())) } else { None }) {
+                    let (an, bn) = (params.first().cloned().unwrap_or_else(|| "__a".into()), params.get(1).cloned().unwrap_or_else(|| "__b".into()));
+                    // Copy the list into a mutable working list.
+                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let work = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let zc = b.const_i64(0); let ccell = b.ref_new(zc);
+                    b.while_loop(|bb| { let i = bb.ref_get(ccell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
+                        |bb| { let i = bb.ref_get(ccell); let e = bb.coll_op(crate::ssa::CollOp::ListGet, &[rv, i]); bb.builtin(crate::ir::B::Append, &[work, e], STy::Unit); let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(ccell, ni); Ok(()) }).map_err(|e| format!("{}", e))?;
+                    // Bubble sort: outer i in 0..len, inner j in 0..len-1-i.
+                    let outerc = b.ref_new(zc);
+                    b.while_loop(|bb| { let i = bb.ref_get(outerc); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
+                        |bb| {
+                            let i = bb.ref_get(outerc);
+                            let one = bb.const_i64(1);
+                            let lim = bb.bin(crate::ssa::BinOp::Sub, len, i);
+                            let lim = bb.bin(crate::ssa::BinOp::Sub, lim, one);
+                            let jc = bb.ref_new(zc);
+                            bb.while_loop(|cc| { let j = cc.ref_get(jc); Ok(cc.bin(crate::ssa::BinOp::Lt, j, lim)) },
+                                |cc| {
+                                    let j = cc.ref_get(jc);
+                                    let a = cc.coll_op(crate::ssa::CollOp::ListGet, &[work, j]);
+                                    let one = cc.const_i64(1);
+                                    let j1 = cc.bin(crate::ssa::BinOp::Add, j, one);
+                                    let bv = cc.coll_op(crate::ssa::CollOp::ListGet, &[work, j1]);
+                                    let mut inner = vars.clone();
+                                    inner.insert(an.clone(), (a, K::Int)); inner.insert(bn.clone(), (bv, K::Int));
+                                    // Swift `by:` is "areInIncreasingOrder": cmp(a,bv)==true means a
+                                    // belongs before bv (already ordered) -> do NOT swap; swap when false.
+                                    let (ordered, _) = q_expr(cc, &body, cx, &inner).map_err(crate::ssa::SsaError::Msg)?;
+                                    let swap = cc.not(ordered);
+                                    cc.if_else(swap, |dd| { dd.coll_op(crate::ssa::CollOp::DictSet, &[work, j, bv]); dd.coll_op(crate::ssa::CollOp::DictSet, &[work, j1, a]); Ok(()) }, |_| Ok(())).map_err(|e| format!("{}", e))?;
+                                    cc.ref_set(jc, j1); Ok(())
+                                }).map_err(|e| format!("{}", e))?;
+                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(outerc, ni); Ok(())
+                        }).map_err(|e| format!("{}", e))?;
+                    return Ok((work, K::List(0)));
+                }
+            }
             let lam_ix = if matches!(m.as_str(), "map" | "filter" | "fold" | "forEach" | "any" | "all") {
                 args.iter().position(|a| matches!(a, Expr::Lambda(..)))
             } else { None };

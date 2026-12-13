@@ -80,3 +80,19 @@ fn sort_then_index_and_count() {
     assert_eq!(quartz::run(src).unwrap()[0..2].to_vec(), vec!["1", "3"]);
     assert_eq!(native(src, "sortc"), "1,3");
 }
+
+#[test]
+fn sorted_by_custom_comparator() {
+    // Swift `xs.sorted(by:)` — the closure is "areInIncreasingOrder". Ascending and descending.
+    let asc = "func main() { let xs: [Int] = [3,1,2]; let ys: [Int] = xs.sorted(by: { a, b in a < b }); for y in ys { print(y); } }";
+    assert_eq!(quartz::run(asc).unwrap()[0..3].to_vec(), vec!["1", "2", "3"]);
+    assert_eq!(native(asc, "asc"), "1,2,3");
+    let desc = "func main() { let xs: [Int] = [3,1,2]; let ys: [Int] = xs.sorted(by: { a, b in a > b }); for y in ys { print(y); } }";
+    assert_eq!(native(desc, "desc"), "3,2,1");
+}
+
+#[test]
+fn sorted_by_five_elements() {
+    let src = "func main() { let xs: [Int] = [5,3,9,1,7]; let ys: [Int] = xs.sorted(by: { a, b in a < b }); for y in ys { print(y); } }";
+    assert_eq!(native(src, "five"), "1,3,5,7,9");
+}

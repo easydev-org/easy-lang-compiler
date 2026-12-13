@@ -49,7 +49,12 @@ pub fn expand(src: &str) -> Result<String, String> {
         out.push(c as char);
         i += 1;
     }
-    if lits.is_empty() { return Ok(out); }
+    // The runtime helpers define `str_len`, `str_get`, `str_eq`, ... and are needed whenever the
+    // program USES a string operation, even with no string literal of its own (e.g. a function that
+    // only measures a string RETURNED from another module: `str_len(lib.greet())`). Inject the
+    // runtime when there is a literal OR any `str_` / `fl_str_` helper reference.
+    let uses_str = out.contains("str_") || out.contains("fl_str_");
+    if lits.is_empty() && !uses_str { return Ok(out); }
 
     // Build the literal-builder functions and the runtime helpers (prepended so the
     // helper fns are defined; Flint allows any order, but prepending is clear).
@@ -58,7 +63,10 @@ pub fn expand(src: &str) -> Result<String, String> {
     prelude.push_str(RUNTIME_STR);
     for (idx, bytes) in lits.iter().enumerate() {
         // fn __fl_lit__N() -> i64 { let p = fl_str_alloc(len); ...store bytes...; return p; }
-        prelude.push_str(&format!("fn {}__{}() -> i64 {{\n", FN_PREFIX, idx));
+        // Declared `str` so a string LITERAL type-checks as a string at call boundaries. The
+        // runtime representation is a word (pointer to a [len][bytes] buffer), which is what
+        // str_len/str_get etc. expect; `int <-> str` is permitted in the checker (same width).
+        prelude.push_str(&format!("fn {}__{}() -> str {{\n", FN_PREFIX, idx));
         prelude.push_str(&format!("  let p = fl_str_alloc({});\n", bytes.len()));
         for (bi, byte) in bytes.iter().enumerate() {
             prelude.push_str(&format!("  fl_str_put(p, {}, {});\n", bi, *byte));

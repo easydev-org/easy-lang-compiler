@@ -500,6 +500,11 @@ fn assignable(want: &Ty, got: &Ty) -> bool {
         // a struct value is passed as its address; `ref T` and `T` are interchangeable
         // at call boundaries in this backend (auto-ref), so accept ref<->value.
         (Ty::Ref(a), b) | (b, Ty::Ref(a)) => **a == *b,
+        // str <-> int: a Faleth string is carried as one 8-byte word (a pointer to a [len][bytes]
+        // buffer). The checker lets the word cross str/int boundaries so string literals (whose
+        // runtime is a word) flow into `str`-typed positions and str values feed raw-int helpers.
+        (Ty::Str, g) if g.is_int() || matches!(g, Ty::Bool) => true,
+        (w, Ty::Str) if w.is_int() || matches!(w, Ty::Bool) => true,
         _ => false,
     }
 }

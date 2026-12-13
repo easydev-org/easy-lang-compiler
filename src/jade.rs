@@ -1404,6 +1404,9 @@ impl Checker {
             (Ty::Fn(a1, r1), Ty::Fn(a2, r2)) => return self.assignable(a1, a2) && self.assignable(r1, r2),
             (Ty::Fn2(a1, b1, r1), Ty::Fn2(a2, b2, r2)) => return self.assignable(a1, a2) && self.assignable(b1, b2) && self.assignable(r1, r2),
             (Ty::Map(k1, v1), Ty::Map(k2, v2)) => return self.assignable(k1, k2) && self.assignable(v1, v2),
+            // Result is covariant in both arms: `Result<i64, str>` -> `Result<i64?, str>` (a non-null
+            // Ok widens to a nullable Ok type), and similarly for the error arm.
+            (Ty::Result(ok1, e1), Ty::Result(ok2, e2)) => return self.assignable(ok1, ok2) && self.assignable(e1, e2),
             _ => {}
         }
         // T is assignable to T? (a non-null value widens to nullable).

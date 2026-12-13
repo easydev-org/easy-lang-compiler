@@ -153,3 +153,18 @@ fn native_is_ok_and_is_err_match_interpreter() {
     let src = "fun main() { print(Ok(5).isOk())\nprint(Err(\"e\").isErr()) }";
     assert_eq!(native_out(src), "1,1");
 }
+
+#[test]
+fn result_with_nullable_ok_accepts_nonnull_and_null() {
+    // `Result<i64?, str>` is covariant: a non-null `Ok(5)` widens to the nullable Ok type, and
+    // `Ok(null)` is the nullable value. (Previously `Ok(5)` was wrongly rejected: assignable had
+    // no Result-vs-Result arm, so inner nullability was not considered.)
+    assert_eq!(run("fun main() { val r: Result<i64?, str> = Ok(5)\nprint(try { r } catch e { -1 }) }"), vec!["5"]);
+    assert_eq!(run("fun main() { val r: Result<i64?, str> = Ok(null)\nprint(try { r } catch e { -1 }) }"), vec![""]);
+}
+
+#[test]
+fn result_with_nullable_ok_still_rejects_wrong_inner_type() {
+    // Covariance must not accept an incompatible inner type.
+    assert!(rejected("fun main() { val r: Result<i64?, str> = Ok(\"x\")\nprint(1) }"));
+}

@@ -329,11 +329,19 @@ impl P {
             self.bump();
             let m = if matches!(self.peek(), Some(T::Kw(k)) if k == "mut") { self.bump(); true } else { false };
             let mut path = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("borrow target, got {:?}", o)) };
-            // Allow a field path: `&s.a.b` (borrow splitting on struct fields).
-            while self.at(".") {
-                self.bump();
-                let f = match self.bump() { Some(T::Id(f)) => f, o => return Err(format!("field after `.` in borrow, got {:?}", o)) };
-                path.push('.'); path.push_str(&f);
+            // Allow a borrow path of fields (`.f`) and indices (`[i]`): `&a[0]`, `&s.a[2].b`, etc.
+            loop {
+                if self.at(".") {
+                    self.bump();
+                    let f = match self.bump() { Some(T::Id(f)) => f, o => return Err(format!("field after `.` in borrow, got {:?}", o)) };
+                    path.push('.'); path.push_str(&f);
+                } else if self.at("[") {
+                    self.bump();
+                    // index: a literal integer for splitting; anything else is treated as opaque.
+                    let idx = match self.bump() { Some(T::Num(n)) => n.to_string(), _ => return Err("borrow index must be an integer literal".into()) };
+                    self.eat("]")?;
+                    path.push('['); path.push_str(&idx); path.push(']');
+                } else { break; }
             }
             return Ok(if m { Expr::BorrowMut(path) } else { Expr::Borrow(path) });
         }
@@ -455,24 +463,53 @@ impl VarInfo {
 fn paths_overlap(a: &str, b: &str) -> bool {
     if a.is_empty() || b.is_empty() { return true; }
     if a == b { return true; }
-    let ap = a.starts_with(b) && a.as_bytes().get(b.len()) == Some(&b'.');
-    let bp = b.starts_with(a) && b.as_bytes().get(a.len()) == Some(&b'.');
+    // A segment boundary is `.` (field) or `[` (index). `a` overlaps `b` if one is a strict
+    // prefix of the other cut at such a boundary; `a[0]` and `a[1]` diverge earlier, so disjoint.
+    fn is_boundary(c: u8) -> bool { c == b'.' || c == b'[' }
+    let ap = a.len() < b.len() && b.starts_with(a) && b.as_bytes().get(a.len()).map(|c| is_boundary(*c)).unwrap_or(false);
+    let bp = b.len() < a.len() && a.starts_with(b) && a.as_bytes().get(b.len()).map(|c| is_boundary(*c)).unwrap_or(false);
     ap || bp
 }
 
 /// Split a borrow path "s.a.b" into (base="s", rest="a.b"). A bare "s" yields ("s", "").
+/// Canonical loan path: strip a leading `.` (field separator); keep a leading `[` (index segment).
+fn norm_path(p: &str) -> alloc::string::String {
+    if let Some(rest) = p.strip_prefix('.') { alloc::string::String::from(rest) } else { alloc::string::String::from(p) }
+}
+
 fn split_path(p: &str) -> (&str, &str) {
-    match p.find('.') { Some(i) => (&p[..i], &p[i + 1..]), None => (p, "") }
+    // Split at the first boundary, keeping the boundary char in the remainder so `field_ty` and
+    // `paths_overlap` see the full structure: "s.a" -> ("s", ".a"); "a[0]" -> ("a", "[0]");
+    // bare "a" -> ("a", "").
+    match p.find(|c| c == '.' || c == '[') { Some(i) => (&p[..i], &p[i..]), None => (p, "") }
 }
 
 /// Resolve the type at `path` (dotted field path within a struct type). `""` = the type itself.
 fn field_ty<'a>(base: &'a Ty, path: &str, structs: &'a alloc::collections::BTreeMap<String, alloc::vec::Vec<(String, Ty)>>) -> Option<&'a Ty> {
     if path.is_empty() { return Some(base); }
     let mut cur = base;
-    for seg in path.split('.') {
+    // Tokenize into field segments (between `.`) and index segments (`[...]`, ignored for type).
+    let mut buf = alloc::string::String::new();
+    let mut segs: alloc::vec::Vec<alloc::string::String> = alloc::vec::Vec::new();
+    let mut in_index = false;
+    for ch in path.chars() {
+        match ch {
+            '[' => { if !buf.is_empty() { segs.push(core::mem::take(&mut buf)); } in_index = true; }
+            ']' => { if in_index { segs.push(alloc::string::String::from("[]")); in_index = false; } }
+            '.' => { if !in_index && !buf.is_empty() { segs.push(core::mem::take(&mut buf)); } }
+            c => { if !in_index { buf.push(c); } } // index contents (the number) are ignored for type
+        }
+    }
+    if !buf.is_empty() { segs.push(buf); }
+    for seg in segs {
+        if seg == "[]" {
+            // Index: step into the list's element type. A non-list index yields no type info.
+            cur = match cur { Ty::List(elem) => elem, _ => return None };
+            continue;
+        }
         let sn = match cur { Ty::Struct(n) => n, _ => return None };
         let fields = structs.get(sn)?;
-        let (_, t) = fields.iter().find(|(n, _)| n == seg)?;
+        let (_, t) = fields.iter().find(|(n, _)| n == &seg)?;
         cur = t;
     }
     Some(cur)
@@ -605,6 +642,25 @@ impl Ck {
                 Ty::List(Box::new(elem))
             }
             Expr::Index(coll, idx) => {
+                // Path-aware read: reading `a[k]` conflicts only with a MUTABLE loan whose path
+                // overlaps element `k` (index splitting) — not with a loan on a different element.
+                let idxlit = if let Expr::Int(n) = &**idx { Some(*n) } else { None };
+                if let (Expr::Var(vn), Some(k)) = (&**coll, idxlit) {
+                    if let Some(v) = self.vars.get(vn).cloned() {
+                        match v.st { St::Moved => self.fail(format!("use of moved value `{}`", vn)), St::Dropped => self.fail(format!("use of dropped value `{}`", vn)), St::Owned => {} }
+                        let elem_path = alloc::format!("[{}]", k);
+                        if v.loans.iter().any(|l| l.is_mut && paths_overlap(&l.path, &elem_path)) {
+                            self.fail(format!("cannot read `{}[{}]` while it is mutably borrowed", vn, k));
+                        }
+                        let it = self.check_expr(idx);
+                        let ct = v.ty.clone();
+                        return match ct {
+                            Ty::List(e) => { if it != Ty::Int { self.fail(format!("list index must be i64, got `{}`", it.show())); } *e }
+                            Ty::Map(kk, vv) => { if it != *kk && !(kk.is_owned() && it.is_owned()) { self.fail("map key mismatch".into()); } *vv }
+                            other => { self.fail(format!("index on non-list/map `{}`", other.show())); Ty::Int }
+                        };
+                    }
+                }
                 let ct = self.check_expr(coll);
                 let it = self.check_expr(idx);
                 match ct {
@@ -692,10 +748,11 @@ impl Ck {
                 if let Some(v) = self.vars.get(base).cloned() {
                     match v.st { St::Moved => self.fail(format!("cannot borrow moved value `{}`", base)), St::Dropped => self.fail(format!("cannot borrow dropped value `{}`", base)), St::Owned => {} }
                     // Field splitting: conflict only with a MUTABLE loan that overlaps this path.
-                    if let Some(l) = v.loans.iter().find(|l| l.is_mut && paths_overlap(&l.path, fpath)) {
+                    let np = norm_path(fpath);
+                    if let Some(l) = v.loans.iter().find(|l| l.is_mut && paths_overlap(&l.path, &np)) {
                         self.fail(format!("cannot shared-borrow `{}`: `{}` is mutably borrowed", path, l.path));
                     }
-                    if let Some(x) = self.vars.get_mut(base) { x.loans.push(Loan { path: alloc::string::String::from(fpath), is_mut: false }); }
+                    if let Some(x) = self.vars.get_mut(base) { x.loans.push(Loan { path: np, is_mut: false }); }
                     // Reference type: the field's type if a path, else the var's type.
                     let ft = field_ty(&v.ty, fpath, &self.structs).cloned().unwrap_or(v.ty.clone());
                     Ty::Ref(Box::new(ft))
@@ -706,10 +763,11 @@ impl Ck {
                 if let Some(v) = self.vars.get(base).cloned() {
                     if !v.mutable { self.fail(format!("cannot mutably borrow immutable `{}`", base)); }
                     match v.st { St::Moved => self.fail(format!("cannot borrow moved value `{}`", base)), St::Dropped => self.fail(format!("cannot borrow dropped value `{}`", base)), St::Owned => {} }
-                    if let Some(l) = v.loans.iter().find(|l| paths_overlap(&l.path, fpath)) {
+                    let np = norm_path(fpath);
+                    if let Some(l) = v.loans.iter().find(|l| paths_overlap(&l.path, &np)) {
                         self.fail(format!("cannot mutably borrow `{}`: `{}` is already borrowed", path, l.path));
                     }
-                    if let Some(x) = self.vars.get_mut(base) { x.loans.push(Loan { path: alloc::string::String::from(fpath), is_mut: true }); }
+                    if let Some(x) = self.vars.get_mut(base) { x.loans.push(Loan { path: np, is_mut: true }); }
                     let ft = field_ty(&v.ty, fpath, &self.structs).cloned().unwrap_or(v.ty.clone());
                     Ty::RefMut(Box::new(ft))
                 } else { self.fail(format!("unknown variable `{}`", base)); Ty::Int }
@@ -1027,12 +1085,19 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
         Expr::Var(n) => b.load(n).or_else(|_| vars.get(n).copied().ok_or_else(|| format!("graphite ssa: undefined `{}`", n)))?,
         Expr::Neg(x) => { let a = g_expr(b, x, fns, vars)?; b.neg(a) }
         Expr::Borrow(path) | Expr::BorrowMut(path) => {
-            // Borrows are erased to a value copy at codegen (ownership already checked). A field
-            // path `&s.a.b` loads `s` then walks the fields.
-            let mut it = path.split('.');
-            let base = it.next().unwrap_or("");
+            // Borrows are erased to a value copy at codegen (ownership already checked). The path
+            // `&s.a[2].b` is walked: load base, then field_get / index for each segment.
+            let base = split_path(path).0;
             let mut reg = *vars.get(base).ok_or_else(|| format!("borrow undefined `{}`", base))?;
-            for f in it { reg = b.field_get(reg, f); }
+            let mut seg = alloc::string::String::new();
+            for ch in path.chars().skip(base.len()) {
+                match ch {
+                    '.' | '[' => { if !seg.is_empty() { reg = b.field_get(reg, &seg); seg.clear(); } }
+                    ']' => { if !seg.is_empty() { let iv = b.const_i64(seg.parse::<i64>().unwrap_or(0)); reg = b.coll_op(crate::ssa::CollOp::DictGet, &[reg, iv]); seg.clear(); } }
+                    c => seg.push(c),
+                }
+            }
+            if !seg.is_empty() { reg = b.field_get(reg, &seg); }
             reg
         }
         Expr::Deref(r) => g_expr(b, r, fns, vars)?, // *ref = identity (ref is a copy)

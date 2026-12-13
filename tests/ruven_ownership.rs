@@ -119,3 +119,26 @@ fn allows_two_mutable_borrows_of_different_fields() {
 fn allows_borrow_of_nested_field_path() {
     assert!(!errs("struct Inner { x: str }\nstruct S { inner: Inner, b: str }\nfn main() { let s: S = S { inner: Inner { x: \"q\" }, b: \"y\" }; let r: &str = &s.inner.x; print(*r); }"));
 }
+
+// ---- index-level borrow splitting (`&a[0]`) ----
+
+#[test]
+fn allows_two_shared_borrows_of_different_indices() {
+    assert!(!errs("fn main() { let a: [i64] = [1, 2, 3]; let r0: &i64 = &a[0]; let r1: &i64 = &a[1]; print(*r0 + *r1); }"));
+}
+
+#[test]
+fn allows_mut_borrow_of_one_index_then_read_another() {
+    // &mut a[0] and reading a[1] target different elements -> legal split.
+    assert!(!errs("fn main() { let mut a: [i64] = [1, 2, 3]; let r: &mut i64 = &mut a[0]; print(a[1]); }"));
+}
+
+#[test]
+fn rejects_reading_an_index_while_it_is_mutably_borrowed() {
+    assert!(errs("fn main() { let mut a: [i64] = [1, 2, 3]; let r: &mut i64 = &mut a[0]; print(a[0]); }"));
+}
+
+#[test]
+fn index_borrow_runs_and_reads_the_right_element() {
+    assert_eq!(graphite::run("fn main() { let a: [i64] = [10, 20, 30]; let r: &i64 = &a[1]; print(*r); }").unwrap(), vec!["20"]);
+}

@@ -149,6 +149,7 @@ Defining mechanism: goroutine-style concurrency, and the runtime is **compiled i
 | **GOPATH / lack of real modules** | ✘ | real modules (`--import`) |
 | stdlib facades: string/number maps, Result | ✔ | written once over the shared `std/` |
 | ➕ concurrency shares the **same fibers/runtime as all languages** | ➕ | not a per-language scheduler |
+| ➕ **channel serialization semantics** — a `recv` *suspends* the goroutine and it resumes from exactly where it stopped (locals/accumulators survive the block); mailboxes are **FIFO** (sent order = received order); all-blocked-on-empty is a reported deadlock, not a hang | ➕ | `tests/gorn_channels.rs` pins FIFO order, state-survives-block, loop-receive counters, and deadlock detection |
 | ➕ same `Result`/`T?` as Kael & Sylth | ➕ | one optional/error model across the family |
 
 Rationale: Go's *simplicity + goroutines + compiled-in runtime* are the transplant; `panic/recover`,
@@ -306,7 +307,7 @@ happy-path).
 | **Sylth** (Swift) | **value semantics + ARC + `actor` isolation (async-by-default)** | struct copy independence, pass-by-value, struct return value, class reference sharing/alias, two structs don't share; **actor**: method-mutations persist, distinct actors independent, external field read AND write rejected (isolation), plain class keeps public fields; **dispatch**: a bare `obj.m();` statement on an actor is a *message* — deferred to the mailbox phase and run serialized in FIFO order after the sender continues (async is the default); `sync obj.m();` opts into an inline call; value-position calls (`print(obj.get())`) stay synchronous; a non-actor class with a same-named method is never deferred | `tests/sylth_value_semantics.rs`, `tests/sylth_actors.rs` |
 | **Faleth** (C/Zig) | **`defer`** deterministic cleanup | LIFO order, runs on `return`, captures args at defer time (Go semantics), nested-block scope order | `tests/faleth_defer.rs` |
 | **Kael** (Kotlin) | **null safety via flow narrowing** | nullable-as-nonnull rejected, then/else narrowing sound, early-return narrowing complete, narrowed program runs | `tests/kael_null_narrowing.rs` |
-| **Gorn** (Go) | **goroutine-style send/recv + EarthVM domains** | ordered message delivery, sum of N messages, cross-language messaging | `tests/earthvm_core_*.rs`, `tests/gorn_foreach.rs`, `tests/gorn_structs.rs` |
+| **Gorn** (Go) | **goroutine-style send/recv + EarthVM domains** | ordered message delivery, sum of N messages, cross-language messaging | `tests/earthvm_core_*.rs`, `tests/gorn_foreach.rs`, `tests/gorn_structs.rs`, `tests/gorn_channels.rs` |
 
 Fixes landed while doing this (real bugs, not new features): Sylth struct pass was by-reference
 (violated value semantics), struct return lost its value, borrow-checker allowed reading a mutably

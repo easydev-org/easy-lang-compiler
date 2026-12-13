@@ -645,6 +645,11 @@ pub struct Interp {
 
 /// A resumable activation of an SSA function (a generator/coroutine). Running it to a
 /// `Yield` suspends here, capturing `regs` and the current block so it can resume later.
+/// The outcome of stepping a task one slice: it yielded a value (generator `yield`),
+/// finished, or is BLOCKED on an empty `recv` (resumable — the recovery point is saved).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step { Yielded, Done, Blocked }
+
 struct Task {
     func: u16,
     regs: alloc::vec::Vec<SVal>,
@@ -767,52 +772,44 @@ impl Interp {
     /// is the SSA multi-domain scheduler (EarthVm): messaging + per-domain output, no stack VM.
     pub fn run_domains(progs: &[Program], nod: &mut crate::nodule::Nodule, doms: &[usize]) -> Result<(), SsaError> {
         if progs.len() != doms.len() { return Err(SsaError::Msg("domain count mismatch".into())); }
-        // One resumable interpreter per domain.
-        let mut interps: alloc::vec::Vec<Interp> = progs.iter().map(|p| {
-            let mut it = Interp::new(20_000_000);
-            it.domain = Some(0); // set per-domain below
-            let _ = p;
-            it
-        }).collect();
+        // One PERSISTENT interpreter per domain. Its `run_task` saves (regs, cur, pc) across a
+        // `recv` block, so each domain resumes from exactly where it stopped — local state
+        // (accumulators, loop counters, partially-consumed inputs) survives blocking. This is the
+        // goroutine/channel guarantee: a receive suspends the goroutine, it does not restart it.
+        let mut interps: alloc::vec::Vec<Interp> = progs.iter().map(|_| Interp::new(20_000_000)).collect();
         for (i, it) in interps.iter_mut().enumerate() {
             it.domain = Some(doms[i]);
             it.nodule = Some(nod as *mut crate::nodule::Nodule);
         }
-        // Each domain's program is either fresh or resumes from a saved state. We model the
-        // resumable state as (program, fidx, args, regs, cur-block) — but our Interp::call is
-        // not resumable; instead we re-run from the top each time a domain unblocks, capturing
-        // output idempotently by only replaying up to the first Yield. To keep it simple and
-        // correct for the demo subset, we use a per-domain "already printed" cursor.
+        // Start each domain's entry (func 0) as a suspended task, seeded at its entry block.
+        let mut tid: alloc::vec::Vec<usize> = alloc::vec::Vec::new();
+        for (i, prog) in progs.iter().enumerate() {
+            let t = interps[i].start_task(prog, 0, &[])?;
+            tid.push(t);
+        }
         let mut done = alloc::vec![false; progs.len()];
-        let mut printed: alloc::vec::Vec<usize> = alloc::vec![0; progs.len()];
         let mut guard = 0u32;
         loop {
             guard += 1;
-            if guard > 200_000 { return Err(SsaError::Msg("scheduler did not converge".into())); }
+            if guard > 2_000_000 { return Err(SsaError::Msg("scheduler did not converge".into())); }
             let mut any_progress = false;
             for i in 0..progs.len() {
                 if done[i] { continue; }
-                // Re-run domain i from the beginning; the shared Nodule holds its mailbox, so
-                // messages already delivered persist. We emit only NEW lines past `printed[i]`.
-                let prog = &progs[i];
-                let mut it = Interp::new(20_000_000);
-                it.domain = Some(doms[i]);
-                it.nodule = Some(nod as *mut crate::nodule::Nodule);
-                match it.run_collect(prog) {
-                    Ok(lines) => {
-                        for line in lines.iter().skip(printed[i]) { nod.emit(doms[i], line.clone()); printed[i] += 1; }
-                        done[i] = true;
-                        any_progress = true;
-                    }
-                    Err(SsaError::Yield) => { /* blocked on recv; retried after others */ }
-                    Err(e) => return Err(e),
+                match interps[i].run_task(&progs[i], tid[i])? {
+                    Step::Done => { done[i] = true; any_progress = true; }
+                    Step::Yielded => { any_progress = true; }
+                    Step::Blocked => { /* waiting on a message; retry after others run */ }
                 }
             }
             if done.iter().all(|d| *d) { break; }
             if !any_progress {
-                // no domain could make progress and none finished -> deadlock
+                // No domain could make progress and none finished -> genuine deadlock.
                 return Err(SsaError::Msg("deadlock: all domains blocked on empty mailboxes".into()));
             }
+        }
+        // Flush each domain's accumulated interpreter output into the shared Nodule domain `out`.
+        for (i, it) in interps.iter().enumerate() {
+            for line in &it.output { nod.emit(doms[i], line.clone()); }
         }
         Ok(())
     }
@@ -894,15 +891,20 @@ impl Interp {
         Ok(self.tasks.len() - 1)
     }
 
-    /// Resume task `tid`, running until it `Yield`s (returns `Ok(true)` with the value in
-    /// `task.yielded`) or completes (returns `Ok(false)` with the result in `task.result`).
-    fn resume_task(&mut self, prog: &Program, tid: usize) -> Result<bool, SsaError> {
+    /// Core task stepper. Runs task `tid` from its saved `(cur, pc)` until it yields a value,
+    /// finishes, or blocks on `recv`. In every case the register file and resume point are saved
+    /// back into the task, so a blocked task resumes from EXACTLY where it stopped — local state
+    /// (accumulators, loop counters) is preserved across a `recv` block. This is what gives
+    /// goroutine/channel semantics their statefulness; a naive "replay from the top" would lose it.
+    fn run_task(&mut self, prog: &Program, tid: usize) -> Result<Step, SsaError> {
         let func = self.tasks[tid].func;
         let mut regs = core::mem::take(&mut self.tasks[tid].regs);
         let mut cur = self.tasks[tid].cur;
         let mut pc = self.tasks[tid].pc;
+        // helper closure would borrow self; inline the save instead.
+        macro_rules! save { () => { self.tasks[tid].regs = regs; self.tasks[tid].cur = cur; self.tasks[tid].pc = pc; } }
         loop {
-            if self.budget == 0 { self.tasks[tid].regs = regs; self.tasks[tid].cur = cur; self.tasks[tid].pc = pc; return Err(SsaError::Msg("step budget exhausted".into())); }
+            if self.budget == 0 { save!(); return Err(SsaError::Msg("step budget exhausted".into())); }
             self.budget -= 1;
             let f = prog.funcs.get(func as usize).ok_or(SsaError::BadBlock(func as u32))?.clone();
             let blk = f.blocks.get(cur as usize).ok_or(SsaError::BadBlock(cur))?.clone();
@@ -910,15 +912,24 @@ impl Interp {
                 let ins = &blk.insts[pc];
                 if let Inst::Yield(vr) = ins {
                     let v = self.get(&regs, *vr)?.clone();
-                    self.tasks[tid].regs = regs;
-                    self.tasks[tid].cur = cur;
-                    self.tasks[tid].pc = pc + 1; // resume after the Yield
+                    let mut p2 = pc + 1; // resume after the Yield
+                    core::mem::swap(&mut pc, &mut p2);
+                    save!();
+                    pc = p2; // restore pc for the caller's perspective (unchanged below)
                     self.tasks[tid].started = true;
                     self.tasks[tid].yielded = Some(v);
-                    return Ok(true);
+                    return Ok(Step::Yielded);
                 }
-                self.exec_inst(prog, &mut regs, ins)?;
-                pc += 1;
+                match self.exec_inst(prog, &mut regs, ins) {
+                    Ok(()) => { pc += 1; }
+                    Err(SsaError::Yield) => {
+                        // Blocked on an empty mailbox: PAUSE at this exact instruction so it is
+                        // retried (not skipped) when a message arrives. All prior locals persist.
+                        save!();
+                        return Ok(Step::Blocked);
+                    }
+                    Err(e) => { save!(); return Err(e); }
+                }
             }
             // end of block: follow terminator
             let next_term = blk.term.clone();
@@ -929,9 +940,21 @@ impl Interp {
                     let (dst, dargs) = if cv.truthy() { (*t, ta.clone()) } else { (*fblk, fa.clone()) };
                     self.bind_params(&f, &mut regs, dst, &dargs)?; cur = dst; pc = 0;
                 }
-                Term::Ret(r) => { let v = self.get(&regs, *r)?.clone(); self.tasks[tid].regs = regs; self.tasks[tid].done = true; self.tasks[tid].result = v; return Ok(false); }
-                Term::Halt => { let v = regs.last().cloned().unwrap_or(SVal::Unit); self.tasks[tid].regs = regs; self.tasks[tid].done = true; self.tasks[tid].result = v; return Ok(false); }
+                Term::Ret(r) => { let v = self.get(&regs, *r)?.clone(); save!(); self.tasks[tid].done = true; self.tasks[tid].result = v; return Ok(Step::Done); }
+                Term::Halt => { let v = regs.last().cloned().unwrap_or(SVal::Unit); save!(); self.tasks[tid].done = true; self.tasks[tid].result = v; return Ok(Step::Done); }
             }
+        }
+    }
+
+    /// Resume task `tid`, running until it `Yield`s (returns `Ok(true)` with the value in
+    /// `task.yielded`) or completes (returns `Ok(false)` with the result in `task.result`).
+    /// A task that blocks on `recv` here (unexpected in generator/await contexts) is reported
+    /// as `Err(Yield)`; its state remains saved for a later resumption.
+    fn resume_task(&mut self, prog: &Program, tid: usize) -> Result<bool, SsaError> {
+        match self.run_task(prog, tid)? {
+            Step::Yielded => Ok(true),
+            Step::Done => Ok(false),
+            Step::Blocked => Err(SsaError::Yield),
         }
     }
 

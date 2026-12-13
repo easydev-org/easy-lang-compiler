@@ -226,7 +226,12 @@ impl Nodule {
     pub fn send(&mut self, to: usize, v: V) { if let Some(d) = self.domains.get_mut(to) { d.mailbox.push(v); } }
 
     /// Try to take a message from domain `id`'s mailbox (None = empty).
-    pub fn recv(&mut self, id: usize) -> Option<V> { self.domains.get_mut(id).and_then(|d| d.mailbox.pop()) }
+    /// FIFO: the oldest delivered message is received first (Go channel semantics), so a
+    /// sequence `send 1; send 2` followed by `recv a; recv b` yields `a == 1, b == 2`.
+    pub fn recv(&mut self, id: usize) -> Option<V> {
+        let d = self.domains.get_mut(id)?;
+        if d.mailbox.is_empty() { None } else { Some(d.mailbox.remove(0)) }
+    }
 
     /// Deep-copy a heap object from domain `from` into domain `to`, returning the new
     /// handle. Children (traced references) are copied recursively so the copy is a

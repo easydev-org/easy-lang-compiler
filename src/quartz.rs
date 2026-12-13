@@ -68,6 +68,7 @@ enum Stmt {
     Release(String),           // strong release (scope end for a var) — internal
     Yield(Expr),               // yield e; (inside a generator)
     ExprStmt(Expr),            // a bare expression statement, e.g. `bump(a);`
+    SyncCall(Box<Expr>, String, Vec<Expr>), // `sync recv.method(args);` — inline (non-deferred) call
     ForRange { var: String, lo: Expr, hi: Expr, body: Vec<Stmt> }, // for v in lo..hi { .. }
     ForIn { var: String, list: Expr, body: Vec<Stmt> },           // for v in list { .. }
 }
@@ -103,7 +104,7 @@ fn lex(src: &str) -> Result<Vec<T>, String> {
         if c.is_ascii_alphabetic() || c == b'_' {
             let s = i; while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
             let w = core::str::from_utf8(&b[s..i]).unwrap_or("").to_string();
-            let kw = matches!(w.as_str(), "class"|"struct"|"var"|"let"|"weak"|"func"|"return"|"if"|"else"|"while"|"true"|"false"|"init"|"deinit"|"print"|"in"|"yield"|"async"|"await"|"for"|"actor"|"self");
+            let kw = matches!(w.as_str(), "class"|"struct"|"var"|"let"|"weak"|"func"|"return"|"if"|"else"|"while"|"true"|"false"|"init"|"deinit"|"print"|"in"|"yield"|"async"|"await"|"for"|"actor"|"self"|"sync");
             o.push(if kw { T::Kw(w) } else { T::Id(w) }); continue;
         }
         let two = if i + 1 < b.len() { &src[i..i + 2] } else { "" };
@@ -325,6 +326,21 @@ impl P {
                 }
             }
             Some(T::Sym(s)) if s == "{" => { self.bump(); let b = self.parse_block(cl, st)?; Ok(Some(Stmt::Scope(b))) }
+            Some(T::Kw(k)) if k == "sync" => {
+                self.bump();
+                let recv = match self.peek().cloned() {
+                    Some(T::Kw(x)) if x == "self" => { self.bump(); Expr::Var("self".to_string()) }
+                    Some(T::Id(n)) => { self.bump(); Expr::Var(n) }
+                    _ => return Err("sync call receiver expected".into()),
+                };
+                self.eat(".")?;
+                let m = match self.bump() { Some(T::Id(f)) => f, o => return Err(format!("method name, got {:?}", o)) };
+                self.eat("(")?;
+                let mut args = Vec::new();
+                while !self.at(")") { args.push(self.parse_expr(cl, st)?); if self.at(",") { self.bump(); } }
+                self.eat(")")?; self.eat(";")?;
+                return Ok(Some(Stmt::SyncCall(Box::new(recv), m, args)));
+            }
             Some(T::Kw(k)) if k == "self" => {
                 self.bump();
                 // `self.method(args);` or `self.field = e`
@@ -677,6 +693,7 @@ impl<'a> Ck<'a> {
             Stmt::Release(_) => {}
             Stmt::Yield(e) => { let _ = self.check_expr(e); }
             Stmt::ExprStmt(e) => { let _ = self.check_expr(e); }
+            Stmt::SyncCall(r, m, args) => { let _ = self.check_expr(&Expr::Method(r.clone(), m.clone(), args.clone())); }
         }
     }
 }
@@ -698,7 +715,10 @@ pub fn check(src: &str) -> Result<(), ArcErr> {
 /// `deinit#N` markers so tests can observe lifetime behaviour.
 pub fn run(src: &str) -> Result<Vec<String>, String> {
     let prog = lower_ssa(src)?;
-    let it = crate::ssa::Interp::run_program_full(&prog).map_err(|e| format!("{}", e))?;
+    let mut it = crate::ssa::Interp::run_program_full(&prog).map_err(|e| format!("{}", e))?;
+    // Actor message phase (async-by-default): deferred actor-method messages are delivered to the
+    // per-actor mailbox (schedule queue) and run serialized here, in FIFO order, after main.
+    it.drain_microtasks(&prog).map_err(|e| format!("{}", e))?;
     // main's locals are released at scope exit — report the observable live count after.
     let mut out = it.output.clone();
     out.push(format!("live={}", it.live_objects()));
@@ -719,11 +739,11 @@ use crate::ssa::{BinOp, FnBuilder as Sb, Program as SP, ProgramBuilder as SPB, R
 
 /// Static kind of a variable/expression, enough to pick object- vs value-field ops.
 #[derive(Clone, Copy, PartialEq)]
-enum K { Int, Str, Class, Struct(usize) }
+enum K { Int, Str, Class(usize), Struct(usize) }
 
 fn kind_of(e: &Expr, classes: &[ClassDef], structs: &[StructDef]) -> K {
     match e {
-        Expr::New(_) => K::Class,
+        Expr::New(cn) => classes.iter().position(|c| c.name == *cn).map(K::Class).unwrap_or(K::Class(0)),
         Expr::StructNew(sn) => structs.iter().position(|s| s.name == *sn).map(K::Struct).unwrap_or(K::Struct(0)),
         Expr::Int(_) => K::Int,
         _ => K::Int,
@@ -779,7 +799,8 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
         Expr::New(cn) => {
             let c = cx.classes.iter().find(|c| c.name == *cn).ok_or_else(|| format!("no class {}", cn))?;
             let fs: alloc::vec::Vec<&str> = c.fields.iter().map(|(f, _)| f.as_str()).collect();
-            (b.new_obj(&fs), K::Class)
+            let ix = cx.classes.iter().position(|x| x.name == *cn).unwrap_or(0);
+            (b.new_obj(&fs), K::Class(ix))
         }
         Expr::StructNew(sn) => {
             let s = cx.structs.iter().find(|s| s.name == *sn).ok_or_else(|| format!("no struct {}", sn))?;
@@ -794,7 +815,7 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
         Expr::Field(r, f) => {
             let (rv, k) = q_expr(b, r, cx, vars)?;
             match k {
-                K::Class => (b.obj_get(rv, f), K::Int),
+                K::Class(_) => (b.obj_get(rv, f), K::Int),
                 K::Struct(_) => { let rec = b.ref_get(rv); (b.field_get(rec, f), K::Int) }
                 K::Int | K::Str => (b.obj_get(rv, f), K::Int),
             }
@@ -802,11 +823,12 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
         Expr::Method(r, m, args) => {
             let (rv, rk) = q_expr(b, r, cx, vars)?;
             // Actor/class method call -> call to the lifted `Class_method(self, args..)`.
-            if let K::Class = rk {
-                // Prefer the class of the receiver's static kind (K::Class carries no index here, so
-                // match any class that defines this method; `self.m()` inside a method resolves to the
-                // enclosing class because only one class in a program typically has it).
-                if let Some(cls) = cx.classes.iter().find(|c| c.methods.iter().any(|mm| mm.name == *m)) {
+            if let K::Class(rcix) = rk {
+                // Resolve against the receiver's static class first; fall back to a name match only
+                // when the index is unavailable (e.g. Class(0) from a helper return).
+                let cls_opt = cx.classes.get(rcix).filter(|c| c.methods.iter().any(|mm| mm.name == *m))
+                    .or_else(|| cx.classes.iter().find(|c| c.methods.iter().any(|mm| mm.name == *m)));
+                if let Some(cls) = cls_opt {
                     let fname = alloc::format!("{}_{}", cls.name, m);
                     if let Some(fi) = cx.fns.get(&fname).copied() {
                         let mut regs = alloc::vec::Vec::new();
@@ -1211,7 +1233,7 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
             };
             let rk = match cx.rets.get(name) {
                 Some(Kind::Struct(ix)) => K::Struct(*ix),
-                Some(Kind::Class(_)) => K::Class,
+                Some(Kind::Class(ix)) => K::Class(*ix),
                 Some(Kind::Str) => K::Str,
                 _ => K::Int,
             };
@@ -1311,7 +1333,52 @@ fn q_stmts(b: &mut Sb, stmts: &[Stmt], cx: &QCtx, vars: &mut alloc::collections:
             Stmt::Scope(body) => { q_stmts(b, body, cx, vars)?; }
             Stmt::Release(_) => {}
             Stmt::Yield(e) => { let (r, _) = qf!(e); b.yield_val(r); }
-            Stmt::ExprStmt(e) => { let _ = qf!(e); }
+            Stmt::SyncCall(recv, m, args) => {
+                // Opt-in synchronous actor call: inline `Class_method(self, args..)`.
+                let (rv, _) = qf!(recv);
+                let mut regs = alloc::vec::Vec::new();
+                regs.push(rv);
+                for a in args { regs.push(qf!(a).0); }
+                if let Some(cls) = cx.classes.iter().find(|c| c.methods.iter().any(|mm| mm.name == *m)) {
+                    let fname = alloc::format!("{}_{}", cls.name, m);
+                    if let Some(fi) = cx.fns.get(&fname).copied() { let _ = b.call(fi, &regs, STy::I64); }
+                }
+            }
+            Stmt::ExprStmt(e) => {
+                // ASYNC BY DEFAULT for fire-and-forget actor messages: a bare `obj.m(args);` statement
+                // on an actor (receiver != self) is delivered to the actor's mailbox (scheduled
+                // microtask) and runs serialized in the message phase. `sync obj.m();` opts into an
+                // inline call; value-position calls (`print(obj.get())`) also stay synchronous.
+                let mut deferred = false;
+                if let Expr::Method(recv, m, args) = e {
+                    let is_self = matches!(&**recv, Expr::Var(n) if n == "self");
+                    // Determine the receiver's class precisely when known, so a non-actor class that
+                    // happens to share a method name is NOT deferred.
+                    let recv_cix = match &**recv {
+                        Expr::New(cn) => cx.classes.iter().position(|c| c.name == *cn),
+                        Expr::Var(n) => vars.get(n).and_then(|(_, k)| if let K::Class(ix) = k { Some(*ix) } else { None }),
+                        _ => None,
+                    };
+                    let actor_cls = match recv_cix {
+                        Some(ix) => cx.classes.get(ix).filter(|c| c.is_actor && c.methods.iter().any(|mm| mm.name == *m)),
+                        None => cx.classes.iter().find(|c| c.is_actor && c.methods.iter().any(|mm| mm.name == *m)),
+                    };
+                    if !is_self && actor_cls.is_some() {
+                        let cls = actor_cls.unwrap();
+                        let fname = alloc::format!("{}_{}", cls.name, m);
+                        if let Some(fi) = cx.fns.get(&fname).copied() {
+                            let (rv, _) = qf!(recv);
+                            let mut regs = alloc::vec::Vec::new();
+                            regs.push(rv);
+                            for a in args { regs.push(qf!(a).0); }
+                            let clo = b.make_closure(fi, &regs);
+                            b.schedule(clo);
+                            deferred = true;
+                        }
+                    }
+                }
+                if !deferred { let _ = qf!(e); }
+            }
             Stmt::ForIn { var, list, body } => {
                 let (list_r, _) = qf!(list);
                 let len = b.coll_op(crate::ssa::CollOp::Len, &[list_r]);
@@ -1445,6 +1512,7 @@ fn rewrite_self_fields_stmt(st: &mut Stmt, fields: &[String]) {
         }
         Stmt::Assign(n, e) => { rewrite_self_fields_expr(e, fields); if fields.iter().any(|f| f == n) { *st = Stmt::Assign(n.clone(), e.clone()); /* handled below */ } }
         Stmt::Print(e) | Stmt::Return(e) | Stmt::Yield(e) | Stmt::ExprStmt(e) => rewrite_self_fields_expr(e, fields),
+        Stmt::SyncCall(r, _, args) => { rewrite_self_fields_expr(r, fields); for a in args { rewrite_self_fields_expr(a, fields); } }
         Stmt::FieldSet(b, _, e) => { rewrite_self_fields_expr(b, fields); rewrite_self_fields_expr(e, fields); }
         Stmt::If { cond, then, els } => { rewrite_self_fields_expr(cond, fields); for s in then { rewrite_self_fields_stmt(s, fields); } for s in els { rewrite_self_fields_stmt(s, fields); } }
         Stmt::While { cond, body } => { rewrite_self_fields_expr(cond, fields); for s in body { rewrite_self_fields_stmt(s, fields); } }
@@ -1520,7 +1588,7 @@ pub fn lower_ssa(src: &str) -> Result<SP, String> {
         b.gens = gens.clone();
         let mut vars: alloc::collections::BTreeMap<String, (Reg, K)> = alloc::collections::BTreeMap::new();
         for (i, (n, k)) in f.params.iter().enumerate() {
-            let kind = match k { Kind::Class(_) => K::Class, Kind::Struct(_) => K::Struct(0), Kind::Str => K::Str, _ => K::Int };
+            let kind = match k { Kind::Class(ix) => K::Class(*ix), Kind::Struct(_) => K::Struct(0), Kind::Str => K::Str, _ => K::Int };
             if let Kind::Struct(ix0) = k {
                 // VALUE semantics: copy the incoming struct record into a fresh cell in THIS frame,
                 // so mutations in the callee never affect the caller's value.
@@ -1545,7 +1613,7 @@ pub fn lower_ssa(src: &str) -> Result<SP, String> {
         let mut weak_names: alloc::collections::BTreeSet<String> = alloc::collections::BTreeSet::new();
         collect_weak_names(&f.body, &mut weak_names);
         for (n, (r, k)) in vars.iter() {
-            if *k == K::Class && !weak_names.contains(n) { b.obj_release(*r); }
+            if matches!(*k, K::Class(_)) && !weak_names.contains(n) { b.obj_release(*r); }
         }
         pb.add(b.finish());
     }

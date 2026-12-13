@@ -75,6 +75,8 @@ enum Stmt {
     SyncCall(Box<Expr>, String, Vec<Expr>), // `sync recv.method(args);` — inline (non-deferred) call
     ForRange { var: String, lo: Expr, hi: Expr, body: Vec<Stmt> }, // for v in lo..hi { .. }
     ForIn { var: String, list: Expr, body: Vec<Stmt> },           // for v in list { .. }
+    Break,                           // break; (exit the innermost loop)
+    Continue,                        // continue; (next iteration)
 }
 
 fn q_stmt_has_yield(s: &Stmt) -> bool {
@@ -108,7 +110,7 @@ fn lex(src: &str) -> Result<Vec<T>, String> {
         if c.is_ascii_alphabetic() || c == b'_' {
             let s = i; while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
             let w = core::str::from_utf8(&b[s..i]).unwrap_or("").to_string();
-            let kw = matches!(w.as_str(), "class"|"struct"|"var"|"let"|"weak"|"func"|"return"|"if"|"else"|"while"|"true"|"false"|"init"|"deinit"|"print"|"in"|"yield"|"async"|"await"|"for"|"actor"|"self"|"sync");
+            let kw = matches!(w.as_str(), "class"|"struct"|"var"|"let"|"weak"|"func"|"return"|"if"|"else"|"while"|"true"|"false"|"init"|"deinit"|"print"|"in"|"yield"|"async"|"await"|"for"|"actor"|"self"|"sync"|"break"|"continue");
             o.push(if kw { T::Kw(w) } else { T::Id(w) }); continue;
         }
         let two = if i + 1 < b.len() { &src[i..i + 2] } else { "" };
@@ -361,6 +363,8 @@ impl P {
                     Ok(Some(Stmt::ForIn { var, list: first, body }))
                 }
             }
+            Some(T::Kw(k)) if k == "break" => { self.bump(); self.eat(";")?; Ok(Some(Stmt::Break)) }
+            Some(T::Kw(k)) if k == "continue" => { self.bump(); self.eat(";")?; Ok(Some(Stmt::Continue)) }
             Some(T::Sym(s)) if s == "{" => { self.bump(); let b = self.parse_block(cl, st)?; Ok(Some(Stmt::Scope(b))) }
             Some(T::Kw(k)) if k == "sync" => {
                 self.bump();
@@ -732,6 +736,7 @@ impl<'a> Ck<'a> {
                 self.check_stmts(body);
                 match prev { Some(p) => { self.vars.insert(var.clone(), p); }, None => { self.vars.remove(var); } }
             }
+            Stmt::Break | Stmt::Continue => {}
             Stmt::Scope(b) => { self.check_stmts(b); }
             Stmt::Release(_) => {}
             Stmt::Yield(e) => { let _ = self.check_expr(e); }
@@ -1490,6 +1495,8 @@ fn q_stmts(b: &mut Sb, stmts: &[Stmt], cx: &QCtx, vars: &mut alloc::collections:
                     |bb| { let mut v = snap.clone(); q_stmts(bb, &body2, cx, &mut v) },
                 )?;
             }
+            Stmt::Break => { b.break_loop()?; }
+            Stmt::Continue => { b.continue_loop()?; }
             Stmt::Scope(body) => { q_stmts(b, body, cx, vars)?; }
             Stmt::Release(_) => {}
             Stmt::Yield(e) => { let (r, _) = qf!(e); b.yield_val(r); }
@@ -1683,6 +1690,7 @@ fn rewrite_self_fields_stmt(st: &mut Stmt, fields: &[String]) {
         Stmt::While { cond, body } => { rewrite_self_fields_expr(cond, fields); for s in body { rewrite_self_fields_stmt(s, fields); } }
         Stmt::ForIn { list, body, .. } => { rewrite_self_fields_expr(list, fields); for s in body { rewrite_self_fields_stmt(s, fields); } }
         Stmt::ForRange { lo, hi, body, .. } => { rewrite_self_fields_expr(lo, fields); rewrite_self_fields_expr(hi, fields); for s in body { rewrite_self_fields_stmt(s, fields); } }
+        Stmt::Break | Stmt::Continue => {}
         Stmt::Scope(bs) => { for s in bs { rewrite_self_fields_stmt(s, fields); } }
         _ => {}
     }
@@ -1698,6 +1706,7 @@ fn collect_weak_names(stmts: &[Stmt], out: &mut alloc::collections::BTreeSet<Str
             Stmt::While { body, .. } => collect_weak_names(body, out),
             Stmt::ForIn { body, .. } => collect_weak_names(body, out),
             Stmt::ForRange { body, .. } => collect_weak_names(body, out),
+            Stmt::Break | Stmt::Continue => {}
             Stmt::Scope(b) => collect_weak_names(b, out),
             _ => {}
         }
@@ -1729,6 +1738,7 @@ fn fix_field_assign(st: &mut Stmt, fields: &[String]) {
         Stmt::While { body, .. } => for s in body { fix_field_assign(s, fields); },
         Stmt::ForIn { body, .. } => for s in body { fix_field_assign(s, fields); },
         Stmt::ForRange { body, .. } => for s in body { fix_field_assign(s, fields); },
+        Stmt::Break | Stmt::Continue => {}
         Stmt::Scope(bs) => for s in bs { fix_field_assign(s, fields); },
         _ => {}
     }

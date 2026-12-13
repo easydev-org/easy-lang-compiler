@@ -9,6 +9,8 @@ use crate::ssa::{BinOp, FnBuilder, Program as SsaProgram, ProgramBuilder, Reg, T
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use alloc::rc::Rc;
+use core::cell::RefCell;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Tk { Int(i64), Str(String), Id(String), Op(String) }
@@ -73,6 +75,9 @@ struct Ci {
     print_kw: String,
     gens: alloc::collections::BTreeSet<u16>,
     structs: alloc::collections::BTreeMap<String, alloc::vec::Vec<String>>,
+    /// Deferred statements (`defer stmt`) registered in the current function, as token ranges, run
+    /// LIFO at every `return` and at the end of the function (Go semantics).
+    defers: Rc<RefCell<alloc::vec::Vec<alloc::vec::Vec<Tk>>>>,
 }
 
 impl Ci {
@@ -199,17 +204,86 @@ pub fn compile_program(src: &str, d: &Dialect) -> Result<SsaProgram, String> {
         }).collect();
         let mut b = FnBuilder::new(&d.name, &params);
         b.gens = gens.clone();
-        let mut ci = Ci { toks: toks[d.bs..d.be].to_vec(), fns: fns.clone(), vars: BTreeMap::new(), print_kw: dialect_pk.to_string(), gens: gens.clone(), structs: structs.clone() };
+        let mut ci = Ci { toks: toks[d.bs..d.be].to_vec(), fns: fns.clone(), vars: BTreeMap::new(), print_kw: dialect_pk.to_string(), gens: gens.clone(), structs: structs.clone(), defers: Rc::new(RefCell::new(alloc::vec::Vec::new())) };
         for (idx, pn) in d.params.iter().enumerate() {
             let is_rec = d.ptypes.get(idx).and_then(|t| t.as_ref()).map(|t| ci.structs.contains_key(t)).unwrap_or(false);
             ci.vars.insert(pn.clone(), if is_rec { Var::Record } else { Var::Scalar });
         }
         let mut q = 0usize;
         while q < ci.toks.len() { q = stmt(&mut b, &mut ci, q)?; }
+        // Run any still-registered defers at function end (fall-through / after a trailing return
+        // already cleared them). Only emit if the block hasn't terminated.
+        if !b.is_terminated() { run_defers(&mut b, &mut ci)?; }
         // fall-through returns 0 (Halt handled by finish)
         pb.add(b.finish());
     }
     pb.build()
+}
+
+/// End index (exclusive) of ONE statement (call / method-call / expression) starting at `p`. The
+/// lexer drops newlines, so a statement is bounded by: a `;`, a closing `}` at depth 0, OR the end of
+/// a balanced `(...)` / `[...]` call chain (method calls `.m(..)` continue the statement).
+fn single_stmt_end(toks: &[Tk], p: usize) -> usize {
+    let mut q = p;
+    let mut depth = 0i32;
+    let mut saw_paren = false;
+    while q < toks.len() {
+        match &toks[q] {
+            Tk::Op(o) if o == "(" || o == "[" || o == "{" => { depth += 1; if o == "(" { saw_paren = true; } }
+            Tk::Op(o) if o == ")" || o == "]" || o == "}" => {
+                if depth == 0 { break; } // stray close: end of this statement
+                depth -= 1;
+                if depth == 0 && saw_paren {
+                    // After the closing paren, continue only across `.method(...)` / `[i]` chains.
+                    let mut r = q + 1;
+                    if matches!(toks.get(r), Some(Tk::Op(x)) if x == "." || x == "[") { q += 1; continue; }
+                    let _ = r; let _ = &mut r;
+                    return q + 1;
+                }
+            }
+            Tk::Op(o) if o == ";" && depth == 0 => return q + 1,
+            _ => {}
+        }
+        q += 1;
+    }
+    q
+}
+
+/// End index (exclusive) of a single statement starting at `p`: up to a `;` at depth 0, or a balanced
+/// `{ .. }` block (inclusive) for control statements, or a following `}` / end of tokens.
+fn stmt_end_index(toks: &[Tk], p: usize) -> Result<usize, String> {
+    let mut q = p;
+    let mut depth = 0i32;
+    let mut saw_brace = false;
+    while q < toks.len() {
+        match &toks[q] {
+            Tk::Op(o) if o == "{" => { depth += 1; saw_brace = true; }
+            Tk::Op(o) if o == "}" => {
+                if depth == 0 { break; }
+                depth -= 1;
+                if depth == 0 && saw_brace { q += 1; break; }
+            }
+            Tk::Op(o) if o == ";" && depth == 0 => { q += 1; break; }
+            _ => {}
+        }
+        q += 1;
+    }
+    Ok(q)
+}
+
+/// Run the function's deferred statements in LIFO order (Go semantics), each on a clone of `ci` so
+/// the defer bodies share names/fns but don't disturb the live statement stream.
+fn run_defers(b: &mut FnBuilder, ci: &mut Ci) -> Result<(), String> {
+    let list: Vec<Vec<Tk>> = ci.defers.borrow().clone();
+    if list.is_empty() { return Ok(()); }
+    // Run in LIFO order; take a snapshot so re-entrancy does not double-run.
+    ci.defers.borrow_mut().clear();
+    for toks in list.into_iter().rev() {
+        let mut dc = Ci { toks, fns: ci.fns.clone(), vars: ci.vars.clone(), print_kw: ci.print_kw.clone(), gens: ci.gens.clone(), structs: ci.structs.clone(), defers: Rc::new(RefCell::new(alloc::vec::Vec::new())) };
+        let mut q = 0usize;
+        while q < dc.toks.len() { q = stmt(b, &mut dc, q)?; if q == 0 { break; } }
+    }
+    Ok(())
 }
 
 fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
@@ -261,12 +335,12 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
             let mut result: Result<(), String> = Ok(());
             // We need two closures; but FnBuilder::if_else takes FnOnce each. Use a shared
             // collected error via the closure return.
-            let mut then_ci = Ci { toks: then_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone() };
+            let mut then_ci = Ci { toks: then_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone(), defers: ci.defers.clone() };
             // For else-if, lower the remainder after `else` as a nested if by capturing it.
             let ei_toks = else_if_pos.map(|s| base_toks[s..].to_vec());
             let mut else_ci = Ci {
                 toks: match &else_toks { Some(t) => t.clone(), None => ei_toks.clone().unwrap_or_default() },
-                fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone(),
+                fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone(), defers: ci.defers.clone(),
             };
             b.if_else(cond,
                 |bb| { let mut q = 0usize; while q < then_ci.toks.len() { q = stmt(bb, &mut then_ci, q).map_err(crate::ssa::SsaError::Msg)?; } Ok(()) },
@@ -274,6 +348,16 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
             ).map_err(|e| alloc::format!("{}", e))?;
             let _ = &mut result;
             Ok(after)
+        }
+        Some(Tk::Id(w)) if w == "defer" => {
+            // `defer <stmt>`: capture ONE following statement (a call / method-call / expression —
+            // the lexer drops newlines, so bound it structurally by balanced `(...)`), and run it LIFO
+            // at each `return` and at the end of the function (Go semantics).
+            let stmt_start = p + 1;
+            let stmt_end = single_stmt_end(&ci.toks, stmt_start);
+            let toks = ci.toks[stmt_start..stmt_end].to_vec();
+            ci.defers.borrow_mut().push(toks);
+            Ok(stmt_end)
         }
         Some(Tk::Id(w)) if w == "break" => { b.break_loop().map_err(|e| alloc::format!("{}", e))?; Ok(p + 1) }
         Some(Tk::Id(w)) if w == "continue" => { b.continue_loop().map_err(|e| alloc::format!("{}", e))?; Ok(p + 1) }
@@ -288,8 +372,8 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
             let body_toks = ci.toks[body_start..body_end].to_vec();
             let vars_snap = ci.vars.clone();
             let fns = ci.fns.clone(); let pk = ci.print_kw.clone();
-            let mut cond_ci = Ci { toks: cond_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone() };
-            let mut body_ci = Ci { toks: body_toks, fns: fns, vars: vars_snap, print_kw: pk, gens: ci.gens.clone(), structs: ci.structs.clone() };
+            let mut cond_ci = Ci { toks: cond_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone(), defers: ci.defers.clone() };
+            let mut body_ci = Ci { toks: body_toks, fns: fns, vars: vars_snap, print_kw: pk, gens: ci.gens.clone(), structs: ci.structs.clone(), defers: ci.defers.clone() };
             b.while_loop(
                 |bb| {
                     let (c, _) = bool_expr(bb, &mut cond_ci, 0).map_err(crate::ssa::SsaError::Msg)?;
@@ -362,9 +446,9 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
             let body_toks = ci.toks[body_start..body_end].to_vec();
             let vars_snap = ci.vars.clone();
             let fns = ci.fns.clone(); let pk = ci.print_kw.clone();
-            let mut cond_ci = Ci { toks: cond_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone() };
-            let mut body_ci = Ci { toks: body_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone() };
-            let mut post_ci = Ci { toks: post_toks, fns, vars: vars_snap, print_kw: pk, gens: ci.gens.clone(), structs: ci.structs.clone() };
+            let mut cond_ci = Ci { toks: cond_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone(), defers: ci.defers.clone() };
+            let mut body_ci = Ci { toks: body_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone(), defers: ci.defers.clone() };
+            let mut post_ci = Ci { toks: post_toks, fns, vars: vars_snap, print_kw: pk, gens: ci.gens.clone(), structs: ci.structs.clone(), defers: ci.defers.clone() };
             // `for_loop` puts `post` in a dedicated latch block, so `continue` still runs it.
             b.for_loop(
                 |bb| { let (c, _) = bool_expr(bb, &mut cond_ci, 0).map_err(crate::ssa::SsaError::Msg)?; Ok(c) },
@@ -487,8 +571,14 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
         }
         Some(Tk::Id(w)) if w == "return" => {
             let p = p + 1;
-            if matches!(ci.peek(p), Some(Tk::Op(o)) if o == "}") { let z = b.const_i64(0); b.ret(z); Ok(p) }
-            else { let (r, np) = bool_expr(b, ci, p)?; b.ret(r); Ok(np) }
+            if matches!(ci.peek(p), Some(Tk::Op(o)) if o == "}") {
+                run_defers(b, ci)?;
+                let z = b.const_i64(0); b.ret(z); Ok(p)
+            } else {
+                let (r, np) = bool_expr(b, ci, p)?;
+                run_defers(b, ci)?;
+                b.ret(r); Ok(np)
+            }
         }
         Some(Tk::Id(_)) => {
             // assignment / method-call statement / index-set
@@ -591,7 +681,7 @@ fn scan_operand(toks: &[Tk], mut p: usize) -> usize {
 }
 
 fn operand_ci(ci: &Ci, toks: Vec<Tk>) -> Ci {
-    Ci { toks, fns: ci.fns.clone(), vars: ci.vars.clone(), print_kw: ci.print_kw.clone(), gens: ci.gens.clone(), structs: ci.structs.clone() }
+    Ci { toks, fns: ci.fns.clone(), vars: ci.vars.clone(), print_kw: ci.print_kw.clone(), gens: ci.gens.clone(), structs: ci.structs.clone(), defers: ci.defers.clone() }
 }
 
 /// After a list-producing method (map/filter/…), support a DIRECT postfix chain

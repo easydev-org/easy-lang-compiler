@@ -2270,6 +2270,17 @@ fn dict_regs(f: &Func, ret_dict: &alloc::collections::BTreeSet<u16>, gdfields: &
                     Inst::Call(r, fi, _) => { if ret_dict.contains(fi) { seeds.push(*r); } }
                     // A field holding a dict: reading it yields a dict.
                     Inst::FieldGet(r, _, name) | Inst::ObjGet(r, _, name) => { if gdfields.contains(name) { seeds.push(*r); } }
+                    // A DictGet whose source dict has DICT values yields a dict (`{"a":{"b":1}}`),
+                    // so a chained `m[k1][k2]` resolves the inner lookup as a dict.
+                    Inst::CollOp(r, CollOp::DictGet, a) => {
+                        if let Some(d) = a.first() {
+                            let dict_valued = b.insts.iter().any(|i| match i {
+                                crate::ssa::Inst::CollOp(_, CollOp::DictSet, da) if da.first() == Some(d) => da.get(2).map(|vv| is_dict.contains(vv)).unwrap_or(false),
+                                _ => false,
+                            });
+                            if dict_valued { seeds.push(*r); }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -3616,6 +3627,15 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
                     reg_val.insert(*r, dict);
                 }
                 CollOp::DictGet if dict_set.contains(&args[0]) => {
+                    let dict = get(reg_val, args[0])?;
+                    let key = get(reg_val, args[1])?;
+                    let z = fb.ins().iconst(types::I64, 0);
+                    let v = emit_dict_lookup(fb, dict, key, z);
+                    reg_val.insert(*r, v);
+                }
+                // The frontend may emit ListGet for a chained index whose base is actually a dict
+                // (`m[k1][k2]`); if the base register is a known dict, do a dict lookup.
+                CollOp::ListGet if dict_set.contains(&args[0]) => {
                     let dict = get(reg_val, args[0])?;
                     let key = get(reg_val, args[1])?;
                     let z = fb.ins().iconst(types::I64, 0);

@@ -2026,6 +2026,10 @@ impl Checker {
                             }
                         }
                         "distinct" => { if !args.is_empty() { self.fail("`distinct()` takes no args".into()); } return Ty::List(Box::new(elem)); }
+                        "joinToString" => { if args.is_empty() { self.fail("`joinToString(sep)` takes 1 arg".into()); } let _ = self.check_expr(&args[0]); return Ty::Str; }
+                        "onEach" => { if args.len() != 1 { self.fail("`onEach(lambda)` takes 1 lambda".into()); } let _ = self.check_expr(&args[0]); return Ty::List(Box::new(elem)); }
+                        "sumOf" => { if args.len() != 1 { self.fail("`sumOf(lambda)` takes 1 lambda".into()); } let at = self.check_expr(&args[0]); if let Ty::Fn(_, r) = &at { if !self.assignable(r, &Ty::Int) && !self.assignable(&Ty::Int, r) { self.fail("`sumOf` lambda must return an int".into()); } } return Ty::Int; }
+                        "distinctBy" => { if args.len() != 1 { self.fail("`distinctBy(lambda)` takes 1 lambda".into()); } let _ = self.check_expr(&args[0]); return Ty::List(Box::new(elem)); }
                         "indexOf" => { if args.len() != 1 { self.fail("`indexOf(x)` takes 1 arg".into()); } let at = self.check_expr(&args[0]); if !self.assignable(&at, &elem) { self.fail(format!("`indexOf` arg `{}` vs [{}]", at.show(), elem.show())); } return Ty::Int; }
                         "take" | "drop" => { if args.len() != 1 { self.fail(format!("`{}`(n) takes 1 arg", mname)); } let at = self.check_expr(&args[0]); if at != Ty::Int { self.fail(format!("`{}` needs an i64", mname)); } return Ty::List(Box::new(elem)); }
                         "zip" => {
@@ -3168,6 +3172,7 @@ fn infer_recv_ty(e: &Expr, env: &BTreeMap<String, Ty>, structs: &BTreeMap<String
         }
         // chunked/windowed return a list of lists, so `.size` on the result is recognized.
         // sortedBy/sortedByDescending return a list of the receiver's element type.
+        Expr::Method(recv2, m, _) if m == "onEach" || m == "distinctBy" || m == "also" => infer_recv_ty(recv2, env, structs, gens),
         Expr::Method(recv2, m, _) if m == "sortedBy" || m == "sortedByDescending" || m == "sorted_by_descending" => {
             match infer_recv_ty(recv2, env, structs, gens) {
                 Some(Ty::List(t)) => Some(Ty::List(t)),
@@ -4707,6 +4712,68 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                         Ok(())
                     }).map_err(|e| format!("{}", e))?;
                 acc
+            } else if mname == "joinToString" {
+                let sep = jssa_expr(b, &args[0], fns)?;
+                return Ok(b.builtin(B::Join, &[sep, r], STy::Str));
+            } else if mname == "onEach" {
+                // Run the lambda for each element (side effects), return the list unchanged.
+                let fv = jssa_expr(b, &args[0], fns)?;
+                let len = b.coll_op(CollOp::Len, &[r]);
+                let zero = b.const_i64(0);
+                let icell = b.ref_new(zero);
+                let list = r;
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                    |bb| {
+                        let i = bb.ref_get(icell);
+                        let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
+                        let _ = bb.call_ind(fv, elem);
+                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                        Ok(())
+                    }).map_err(|e| format!("{}", e))?;
+                return Ok(r);
+            } else if mname == "sumOf" {
+                let fv = jssa_expr(b, &args[0], fns)?;
+                let len = b.coll_op(CollOp::Len, &[r]);
+                let zero = b.const_i64(0);
+                let icell = b.ref_new(zero);
+                let accv = b.ref_new(zero);
+                let list = r;
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                    |bb| {
+                        let i = bb.ref_get(icell);
+                        let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
+                        let v = bb.call_ind(fv, elem);
+                        let cur = bb.ref_get(accv);
+                        let nv = bb.bin(BinOp::Add, cur, v);
+                        bb.ref_set(accv, nv);
+                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                        Ok(())
+                    }).map_err(|e| format!("{}", e))?;
+                return Ok(b.ref_get(accv));
+            } else if mname == "distinctBy" {
+                let fv = jssa_expr(b, &args[0], fns)?;
+                let len = b.coll_op(CollOp::Len, &[r]);
+                let zero = b.const_i64(0);
+                let icell = b.ref_new(zero);
+                let acc = b.coll_op(CollOp::NewList, &[]);
+                let keys = b.coll_op(CollOp::NewList, &[]);
+                let list = r;
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                    |bb| {
+                        let i = bb.ref_get(icell);
+                        let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
+                        let key = bb.call_ind(fv, elem);
+                        let idx = bb.builtin(B::IndexOf, &[keys, key], STy::I64);
+                        let zero2 = bb.const_i64(0);
+                        let present = bb.bin(BinOp::Ge, idx, zero2);
+                        bb.if_else(present, |_| Ok(()), |c| { c.builtin(B::Append, &[acc, elem], STy::Unit); c.builtin(B::Append, &[keys, key], STy::Unit); Ok(()) })?;
+                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                        Ok(())
+                    }).map_err(|e| format!("{}", e))?;
+                return Ok(acc);
             } else if mname == "distinct" {
                 let len = b.coll_op(CollOp::Len, &[r]);
                 let zero = b.const_i64(0);

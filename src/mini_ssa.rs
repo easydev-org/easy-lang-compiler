@@ -1188,6 +1188,14 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                         "contains" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Contains, &[recv, a], crate::ssa::Ty::Bool), q)); }
                         "indexOf" | "index_of" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::IndexOf, &[recv, a], crate::ssa::Ty::I64), q)); }
                         "containsKey" | "hasKey" => { let (k, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; let ks = b.builtin(crate::ir::B::Keys, &[recv], crate::ssa::Ty::Unit); return Ok((b.builtin(crate::ir::B::Contains, &[ks, k], crate::ssa::Ty::Bool), q)); }
+                        "remove" => {
+                            // `m.remove(k)` — remove the key in place, returning its value (or 0 if absent).
+                            let (k, nq) = bool_expr(b, ci, q)?; q = nq;
+                            q = ci.expect(q, ")")?;
+                            let got = b.coll_op(crate::ssa::CollOp::DictGet, &[recv, k]);
+                            b.coll_op(crate::ssa::CollOp::DictRemove, &[recv, k]);
+                            return Ok((got, q));
+                        }
                         "containsValue" => { let (v, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; let vs = b.builtin(crate::ir::B::Values, &[recv], crate::ssa::Ty::Unit); return Ok((b.builtin(crate::ir::B::Contains, &[vs, v], crate::ssa::Ty::Bool), q)); }
                         "entries" => { q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Keys, &[recv], crate::ssa::Ty::Unit); return chain_method(b, ci, v, Var::List, q); }
                         "keys" => { q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Keys, &[recv], crate::ssa::Ty::Unit); return chain_method(b, ci, v, Var::List, q); }

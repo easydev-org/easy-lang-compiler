@@ -51,3 +51,11 @@ fn index_assign_in_lambda_still_works() {
     assert_eq!(jade::run(src).unwrap(), vec!["5"]);
     assert_eq!(native(src, "assign"), "5");
 }
+
+#[test]
+fn chunked_transform_chunk_size() {
+    // The lambda parameter is a CHUNK list, so `it.size` resolves on both backends.
+    let src = "fun main() { println([1,2,3].chunked(2) { it.size }) }";
+    assert_eq!(jade::run(src).unwrap(), vec!["[2, 1]"]);
+    assert_eq!(native(src, "csize"), "[2, 1]");
+}

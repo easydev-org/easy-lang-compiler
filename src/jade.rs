@@ -3431,6 +3431,18 @@ fn rewrite_ext_typed_expr(e: &mut Expr, env: &mut BTreeMap<String, Ty>, exts: &B
                     if let Some(t) = et.clone() { for p in params.iter() { inner.insert(p.clone(), t.clone()); } }
                     rewrite_ext_typed_expr(body, &mut inner, exts, structs, gens);
                 }
+            } else if matches!(mname.as_str(), "chunked" | "windowed") && args.len() == 2 {
+                // Transform overload: the lambda parameter is a CHUNK (a list of the element type),
+                // so `it.size` / `it[i]` resolve inside the body.
+                let et = match infer_recv_ty(recv, env, structs, gens) { Some(Ty::List(t)) => Some(*t), _ => None };
+                if let Some(Expr::Lambda(params, body)) = args.get_mut(1) {
+                    let mut inner = env.clone();
+                    if let Some(t) = et.clone() {
+                        let chunk = Ty::List(Box::new(t));
+                        for p in params.iter() { inner.insert(p.clone(), chunk.clone()); }
+                    }
+                    rewrite_ext_typed_expr(body, &mut inner, exts, structs, gens);
+                }
             } else {
                 for a in args.iter_mut() { rewrite_ext_typed_expr(a, env, exts, structs, gens); }
             }

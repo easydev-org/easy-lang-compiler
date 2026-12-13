@@ -1221,7 +1221,14 @@ impl P {
                             els = Some(e);
                         } else {
                             if els.is_some() { return Err("`else` must be the last arm of `when`".into()); }
-                            let c = self.parse_expr()?;
+                            // Multiple comma-separated conditions before `->` mean OR
+                            // (`when { a, b -> ... }` fires when a OR b holds).
+                            let mut c = self.parse_expr()?;
+                            while self.at_sym(",") {
+                                self.bump();
+                                let c2 = self.parse_expr()?;
+                                c = Expr::Bin("||".to_string(), Box::new(c), Box::new(c2));
+                            }
                             let e = if self.at_sym("->") { self.bump(); self.parse_expr()? }
                                     else { self.eat_sym("{")?; let x = self.parse_expr()?; self.eat_sym("}")?; x };
                             arms.push((c, e));

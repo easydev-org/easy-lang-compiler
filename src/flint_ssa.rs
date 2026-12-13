@@ -417,9 +417,13 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                         b.coll_op(crate::ssa::CollOp::DictGet, &[r, ir])
                     }
                     Kind::Array => {
+                        // 1-based index; pass the known length so native can bounds-guard (return 0
+                        // when out of range instead of reading arbitrary memory).
                         let one = b.const_i64(1);
                         let ir1 = b.bin(SBin::Add, ir, one);
-                        b.arr_index(&[r, ir1])
+                        let len = _fl.iter().find(|(n, _, _)| n == "__len").map(|(_, n, _)| *n).unwrap_or(0);
+                        let lr = b.const_i64(len);
+                        b.arr_index_bounded(r, ir1, lr)
                     }
                     _ => return Err("flint ssa: index on non-array".into()),
                 }
@@ -663,7 +667,8 @@ fn lower_stmt(b: &mut Sb, s: &Stmt, cx: &mut Cx) -> Result<(), String> {
                 if let Some(n) = inner.split(';').nth(1).and_then(|s| s.trim().parse::<i64>().ok()) {
                     let nr = b.const_i64(n);
                     let arr = b.zeros(&[nr]);
-                    cx.aggs.kinds.insert(name.clone(), (arr, Kind::Array, Vec::new()));
+                    // Record the flattened length so index reads/writes can emit a native bounds guard.
+                    cx.aggs.kinds.insert(name.clone(), (arr, Kind::Array, alloc::vec![(alloc::string::String::from("__len"), n, alloc::string::String::new())]));
                 } else {
                     // `[T]` dynamic list — an empty heap list.
                     let lst = b.coll_op(crate::ssa::CollOp::NewList, &[]);
@@ -720,9 +725,12 @@ fn lower_stmt(b: &mut Sb, s: &Stmt, cx: &mut Cx) -> Result<(), String> {
                     b.mem_store(addr, v);
                 }
                 Kind::Array => {
+                    // 1-based index with a length guard so an out-of-range store is a no-op on native.
                     let one = b.const_i64(1);
                     let ir1 = b.bin(SBin::Add, ir, one);
-                    b.arr_set(&[r, ir1, v]);
+                    let len = _fl.iter().find(|(nm, _, _)| nm == "__len").map(|(_, n, _)| *n).unwrap_or(0);
+                    let lr = b.const_i64(len);
+                    b.arr_set_bounded(r, ir1, lr, v);
                 }
                 _ => {
                     // m.field[i] = v : fixed-array struct field indexed -> MemStore

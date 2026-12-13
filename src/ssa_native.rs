@@ -1980,6 +1980,63 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
                     let v = fb.ins().load(types::I64, ir::MemFlags::new(), addr, 0);
                     reg_val.insert(*r, v);
                 }
+                ArrOp::IndexBounded => {
+                    // args = [base, idx(1-based), len] -> branch: load only when in range, else 0.
+                    // The load MUST be guarded by control flow (not a select): forming the OOB
+                    // address and loading it faults (SIGSEGV), so the guarded branch is required.
+                    let base = get(reg_val, args[0])?;
+                    let idx = get(reg_val, args[1])?;
+                    let len = get(reg_val, args[2])?;
+                    let one = fb.ins().iconst(types::I64, 1);
+                    let lo_ok = fb.ins().icmp(ir::condcodes::IntCC::SignedGreaterThanOrEqual, idx, one);
+                    let hi_ok = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThanOrEqual, idx, len);
+                    let inb = fb.ins().band(lo_ok, hi_ok);
+                    let slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+                    let saddr = fb.ins().stack_addr(types::I64, slot, 0);
+                    let load_b = fb.create_block();
+                    let zero_b = fb.create_block();
+                    let done_b = fb.create_block();
+                    fb.ins().brif(inb, load_b, &[], zero_b, &[]);
+                    fb.switch_to_block(load_b);
+                    let i0 = fb.ins().isub(idx, one);
+                    let eight = fb.ins().iconst(types::I64, 8);
+                    let off = fb.ins().imul(i0, eight);
+                    let addr = fb.ins().iadd(base, off);
+                    let v = fb.ins().load(types::I64, ir::MemFlags::new(), addr, 0);
+                    fb.ins().store(ir::MemFlags::new(), v, saddr, 0);
+                    fb.ins().jump(done_b, &[]);
+                    fb.switch_to_block(zero_b);
+                    let zero = fb.ins().iconst(types::I64, 0);
+                    fb.ins().store(ir::MemFlags::new(), zero, saddr, 0);
+                    fb.ins().jump(done_b, &[]);
+                    fb.switch_to_block(done_b);
+                    let res = fb.ins().load(types::I64, ir::MemFlags::new(), saddr, 0);
+                    reg_val.insert(*r, res);
+                }
+                ArrOp::SetBounded => {
+                    // args = [base, idx(1-based), len, val] -> store only when in range.
+                    let base = get(reg_val, args[0])?;
+                    let idx = get(reg_val, args[1])?;
+                    let len = get(reg_val, args[2])?;
+                    let val = get(reg_val, args[3])?;
+                    let one = fb.ins().iconst(types::I64, 1);
+                    let lo_ok = fb.ins().icmp(ir::condcodes::IntCC::SignedGreaterThanOrEqual, idx, one);
+                    let hi_ok = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThanOrEqual, idx, len);
+                    let inb = fb.ins().band(lo_ok, hi_ok);
+                    let store_b = fb.create_block();
+                    let done_b = fb.create_block();
+                    fb.ins().brif(inb, store_b, &[], done_b, &[]);
+                    fb.switch_to_block(store_b);
+                    let i0 = fb.ins().isub(idx, one);
+                    let eight = fb.ins().iconst(types::I64, 8);
+                    let off = fb.ins().imul(i0, eight);
+                    let addr = fb.ins().iadd(base, off);
+                    fb.ins().store(ir::MemFlags::new(), val, addr, 0);
+                    fb.ins().jump(done_b, &[]);
+                    fb.switch_to_block(done_b);
+                    let z0 = fb.ins().iconst(types::I64, 0);
+                    reg_val.insert(*r, z0);
+                }
                 ArrOp::Set => {
                     // args[0]=base, args[1]=1-based idx, args[2]=val
                     let base = get(reg_val, args[0])?;

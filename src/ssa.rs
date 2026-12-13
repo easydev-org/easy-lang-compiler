@@ -292,8 +292,14 @@ pub enum ArrOp {
     Zeros,
     /// a[i, j, …] — element read (1-based).
     Index,
+    /// a[i, len] — 1-based single-index read with an explicit flattened length, so the native
+    /// backend bounds-checks against `len` (returns 0 when out of range). Interpreter uses shape.
+    IndexBounded,
     /// a[i, j, …] = v — in-place element write (cell-free: mutates the array value).
     Set,
+    /// a[i, len] = v — 1-based single-index write with an explicit length guard (native skips the
+    /// store when out of range). Interpreter uses shape.
+    SetBounded,
     /// sum(a) — sum of the flat data.
     Sum,
     /// a .op b — element-wise broadcast (scalar or same-shape array); `op` selects the binop.
@@ -1420,6 +1426,39 @@ impl Interp {
                             flat = flat * shape[d] + (k - 1);
                         }
                         SVal::Int(*data.get(flat).unwrap_or(&0))
+                    }
+                    IndexBounded => {
+                        // args = [arr, idx(1-based), len]; interpreter bounds via shape but ALSO
+                        // honor len so behavior matches native exactly.
+                        let arr = self.get(regs, args[0])?.clone();
+                        let (shape, data) = match arr {
+                            SVal::Arr { shape, data } => (shape, data),
+                            SVal::Cell(i) => match self.cells.get(i).cloned() {
+                                Some(SVal::Arr { shape, data }) => (shape, data),
+                                _ => return Err(SsaError::Type("index on non-array".into())),
+                            },
+                            _ => return Err(SsaError::Type("index on non-array".into())),
+                        };
+                        let k = self.get(regs, args[1])?.as_int()?;
+                        let len = self.get(regs, args[2])?.as_int()?;
+                        if k < 1 || k > len || k as usize > shape.first().copied().unwrap_or(0) {
+                            return Err(SsaError::Msg("index out of bounds".into()));
+                        }
+                        SVal::Int(*data.get((k - 1) as usize).unwrap_or(&0))
+                    }
+                    SetBounded => {
+                        // args = [cell(arr), idx(1-based), len, value]
+                        let cellv = self.get(regs, args[0])?.clone();
+                        let ci = match cellv { SVal::Cell(i) => i, _ => return Err(SsaError::Type("array store needs a cell".into())) };
+                        let k = self.get(regs, args[1])?.as_int()?;
+                        let len = self.get(regs, args[2])?.as_int()?;
+                        let val = self.get(regs, args[3])?.as_int()?;
+                        let shape0 = match self.cells.get(ci) { Some(SVal::Arr { shape, .. }) => shape.first().copied().unwrap_or(0), _ => return Err(SsaError::Type("store on non-array".into())) };
+                        if k < 1 || k > len || k as usize > shape0 { return Err(SsaError::Msg("index out of bounds".into())); }
+                        if let Some(SVal::Arr { data, .. }) = self.cells.get_mut(ci) {
+                            if let Some(slot) = data.get_mut((k - 1) as usize) { *slot = val; }
+                        }
+                        return Ok(()); // in-place store: no result register
                     }
                     Set => {
                         // args[0]=cell(array), args[1..n]=indices, last=value
@@ -2557,15 +2596,29 @@ impl FnBuilder {
         self.push(Inst::ArrOp(r, ArrOp::Zeros, dims.to_vec()));
         r
     }
-    /// `dst = a[i, j, …]` (args = array then indices).
+    /// `dst = a[i, j, …]` (args = array then indices). The interpreter bounds-checks via the array's
+    /// shape; native has no shape metadata, so callers that know the length should use
+    /// `arr_index_bounded` to also pass it for a native-side guard.
     pub fn arr_index(&mut self, args: &[Reg]) -> Reg {
         let r = self.fresh(Ty::Unit);
         self.push(Inst::ArrOp(r, ArrOp::Index, args.to_vec()));
         r
     }
+    /// `dst = a[i]` with an explicit flattened length `len` as the LAST operand, so the native
+    /// backend can bounds-check 1-based index `i` against `len` (return 0 when out of range instead
+    /// of reading arbitrary memory). The interpreter ignores the trailing len (it uses the shape).
+    pub fn arr_index_bounded(&mut self, arr: Reg, idx: Reg, len: Reg) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::ArrOp(r, ArrOp::IndexBounded, alloc::vec![arr, idx, len]));
+        r
+    }
     /// `a[i, j, …] = v` (args = array, indices…, value).
     pub fn arr_set(&mut self, args: &[Reg]) {
         self.push(Inst::ArrOp(u32::MAX, ArrOp::Set, args.to_vec()));
+    }
+    /// `a[i] = v` with an explicit length guard (see `arr_index_bounded`). Operands: arr, idx, len, value.
+    pub fn arr_set_bounded(&mut self, arr: Reg, idx: Reg, len: Reg, val: Reg) {
+        self.push(Inst::ArrOp(u32::MAX, ArrOp::SetBounded, alloc::vec![arr, idx, len, val]));
     }
     /// `dst = sum(a)`.
     pub fn arr_sum(&mut self, a: Reg) -> Reg {

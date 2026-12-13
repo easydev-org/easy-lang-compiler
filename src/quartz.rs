@@ -772,7 +772,7 @@ impl<'a> Ck<'a> {
                 for a in args { let _ = self.check_expr(a); }
                 // String/collection methods: case/trim/replace return Str; len/find/bytes/index-of Int.
                 match m.as_str() {
-                    "reversed" | "reverse" | "sorted" | "enumerate" | "distinct" | "take" | "drop" | "skip" | "zip" | "flatten" | "chunked" | "flatMap" | "windowed" | "zipWith" | "partition" => Kind::List(0),
+                    "reversed" | "reverse" | "sorted" | "enumerate" | "distinct" | "take" | "drop" | "skip" | "zip" | "flatten" | "chunked" | "flatMap" | "windowed" | "zipWith" | "partition" | "prefix" | "suffix" | "dropFirst" | "dropLast" => Kind::List(0),
                     "sort" => Kind::List(0),
                     "split" | "bytes" => Kind::List(2),
                     "keys" => match recv_k { Kind::Map(kt, _) => Kind::List(kt), _ => Kind::List(0) },
@@ -1442,10 +1442,11 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                         }).map_err(|e| format!("{}", e))?;
                     out
                 }
-                "take" | "drop" | "skip" => {
+                "prefix" | "suffix" | "take" | "drop" | "skip" => {
+                    // prefix/suffix are Swift aliases of take/ from-head / from-tail.
                     let n = aregs[0];
                     let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
-                    let is_take = m == "take";
+                    let is_take = m == "take" || m == "prefix";
                     let zero = b.const_i64(0);
                     let start = if is_take { zero } else { n };
                     let list = rv;

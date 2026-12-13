@@ -1318,6 +1318,12 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                             gen_sort_inplace(b, recv);
                             return chain_method(b, ci, recv, Var::List, q);
                         }
+                        "sortedDescending" => {
+                            q = ci.expect(q, ")")?;
+                            gen_sort_inplace(b, recv);
+                            let rv = b.builtin(crate::ir::B::Reversed, &[recv], crate::ssa::Ty::Unit);
+                            return chain_method(b, ci, rv, Var::List, q);
+                        }
                         "enumerate" => { q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Enumerate, &[recv], crate::ssa::Ty::Unit); return chain_method(b, ci, v, Var::ListOfList, q); }
                         "zip" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Zip, &[recv, a], crate::ssa::Ty::Unit); return chain_method(b, ci, v, Var::ListOfList, q); }
                         "distinct" => {

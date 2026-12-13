@@ -2908,7 +2908,15 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
                 reg_val.insert(*r, emit_list_count_native(fb, base, val));
             } else if matches!(b, crate::ir::B::Contains) && args.len()==2 {
                 let base = get(reg_val, args[0])?; let val = get(reg_val, args[1])?;
-                reg_val.insert(*r, emit_list_contains_native(fb, base, val));
+                // String receiver: substring test via find(s, sub) >= 0. Otherwise list membership.
+                let v = if str_set.contains(&args[0]) && str_set.contains(&args[1]) {
+                    let idx = emit_str_find_native(fb, base, val);
+                    let ok = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThanOrEqual, idx, 0);
+                    fb.ins().uextend(types::I64, ok)
+                } else {
+                    emit_list_contains_native(fb, base, val)
+                };
+                reg_val.insert(*r, v);
             } else if matches!(b, crate::ir::B::IndexOf) && args.len()==2 {
                 let base = get(reg_val, args[0])?; let val = get(reg_val, args[1])?;
                 reg_val.insert(*r, emit_list_indexof_native(fb, base, val));

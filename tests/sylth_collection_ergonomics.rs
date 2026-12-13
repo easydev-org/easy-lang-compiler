@@ -57,3 +57,26 @@ fn first_last_properties() {
     assert_eq!(quartz::run(src).unwrap()[0..2].to_vec(), vec!["3", "2"]);
     assert_eq!(native(src, "firstlast"), "3,2");
 }
+
+#[test]
+fn in_place_sort() {
+    // Swift `xs.sort()` mutates in place; Sylth lists are SSA values, so the statement rebinds the
+    // variable to the sorted list. Previously "unknown method `sort`".
+    let src = "func main() { var xs: [Int] = [3,1,2]; xs.sort(); for x in xs { print(x); } }";
+    assert_eq!(quartz::run(src).unwrap()[0..3].to_vec(), vec!["1", "2", "3"]);
+    assert_eq!(native(src, "sort"), "1,2,3");
+}
+
+#[test]
+fn in_place_reverse() {
+    let src = "func main() { var xs: [Int] = [1,2,3]; xs.reverse(); for x in xs { print(x); } }";
+    assert_eq!(quartz::run(src).unwrap()[0..3].to_vec(), vec!["3", "2", "1"]);
+    assert_eq!(native(src, "rev"), "3,2,1");
+}
+
+#[test]
+fn sort_then_index_and_count() {
+    let src = "func main() { var xs: [Int] = [3,1,2]; xs.sort(); print(xs[0]); print(xs.count); }";
+    assert_eq!(quartz::run(src).unwrap()[0..2].to_vec(), vec!["1", "3"]);
+    assert_eq!(native(src, "sortc"), "1,3");
+}

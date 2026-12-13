@@ -725,6 +725,7 @@ impl<'a> Ck<'a> {
                 // String/collection methods: case/trim/replace return Str; len/find/bytes/index-of Int.
                 match m.as_str() {
                     "reversed" | "reverse" | "sorted" | "enumerate" | "distinct" | "take" | "drop" | "skip" | "zip" | "flatten" | "chunked" | "flatMap" | "windowed" | "zipWith" | "partition" => Kind::List(0),
+                    "sort" => Kind::List(0),
                     "split" | "bytes" => Kind::List(2),
                     "keys" => match recv_k { Kind::Map(kt) => Kind::List(kt), _ => Kind::List(0) },
                     "values" => Kind::List(0),
@@ -1672,6 +1673,21 @@ fn q_stmts(b: &mut Sb, stmts: &[Stmt], cx: &QCtx, vars: &mut alloc::collections:
                             let clo = b.make_closure(fi, &regs);
                             b.schedule(clo);
                             deferred = true;
+                        }
+                    }
+                }
+                // In-place collection mutators on a variable: `xs.sort()` / `xs.reverse()`.
+                // Sylth lists are SSA values, so mutate by rebinding the variable to the new list.
+                if let Expr::Method(recv, m, args) = e {
+                    if args.is_empty() && matches!(m.as_str(), "sort" | "reverse") {
+                        if let Expr::Var(n) = &**recv {
+                            if let Some((old_r, K::List(_))) = vars.get(n).cloned() {
+                                let new_r = if m == "sort" { b.builtin(crate::ir::B::Sorted, &[old_r], STy::Unit) }
+                                            else { b.builtin(crate::ir::B::Reversed, &[old_r], STy::Unit) };
+                                b.define(n, new_r);
+                                vars.insert(n.clone(), (new_r, K::List(0)));
+                                deferred = true;
+                            }
                         }
                     }
                 }

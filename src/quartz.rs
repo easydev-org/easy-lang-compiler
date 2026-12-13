@@ -779,7 +779,8 @@ impl<'a> Ck<'a> {
                     "values" => Kind::List(0),
                     "containsKey" | "hasKey" => Kind::Bool,
                     // String-returning methods.
-                    "upper" | "uppercase" | "lower" | "lowercase" | "trim" | "replace" | "join" | "joined" => Kind::Str,
+                    "upper" | "uppercase" | "uppercased" | "lower" | "lowercase" | "lowercased" | "trim" | "trimmed" | "replace" | "replacing" | "join" | "joined" => Kind::Str,
+                    "hasPrefix" | "has_prefix" | "hasSuffix" | "has_suffix" => Kind::Bool,
                     _ => Kind::Int,
                 }
             }
@@ -1469,11 +1470,13 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                 "sorted" => b.builtin(B::Sorted, &[rv], STy::Unit),
                 "isEmpty" | "is_empty" => { let ln = b.coll_op(crate::ssa::CollOp::Len, &[rv]); let z = b.const_i64(0); b.bin(crate::ssa::BinOp::Eq, ln, z) }
                 "join" | "joined" => b.builtin(B::Join, &[aregs[0], rv], STy::Str),
-                "upper" | "uppercase" => b.builtin(B::Upper, &[rv], STy::Str),
-                "lower" | "lowercase" => b.builtin(B::Lower, &[rv], STy::Str),
-                "trim" => b.builtin(B::Strip, &[rv], STy::Str),
+                "upper" | "uppercase" | "uppercased" => b.builtin(B::Upper, &[rv], STy::Str),
+                "lower" | "lowercase" | "lowercased" => b.builtin(B::Lower, &[rv], STy::Str),
+                "trim" | "trimmed" => b.builtin(B::Strip, &[rv], STy::Str),
+                "hasPrefix" | "has_prefix" => b.builtin(B::StartsWith, &[rv, aregs[0]], STy::Bool),
+                "hasSuffix" | "has_suffix" => b.builtin(B::EndsWith, &[rv, aregs[0]], STy::Bool),
                 "find" => b.builtin(B::Find, &[rv, aregs[0]], STy::I64),
-                "replace" => b.builtin(B::Replace, &[rv, aregs[0], aregs[1]], STy::Str),
+                "replace" | "replacing" => b.builtin(B::Replace, &[rv, aregs[0], aregs[1]], STy::Str),
                 "split" => b.builtin(B::Split, &[rv, aregs[0]], STy::Unit),
                 other => return Err(format!("quartz: unknown method `{}`", other)),
             };

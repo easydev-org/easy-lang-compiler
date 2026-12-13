@@ -1152,9 +1152,23 @@ impl P {
             // expression (not followed by a statement boundary) is the tail.
             // Simple heuristic: if the upcoming tokens form `Id =` or `Id [..] =` or `val`, parse a
             // statement; else parse the tail expression and stop.
+            // `name[i] = ..` is a statement only when a `=` follows the matching `]`; `it[0] + it[1]`
+            // is an EXPRESSION. Scan past the first balanced [...] to decide.
+            let idx_assign = if matches!(self.peek(), Some(T::Id(_))) && matches!(self.t.get(self.i+1), Some(T::Sym(x)) if x=="[") {
+                let mut j = self.i + 1; let mut depth = 0i32; let mut is_assign = false;
+                while j < self.t.len() {
+                    match &self.t[j] {
+                        T::Sym(x) if x == "[" => depth += 1,
+                        T::Sym(x) if x == "]" => { depth -= 1; if depth == 0 { is_assign = matches!(self.t.get(j+1), Some(T::Sym(e)) if e == "="); break; } }
+                        _ => {}
+                    }
+                    j += 1;
+                }
+                is_assign
+            } else { false };
             let starts_stmt = self.at_kw("val") || self.at_kw("var")
                 || (matches!(self.peek(), Some(T::Id(_))) && matches!(self.t.get(self.i+1), Some(T::Sym(x)) if x=="="))
-                || (matches!(self.peek(), Some(T::Id(_))) && matches!(self.t.get(self.i+1), Some(T::Sym(x)) if x=="["));
+                || idx_assign;
             if starts_stmt {
                 if let Some(st) = self.parse_stmt()? { stmts.push(st); }
                 // statements parse_stmt may consume the '}' of inner blocks; loop continues.
@@ -2157,9 +2171,26 @@ impl Checker {
                             }
                         }
                         "chunked" => {
-                            if args.len() != 1 { self.fail("`chunked(n)` takes 1 arg".into()); }
+                            if args.is_empty() || args.len() > 2 { self.fail("`chunked(n[, transform])`".into()); }
                             let n = self.check_expr(&args[0]);
                             if n != Ty::Int { self.fail("`chunked` size must be i64".into()); }
+                            if args.len() == 2 {
+                                // transform: (List<elem>) -> R; result is List<R>. Bind the lambda
+                                // parameter to the CHUNK type (a list), not the element type.
+                                let chunk_ty = Ty::List(Box::new(elem.clone()));
+                                if let Expr::Lambda(params, body) = &args[1] {
+                                    let mut prevs = alloc::vec::Vec::new();
+                                    for lp in params.iter() { prevs.push((lp.clone(), self.vars.insert(lp.clone(), (chunk_ty.clone(), false)))); }
+                                    let r = self.check_expr(body);
+                                    for (lp, prev) in prevs.into_iter().rev() { match prev { Some(x) => { self.vars.insert(lp, x); }, None => { self.vars.remove(&lp); } } }
+                                    return Ty::List(Box::new(r));
+                                }
+                                let at = self.check_expr(&args[1]);
+                                match &at {
+                                    Ty::Fn(a, r) => { if **a != chunk_ty { self.fail(format!("`chunked` transform must take `{}`", chunk_ty.show())); } return Ty::List(r.clone()); }
+                                    other => { self.fail(format!("`chunked` transform must be a lambda, got `{}`", other.show())); return Ty::List(Box::new(elem)); }
+                                }
+                            }
                             return Ty::List(Box::new(Ty::List(Box::new(elem.clone()))));
                         }
                         "windowed" => {
@@ -4686,6 +4717,20 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                         bb.ref_set(icell, ni);
                         Ok(())
                     }).map_err(|e| format!("{}", e))?;
+                if args.len() == 2 {
+                    // transform overload: map each chunk through the lambda.
+                    let fv = jssa_expr(b, &args[1], fns)?;
+                    let clen = b.coll_op(CollOp::Len, &[out]);
+                    let z0 = b.const_i64(0);
+                    let ci = b.ref_new(z0);
+                    let mapped = b.coll_op(CollOp::NewList, &[]);
+                    let src = out;
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(ci); Ok(bb.bin(BinOp::Lt, i, clen)) },
+                        |bb| { let i = bb.ref_get(ci); let ch = bb.coll_op(CollOp::ListGet, &[src, i]); let r = bb.call_ind(fv, ch); bb.builtin(B::Append, &[mapped, r], STy::Unit); let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(ci, ni); Ok(()) },
+                    ).map_err(|e| format!("{}", e))?;
+                    return Ok(mapped);
+                }
                 out
             } else if mname == "windowed" {
                 // [[T]]: windows of size `n`, step `step` (default 1). Window b starts at b*step.

@@ -1515,8 +1515,8 @@ impl Checker {
             "len" | "size" => { if !args.is_empty() { self.fail("`len()` takes no args".into()); } Ty::Int }
             "isEmpty" | "isNotEmpty" => { if !args.is_empty() { self.fail(format!("`{}()` takes no args", mname)); } Ty::Bool }
             "upper" | "lower" | "trim" | "uppercase" | "lowercase" => { if !args.is_empty() { self.fail(format!("`{}()` takes no args", mname)); } Ty::Str }
-            "to_int" | "toInt" => { if !args.is_empty() { self.fail(format!("`{}()` takes no args", mname)); } Ty::Int }
-            "contains" | "starts_with" | "ends_with" => { if args.len() != 1 { self.fail(format!("`{}` takes 1 arg", mname)); } want_str1(self, &args[0], mname); Ty::Bool }
+            "to_int" | "toInt" | "toLong" | "to_long" => { if !args.is_empty() { self.fail(format!("`{}()` takes no args", mname)); } Ty::Int }
+            "contains" | "starts_with" | "ends_with" | "startsWith" | "endsWith" => { if args.len() != 1 { self.fail(format!("`{}` takes 1 arg", mname)); } want_str1(self, &args[0], mname); Ty::Bool }
             "find" => { if args.len() != 1 { self.fail("`find` takes 1 arg".into()); } want_str1(self, &args[0], mname); Ty::Int }
             "replace" => { if args.len() != 2 { self.fail("`replace` takes 2 args".into()); } want_str1(self, &args[0], mname); want_str1(self, &args[1], mname); Ty::Str }
             "split" => { if args.len() != 1 { self.fail("`split` takes 1 arg".into()); } want_str1(self, &args[0], mname); Ty::List(Box::new(Ty::Str)) }
@@ -3188,8 +3188,8 @@ fn infer_recv_ty(e: &Expr, env: &BTreeMap<String, Ty>, structs: &BTreeMap<String
             if let Some(Ty::Str) = infer_recv_ty(recv2, env, structs, gens) {
                 return match m.as_str() {
                     "uppercase" | "lowercase" | "upper" | "lower" | "trim" | "substring" | "replace" => Some(Ty::Str),
-                    "len" | "find" | "to_int" => Some(Ty::Int),
-                    "starts_with" | "ends_with" | "contains" => Some(Ty::Bool),
+                    "len" | "find" | "to_int" | "toLong" | "to_long" => Some(Ty::Int),
+                    "starts_with" | "ends_with" | "contains" | "startsWith" | "endsWith" => Some(Ty::Bool),
                     "split" => Some(Ty::List(Box::new(Ty::Str))),
                     _ => None,
                 };
@@ -4732,7 +4732,7 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
             } else {
             match mname.as_str() {
                 "len" => b.coll_op(CollOp::Len, &[r]),
-                "to_int" => b.builtin(B::StrToInt, &[r], STy::I64),
+                "to_int" | "toInt" | "toLong" | "to_long" => b.builtin(B::StrToInt, &[r], STy::I64),
         "to_string" | "toString" => b.builtin(B::Str, &[r], STy::Str),
         "upper" | "uppercase" => b.builtin(B::Upper, &[r], STy::Str),
                 "lower" | "lowercase" => b.builtin(B::Lower, &[r], STy::Str),
@@ -4740,8 +4740,8 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                 "find" => { let a = jssa_expr(b, &args[0], fns)?; b.builtin(B::Find, &[r, a], STy::I64) }
                 "replace" => { let a = jssa_expr(b, &args[0], fns)?; let c = jssa_expr(b, &args[1], fns)?; b.builtin(B::Replace, &[r, a, c], STy::Str) }
                 "split" => { let a = jssa_expr(b, &args[0], fns)?; b.builtin(B::Split, &[r, a], STy::Unit) }
-                "starts_with" => { let a = jssa_expr(b, &args[0], fns)?; b.builtin(B::StartsWith, &[r, a], STy::Bool) }
-                "ends_with" => { let a = jssa_expr(b, &args[0], fns)?; b.builtin(B::EndsWith, &[r, a], STy::Bool) }
+                "starts_with" | "startsWith" => { let a = jssa_expr(b, &args[0], fns)?; b.builtin(B::StartsWith, &[r, a], STy::Bool) }
+                "ends_with" | "endsWith" => { let a = jssa_expr(b, &args[0], fns)?; b.builtin(B::EndsWith, &[r, a], STy::Bool) }
                 "contains" => {
                     // string contains: find(s, sub) >= 0
                     let a = jssa_expr(b, &args[0], fns)?;

@@ -1866,6 +1866,104 @@ fn emit_str_replace_native(fb: &mut FunctionBuilder, data_va: u64, hay: ir::Valu
 }
 
 /// `dst = find(hay, needle)` -> index or -1 (naive O(n*m)).
+/// `s.starts_with(pre)` -> bool: find(s, pre) == 0.
+/// `s.to_int()` — parse a packed string as i64 (0 on empty/invalid). Handles an optional leading
+/// `-`/`+` and stops accumulating at the first non-digit.
+fn emit_str_to_int_native(fb: &mut FunctionBuilder, s: ir::Value) -> ir::Value {
+    let p = fb.ins().ushr_imm(s, 32);
+    let n = fb.ins().band_imm(s, 0xffff_ffff);
+    let bad_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let bad_addr = fb.ins().stack_addr(types::I64, bad_slot, 0);
+    let acc_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let acc_addr = fb.ins().stack_addr(types::I64, acc_slot, 0);
+    let zero = fb.ins().iconst(types::I64, 0);
+    fb.ins().store(ir::MemFlags::new(), zero, bad_addr, 0);
+    fb.ins().store(ir::MemFlags::new(), zero, acc_addr, 0);
+    // check leading '-'
+    let neg_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let neg_addr = fb.ins().stack_addr(types::I64, neg_slot, 0);
+    fb.ins().store(ir::MemFlags::new(), zero, neg_addr, 0);
+    // start index in a stack slot (so it dominates the loop regardless of the branch)
+    let si_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let si_addr = fb.ins().stack_addr(types::I64, si_slot, 0);
+    fb.ins().store(ir::MemFlags::new(), zero, si_addr, 0);
+    let firstaddr = p;
+    let have = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThan, n, 0);
+    let chk = fb.create_block(); let nostart = fb.create_block();
+    fb.ins().brif(have, chk, &[], nostart, &[]);
+    fb.switch_to_block(chk);
+    let c0 = fb.ins().load(types::I8, ir::MemFlags::new(), firstaddr, 0);
+    let is_minus = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, c0, 45);
+    let is_plus = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, c0, 43);
+    let one = fb.ins().iconst(types::I64, 1);
+    let orv = fb.ins().bor(is_minus, is_plus);
+    let starti = fb.ins().select(orv, one, zero);
+    let negv = fb.ins().uextend(types::I64, is_minus);
+    fb.ins().store(ir::MemFlags::new(), negv, neg_addr, 0);
+    fb.ins().store(ir::MemFlags::new(), starti, si_addr, 0);
+    fb.ins().jump(nostart, &[]);
+    fb.switch_to_block(nostart);
+    let starti = fb.ins().load(types::I64, ir::MemFlags::new(), si_addr, 0);
+    // loop i from starti..n
+    let hdr = fb.create_block(); fb.append_block_param(hdr, types::I64);
+    let body = fb.create_block();
+    let exit = fb.create_block();
+    fb.ins().jump(hdr, &[starti]);
+    fb.switch_to_block(hdr);
+    let i = fb.block_params(hdr)[0];
+    let cont = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, i, n);
+    fb.ins().brif(cont, body, &[], exit, &[]);
+    fb.switch_to_block(body);
+    let addr = fb.ins().iadd(p, i);
+    let d = fb.ins().load(types::I8, ir::MemFlags::new(), addr, 0);
+    // digit? '0'..='9'
+    let ge0 = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThanOrEqual, d, 48);
+    let le9 = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedLessThanOrEqual, d, 57);
+    let isdigit = fb.ins().band(ge0, le9);
+    let digb = fb.create_block(); let doneb = fb.create_block();
+    fb.ins().brif(isdigit, digb, &[], doneb, &[]);
+    fb.switch_to_block(digb);
+    let acc = fb.ins().load(types::I64, ir::MemFlags::new(), acc_addr, 0);
+    let ten = fb.ins().iconst(types::I64, 10);
+    let scaled = fb.ins().imul(acc, ten);
+    let d64 = fb.ins().sextend(types::I64, d);
+    let dv = fb.ins().iadd_imm(d64, -48);
+    let nacc = fb.ins().iadd(scaled, dv);
+    fb.ins().store(ir::MemFlags::new(), nacc, acc_addr, 0);
+    let ni = fb.ins().iadd_imm(i, 1);
+    fb.ins().jump(hdr, &[ni]);
+    fb.switch_to_block(doneb);
+    let oneb = fb.ins().iconst(types::I64, 1);
+    fb.ins().store(ir::MemFlags::new(), oneb, bad_addr, 0);
+    fb.ins().jump(exit, &[]);
+    fb.switch_to_block(exit);
+    let acc = fb.ins().load(types::I64, ir::MemFlags::new(), acc_addr, 0);
+    let neg = fb.ins().load(types::I64, ir::MemFlags::new(), neg_addr, 0);
+    let nacc = fb.ins().ineg(acc);
+    let signed = fb.ins().select(neg, nacc, acc);
+    let bad = fb.ins().load(types::I64, ir::MemFlags::new(), bad_addr, 0);
+    let isbad = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, bad, 0);
+    let zero2 = fb.ins().iconst(types::I64, 0);
+    fb.ins().select(isbad, zero2, signed)
+}
+
+fn emit_str_starts_with_native(fb: &mut FunctionBuilder, s: ir::Value, pre: ir::Value) -> ir::Value {
+    let idx = emit_str_find_native(fb, s, pre);
+    let ok = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, idx, 0);
+    fb.ins().uextend(types::I64, ok)
+}
+/// `s.ends_with(suf)` -> bool: find(s, suf) == len(s) - len(suf) and len(s) >= len(suf).
+fn emit_str_ends_with_native(fb: &mut FunctionBuilder, s: ir::Value, suf: ir::Value) -> ir::Value {
+    let idx = emit_str_find_native(fb, s, suf);
+    let sl = fb.ins().band_imm(s, 0xffff_ffff);
+    let ul = fb.ins().band_imm(suf, 0xffff_ffff);
+    let want = fb.ins().isub(sl, ul);
+    let eq = fb.ins().icmp(ir::condcodes::IntCC::Equal, idx, want);
+    let nonneg = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThanOrEqual, idx, 0);
+    let both = fb.ins().band(eq, nonneg);
+    fb.ins().uextend(types::I64, both)
+}
+
 fn emit_str_find_native(fb: &mut FunctionBuilder, hay: ir::Value, nee: ir::Value) -> ir::Value {
     let hp = fb.ins().ushr_imm(hay, 32); let hl = fb.ins().band_imm(hay, 0xffff_ffff);
     let np = fb.ins().ushr_imm(nee, 32); let nl = fb.ins().band_imm(nee, 0xffff_ffff);
@@ -2234,6 +2332,8 @@ fn str_regs(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>, str_lists: &a
                 match ins {
                     Inst::Str(r, _) => seeds.push(*r),
                     Inst::CollOp(r, crate::ssa::CollOp::ListGet, a) | Inst::CollOp(r, crate::ssa::CollOp::DictGet, a) => { if let Some(x)=a.first() { if str_lists.contains(x) { seeds.push(*r); } } },
+                    // A string slice (substring) of a string is a string.
+                    Inst::CollOp(r, crate::ssa::CollOp::Slice, a) => { if let Some(x)=a.first() { if is_str.contains(x) { seeds.push(*r); } } },
                     // recv messages render as a packed "tag=val" / "none" string.
                     Inst::RecvTag(r, _) | Inst::RecvAny(r) => seeds.push(*r),
                     Inst::Copy(r, a) => if is_str.contains(a) { seeds.push(*r); },
@@ -2682,6 +2782,9 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
                 let nl = fb.ins().iadd_imm(len, 1);
                 fb.ins().store(ir::MemFlags::new(), nl, base, 0);
                 reg_val.insert(*r, base);
+            } else if matches!(b, crate::ir::B::StrToInt) && str_set.contains(&args[0]) {
+                let s = get(reg_val, args[0])?;
+                reg_val.insert(*r, emit_str_to_int_native(fb, s));
             } else if matches!(b, crate::ir::B::Upper) && str_set.contains(&args[0]) {
                 let s = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_str_case_native(fb, data_va, s, true));
@@ -2700,6 +2803,12 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
             } else if matches!(b, crate::ir::B::Find) && args.len()==2 && str_set.contains(&args[0]) && str_set.contains(&args[1]) {
                 let a = get(reg_val, args[0])?; let b2 = get(reg_val, args[1])?;
                 reg_val.insert(*r, emit_str_find_native(fb, a, b2));
+            } else if matches!(b, crate::ir::B::StartsWith) && args.len()==2 && str_set.contains(&args[0]) && str_set.contains(&args[1]) {
+                let a = get(reg_val, args[0])?; let b2 = get(reg_val, args[1])?;
+                reg_val.insert(*r, emit_str_starts_with_native(fb, a, b2));
+            } else if matches!(b, crate::ir::B::EndsWith) && args.len()==2 && str_set.contains(&args[0]) && str_set.contains(&args[1]) {
+                let a = get(reg_val, args[0])?; let b2 = get(reg_val, args[1])?;
+                reg_val.insert(*r, emit_str_ends_with_native(fb, a, b2));
             } else if matches!(b, crate::ir::B::Sum) && args.len()==1 {
                 let base = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_list_sum_native(fb, base));
@@ -3090,6 +3199,35 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
                     let b = get(reg_val, args[1])?;
                     let base = emit_concat(fb, funcrefs, a, b);
                     reg_val.insert(*r, base);
+                }
+                CollOp::Slice => {
+                    // String slice of a packed str (ptr<<32|len): `s[start..end]` -> a fresh packed
+                    // substring. (Lists slice via the interpreter path; the native subset slices
+                    // strings, which is what substring()/take()/drop() on strings need.)
+                    let sv = get(reg_val, args[0])?;
+                    let start = get(reg_val, args[1])?;
+                    let end = get(reg_val, args[2])?;
+                    let ptr = fb.ins().ushr_imm(sv, 32);
+                    let len = fb.ins().band_imm(sv, 0xffff_ffff);
+                    let zero = fb.ins().iconst(types::I64, 0);
+                    // clamp start/end into [0, len]; if start > end, produce "".
+                    let s_neg = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedLessThan, start, 0);
+                    let s_lo = fb.ins().select(s_neg, zero, start);
+                    let s_gt = fb.ins().icmp(ir::condcodes::IntCC::SignedGreaterThan, s_lo, len);
+                    let s_c = fb.ins().select(s_gt, len, s_lo);
+                    let e_gt = fb.ins().icmp(ir::condcodes::IntCC::SignedGreaterThan, end, len);
+                    let e_c = fb.ins().select(e_gt, len, end);
+                    let e_neg = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedLessThan, e_c, 0);
+                    let e_c2 = fb.ins().select(e_neg, zero, e_c);
+                    let r_neg = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, e_c2, s_c);
+                    let rlen0 = fb.ins().isub(e_c2, s_c);
+                    let rlen = fb.ins().select(r_neg, zero, rlen0);
+                    let out = emit_str_alloc(fb, data_va, rlen);
+                    let src = fb.ins().iadd(ptr, s_c);
+                    emit_memcpy(fb, out, src, rlen, zero);
+                    let packed = fb.ins().ishl_imm(out, 32);
+                    let res = fb.ins().bor(packed, rlen);
+                    reg_val.insert(*r, res);
                 }
                 CollOp::NewList => {
                     let n = args.len() as i64;

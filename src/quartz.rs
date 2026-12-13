@@ -24,7 +24,9 @@ use alloc::vec::Vec;
 enum Kind { Int, Bool, Str, List, Map, Class(usize), Struct(usize) } // index into class/struct tables
 
 #[derive(Clone, Debug)]
-struct ClassDef { name: String, fields: Vec<(String, Kind)> }
+struct MethodDef { name: String, params: Vec<(String, Kind)>, body: Vec<Stmt> }
+#[derive(Clone, Debug)]
+struct ClassDef { name: String, fields: Vec<(String, Kind)>, methods: Vec<MethodDef>, is_actor: bool }
 #[derive(Clone, Debug)]
 struct StructDef { name: String, fields: Vec<(String, Kind)> }
 
@@ -101,7 +103,7 @@ fn lex(src: &str) -> Result<Vec<T>, String> {
         if c.is_ascii_alphabetic() || c == b'_' {
             let s = i; while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
             let w = core::str::from_utf8(&b[s..i]).unwrap_or("").to_string();
-            let kw = matches!(w.as_str(), "class"|"struct"|"var"|"let"|"weak"|"func"|"return"|"if"|"else"|"while"|"true"|"false"|"init"|"deinit"|"print"|"in"|"yield"|"async"|"await"|"for");
+            let kw = matches!(w.as_str(), "class"|"struct"|"var"|"let"|"weak"|"func"|"return"|"if"|"else"|"while"|"true"|"false"|"init"|"deinit"|"print"|"in"|"yield"|"async"|"await"|"for"|"actor"|"self");
             o.push(if kw { T::Kw(w) } else { T::Id(w) }); continue;
         }
         let two = if i + 1 < b.len() { &src[i..i + 2] } else { "" };
@@ -160,9 +162,9 @@ fn parse(src: &str) -> Result<(Vec<ClassDef>, Vec<StructDef>, Vec<Func>), String
         let mut i = 0;
         while i < p.t.len() {
             if let T::Kw(k) = &p.t[i] {
-                if (k == "class" || k == "struct") && i + 1 < p.t.len() {
+                if (k == "class" || k == "struct" || k == "actor") && i + 1 < p.t.len() {
                     if let T::Id(n) = &p.t[i + 1] {
-                        if k == "class" { class_names.push(n.clone()); } else { struct_names.push(n.clone()); }
+                        if k == "class" || k == "actor" { class_names.push(n.clone()); } else { struct_names.push(n.clone()); }
                     }
                 }
             }
@@ -176,12 +178,13 @@ fn parse(src: &str) -> Result<(Vec<ClassDef>, Vec<StructDef>, Vec<Func>), String
 
     while p.peek().is_some() {
         match p.bump() {
-            Some(T::Kw(k)) if k == "class" || k == "struct" => {
-                let is_class = k == "class";
+            Some(T::Kw(k)) if k == "class" || k == "struct" || k == "actor" => {
+                let is_actor = k == "actor";
+                let is_class = k == "class" || is_actor; // actors are class-like (reference), with isolation
                 let name = match p.bump() { Some(T::Id(n)) => n, o => return Err(format!("type name, got {:?}", o)) };
                 p.eat("{")?;
                 let mut fields = Vec::new();
-                // fields: `var|let name: Type`  (ignore methods for this core)
+                let mut methods: Vec<MethodDef> = Vec::new();
                 loop {
                     if p.at("}") { p.bump(); break; }
                     match p.peek().cloned() {
@@ -192,7 +195,24 @@ fn parse(src: &str) -> Result<(Vec<ClassDef>, Vec<StructDef>, Vec<Func>), String
                             let ft = p.parse_type(&class_names, &struct_names)?;
                             fields.push((fnm, ft));
                         }
-                        Some(T::Kw(m)) if m == "init" || m == "deinit" || m == "func" => {
+                        Some(T::Kw(m)) if m == "func" => {
+                            // capture `func name(params) -> R { body }` as a method.
+                            p.bump();
+                            let mname = match p.bump() { Some(T::Id(n)) => n, o => return Err(format!("method name, got {:?}", o)) };
+                            p.eat("(")?;
+                            let mut mparams = Vec::new();
+                            while !p.at(")") {
+                                let pn = match p.bump() { Some(T::Id(n)) => n, o => return Err(format!("param name, got {:?}", o)) };
+                                p.eat(":")?; let pt = p.parse_type(&class_names, &struct_names)?; mparams.push((pn, pt));
+                                if p.at(",") { p.bump(); }
+                            }
+                            p.eat(")")?;
+                            if p.at("->") { p.bump(); let _ = p.parse_type(&class_names, &struct_names)?; }
+                            p.eat("{")?;
+                            let body = p.parse_block(&class_names, &struct_names)?;
+                            methods.push(MethodDef { name: mname, params: mparams, body });
+                        }
+                        Some(T::Kw(m)) if m == "init" || m == "deinit" => {
                             // skip a method body: consume until balanced braces
                             while !p.at("{") && p.peek().is_some() { p.bump(); }
                             if p.at("{") { let mut d = 0; loop { match p.bump() { Some(T::Sym(s)) if s == "{" => d += 1, Some(T::Sym(s)) if s == "}" => { d -= 1; if d == 0 { break; } }, Some(_) => {}, None => break } } }
@@ -201,7 +221,7 @@ fn parse(src: &str) -> Result<(Vec<ClassDef>, Vec<StructDef>, Vec<Func>), String
                         None => break,
                     }
                 }
-                if is_class { classes.push(ClassDef { name, fields }); } else { structs.push(StructDef { name, fields }); }
+                if is_class { classes.push(ClassDef { name, fields, methods, is_actor }); } else { structs.push(StructDef { name, fields }); }
             }
             Some(T::Kw(k)) if k == "async" => {
                 // `async func name(...) { .. }` (the `async` token is already consumed)
@@ -315,13 +335,21 @@ impl P {
                 self.bump();
                 // field assign `x.f = e` or nested `x.a.b = e` (receiver is a var or field chain)
                 if self.at(".") {
-                    // build the base expression from the var + `.f` chain, then `= e`
-                    let mut base = Expr::Var(n);
+                    // `.name` is a method call if `(` follows, else a field (chain) that ends in `=`.
+                    let mut base = Expr::Var(n.clone());
                     loop {
                         self.eat(".")?;
-                        let f = match self.bump() { Some(T::Id(f)) => f, o => return Err(format!("field name, got {:?}", o)) };
-                        if self.at(".") { base = Expr::Field(Box::new(base), f); }
-                        else {
+                        let f = match self.bump() { Some(T::Id(f)) => f, o => return Err(format!("field/method name, got {:?}", o)) };
+                        if self.at("(") {
+                            self.bump();
+                            let mut args = Vec::new();
+                            while !self.at(")") { args.push(self.parse_expr(cl, st)?); if self.at(",") { self.bump(); } }
+                            self.eat(")")?;
+                            self.eat(";")?;
+                            return Ok(Some(Stmt::ExprStmt(Expr::Method(Box::new(base), f, args))));
+                        } else if self.at(".") {
+                            base = Expr::Field(Box::new(base), f);
+                        } else {
                             self.eat("=")?;
                             let e = self.parse_expr(cl, st)?;
                             self.eat(";")?;
@@ -495,10 +523,36 @@ impl<'a> Ck<'a> {
             }
             Expr::Field(r, f) => {
                 let rk = self.check_expr(r);
+                if let Kind::Class(ci) = rk {
+                    if self.classes.get(ci).map(|c| c.is_actor).unwrap_or(false) {
+                        self.fail(format!("cannot access actor field `{}` from outside: actors are isolated (use a method)", f));
+                        return Kind::Int;
+                    }
+                }
                 match self.field_kind(rk, f) { Some(t) => t, None => { self.fail(format!("no field `{}` on type {:?}", f, rk)); Kind::Int } }
             }
             Expr::Method(r, m, args) => {
                 let recv_k = self.check_expr(r);
+                // Actor / class method call — type-check the method body with self+fields+params.
+                if let Kind::Class(ci) = recv_k {
+                    if let Some(meth) = self.classes.get(ci).and_then(|c| c.methods.iter().find(|mm| mm.name == *m)).cloned() {
+                        let fields: alloc::vec::Vec<(String, Kind)> = self.classes[ci].fields.clone();
+                        let saved: Vec<(String, Option<(Kind, bool)>)> = fields.iter().map(|(f, _)| (f.clone(), self.vars.get(f).cloned())).collect();
+                        let psaved: Vec<(String, Option<(Kind, bool)>)> = meth.params.iter().map(|(p, _)| (p.clone(), self.vars.get(p).cloned())).collect();
+                        for (f, k) in &fields { self.vars.insert(f.clone(), (*k, false)); }
+                        for (p, k) in &meth.params { self.vars.insert(p.clone(), (*k, false)); }
+                        let sp = self.vars.insert("self".to_string(), (Kind::Class(ci), false));
+                        let _ = sp;
+                        for a in args { let _ = self.check_expr(a); }
+                        if let Some(cur_ret0) = Some(self.cur_ret) { let _ = cur_ret0; }
+                        self.check_stmts(&meth.body);
+                        // restore
+                        self.vars.remove("self");
+                        for (f, old) in saved { match old { Some(v) => { self.vars.insert(f, v); }, None => { self.vars.remove(&f); } } }
+                        for (p, old) in psaved { match old { Some(v) => { self.vars.insert(p, v); }, None => { self.vars.remove(&p); } } }
+                        return Kind::Int;
+                    }
+                }
                 if matches!(m.as_str(), "map" | "filter" | "fold" | "forEach" | "any" | "all" | "zipWith" | "partition" | "associateBy" | "associateWith" | "groupBy") {
                     if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
                         if let Expr::Lambda(params, body) = &args[li] {
@@ -575,6 +629,14 @@ impl<'a> Ck<'a> {
             }
             Stmt::FieldSet(r, f, e) => {
                 let rk = self.check_expr(r);
+                // Isolation: writing an actor's field from outside is not allowed.
+                if let Kind::Class(ci) = rk {
+                    if self.classes.get(ci).map(|c| c.is_actor).unwrap_or(false) {
+                        // Allow when the receiver is `self` (inside the actor's own method).
+                        let is_self = matches!(&**r, Expr::Var(n) if n == "self");
+                        if !is_self { self.fail(format!("cannot write actor field `{}` from outside: actors are isolated (use a method)", f)); }
+                    }
+                }
                 let ft = self.field_kind(rk, f);
                 let et = self.check_expr(e);
                 match ft { Some(t) if t == et => {}, Some(t) => self.fail(format!("field `{}` expected {:?}, got {:?}", f, t, et)), None => self.fail(format!("no field `{}`", f)) }
@@ -722,7 +784,19 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
             }
         }
         Expr::Method(r, m, args) => {
-            let (rv, _) = q_expr(b, r, cx, vars)?;
+            let (rv, rk) = q_expr(b, r, cx, vars)?;
+            // Actor/class method call -> call to the lifted `Class_method(self, args..)`.
+            if let K::Class = rk {
+                if let Some(cls) = cx.classes.iter().find(|c| c.methods.iter().any(|mm| mm.name == *m)) {
+                    let fname = alloc::format!("{}_{}", cls.name, m);
+                    if let Some(fi) = cx.fns.get(&fname).copied() {
+                        let mut regs = alloc::vec::Vec::new();
+                        regs.push(rv);
+                        for a in args { regs.push(q_expr(b, a, cx, vars)?.0); }
+                        return Ok((b.call(fi, &regs, STy::I64), K::Int));
+                    }
+                }
+            }
             // map/filter/fold take an inline lambda `{ x in ... }` — lowered as a loop.
             let lam_ix = if matches!(m.as_str(), "map" | "filter" | "fold" | "forEach" | "any" | "all") {
                 args.iter().position(|a| matches!(a, Expr::Lambda(..)))
@@ -1323,9 +1397,80 @@ fn lift_closures(funcs: &mut alloc::vec::Vec<Func>) -> alloc::collections::BTree
     clos
 }
 
+
+/// Rewrite a method body so references to the class's OWN fields become `self.field`.
+fn rewrite_self_fields_expr(e: &mut Expr, fields: &[String]) {
+    match e {
+        Expr::Var(n) if fields.iter().any(|f| f == n) => {
+            let name = n.clone();
+            *e = Expr::Field(Box::new(Expr::Var("self".to_string())), name);
+        }
+        Expr::Field(b, _) => rewrite_self_fields_expr(b, fields),
+        Expr::Bin(_, a, b) => { rewrite_self_fields_expr(a, fields); rewrite_self_fields_expr(b, fields); }
+        Expr::Method(r, _, args) => { rewrite_self_fields_expr(r, fields); for a in args { rewrite_self_fields_expr(a, fields); } }
+        Expr::Index(a, b) => { rewrite_self_fields_expr(a, fields); rewrite_self_fields_expr(b, fields); }
+        Expr::ListLit(xs) => { for x in xs { rewrite_self_fields_expr(x, fields); } }
+        Expr::MapLit(kv) => { for (k, v) in kv { rewrite_self_fields_expr(k, fields); rewrite_self_fields_expr(v, fields); } }
+        Expr::Call(_, args) => { for a in args { rewrite_self_fields_expr(a, fields); } }
+        Expr::Await(x) => rewrite_self_fields_expr(x, fields),
+        Expr::New(_) | Expr::StructNew(_) | Expr::Closure(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Lambda(..) => {}
+        _ => {}
+    }
+}
+fn rewrite_self_fields_stmt(st: &mut Stmt, fields: &[String]) {
+    match st {
+        Stmt::Var { name, init, .. } => {
+            // A `var` inside a method that shadows a field name stays a local; don't rewrite its name.
+            rewrite_self_fields_expr(init, fields);
+            let _ = name;
+        }
+        Stmt::Assign(n, e) => { rewrite_self_fields_expr(e, fields); if fields.iter().any(|f| f == n) { *st = Stmt::Assign(n.clone(), e.clone()); /* handled below */ } }
+        Stmt::Print(e) | Stmt::Return(e) | Stmt::Yield(e) | Stmt::ExprStmt(e) => rewrite_self_fields_expr(e, fields),
+        Stmt::FieldSet(b, _, e) => { rewrite_self_fields_expr(b, fields); rewrite_self_fields_expr(e, fields); }
+        Stmt::If { cond, then, els } => { rewrite_self_fields_expr(cond, fields); for s in then { rewrite_self_fields_stmt(s, fields); } for s in els { rewrite_self_fields_stmt(s, fields); } }
+        Stmt::While { cond, body } => { rewrite_self_fields_expr(cond, fields); for s in body { rewrite_self_fields_stmt(s, fields); } }
+        Stmt::ForIn { list, body, .. } => { rewrite_self_fields_expr(list, fields); for s in body { rewrite_self_fields_stmt(s, fields); } }
+        Stmt::ForRange { lo, hi, body, .. } => { rewrite_self_fields_expr(lo, fields); rewrite_self_fields_expr(hi, fields); for s in body { rewrite_self_fields_stmt(s, fields); } }
+        Stmt::Scope(bs) => { for s in bs { rewrite_self_fields_stmt(s, fields); } }
+        _ => {}
+    }
+}
+
+/// Lift each class/actor method to a top-level SSA function `Class_method(self, params..)`.
+fn lift_methods(classes: &[ClassDef], funcs: &mut alloc::vec::Vec<Func>) {
+    for c in classes {
+        let fnames: alloc::vec::Vec<String> = c.fields.iter().map(|(f, _)| f.clone()).collect();
+        for m in &c.methods {
+            let mut body = m.body.clone();
+            // assignments to a field: `field = e` -> `self.field = e`
+            for st in body.iter_mut() { fix_field_assign(st, &fnames); }
+            for st in body.iter_mut() { rewrite_self_fields_stmt(st, &fnames); }
+            let mut params: alloc::vec::Vec<(String, Kind)> = alloc::vec![("self".to_string(), Kind::Class(0))];
+            params.extend(m.params.iter().cloned());
+            funcs.push(Func { name: alloc::format!("{}_{}", c.name, m.name), params, ret: Kind::Int, body, is_gen: false, is_async: false });
+        }
+    }
+}
+/// Rewrite a statement `field = e` (field is an own field) into `self.field = e`.
+fn fix_field_assign(st: &mut Stmt, fields: &[String]) {
+    match st {
+        Stmt::Assign(n, e) if fields.iter().any(|f| f == n) => {
+            let nm = n.clone();
+            *st = Stmt::FieldSet(Box::new(Expr::Var("self".to_string())), nm, e.clone());
+        }
+        Stmt::If { then, els, .. } => { for s in then { fix_field_assign(s, fields); } for s in els { fix_field_assign(s, fields); } }
+        Stmt::While { body, .. } => for s in body { fix_field_assign(s, fields); },
+        Stmt::ForIn { body, .. } => for s in body { fix_field_assign(s, fields); },
+        Stmt::ForRange { body, .. } => for s in body { fix_field_assign(s, fields); },
+        Stmt::Scope(bs) => for s in bs { fix_field_assign(s, fields); },
+        _ => {}
+    }
+}
+
 pub fn lower_ssa(src: &str) -> Result<SP, String> {
     check(src).map_err(|e| format!("{}", e))?;
     let (classes, structs, mut funcs) = parse(src)?;
+    lift_methods(&classes, &mut funcs);
     let _closure_vars = lift_closures(&mut funcs);
     let mut order: alloc::vec::Vec<&Func> = funcs.iter().collect();
     if let Some(pos) = order.iter().position(|f| f.name == "main") { order.swap(0, pos); }

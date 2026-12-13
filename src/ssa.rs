@@ -536,6 +536,20 @@ impl SVal {
                 s.push('}');
                 s
             }
+            SVal::Rec(fields) => {
+                // sorted-by-key, matching Mica's map rendering `{k: v, …}`
+                let mut sorted: alloc::vec::Vec<&(String, SVal)> = fields.iter().collect();
+                sorted.sort_by(|a, b| a.0.cmp(&b.0));
+                let mut s = String::from("{");
+                for (i, (k, v)) in sorted.iter().enumerate() {
+                    if i > 0 { s.push_str(", "); }
+                    s.push_str(k);
+                    s.push_str(": ");
+                    s.push_str(&v.show());
+                }
+                s.push('}');
+                s
+            }
             SVal::Res { ok, payload } => {
                 let tag = if *ok { "Ok(" } else { "Err(" };
                 let mut s = String::from(tag);
@@ -3391,6 +3405,21 @@ fn sval_to_nodule(nod: &mut crate::nodule::Nodule, dom: usize, v: &SVal) -> crat
                 None => V::Int(0),
             }
         }
+        SVal::Rec(fields) => {
+            // A struct record crosses the mailbox as a heap container with a leading b'R' marker
+            // so the receiver rebuilds an SVal::Rec (previously Rec fell to the string fallback,
+            // so a struct sent between domains arrived as text). Fields are (Str key, value) pairs.
+            let mut flat: alloc::vec::Vec<SVal> = alloc::vec::Vec::new();
+            for (k, val) in fields { flat.push(SVal::Str(k.clone())); flat.push(val.clone()); }
+            let (data, kids) = encode_container(nod, dom, &flat);
+            let mut d = alloc::vec::Vec::with_capacity(data.len() + 1);
+            d.push(b'R');
+            d.extend_from_slice(&data);
+            match nod.heap_alloc(dom, crate::managed::tags::DICT, kids.clone()) {
+                Some(h) => { nod.set_obj(dom, h, d, kids); V::Obj(h) }
+                None => V::Int(0),
+            }
+        }
         SVal::Res { ok, payload } => {
             // A Result crosses the mailbox WITH its tag and payload intact — it is the family's
             // error channel, not a value to stringify. (Previously this fell through to the
@@ -3460,8 +3489,14 @@ fn decode_obj(nod: &crate::nodule::Nodule, dom: usize, h: crate::managed::Handle
             let data = match nod.obj_data(dom, h) { Some(d) => d.to_vec(), None => return SVal::Unit };
             if data.is_empty() { return SVal::List(alloc::vec::Vec::new()); }
             let is_dict = data[0] == b'D';
-            let body = if is_dict { &data[1..] } else { &data[..] };
+            let is_rec = data[0] == b'R';
+            let body = if is_dict || is_rec { &data[1..] } else { &data[..] };
             let items = decode_container(nod, dom, h, body);
+            if is_rec {
+                let mut fields: alloc::vec::Vec<(String, SVal)> = alloc::vec::Vec::new();
+                let mut i = 0; while i + 1 < items.len() { fields.push((items[i].show(), items[i + 1].clone())); i += 2; }
+                return SVal::Rec(fields);
+            }
             if is_dict {
                 let mut kv = alloc::vec::Vec::new();
                 let mut i = 0; while i + 1 < items.len() { kv.push((items[i].clone(), items[i + 1].clone())); i += 2; }

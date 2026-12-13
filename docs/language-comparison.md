@@ -253,7 +253,10 @@ The five languages are **not five islands**. The family is built so they compose
 - **Cross-language in one ELF:** a Ruven/Gorn/Sylth/Kael program calls a Faleth `export fn` by its
   plain (unprefixed) name and the single linked ELF runs it (`tests/interop_*`, `tests/cli_ext_dispatch.rs`).
 - **EarthVM:** cross-domain `send`/`recv` works for all five; multi-domain concurrency with per-domain
-  GC policy/stats and OTP-style supervision are tested (`tests/earthvm_core_*.rs`).
+  GC policy/stats and OTP-style supervision are tested (`tests/earthvm_core_*.rs`). **A struct
+  (`SVal::Rec`) crosses a mailbox intact** (encoded as a heap container with a `b'R'` marker; the
+  receiver rebuilds a real record, so its fields are readable and it prints correctly), as do lists
+  and dicts — `tests/cross_domain_payloads.rs`.
 - **Typed list literals** `let xs: [i64] = [a, b, c]` retain their elements (the mini_ssa lowering
   zero-allocated BOTH `[T]` and `[T; N]`, dropping the `[a,b,c]` initializer; only `[T; N]` is
   zero-allocated now, `[T]` parses its literal) — `tests/gorn_typed_lists.rs`.

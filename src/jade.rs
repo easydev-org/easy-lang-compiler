@@ -917,7 +917,22 @@ impl P {
             }
             Some(T::Kw(k)) if k == "for" => {
                 self.bump();
+                // Kotlin's idiomatic form is parenthesized: `for (x in xs) { .. }` (optionally with a
+                // trailing type annotation `for (x: T in xs) { .. }`). The bare `for x in xs` form is
+                // also accepted.
+                let paren = self.at_sym("(");
+                if paren { self.bump(); }
                 let var = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("for var, got {:?}", o)) };
+                // optional `: Type` annotation on the loop variable
+                if self.at_sym(":") {
+                    self.bump();
+                    if paren {
+                        // skip the type up to `in` (types are erased at runtime)
+                        while !self.at_kw("in") { if self.bump().is_none() { return Err("expected `in` after for-var type".into()); } }
+                    } else {
+                        let _ = self.parse_type().ok();
+                    }
+                }
                 if !self.at_kw("in") { return Err("expected `in` in for-loop".into()); }
                 self.bump();
                 let first = self.parse_expr()?;
@@ -928,10 +943,12 @@ impl P {
                 else if self.at_kw("downTo") { self.bump(); let hi = self.parse_expr()?; range = Some((hi, true, true)); }
                 if let Some((hi, inclusive, descending)) = range {
                     let step = if self.at_kw("step") { self.bump(); Some(self.parse_expr()?) } else { None };
+                    if paren { self.eat_sym(")")?; }
                     self.eat_sym("{")?;
                     let body = self.parse_block()?;
                     Ok(Some(Stmt::ForRange { var, lo: first, hi, inclusive, descending, step, body }))
                 } else {
+                    if paren { self.eat_sym(")")?; }
                     self.eat_sym("{")?;
                     let body = self.parse_block()?;
                     Ok(Some(Stmt::ForIn { var, list: first, body }))

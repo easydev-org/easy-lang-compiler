@@ -1236,6 +1236,24 @@ impl P {
                 let mut arms: Vec<(Option<Expr>, Expr)> = Vec::new();
                 let mut seen_else = false;
                 while !self.at_sym("}") {
+                    if self.at_kw("in") {
+                        // `in lo..hi -> body` / `in lo until hi -> body`: desugar to a range test
+                        // against the subject: `subject >= lo && subject <= hi` (or `< hi`).
+                        self.bump();
+                        let lo = self.parse_expr()?;
+                        let inclusive = if self.at_sym("..") { self.bump(); true }
+                            else if self.at_kw("until") { self.bump(); false }
+                            else { return Err("expected `..` or `until` after `in` in `when` arm".into()); };
+                        let hi = self.parse_expr()?;
+                        let ge = Expr::Bin(">=".to_string(), Box::new(subject.clone()), Box::new(lo));
+                        let hi_cmp = if inclusive { "<=" } else { "<" };
+                        let le = Expr::Bin(hi_cmp.to_string(), Box::new(subject.clone()), Box::new(hi));
+                        let cond = Expr::Bin("&&".to_string(), Box::new(ge), Box::new(le));
+                        let e = if self.at_sym("->") { self.bump(); self.parse_expr_no_is()? }
+                                else { self.eat_sym("{")?; let x = self.parse_expr_no_is()?; self.eat_sym("}")?; x };
+                        arms.push((Some(cond), e));
+                        continue;
+                    }
                     if self.at_kw("else") {
                         self.bump();
                         let e = if self.at_sym("->") { self.bump(); self.parse_expr()? }
@@ -1695,7 +1713,11 @@ impl Checker {
                                 covered.push(tn.clone());
                             } else {
                                 let ct = self.check_expr(c);
-                                if !self.assignable(&ct, &st) && !self.assignable(&st, &ct) {
+                                let is_guard = matches!(c, Expr::Bin(op, _, _) if matches!(op.as_str(), "&&"|"||"|"<"|">"|"<="|">="|"=="|"!="))
+                                    || matches!(c, Expr::Bool(_) | Expr::Not(_));
+                                if is_guard {
+                                    if ct != Ty::Bool { self.fail("`when` arm guard must be a Bool condition".into()); }
+                                } else if !self.assignable(&ct, &st) && !self.assignable(&st, &ct) {
                                     self.fail(format!("`when` arm value `{}` cannot match subject `{}`", ct.show(), st.show()));
                                 }
                             }
@@ -5068,9 +5090,17 @@ fn jssa_when(
                 let ty = b.field_get(subj, "__type");
                 b.bin(BinOp::Eq, ty, tag)
             } else {
-                let cv = jssa_expr(b, c, fns)?;
-                // equality: subj == cv  (BinOp::Eq handles int/str/bool)
-                b.bin(BinOp::Eq, subj, cv)
+                // A boolean guard condition (e.g. a desugared `in lo..hi` -> `subj>=lo && subj<=hi`,
+                // or any comparison/logical expr) is used directly as the arm condition; otherwise
+                // it is a value to compare for equality with the subject.
+                let is_guard = matches!(c, Expr::Bin(op, _, _) if matches!(op.as_str(), "&&"|"||"|"<"|">"|"<="|">="|"=="|"!="))
+                    || matches!(c, Expr::Bool(_) | Expr::Not(_));
+                if is_guard {
+                    jssa_expr(b, c, fns)?
+                } else {
+                    let cv = jssa_expr(b, c, fns)?;
+                    b.bin(BinOp::Eq, subj, cv)
+                }
             };
             let rest: alloc::vec::Vec<(Option<Expr>, Expr)> = arms.to_vec();
             let next = idx + 1;

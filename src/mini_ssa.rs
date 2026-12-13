@@ -41,6 +41,7 @@ fn lex(src: &str) -> Vec<Tk> {
         if c == b'&' && i + 1 < b.len() && b[i + 1] == b'&' { o.push(Tk::Op("and".into())); i += 2; continue; }
         if c == b'|' && i + 1 < b.len() && b[i + 1] == b'|' { o.push(Tk::Op("or".into())); i += 2; continue; }
         if c == b'|' { o.push(Tk::Op("|".into())); i += 1; continue; }
+        if c == b'.' && i + 1 < b.len() && b[i + 1] == b'.' { o.push(Tk::Op("..".into())); i += 2; continue; }
         let one = |o: &mut Vec<Tk>, s: &str, i: &mut usize| { o.push(Tk::Op(s.to_string())); *i += 1; };
         match c {
             b'<' => one(&mut o, "<", &mut i), b'>' => one(&mut o, ">", &mut i),
@@ -395,6 +396,46 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
                 if let (Some(Tk::Id(_v)), Some(Tk::Id(kw))) = (ci.peek(k).cloned(), ci.peek(k + 1).cloned()) {
                     if kw == "in" {
                         let vname = match ci.peek(k) { Some(Tk::Id(n)) => n.clone(), _ => unreachable!() };
+                        // Numeric range `for i in lo..hi { .. }` — detect a top-level `..` before `{`.
+                        {
+                            let mut scan = k + 2;
+                            let mut depth = 0i32;
+                            let mut range_pos: Option<usize> = None;
+                            while scan < ci.toks.len() {
+                                match ci.peek(scan) {
+                                    Some(Tk::Op(o)) if o == "{" => { if depth == 0 { break; } depth += 1; }
+                                    Some(Tk::Op(o)) if o == "[" || o == "(" => depth += 1,
+                                    Some(Tk::Op(o)) if o == "]" || o == ")" => depth -= 1,
+                                    Some(Tk::Op(o)) if o == ".." && depth == 0 => { range_pos = Some(scan); }
+                                    _ => {}
+                                }
+                                scan += 1;
+                            }
+                            if let Some(dp) = range_pos {
+                                let lo_toks = ci.toks[k + 2..dp].to_vec();
+                                let hi_toks = ci.toks[dp + 1..scan].to_vec();
+                                let body_start = ci.expect(scan, "{")?;
+                                let body_end = match_brace(&ci.toks, body_start)?;
+                                let body_toks = ci.toks[body_start..body_end].to_vec();
+                                let lo_r = { let mut lc = operand_ci(ci, lo_toks); let (r, _) = bool_expr(b, &mut lc, 0)?; r };
+                                let (hi_r, _) = { let mut hc = operand_ci(ci, hi_toks); bool_expr(b, &mut hc, 0)? };
+                                let icell = b.ref_new(lo_r);
+                                let mut body_ci = operand_ci(ci, body_toks);
+                                body_ci.vars.insert(vname.clone(), Var::Scalar);
+                                b.while_loop(
+                                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, hi_r)) },
+                                    |bb| {
+                                        let i = bb.ref_get(icell);
+                                        bb.define(&vname, i);
+                                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                                        let mut q = 0usize;
+                                        while q < body_ci.toks.len() { q = stmt(bb, &mut body_ci, q).map_err(crate::ssa::SsaError::Msg)?; }
+                                        Ok(())
+                                    },
+                                ).map_err(|e| alloc::format!("{}", e))?;
+                                return Ok(body_end + 1);
+                            }
+                        }
                         // parse the list expression up to '{'
                         let mut q = k + 2; // after `in`
                         let (list_r, nq) = bool_expr(b, ci, q)?; q = nq;

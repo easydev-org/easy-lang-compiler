@@ -1975,6 +1975,11 @@ impl Checker {
                 if let Ty::List(elem) = &rt {
                     let elem = (**elem).clone();
                     match mname.as_str() {
+                        "mapIndexed" => { if args.len() != 1 { self.fail("`mapIndexed` takes 1 lambda".into()); } let at = self.check_expr(&args[0]); let rt = match &at { Ty::FnN(_, r) => (**r).clone(), Ty::Fn(_, r) => (**r).clone(), _ => Ty::Int }; return Ty::List(Box::new(rt)); }
+                        "forEachIndexed" => { if args.len() != 1 { self.fail("`forEachIndexed` takes 1 lambda".into()); } let _ = self.check_expr(&args[0]); return Ty::Void; }
+                        "reduceIndexed" => { if args.len() != 1 { self.fail("`reduceIndexed` takes 1 lambda".into()); } let _ = self.check_expr(&args[0]); return elem; }
+                        "foldIndexed" => { if args.len() != 2 { self.fail("`foldIndexed(init, lambda)`".into()); } let _ = self.check_expr(&args[0]); let _ = self.check_expr(&args[1]); return Ty::Int; }
+                        "flatMapIndexed" => { if args.len() != 1 { self.fail("`flatMapIndexed` takes 1 lambda".into()); } let _ = self.check_expr(&args[0]); return Ty::List(Box::new(elem)); }
                         "map" | "filter" | "forEach" => {
                             if args.len() != 1 { self.fail(format!("`{}` takes 1 lambda argument", mname)); }
                             // Bind the lambda parameter to the element type so method calls on it
@@ -4904,6 +4909,71 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                         Ok(())
                     }).map_err(|e| format!("{}", e))?;
                 if mname == "forEach" { b.const_i64(0) } else { acc }
+            } else if matches!(mname.as_str(), "mapIndexed" | "forEachIndexed" | "reduceIndexed" | "foldIndexed" | "flatMapIndexed") {
+                let len = b.coll_op(CollOp::Len, &[r]);
+                let zero = b.const_i64(0);
+                let icell = b.ref_new(zero);
+                let r2 = r;
+                if mname == "foldIndexed" {
+                    // foldIndexed(init, |i,a,b| ..)
+                    let init = jssa_expr(b, &args[0], fns)?;
+                    let fv = jssa_expr(b, &args[1], fns)?;
+                    let acc = b.ref_new(init);
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let elem = bb.coll_op(CollOp::ListGet, &[r2, i]);
+                            let cur = bb.ref_get(acc);
+                            let nv = bb.apply(fv, &[i, cur, elem]);
+                            bb.ref_set(acc, nv);
+                            let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                            Ok(())
+                        }).map_err(|e| format!("{}", e))?;
+                    return Ok(b.ref_get(acc));
+                }
+                let fv = jssa_expr(b, &args[0], fns)?;
+                if mname == "reduceIndexed" {
+                    // seed with first element, index starts at 1
+                    let one0 = b.const_i64(1);
+                    b.ref_set(icell, one0);
+                    let zer0 = b.const_i64(0);
+                    let seed = b.coll_op(CollOp::ListGet, &[r2, zer0]);
+                    let acc = b.ref_new(seed);
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let elem = bb.coll_op(CollOp::ListGet, &[r2, i]);
+                            let cur = bb.ref_get(acc);
+                            let nv = bb.apply(fv, &[i, cur, elem]);
+                            bb.ref_set(acc, nv);
+                            let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                            Ok(())
+                        }).map_err(|e| format!("{}", e))?;
+                    return Ok(b.ref_get(acc));
+                }
+                let acc = b.coll_op(CollOp::NewList, &[]);
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                    |bb| {
+                        let i = bb.ref_get(icell);
+                        let elem = bb.coll_op(CollOp::ListGet, &[r2, i]);
+                        let res = bb.apply(fv, &[i, elem]);
+                        if mname == "mapIndexed" {
+                            bb.builtin(B::Append, &[acc, res], STy::Unit);
+                        } else if mname == "flatMapIndexed" {
+                            let rlen = bb.coll_op(CollOp::Len, &[res]);
+                            let zc = bb.const_i64(0);
+                            let jc = bb.ref_new(zc);
+                            bb.while_loop(
+                                |cc| { let j = cc.ref_get(jc); Ok(cc.bin(BinOp::Lt, j, rlen)) },
+                                |cc| { let j = cc.ref_get(jc); let e2 = cc.coll_op(CollOp::ListGet, &[res, j]); cc.builtin(B::Append, &[acc, e2], STy::Unit); let one = cc.const_i64(1); let nj = cc.bin(BinOp::Add, j, one); cc.ref_set(jc, nj); Ok(()) })?;
+                        }
+                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                        Ok(())
+                    }).map_err(|e| format!("{}", e))?;
+                if mname == "forEachIndexed" { b.const_i64(0) } else { acc }
             } else {
             match mname.as_str() {
                 "len" => b.coll_op(CollOp::Len, &[r]),

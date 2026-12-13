@@ -2057,8 +2057,19 @@ impl Checker {
                             return Ty::List(Box::new(elem.clone()));
                         }
                         "zipWithNext" | "zip_with_next" => {
-                            if !args.is_empty() { self.fail("`zipWithNext()` takes no args".into()); }
-                            return Ty::List(Box::new(Ty::Pair(Box::new(elem.clone()), Box::new(elem.clone()))));
+                            if args.is_empty() {
+                                return Ty::List(Box::new(Ty::Pair(Box::new(elem.clone()), Box::new(elem.clone()))));
+                            }
+                            if args.len() != 1 { self.fail("`zipWithNext` takes 0 or 1 lambda".into()); }
+                            let at = self.check_expr(&args[0]);
+                            let rt = match &at { Ty::Fn2(_, _, r) => (**r).clone(), Ty::Fn(_, r) => (**r).clone(), _ => Ty::Int };
+                            return Ty::List(Box::new(rt));
+                        }
+                        "unzip" => {
+                            if !args.is_empty() { self.fail("`unzip()` takes no args".into()); }
+                            // [[K,V], ...] -> [[K...], [V...]]
+                            if let Ty::List(inner) = &elem { if let Ty::Pair(_, _) = &**inner { return Ty::List(Box::new(Ty::List(Box::new(Ty::Int)))); } }
+                            return Ty::List(Box::new(Ty::List(Box::new(Ty::Int))));
                         }
                         "flatten" => {
                             if !args.is_empty() { self.fail("`flatten()` takes no args".into()); }
@@ -4290,7 +4301,56 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                         Ok(())
                     }).map_err(|e| format!("{}", e))?;
                 acc
+            } else if mname == "unzip" {
+                // [[first, second], ...] -> [[first...], [second...]]. Elements are Pair records or
+                // 2-element lists; try field "first"/"second" then index 0/1.
+                let len = b.coll_op(CollOp::Len, &[r]);
+                let zero = b.const_i64(0);
+                let icell = b.ref_new(zero);
+                let ka = b.coll_op(CollOp::NewList, &[]);
+                let kb = b.coll_op(CollOp::NewList, &[]);
+                let list = r;
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                    |bb| {
+                        let i = bb.ref_get(icell);
+                        let pair = bb.coll_op(CollOp::ListGet, &[list, i]);
+                        // Try record field access; fall back to list index. Use index 0/1 (works for
+                        // both a 2-element list and a Pair stored as a 2-list).
+                        let z0 = bb.const_i64(0);
+                        let a = bb.coll_op(CollOp::ListGet, &[pair, z0]);
+                        let z1 = bb.const_i64(1);
+                        let bv = bb.coll_op(CollOp::ListGet, &[pair, z1]);
+                        bb.builtin(B::Append, &[ka, a], STy::Unit);
+                        bb.builtin(B::Append, &[kb, bv], STy::Unit);
+                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                        Ok(())
+                    }).map_err(|e| format!("{}", e))?;
+                return Ok(b.coll_op(CollOp::NewList, &[ka, kb]));
             } else if mname == "zipWithNext" || mname == "zip_with_next" {
+                // With a lambda: results of f(self[i], self[i+1]); without: pairs.
+                if !args.is_empty() {
+                    let fv = jssa_expr(b, &args[0], fns)?;
+                    let len = b.coll_op(CollOp::Len, &[r]);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let acc = b.coll_op(CollOp::NewList, &[]);
+                    let list = r;
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); let one = bb.const_i64(1); let lim = bb.bin(BinOp::Sub, len, one); Ok(bb.bin(BinOp::Lt, i, lim)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let ea = bb.coll_op(CollOp::ListGet, &[list, i]);
+                            let one = bb.const_i64(1);
+                            let ni = bb.bin(BinOp::Add, i, one);
+                            let eb = bb.coll_op(CollOp::ListGet, &[list, ni]);
+                            let res = bb.call_ind2(fv, ea, eb);
+                            bb.builtin(B::Append, &[acc, res], STy::Unit);
+                            bb.ref_set(icell, ni);
+                            Ok(())
+                        }).map_err(|e| format!("{}", e))?;
+                    return Ok(acc);
+                }
                 // pairs (self[i], self[i+1]) for i in 0..len-1
                 let len = b.coll_op(CollOp::Len, &[r]);
                 let zero = b.const_i64(0);

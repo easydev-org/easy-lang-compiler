@@ -991,6 +991,14 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                 };
                 return Ok((r, q));
             }
+            // Result constructors: Ok(x) / Err(x) -> the shared OkNew/ErrNew builtins.
+            if (n == "Ok" || n == "Err") && matches!(ci.peek(p + 1), Some(Tk::Op(o)) if o == "(") {
+                let mut q = p + 2;
+                let (v, nq) = bool_expr(b, ci, q)?; q = nq;
+                q = ci.expect(q, ")")?;
+                let r = if n == "Ok" { b.builtin(crate::ir::B::OkNew, &[v], Ty::Unit) } else { b.builtin(crate::ir::B::ErrNew, &[v], Ty::Unit) };
+                return Ok((r, q));
+            }
             // function call
             if matches!(ci.peek(p + 1), Some(Tk::Op(o)) if o == "(") && ci.fns.contains_key(&n) {
                 let fi = ci.fns[&n];
@@ -1415,6 +1423,12 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                         "last" => { q = ci.expect(q, ")")?; let one = b.const_i64(1); let ln = b.coll_op(crate::ssa::CollOp::Len, &[recv]); let ix = b.bin(BinOp::Sub, ln, one); let v = b.coll_op(crate::ssa::CollOp::ListGet, &[recv, ix]); return chain_method(b, ci, v, Var::List, q); }
                         "push" => { let (v, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; if matches!(ci.vars.get(&n), Some(Var::Vec)) { let h = b.vec_op(VecOp::Push, &[recv, v]); b.define(&n, h); return Ok((h, q)); } b.builtin(crate::ir::B::Append, &[recv, v], crate::ssa::Ty::Unit); return Ok((recv, q)); }
                         "set" => { let (i, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ",")?; let (v, nq2) = bool_expr(b, ci, q)?; q = nq2; q = ci.expect(q, ")")?; if matches!(ci.vars.get(&n), Some(Var::Vec)) { let _ = b.vec_op(VecOp::Set, &[recv, i, v]); } else { let _ = b.coll_op(crate::ssa::CollOp::DictSet, &[recv, i, v]); } return Ok((b.const_i64(0), q)); }
+                        "join" => { let (sep, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Join, &[sep, recv], crate::ssa::Ty::Str), q)); }
+                        "contains" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Contains, &[recv, a], crate::ssa::Ty::Bool), q)); }
+                        "isOk" => { q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::IsOk, &[recv], crate::ssa::Ty::Bool), q)); }
+                        "isErr" => { q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::IsErr, &[recv], crate::ssa::Ty::Bool), q)); }
+                        "unwrap" => { q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Unwrap, &[recv], crate::ssa::Ty::I64), q)); }
+                        "unwrapOr" | "unwrap_or" | "orElse" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::UnwrapOr, &[recv, a], crate::ssa::Ty::I64), q)); }
                         _ => return Err(alloc::format!("unknown method `{}`", m)),
                     }
                 }
@@ -1467,6 +1481,11 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                         match m.as_str() {
                             "len" | "chars" | "bytes" => { rq = ci.expect(rq, ")")?; cur = b.coll_op(crate::ssa::CollOp::Len, &[cur]); cur_is_list = false; }
                             "sum" => { rq = ci.expect(rq, ")")?; cur = b.builtin(crate::ir::B::Sum, &[cur], crate::ssa::Ty::I64); cur_is_list = false; }
+                            "isOk" => { rq = ci.expect(rq, ")")?; cur = b.builtin(crate::ir::B::IsOk, &[cur], crate::ssa::Ty::Bool); cur_is_list = false; }
+                            "isErr" => { rq = ci.expect(rq, ")")?; cur = b.builtin(crate::ir::B::IsErr, &[cur], crate::ssa::Ty::Bool); cur_is_list = false; }
+                            "unwrap" | "get" if false => {}
+                            "unwrap" => { rq = ci.expect(rq, ")")?; cur = b.builtin(crate::ir::B::Unwrap, &[cur], crate::ssa::Ty::I64); cur_is_list = false; }
+                            "unwrapOr" | "unwrap_or" | "orElse" => { let (a, nq) = bool_expr(b, ci, rq)?; rq = nq; rq = ci.expect(rq, ")")?; cur = b.builtin(crate::ir::B::UnwrapOr, &[cur, a], crate::ssa::Ty::I64); cur_is_list = false; }
                             "upper" | "uppercase" => { rq = ci.expect(rq, ")")?; cur = b.builtin(crate::ir::B::Upper, &[cur], crate::ssa::Ty::Str); cur_is_list = false; }
                             "lower" | "lowercase" => { rq = ci.expect(rq, ")")?; cur = b.builtin(crate::ir::B::Lower, &[cur], crate::ssa::Ty::Str); cur_is_list = false; }
                             "trim" => { rq = ci.expect(rq, ")")?; cur = b.builtin(crate::ir::B::Strip, &[cur], crate::ssa::Ty::Str); cur_is_list = false; }

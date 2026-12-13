@@ -1555,6 +1555,11 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
                 return Ok(v);
             }
             if name == "recv" { return Ok(b.recv_msg()); }
+            // `len(x)` / `str_len(x)` -> the length op (works for str and collections).
+            if name == "len" || name == "str_len" {
+                let a = regs.first().copied().unwrap_or_else(|| b.const_i64(0));
+                return Ok(b.coll_op(crate::ssa::CollOp::Len, &[a]));
+            }
             // A callee that is a local variable holds a closure value -> indirect call.
             if let Some(&fv) = vars.get(name) {
                 if regs.len() == 1 { return Ok(b.call_ind(fv, regs[0])); }

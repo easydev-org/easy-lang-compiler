@@ -848,7 +848,7 @@ fn emit_ws_advance(fb: &mut FunctionBuilder, ptr: ir::Value, lo_a: ir::Value, hi
 /// Bump-allocate `n` bytes in the string heap (data segment at DATA_OFFSET+4MiB). Returns the pointer.
 /// `join(sep, list)` -> a packed string of the list's [Str] elements separated by `sep`.
 /// Two passes: sum element lengths + sep*(n-1); allocate; copy each element (and sep between them).
-fn emit_list_join_native(fb: &mut FunctionBuilder, data_va: u64, sep: ir::Value, list: ir::Value) -> ir::Value {
+fn emit_list_join_native(fb: &mut FunctionBuilder, data_va: u64, sep: ir::Value, list: ir::Value, elems_are_str: bool) -> ir::Value {
     let len = fb.ins().load(types::I64, ir::MemFlags::new(), list, 0);
     let sep_l = fb.ins().band_imm(sep, 0xffff_ffff);
     let zero = fb.ins().iconst(types::I64, 0);
@@ -871,6 +871,8 @@ fn emit_list_join_native(fb: &mut FunctionBuilder, data_va: u64, sep: ir::Value,
     let o16 = fb.ins().iadd_imm(off, 16);
     let eaddr = fb.ins().iadd(list, o16);
     let elem = fb.ins().load(types::I64, ir::MemFlags::new(), eaddr, 0);
+    // Non-string elements are rendered to a packed string first (int lists join with string parts).
+    let elem = if elems_are_str { elem } else { emit_int_to_str(fb, data_va, elem) };
     let el = fb.ins().band_imm(elem, 0xffff_ffff);
     let cur = fb.ins().load(types::I64, ir::MemFlags::new(), total_a, 0);
     let mut nsum = fb.ins().iadd(cur, el);
@@ -904,6 +906,7 @@ fn emit_list_join_native(fb: &mut FunctionBuilder, data_va: u64, sep: ir::Value,
     let o162 = fb.ins().iadd_imm(off2, 16);
     let eaddr2 = fb.ins().iadd(list, o162);
     let elem2 = fb.ins().load(types::I64, ir::MemFlags::new(), eaddr2, 0);
+    let elem2 = if elems_are_str { elem2 } else { emit_int_to_str(fb, data_va, elem2) };
     let ep = fb.ins().ushr_imm(elem2, 32);
     let el2 = fb.ins().band_imm(elem2, 0xffff_ffff);
     let pos = fb.ins().load(types::I64, ir::MemFlags::new(), pos_a, 0);
@@ -2345,6 +2348,9 @@ fn str_regs(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>, str_lists: &a
                     }
                     Inst::Bin(r, BinOp::Add, a, b2) => if is_str.contains(a) && is_str.contains(b2) { seeds.push(*r); },
                     Inst::Builtin(r, crate::ir::B::Upper | crate::ir::B::Lower | crate::ir::B::Strip | crate::ir::B::Replace, a) => if let Some(x)=a.first() { if is_str.contains(x) { seeds.push(*r); } },
+                    // join(sep, list) / concat builtins produce a packed string.
+                    Inst::Builtin(r, crate::ir::B::Join, _) => seeds.push(*r),
+                    Inst::Builtin(r, crate::ir::B::StrToInt, _) => {}
                     _ => {}
                 }
             }
@@ -2836,7 +2842,8 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
             } else if matches!(b, crate::ir::B::Join) && args.len()==2 {
                 let sep = get(reg_val, args[0])?;
                 let list = get(reg_val, args[1])?;
-                reg_val.insert(*r, emit_list_join_native(fb, data_va, sep, list));
+                let elems_are_str = str_list_set.contains(&args[1]);
+                reg_val.insert(*r, emit_list_join_native(fb, data_va, sep, list, elems_are_str));
             } else if matches!(b, crate::ir::B::Enumerate) && args.len()==1 {
                 let base = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_enumerate_native(fb, base, data_va));

@@ -2141,6 +2141,7 @@ fn eval_builtin(b: crate::ir::B, args: &[SVal]) -> Result<SVal, SsaError> {
             SVal::Str(strs.join(&sep))
         }
         Find => SVal::Int(s(arg(0)).find(s(arg(1)).as_str()).map(|i| i as i64).unwrap_or(-1)),
+        LastIndex => SVal::Int(s(arg(0)).rfind(s(arg(1)).as_str()).map(|i| i as i64).unwrap_or(-1)),
         StartsWith => SVal::Bool(s(arg(0)).starts_with(s(arg(1)).as_str())),
         EndsWith => SVal::Bool(s(arg(0)).ends_with(s(arg(1)).as_str())),
         Replace => SVal::Str(s(arg(0)).replace(s(arg(1)).as_str(), s(arg(2)).as_str())),

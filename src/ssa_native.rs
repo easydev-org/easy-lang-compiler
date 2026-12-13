@@ -2100,6 +2100,42 @@ fn emit_str_ends_with_native(fb: &mut FunctionBuilder, s: ir::Value, suf: ir::Va
     fb.ins().uextend(types::I64, both)
 }
 
+/// Last byte offset of `nee` in `hay`, or -1. Like emit_str_find_native but keeps scanning after a
+/// hit (records the latest match) instead of returning on the first.
+fn emit_str_last_find_native(fb: &mut FunctionBuilder, hay: ir::Value, nee: ir::Value) -> ir::Value {
+    let hp = fb.ins().ushr_imm(hay, 32); let hl = fb.ins().band_imm(hay, 0xffff_ffff);
+    let np = fb.ins().ushr_imm(nee, 32); let nl = fb.ins().band_imm(nee, 0xffff_ffff);
+    let res_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let raddr = fb.ins().stack_addr(types::I64, res_slot, 0);
+    let m1 = fb.ins().iconst(types::I64, -1);
+    fb.ins().store(ir::MemFlags::new(), m1, raddr, 0);
+    let zero = fb.ins().iconst(types::I64, 0);
+    let hdr = fb.create_block(); fb.append_block_param(hdr, types::I64); // i
+    let head = fb.create_block();
+    let hitb = fb.create_block();
+    let exit = fb.create_block();
+    fb.ins().jump(hdr, &[zero]);
+    fb.switch_to_block(hdr);
+    let i = fb.block_params(hdr)[0];
+    let lim = fb.ins().iadd(i, nl);
+    let inb = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThanOrEqual, lim, hl);
+    fb.ins().brif(inb, head, &[], exit, &[]);
+    fb.switch_to_block(head);
+    let a = fb.ins().iadd(hp, i);
+    let m = emit_str_memcmp(fb, a, np, nl);
+    let hit = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, m, 0);
+    let nxt = fb.create_block();
+    fb.ins().brif(hit, hitb, &[], nxt, &[]);
+    fb.switch_to_block(hitb);
+    fb.ins().store(ir::MemFlags::new(), i, raddr, 0);
+    fb.ins().jump(nxt, &[]);
+    fb.switch_to_block(nxt);
+    let ni = fb.ins().iadd_imm(i, 1);
+    fb.ins().jump(hdr, &[ni]);
+    fb.switch_to_block(exit);
+    fb.ins().load(types::I64, ir::MemFlags::new(), raddr, 0)
+}
+
 fn emit_str_find_native(fb: &mut FunctionBuilder, hay: ir::Value, nee: ir::Value) -> ir::Value {
     let hp = fb.ins().ushr_imm(hay, 32); let hl = fb.ins().band_imm(hay, 0xffff_ffff);
     let np = fb.ins().ushr_imm(nee, 32); let nl = fb.ins().band_imm(nee, 0xffff_ffff);
@@ -3074,6 +3110,9 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
             } else if matches!(b, crate::ir::B::Strip) && str_set.contains(&args[0]) {
                 let a = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_str_trim_native(fb, data_va, a));
+            } else if matches!(b, crate::ir::B::LastIndex) && args.len()==2 {
+                let base = get(reg_val, args[0])?; let val = get(reg_val, args[1])?;
+                reg_val.insert(*r, emit_str_last_find_native(fb, base, val));
             } else if matches!(b, crate::ir::B::Find) && args.len()==2 && str_set.contains(&args[0]) && str_set.contains(&args[1]) {
                 let a = get(reg_val, args[0])?; let b2 = get(reg_val, args[1])?;
                 reg_val.insert(*r, emit_str_find_native(fb, a, b2));
@@ -3501,7 +3540,14 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
             let len = fb.ins().ushr_imm(az, 32);
             reg_val.insert(*r, len);
         }
-        Inst::VecOp(r, _, _) | Inst::StrLenBytes(r, _) | Inst::LocalAlloc(r, _) | Inst::LocalGet(r, _, _) => {
+        Inst::StrLenBytes(r, a) => {
+            // Byte length of a packed string = the low-32 packed length.
+            let v = get(reg_val, *a)?;
+            let az = fb.ins().ishl_imm(v, 32);
+            let len = fb.ins().ushr_imm(az, 32);
+            reg_val.insert(*r, len);
+        }
+        Inst::VecOp(r, _, _) | Inst::LocalAlloc(r, _) | Inst::LocalGet(r, _, _) => {
             let z = fb.ins().iconst(types::I64, 0);
             reg_val.insert(*r, z);
         }

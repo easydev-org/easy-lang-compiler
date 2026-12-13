@@ -1216,6 +1216,46 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                         "lower" | "lowercase" => { q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Lower, &[recv], crate::ssa::Ty::Str), q)); }
                         "trim" | "trimSpace" | "strip" => { q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Strip, &[recv], crate::ssa::Ty::Str), q)); }
                         "find" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Find, &[recv, a], crate::ssa::Ty::I64), q)); }
+                        "lastIndexOf" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::LastIndex, &[recv, a], crate::ssa::Ty::I64), q)); }
+                        "capitalize" => {
+                            // Upper-case the first byte, keep the rest.
+                            q = ci.expect(q, ")")?;
+                            let one = b.const_i64(1);
+                            let zero0 = b.const_i64(0);
+                            let head = b.coll_op(crate::ssa::CollOp::Slice, &[recv, zero0, one]);
+                            let tl = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
+                            let ln = tl;
+                            let tail = b.coll_op(crate::ssa::CollOp::Slice, &[recv, one, ln]);
+                            let hu = b.builtin(crate::ir::B::Upper, &[head], crate::ssa::Ty::Str);
+                            return Ok((b.bin(BinOp::Add, hu, tail), q));
+                        }
+                        "padStart" | "padEnd" => {
+                            // padStart(n, c): repeat c until len == n, then prepend (start) / append (end).
+                            let (nreg, nq) = bool_expr(b, ci, q)?; q = nq;
+                            q = ci.expect(q, ",")?;
+                            let (creg, nq2) = bool_expr(b, ci, q)?; q = nq2;
+                            q = ci.expect(q, ")")?;
+                            let clen = b.coll_op(crate::ssa::CollOp::Len, &[creg]);
+                            // need = n - len(recv); pad = c repeated ceil(need/clen) times
+                            let rlen = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
+                            let need = b.bin(BinOp::Sub, nreg, rlen);
+                            let empty0 = b.const_str("");
+                            let outc = b.ref_new(empty0);
+                            let zero1 = b.const_i64(0);
+                            let kc = b.ref_new(zero1);
+                            let one = b.const_i64(1);
+                            let z = b.const_i64(0);
+                            b.while_loop(
+                                |bb| { let cur = bb.ref_get(outc); let curlen = bb.coll_op(crate::ssa::CollOp::Len, &[cur]); Ok(bb.bin(BinOp::Lt, curlen, need)) },
+                                |bb| { let cur = bb.ref_get(outc); let nv = bb.bin(BinOp::Add, cur, creg); bb.ref_set(outc, nv); let _ = (kc, one, z); Ok(()) },
+                            ).map_err(|e| alloc::format!("{}", e))?;
+                            let padding = b.ref_get(outc);
+                            // truncate padding to exactly `need` bytes
+                            let pad_trunc = b.coll_op(crate::ssa::CollOp::Slice, &[padding, z, need]);
+                            let res = if m == "padStart" { b.bin(BinOp::Add, pad_trunc, recv) } else { b.bin(BinOp::Add, recv, pad_trunc) };
+                            return Ok((res, q));
+                        }
+                        "capitalize_placeholder" => {}
                         "substring" => {
                             let (a, nq) = bool_expr(b, ci, q)?; q = nq;
                             q = ci.expect(q, ",")?;

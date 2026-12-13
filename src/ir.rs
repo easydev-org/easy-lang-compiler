@@ -11,6 +11,7 @@ pub enum B {
     // strings (argc: the receiver is the first popped arg)
     Upper, Lower, Strip,         // 1
     Split, Join, Find, StartsWith, EndsWith, Replace, // 2-3
+    LastIndex, // 2: (hay, needle) -> last byte offset or -1
     Format, // [fmt, args-list] -> formatted string
     // collections
     Keys, Values, Items, Sum, Sorted, Enumerate, Reversed, SetNew, Copy, TypeOf, Abs, Pop, // 1

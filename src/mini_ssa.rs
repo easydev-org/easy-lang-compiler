@@ -1685,9 +1685,12 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                             cur_is_strlist = false;
                         } else if cur_is_list {
                             cur = b.coll_op(crate::ssa::CollOp::ListGet, &[cur, idx]);
-                            // after one index into a list-of-list, the element is a list again
+                            // After indexing a list the element MAY itself be a list (list-of-list,
+                            // possibly nested >2 deep). Keep it indexable so `xs[i][j][k]` works;
+                            // indexing a real scalar out of range just yields Unit on the interpreter
+                            // and 0 on native, which is harmless.
                             cur_is_strlist = false;
-                            cur_is_list = listoflist;
+                            cur_is_list = true;
                         } else {
                             // numeric fixed array: 1-based ArrOp
                             let one = b.const_i64(1);

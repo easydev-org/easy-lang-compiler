@@ -397,11 +397,20 @@ fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::col
     // Zero-capture closures: register holding a code pointer -> its static target func index.
     let mut clo_target: BTreeMap<u32, (u16, Vec<u32>)> = BTreeMap::new();
     let list_set = list_regs(f, ret_list, gfields);
-    let str_set = str_regs(f, ret_str);
+    // str_set and str_list_set are mutually dependent (a str-list's element is Str; a string-keyed
+    // dict's keys() is a str-list). Iterate to a fixpoint.
+    let mut str_set = alloc::collections::BTreeSet::new();
+    let mut str_list_set = alloc::collections::BTreeSet::new();
+    for _ in 0..8 {
+        let ss = str_regs(f, ret_str, &str_list_set);
+        let sl = str_list_regs(f, &ss);
+        let stable = ss == str_set && sl == str_list_set;
+        str_set = ss; str_list_set = sl;
+        if stable { break; }
+    }
     let dict_set = dict_regs(f, ret_dict);
     let rec_slot = build_rec_slot(f, ret_rec);
     let lol_set = list_of_list_regs(f, &list_set);
-    let str_list_set = str_list_regs(f);
     let builtin_list_set = builtin_list_regs(f);
     let mut print_list_set = list_set.clone();
     print_list_set.extend(builtin_list_set.iter().copied());
@@ -2079,7 +2088,7 @@ fn emit_dict_lookup(fb: &mut FunctionBuilder, dict: ir::Value, key: ir::Value, d
 
 /// Registers holding a list whose ELEMENTS are strings (e.g. the result of `split`). Propagated
 /// through Copy/Jmp/Br so `p = s.split(..)` then `p[i]` (ListGet/DictGet) yields a string.
-fn str_list_regs(f: &Func) -> alloc::collections::BTreeSet<u32> {
+fn str_list_regs(f: &Func, str_set: &alloc::collections::BTreeSet<u32>) -> alloc::collections::BTreeSet<u32> {
     use crate::ssa::{Inst, Term};
     let mut is_ls: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
     loop {
@@ -2089,6 +2098,21 @@ fn str_list_regs(f: &Func) -> alloc::collections::BTreeSet<u32> {
             for ins in &b.insts {
                 match ins {
                     Inst::Builtin(r, crate::ir::B::Split, _) => seeds.push(*r),
+                    // `dict.keys()` of a STRING-keyed dict is a str-list. A dict is str-keyed if any
+                    // DictSet(dict, k, _) stores a string key (k in str_set).
+                    Inst::Builtin(r, crate::ir::B::Keys, a) => {
+                        if let Some(dict) = a.first() {
+                            // A dict is string-keyed if a NewDict built it with string keys (even
+                            // operand positions) OR a DictSet stored a string key.
+                            let str_keyed = b.insts.iter().any(|i| match i {
+                                // NewDict dest reg == dict; keys are the even operands (0,2,4,...).
+                                crate::ssa::Inst::CollOp(dr, crate::ssa::CollOp::NewDict, da) if dr == dict => da.iter().step_by(2).any(|kk| str_set.contains(kk)),
+                                crate::ssa::Inst::CollOp(dr, crate::ssa::CollOp::DictSet, da) if dr == dict => da.get(1).map(|kk| str_set.contains(kk)).unwrap_or(false),
+                                _ => false,
+                            });
+                            if str_keyed { seeds.push(*r); }
+                        }
+                    }
                     Inst::Copy(r, a) => if is_ls.contains(a) { seeds.push(*r); },
                     // A list literal whose elements are all string constants is a str-list.
                     Inst::CollOp(r, crate::ssa::CollOp::NewList, args)
@@ -2118,7 +2142,7 @@ fn functions_returning_str(all: &[Func]) -> alloc::collections::BTreeSet<u16> {
     loop {
         let mut changed = false;
         for (i, f) in all.iter().enumerate() {
-            let ss = str_regs(f, &ret_str);
+            let ss = str_regs(f, &ret_str, &alloc::collections::BTreeSet::new());
             let returns_str = f.blocks.iter().any(|b| if let crate::ssa::Term::Ret(r) = &b.term { ss.contains(r) } else { false });
             if returns_str && ret_str.insert(i as u16) { changed = true; }
         }
@@ -2157,9 +2181,8 @@ fn functions_returning_list(all: &[Func]) -> alloc::collections::BTreeSet<u16> {
     ret_list
 }
 
-fn str_regs(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>) -> alloc::collections::BTreeSet<u32> {
+fn str_regs(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>, str_lists: &alloc::collections::BTreeSet<u32>) -> alloc::collections::BTreeSet<u32> {
     use crate::ssa::{Inst, Term};
-    let str_lists = str_list_regs(f);
     let mut is_str: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
     // Seed from the static register type table: any reg statically typed Str is a string (covers
     // function parameters and call results, which the provenance-only rules below did not).

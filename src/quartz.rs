@@ -648,6 +648,11 @@ impl<'a> Ck<'a> {
             Expr::Bin(op, a, b) => {
                 let ta = self.check_expr(a); let tb = self.check_expr(b);
                 match op.as_str() {
+                    "+" if (ta == Kind::Str || tb == Kind::Str) => {
+                        // String concatenation: both operands must be Str (or erased TypeVar).
+                        if !kcompat(ta, Kind::Str) || !kcompat(tb, Kind::Str) { self.fail(format!("`+` on a Str needs Str operands, got {:?} and {:?}", ta, tb)); }
+                        Kind::Str
+                    }
                     "+"|"-"|"*"|"/"|"%" => { if !(kcompat(ta, Kind::Int) && ta != Kind::Str) || !(kcompat(tb, Kind::Int) && tb != Kind::Str) { self.fail(format!("`{}` needs Int operands", op)); } Kind::Int }
                     "=="|"!="|"<"|">"|"<="|">=" => { if ta != tb { self.fail(format!("cannot compare {:?} with {:?}", ta, tb)); } Kind::Bool }
                     _ => Kind::Int,
@@ -798,6 +803,8 @@ struct QCtx<'a> {
     classes: &'a [ClassDef],
     structs: &'a [StructDef],
     rets: &'a alloc::collections::BTreeMap<String, Kind>,
+    /// Per-function parameter kinds (for TypeVar return inference at call sites).
+    param_kinds: &'a alloc::collections::BTreeMap<String, alloc::vec::Vec<Kind>>,
 }
 
 fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<String, (Reg, K)>) -> Result<(Reg, K), String> {
@@ -1241,7 +1248,8 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
         }
         Expr::Call(name, args) => {
             let mut regs = alloc::vec::Vec::new();
-            for a in args { regs.push(q_expr(b, a, cx, vars)?.0); }
+            let mut arg_kinds = alloc::vec::Vec::new();
+            for a in args { let (rg, kk) = q_expr(b, a, cx, vars)?; regs.push(rg); arg_kinds.push(kk); }
             if name == "send" {
                 let v = regs.get(1).copied().unwrap_or_else(|| b.const_i64(0));
                 let to = regs.first().copied().unwrap_or_else(|| b.const_i64(0));
@@ -1270,14 +1278,32 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                     return Ok((acc, K::Int));
                 }
             }
+            // The effective return kind: declared kind, but if it is an erased generic parameter
+            // (TypeVar) infer it from the argument bound to a TypeVar parameter at this call site
+            // (e.g. `id<T>(x: T) -> T` called with a Str yields Str). This keeps the concrete kind
+            // for the native backend's static print/typing.
+            let mut eff_kind = cx.rets.get(name).copied().unwrap_or(Kind::Int);
+            if matches!(eff_kind, Kind::TypeVar) {
+                if let Some(sig) = cx.param_kinds.get(name) {
+                    for (i, pk) in sig.iter().enumerate() {
+                        if matches!(pk, Kind::TypeVar) {
+                            if let Some(ak) = arg_kinds.get(i).copied() {
+                                eff_kind = match ak { K::Str => Kind::Str, K::Class(ix) => Kind::Class(ix), K::Struct(ix) => Kind::Struct(ix), _ => Kind::Int };
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            let ret_sty = sty_of(&eff_kind);
             let r = match cx.fns.get(name) {
-                Some(fi) => b.call(*fi, &regs, STy::I64),
-                None => b.call_extern(name, &regs, STy::I64),
+                Some(fi) => b.call(*fi, &regs, ret_sty),
+                None => b.call_extern(name, &regs, ret_sty),
             };
-            let rk = match cx.rets.get(name) {
-                Some(Kind::Struct(ix)) => K::Struct(*ix),
-                Some(Kind::Class(ix)) => K::Class(*ix),
-                Some(Kind::Str) => K::Str,
+            let rk = match eff_kind {
+                Kind::Struct(ix) => K::Struct(ix),
+                Kind::Class(ix) => K::Class(ix),
+                Kind::Str => K::Str,
                 _ => K::Int,
             };
             (r, rk)
@@ -1554,6 +1580,10 @@ pub fn abi_surface(src: &str) -> Result<crate::library::AbiSurface, String> {
     Ok(crate::library::AbiSurface { exports, types: env })
 }
 
+fn sty_of(k: &Kind) -> STy {
+    match k { Kind::Str => STy::Str, Kind::Bool => STy::Bool, _ => STy::I64 }
+}
+
 fn q_kind_to_shared(k: &Kind, struct_names: &[String]) -> crate::types::Type {
     use crate::types::Type as T;
     match k {
@@ -1693,10 +1723,11 @@ pub fn lower_ssa(src: &str) -> Result<SP, String> {
     for (i, f) in order.iter().enumerate() { idx.insert(f.name.clone(), i as u16); }
     let gens: alloc::collections::BTreeSet<u16> = order.iter().enumerate().filter(|(_, f)| f.is_gen).map(|(i, _)| i as u16).collect();
     let rets: alloc::collections::BTreeMap<String, Kind> = order.iter().map(|f| (f.name.clone(), f.ret)).collect();
-    let cx = QCtx { fns: &idx, classes: &classes, structs: &structs, rets: &rets };
+    let param_kinds: alloc::collections::BTreeMap<String, alloc::vec::Vec<Kind>> = order.iter().map(|f| (f.name.clone(), f.params.iter().map(|(_, k)| *k).collect())).collect();
+    let cx = QCtx { fns: &idx, classes: &classes, structs: &structs, rets: &rets, param_kinds: &param_kinds };
     let mut pb = SPB::new();
     for f in &order {
-        let params: alloc::vec::Vec<(&str, STy)> = f.params.iter().map(|(n, _)| (n.as_str(), STy::I64)).collect();
+        let params: alloc::vec::Vec<(&str, STy)> = f.params.iter().map(|(n, k)| (n.as_str(), sty_of(k))).collect();
         let mut b = Sb::new(&f.name, &params);
         b.gens = gens.clone();
         let mut vars: alloc::collections::BTreeMap<String, (Reg, K)> = alloc::collections::BTreeMap::new();

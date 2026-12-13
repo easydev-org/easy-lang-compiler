@@ -27,14 +27,12 @@ fn native(src: &str) -> String {
 
 #[test]
 fn generic_function_parses_and_runs_on_both_types() {
-    // Interpreter handles both int and str through a generic function. Native is asserted for the
-    // integer case (native string-return through a call has its own pre-existing limitation,
-    // unrelated to generics — see the ABI string-return probe).
+    // Interpreter handles both int and str through a generic function; native AOT matches — a
+    // generic return now adopts the concrete argument's kind (Str), so the string prints correctly.
     let src = "func id<T>(x: T) -> T { return x; }\nfunc main() { print(id(5)); print(id(\"hi\")); }";
     assert_eq!(interp(src)[0], "5");
     assert_eq!(interp(src)[1], "hi");
-    let int_src = "func id<T>(x: T) -> T { return x; }\nfunc main() { print(id(5)); }";
-    assert_eq!(native(int_src), "5");
+    assert_eq!(native(src), "5,hi");
 }
 
 #[test]

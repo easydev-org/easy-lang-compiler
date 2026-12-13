@@ -1790,6 +1790,9 @@ fn str_regs(f: &Func) -> alloc::collections::BTreeSet<u32> {
     use crate::ssa::{Inst, Term};
     let str_lists = str_list_regs(f);
     let mut is_str: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
+    // Seed from the static register type table: any reg statically typed Str is a string (covers
+    // function parameters and call results, which the provenance-only rules below did not).
+    for (i, t) in f.types.iter().enumerate() { if matches!(t, crate::ssa::Ty::Str) { is_str.insert(i as u32); } }
     loop {
         let mut changed = false;
         let mut seeds: alloc::vec::Vec<u32> = alloc::vec::Vec::new();

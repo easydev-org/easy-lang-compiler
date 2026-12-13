@@ -119,7 +119,7 @@ Defining mechanism: reference types with a real refcount + value types with copy
 | `class` = refcounted reference, `deinit` on zero | ✔ | ARC, observable deinit |
 | `struct` = value type, copied on assignment | ✔ | mutations don't alias |
 | `weak` references (non-retaining, nil-able) | ✔ | a weak ref to a deallocated object reads nil, never stale; dangling raw use rejected |
-| statically-typed, no implicit numeric conversion | ✔ | predictable |
+| statically-typed, no implicit numeric conversion | ✔ | predictable; `Str`/`Bool` return types are carried into the SSA type table so the AOT backend prints a function-returned string correctly (not its packed bits) |
 | **retain cycles solved by `unowned`/manual `weak` discipline only** | △ | we keep `weak`; a cycle collector is *not* promised for Sylth (Sylth is ARC, not GC). Fields participate in ARC (store retains, overwrite/dealloc releases); a genuine cycle leaks and is **reported** (`retain-cycle: … leaked … break the cycle with weak`) rather than silently miscounted (`tests/sylth_retain_cycles.rs`) |
 | **implicit `self` capture rules that surprise** | ✘ | explicit capture; no hidden `[weak self]` dance required |
 | **protocol witness-table complexity / existentials** | ✘ | not transplanted (interfaces stay simple) |

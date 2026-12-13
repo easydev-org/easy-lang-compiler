@@ -399,10 +399,21 @@ fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::col
     let list_set = list_regs(f, ret_list, gfields);
     // str_set and str_list_set are mutually dependent (a str-list's element is Str; a string-keyed
     // dict's keys() is a str-list). Iterate to a fixpoint.
+    // Which functions simply return a parameter (index), for generic passthroughs like id<T>(x)->T.
+    let ret_param: alloc::collections::BTreeMap<u16, Option<usize>> = {
+        let mut m = alloc::collections::BTreeMap::new();
+        for (i, ff) in all.iter().enumerate() {
+            let entry_params: alloc::vec::Vec<u32> = ff.blocks.get(0).map(|b| b.params.clone()).unwrap_or_default();
+            let mut hit: Option<usize> = None;
+            for b in &ff.blocks { if let crate::ssa::Term::Ret(r) = &b.term { hit = entry_params.iter().position(|p| p == r); } }
+            m.insert(i as u16, hit);
+        }
+        m
+    };
     let mut str_set = alloc::collections::BTreeSet::new();
     let mut str_list_set = alloc::collections::BTreeSet::new();
     for _ in 0..8 {
-        let ss = str_regs(f, ret_str, &str_list_set);
+        let ss = str_regs(f, ret_str, &str_list_set, &ret_param);
         let sl = str_list_regs(f, &ss);
         let stable = ss == str_set && sl == str_list_set;
         str_set = ss; str_list_set = sl;
@@ -2142,7 +2153,7 @@ fn functions_returning_str(all: &[Func]) -> alloc::collections::BTreeSet<u16> {
     loop {
         let mut changed = false;
         for (i, f) in all.iter().enumerate() {
-            let ss = str_regs(f, &ret_str, &alloc::collections::BTreeSet::new());
+            let ss = str_regs(f, &ret_str, &alloc::collections::BTreeSet::new(), &alloc::collections::BTreeMap::new());
             let returns_str = f.blocks.iter().any(|b| if let crate::ssa::Term::Ret(r) = &b.term { ss.contains(r) } else { false });
             if returns_str && ret_str.insert(i as u16) { changed = true; }
         }
@@ -2181,7 +2192,7 @@ fn functions_returning_list(all: &[Func]) -> alloc::collections::BTreeSet<u16> {
     ret_list
 }
 
-fn str_regs(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>, str_lists: &alloc::collections::BTreeSet<u32>) -> alloc::collections::BTreeSet<u32> {
+fn str_regs(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>, str_lists: &alloc::collections::BTreeSet<u32>, ret_param: &alloc::collections::BTreeMap<u16, Option<usize>>) -> alloc::collections::BTreeSet<u32> {
     use crate::ssa::{Inst, Term};
     let mut is_str: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
     // Seed from the static register type table: any reg statically typed Str is a string (covers
@@ -2198,7 +2209,12 @@ fn str_regs(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>, str_lists: &a
                     // recv messages render as a packed "tag=val" / "none" string.
                     Inst::RecvTag(r, _) | Inst::RecvAny(r) => seeds.push(*r),
                     Inst::Copy(r, a) => if is_str.contains(a) { seeds.push(*r); },
-                    Inst::Call(r, fi, _) => { if ret_str.contains(fi) { seeds.push(*r); } },
+                    Inst::Call(r, fi, args) => {
+                        if ret_str.contains(fi) { seeds.push(*r); }
+                        // A generic passthrough (`id<T>(x:T)->T` returns x) is a string when the
+                        // returned parameter's argument is a string.
+                        else if let Some(Some(pi)) = ret_param.get(fi) { if let Some(ar) = args.get(*pi) { if is_str.contains(ar) { seeds.push(*r); } } }
+                    }
                     Inst::Bin(r, BinOp::Add, a, b2) => if is_str.contains(a) && is_str.contains(b2) { seeds.push(*r); },
                     Inst::Builtin(r, crate::ir::B::Upper | crate::ir::B::Lower | crate::ir::B::Strip | crate::ir::B::Replace, a) => if let Some(x)=a.first() { if is_str.contains(x) { seeds.push(*r); } },
                     _ => {}

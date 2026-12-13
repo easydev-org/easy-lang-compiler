@@ -48,3 +48,24 @@ fn explicit_type_arg_in_expression() {
     assert_eq!(jade::run(src).unwrap(), vec!["7"]);
     assert_eq!(native(src, "expr"), "7");
 }
+
+#[test]
+fn explicit_str_type_arg_prints_string_on_native() {
+    // `id<str>("hi")` returns its Str param; the generic passthrough is recognised as a string on
+    // native (callee returns a param, and that arg is Str), so it prints "hi" not the packed bits.
+    let src = "fun id<T>(x: T) -> T { return x }\nfun main() { print(id<str>(\"hi\")) }";
+    assert_eq!(jade::run(src).unwrap(), vec!["hi"]);
+    assert_eq!(native(src, "sarg"), "hi");
+}
+
+#[test]
+fn explicit_str_and_int_args_mixed() {
+    let src = "fun id<T>(x: T) -> T { return x }\nfun main() { print(id<str>(\"hi\")); print(id<i64>(9)) }";
+    assert_eq!(native(src, "mix"), "hi,9");
+}
+
+#[test]
+fn generic_passthrough_int_arg_still_integer() {
+    let src = "fun id<T>(x: T) -> T { return x }\nfun main() { print(id(9)) }";
+    assert_eq!(native(src, "int"), "9");
+}

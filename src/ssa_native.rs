@@ -202,12 +202,13 @@ pub fn compile_program_at_base_data(p: &Program, base: u64, data_va: u64) -> Res
     let ret_list = functions_returning_list(&p.funcs);
     let ret_dict = functions_returning_dict(&p.funcs);
     let ret_rec = functions_returning_rec(&p.funcs);
+    let gfields = global_list_fields(&p.funcs);
     let mut compiled: Vec<CompiledFn> = Vec::with_capacity(p.funcs.len());
     for (i, f) in p.funcs.iter().enumerate() {
         if reachable.contains(&i) {
-            compiled.push(compile_one(&*isa, f, &p.funcs, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va)?);
+            compiled.push(compile_one(&*isa, f, &p.funcs, &gfields, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va)?);
         } else {
-            compiled.push(compile_one(&*isa, &stub, &p.funcs, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va)?);
+            compiled.push(compile_one(&*isa, &stub, &p.funcs, &gfields, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va)?);
         }
     }
     let mut starts = Vec::with_capacity(compiled.len());
@@ -321,7 +322,7 @@ pub fn compile_program_elf_for(p: &Program, target: easy_elf::Target) -> Result<
     }
 }
 
-fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], ret_str: &alloc::collections::BTreeSet<u16>, ret_list: &alloc::collections::BTreeSet<u16>, ret_dict: &alloc::collections::BTreeSet<u16>, ret_rec: &alloc::collections::BTreeMap<u16, (alloc::vec::Vec<alloc::string::String>, bool)>, field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, strs: &BTreeMap<String, (u64,u64)>, data_va: u64) -> Result<CompiledFn, String> {
+fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::collections::BTreeSet<alloc::string::String>, ret_str: &alloc::collections::BTreeSet<u16>, ret_list: &alloc::collections::BTreeSet<u16>, ret_dict: &alloc::collections::BTreeSet<u16>, ret_rec: &alloc::collections::BTreeMap<u16, (alloc::vec::Vec<alloc::string::String>, bool)>, field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, strs: &BTreeMap<String, (u64,u64)>, data_va: u64) -> Result<CompiledFn, String> {
     let nparams = f.blocks.get(0).map(|b| b.params.len()).unwrap_or(0);
     let mut sig = Signature::new(isa.default_call_conv());
     for _ in 0..nparams {
@@ -395,7 +396,7 @@ fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], ret_str: &alloc::col
     let mut slots: BTreeMap<u32, ir::StackSlot> = BTreeMap::new();
     // Zero-capture closures: register holding a code pointer -> its static target func index.
     let mut clo_target: BTreeMap<u32, (u16, Vec<u32>)> = BTreeMap::new();
-    let list_set = list_regs(f, ret_list);
+    let list_set = list_regs(f, ret_list, gfields);
     let str_set = str_regs(f, ret_str);
     let dict_set = dict_regs(f, ret_dict);
     let rec_slot = build_rec_slot(f, ret_rec);
@@ -1957,7 +1958,7 @@ fn functions_returning_list(all: &[Func]) -> alloc::collections::BTreeSet<u16> {
     loop {
         let mut changed = false;
         for (i, f) in all.iter().enumerate() {
-            let ls = list_regs(f, &ret_list);
+            let ls = list_regs(f, &ret_list, &alloc::collections::BTreeSet::new());
             let returns_list = f.blocks.iter().any(|b| if let crate::ssa::Term::Ret(r) = &b.term { ls.contains(r) } else { false });
             if returns_list && ret_list.insert(i as u16) { changed = true; }
         }
@@ -2002,9 +2003,38 @@ fn str_regs(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>) -> alloc::col
     is_str
 }
 
-fn list_regs(f: &Func, ret_list: &alloc::collections::BTreeSet<u16>) -> alloc::collections::BTreeSet<u32> {
+/// Program-wide: field names that receive a list value in any function (a FieldSet/ObjSet of a list).
+/// Lets a struct returned from one function print its list field in another (cross-function).
+fn global_list_fields(all: &[Func]) -> alloc::collections::BTreeSet<alloc::string::String> {
+    use crate::ssa::Inst;
+    let mut fields: alloc::collections::BTreeSet<alloc::string::String> = alloc::collections::BTreeSet::new();
+    loop {
+        let mut changed = false;
+        for f in all {
+            let mut is_list: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
+            for b in &f.blocks { for ins in &b.insts { match ins {
+                Inst::CollOp(r, crate::ssa::CollOp::NewList, _) | Inst::CollOp(r, crate::ssa::CollOp::Concat, _) => { is_list.insert(*r); }
+                Inst::Builtin(r, crate::ir::B::Split, _) => { is_list.insert(*r); }
+                Inst::Copy(r, a) => { if is_list.contains(a) { is_list.insert(*r); } }
+                Inst::FieldGet(r, _, name) | Inst::ObjGet(r, _, name) => { if fields.contains(name) { is_list.insert(*r); } }
+                _ => {} } } }
+            for b in &f.blocks { for ins in &b.insts {
+                if let Inst::FieldSet(_, _, name, v) | Inst::ObjSet(_, name, v) = ins {
+                    if is_list.contains(v) { if fields.insert(name.clone()) { changed = true; } }
+                }
+            } }
+        }
+        if !changed { break; }
+    }
+    fields
+}
+
+fn list_regs(f: &Func, ret_list: &alloc::collections::BTreeSet<u16>, global_list_fields: &alloc::collections::BTreeSet<alloc::string::String>) -> alloc::collections::BTreeSet<u32> {
     use crate::ssa::{CollOp, Inst, Term};
     let mut is_list: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
+    // Field names that hold a list (from any FieldSet/ObjSet of a list value); a FieldGet/ObjGet of
+    // such a name yields a list, so `print(p.xs)` where `xs` is a list field renders the list.
+    let mut list_fields: alloc::collections::BTreeSet<alloc::string::String> = global_list_fields.clone();
     loop {
         let mut changed = false;
         let mut seeds: alloc::vec::Vec<u32> = alloc::vec::Vec::new();
@@ -2017,6 +2047,10 @@ fn list_regs(f: &Func, ret_list: &alloc::collections::BTreeSet<u16>) -> alloc::c
                     Inst::Builtin(r, crate::ir::B::Append, a) => { if let Some(x) = a.first() { seeds.push(*x); } seeds.push(*r); }
                     Inst::Builtin(r, crate::ir::B::Split, _) => seeds.push(*r),
                     Inst::Call(r, fi, _) => { if ret_list.contains(fi) { seeds.push(*r); } }
+                    // Field-set with a list value marks the field as list-valued.
+                    Inst::FieldSet(_, _, name, v) | Inst::ObjSet(_, name, v) => { if is_list.contains(v) { if list_fields.insert(name.clone()) { changed = true; } } }
+                    // Field-get of a list-valued field yields a list.
+                    Inst::FieldGet(r, _, name) | Inst::ObjGet(r, _, name) => { if list_fields.contains(name) { seeds.push(*r); } }
                     _ => {}
                 }
             }

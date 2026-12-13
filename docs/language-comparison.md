@@ -60,7 +60,7 @@ Single focus: turn `null` and errors into values the **type checker forces you t
 | feature | decision | notes |
 |---|---|---|
 | `T?` nullable + flow-narrowing (`if x != null`) | ✔ | Kotlin's best idea |
-| `Result<T,E>` + `?` propagation | ✔ | the family's ONE error channel (no exceptions) |
+| `Result<T,E>` + `?` propagation | ✔ | the family's ONE error channel (no exceptions); `?` propagates the original payload and short-circuits; combinators (`map`/`andThen`/`getOrElse`) run only on Ok and pass Err through untouched; `?` inside a lambda body is **rejected** (it could not propagate out of the lifted lambda — use `try`/`catch`) |
 | **non-local `return`/`break` from lambdas = error** | ✘ | Kotlin footgun; we require local control flow |
 | **`!!` (assert-not-null) operator** | ✘ | the exact bomb we remove — no escape hatch |
 | scope functions `let/also/takeIf/takeUnless` | ✔ | but with clear semantics, not 6 overlapping ones |
@@ -307,7 +307,7 @@ happy-path).
 | **Sylth** (Swift) | **value semantics + ARC + `weak`** | struct copy independence, pass-by-value, struct return value, class alias sharing, two structs don't share; **ARC**: alias retains, reassignment releases the old value, a callee owning a class param retains/releases so the caller survives; **weak**: a weak ref to a deallocated object reads **nil, never a stale value** (interpreter AND native AOT), weak-to-temporary drops immediately (no leak) | `tests/sylth_value_semantics.rs`, `tests/sylth_weak.rs` |
 | **Sylth** (Swift) | **`actor` isolation (async-by-default)** | method-mutations persist, distinct actors independent, external field read AND write rejected (isolation), plain class keeps public fields; **dispatch**: a bare `obj.m();` statement on an actor is a *message* — deferred to the mailbox phase, run serialized in FIFO order after the sender continues (async is the default); a message closure retains its actor so it survives `main`'s exit; `sync obj.m();` opts into an inline call; value-position calls stay synchronous; a non-actor class with a same-named method is never deferred | `tests/sylth_actors.rs` |
 | **Faleth** (C/Zig) | **`defer`** deterministic cleanup | LIFO order, runs on `return`, captures args at defer time (Go semantics), nested-block scope order | `tests/faleth_defer.rs` |
-| **Kael** (Kotlin) | **null safety via flow narrowing** | nullable-as-nonnull rejected, then/else narrowing sound, early-return narrowing complete, narrowed program runs | `tests/kael_null_narrowing.rs` |
+| **Kael** (Kotlin) | **null safety via flow narrowing + `Result`/`?`** | nullable-as-nonnull rejected, then/else narrowing sound, early-return narrowing complete, narrowed program runs; **Result**: `?` propagates the original error payload and short-circuits, `map`/`andThen` run only on Ok and pass Err through, `getOrElse`/`okOr` distinguish the arms, `?` in a lambda body is rejected (cannot propagate out of the lifted lambda) | `tests/kael_null_narrowing.rs`, `tests/kael_result_combinators.rs` |
 | **Gorn** (Go) | **goroutine-style send/recv + EarthVM domains** | ordered message delivery, sum of N messages, cross-language messaging | `tests/earthvm_core_*.rs`, `tests/gorn_foreach.rs`, `tests/gorn_structs.rs`, `tests/gorn_channels.rs` |
 
 Fixes landed while doing this (real bugs, not new features): Sylth struct pass was by-reference

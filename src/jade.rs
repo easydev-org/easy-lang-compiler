@@ -1364,6 +1364,10 @@ struct Checker {
     parents: BTreeMap<String, String>,
     cur_ret: Ty,
     vars: BTreeMap<String, (Ty, bool)>, // (type, mutable?)
+    /// Nesting depth inside lambda bodies. A `?` inside a lambda cannot propagate to the enclosing
+    /// function (the lambda is lifted to its own SSA function with a plain return), so `?` is only
+    /// legal at depth 0 — inside the function body proper.
+    lambda_depth: usize,
     err: Option<String>,
 }
 
@@ -2212,7 +2216,9 @@ impl Checker {
             Expr::Lambda(params, body) => {
                 let mut prevs = alloc::vec::Vec::new();
                 for p in params.iter() { prevs.push((p.clone(), self.vars.insert(p.clone(), (Ty::Int, false)))); }
+                self.lambda_depth += 1;
                 let bt = self.check_expr(body);
+                self.lambda_depth -= 1;
                 for (p, prev) in prevs.into_iter().rev() { match prev { Some(x) => { self.vars.insert(p, x); }, None => { self.vars.remove(&p); } } }
                 match params.len() {
                     1 => Ty::Fn(Box::new(Ty::Int), Box::new(bt)),
@@ -2226,6 +2232,12 @@ impl Checker {
                 let t = self.check_expr(x);
                 match t {
                     Ty::Result(ok, _err) => {
+                        if self.lambda_depth > 0 {
+                            // A lambda is lifted to its own function returning a plain value; `?`
+                            // inside it could not propagate the error to the enclosing function,
+                            // so it would silently drop the Err. Reject it (use try/catch instead).
+                            self.fail("`?` cannot be used inside a lambda body (the error cannot propagate out of the lambda; use `try`/`catch`)".into());
+                        }
                         if !self.cur_ret.is_result() {
                             self.fail("`?` used in a function whose return type is not a Result".into());
                         }
@@ -3686,7 +3698,7 @@ pub fn check(src: &str) -> Result<(), TypeError> {
     }
     let gens: BTreeMap<String, Ty> = funcs.iter().map(|f| (f.name.clone(), if f.is_gen { Ty::List(Box::new(Ty::Int)) } else { f.ret.clone() })).collect();
     let gen_only: BTreeMap<String, Ty> = funcs.iter().filter(|f| f.is_gen).map(|f| (f.name.clone(), Ty::List(Box::new(Ty::Int)))).collect();
-    let mut ck = Checker { sigs, bounds: BTreeMap::new(), enums, data_classes, exts, gens: gen_only, sealed, structs, parents, cur_ret: Ty::Void, vars: BTreeMap::new(), err: None };
+    let mut ck = Checker { sigs, bounds: BTreeMap::new(), enums, data_classes, exts, gens: gen_only, sealed, structs, parents, cur_ret: Ty::Void, vars: BTreeMap::new(), lambda_depth: 0, err: None };
     for f in &funcs {
         ck.vars.clear();
         for (n, t) in &f.params { ck.vars.insert(n.clone(), (t.clone(), false)); }

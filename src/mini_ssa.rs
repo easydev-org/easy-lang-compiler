@@ -365,6 +365,17 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
             ci.defers.borrow_mut().push(toks);
             Ok(stmt_end)
         }
+        Some(Tk::Id(w)) if w == "delete" => {
+            // `delete(m, key)` — remove a key from a dict in place (Go's delete builtin).
+            let mut q = p + 1;
+            q = ci.expect(q, "(")?;
+            let (dict, nq) = bool_expr(b, ci, q)?; q = nq;
+            q = ci.expect(q, ",")?;
+            let (key, nq2) = bool_expr(b, ci, q)?; q = nq2;
+            q = ci.expect(q, ")")?;
+            b.coll_op(crate::ssa::CollOp::DictRemove, &[dict, key]);
+            Ok(q)
+        }
         Some(Tk::Id(w)) if w == "break" => { b.break_loop().map_err(|e| alloc::format!("{}", e))?; Ok(p + 1) }
         Some(Tk::Id(w)) if w == "continue" => { b.continue_loop().map_err(|e| alloc::format!("{}", e))?; Ok(p + 1) }
         Some(Tk::Id(w)) if w == "switch" => {

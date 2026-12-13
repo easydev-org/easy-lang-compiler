@@ -2283,6 +2283,78 @@ fn dict_regs(f: &Func, ret_dict: &alloc::collections::BTreeSet<u16>, gdfields: &
 
 /// Runtime dict lookup: linear scan of [count@0][cap@8][k,v,pairs from 16]. Returns the value at
 /// `key`, or `dflt` if absent. dict/key/dflt are cranelift Values.
+/// Remove `key` from a native dict `[count@0][cap@8][k,v pairs from 16]` in place: find the key's
+/// pair index, shift following pairs left by one, decrement count. No-op if absent.
+fn emit_dict_remove(fb: &mut FunctionBuilder, dict: ir::Value, key: ir::Value) {
+    let count = fb.ins().load(types::I64, ir::MemFlags::new(), dict, 0);
+    let fslot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let faddr = fb.ins().stack_addr(types::I64, fslot, 0);
+    let m1 = fb.ins().iconst(types::I64, -1);
+    fb.ins().store(ir::MemFlags::new(), m1, faddr, 0);
+    // pass 1: find the index i with key == target.
+    let hdr = fb.create_block(); fb.append_block_param(hdr, types::I64);
+    let body = fb.create_block();
+    let exit = fb.create_block();
+    let zero = fb.ins().iconst(types::I64, 0);
+    fb.ins().jump(hdr, &[zero]);
+    fb.switch_to_block(hdr);
+    let i = fb.block_params(hdr)[0];
+    let lt = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, i, count);
+    fb.ins().brif(lt, body, &[], exit, &[]);
+    fb.switch_to_block(body);
+    let off = fb.ins().imul_imm(i, 16);
+    let o16 = fb.ins().iadd_imm(off, 16);
+    let kaddr = fb.ins().iadd(dict, o16);
+    let kk = fb.ins().load(types::I64, ir::MemFlags::new(), kaddr, 0);
+    let eq = fb.ins().icmp(ir::condcodes::IntCC::Equal, kk, key);
+    let found = fb.create_block();
+    let nxt = fb.create_block();
+    fb.ins().brif(eq, found, &[], nxt, &[]);
+    fb.switch_to_block(found);
+    fb.ins().store(ir::MemFlags::new(), i, faddr, 0);
+    fb.ins().jump(exit, &[]);
+    fb.switch_to_block(nxt);
+    let ni = fb.ins().iadd_imm(i, 1);
+    fb.ins().jump(hdr, &[ni]);
+    fb.switch_to_block(exit);
+    // if found (idx >= 0): shift pairs [idx+1..count) left by one, count--.
+    let idx = fb.ins().load(types::I64, ir::MemFlags::new(), faddr, 0);
+    let hit = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThanOrEqual, idx, 0);
+    let shb = fb.create_block();
+    let done = fb.create_block();
+    fb.ins().brif(hit, shb, &[], done, &[]);
+    fb.switch_to_block(shb);
+    // j from idx to count-1: copy pair j+1 over pair j
+    let jh = fb.create_block(); fb.append_block_param(jh, types::I64);
+    let jb = fb.create_block();
+    let je = fb.create_block();
+    fb.ins().jump(jh, &[idx]);
+    fb.switch_to_block(jh);
+    let j = fb.block_params(jh)[0];
+    let one = fb.ins().iconst(types::I64, 1);
+    let last = fb.ins().isub(count, one);
+    let jlt = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, j, last);
+    fb.ins().brif(jlt, jb, &[], je, &[]);
+    fb.switch_to_block(jb);
+    let jo = fb.ins().imul_imm(j, 16);
+    let j16 = fb.ins().iadd_imm(jo, 16);
+    let dst = fb.ins().iadd(dict, j16);
+    let njo = fb.ins().imul_imm(j, 16);
+    let nj16 = fb.ins().iadd_imm(njo, 16 + 16);
+    let src = fb.ins().iadd(dict, nj16);
+    let nk = fb.ins().load(types::I64, ir::MemFlags::new(), src, 0);
+    fb.ins().store(ir::MemFlags::new(), nk, dst, 0);
+    let nv = fb.ins().load(types::I64, ir::MemFlags::new(), src, 8);
+    fb.ins().store(ir::MemFlags::new(), nv, dst, 8);
+    let nj = fb.ins().iadd_imm(j, 1);
+    fb.ins().jump(jh, &[nj]);
+    fb.switch_to_block(je);
+    let nc = fb.ins().isub(count, one);
+    fb.ins().store(ir::MemFlags::new(), nc, dict, 0);
+    fb.ins().jump(done, &[]);
+    fb.switch_to_block(done);
+}
+
 fn emit_dict_lookup(fb: &mut FunctionBuilder, dict: ir::Value, key: ir::Value, dflt: ir::Value) -> ir::Value {
     let count = fb.ins().load(types::I64, ir::MemFlags::new(), dict, 0);
     let res_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
@@ -2636,7 +2708,7 @@ fn builtin_list_regs(f: &Func, list_set: &alloc::collections::BTreeSet<u32>) -> 
             for ins in &b.insts {
                 let add = match ins {
                     Inst::Builtin(r, crate::ir::B::Sorted | crate::ir::B::Reversed | crate::ir::B::Enumerate
-                        | crate::ir::B::Keys | crate::ir::B::Values | crate::ir::B::Split, _) => { if out.insert(*r) { true } else { false } }
+                        | crate::ir::B::Keys | crate::ir::B::Values | crate::ir::B::Split | crate::ir::B::SetNew, _) => { if out.insert(*r) { true } else { false } }
                     Inst::Copy(r, a) => { if out.contains(a) { if out.insert(*r) { true } else { false } } else { false } }
                     Inst::Call(r, fi, _) => { if out.contains(&(*fi as u32)) { false } else { false } } // (calls handled via ret_list)
                     // A DictGet of a dict whose VALUES are lists yields a list (`m[1]` where m is
@@ -2940,6 +3012,92 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
             } else if matches!(b, crate::ir::B::Reversed) && args.len()==1 {
                 let base = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_list_reverse_native(fb, base, data_va));
+            } else if matches!(b, crate::ir::B::SetNew) && args.len()==1 {
+                // Build a deduped list from the input list: NewList(cap), then for each input
+                // element append only if not already present (linear scan by equality).
+                let src = get(reg_val, args[0])?;
+                let slen = fb.ins().load(types::I64, ir::MemFlags::new(), src, 0);
+                // allocate a fresh list with the same capacity convention as NewList.
+                const CAP: i64 = 4096;
+                let nf = funcrefs.len();
+                let fr = funcrefs[nf - 2];
+                let nr = fb.ins().iconst(types::I64, 9);
+                let a0 = fb.ins().iconst(types::I64, 0);
+                let lb = fb.ins().iconst(types::I64, (CAP + 2) * 8);
+                let prot = fb.ins().iconst(types::I64, 3);
+                let flags = fb.ins().iconst(types::I64, 34);
+                let fd = fb.ins().iconst(types::I64, -1);
+                let off0 = fb.ins().iconst(types::I64, 0);
+                let c = fb.ins().call(fr, &[nr, a0, lb, prot, flags, fd, off0]);
+                let dst = fb.inst_results(c)[0];
+                let zero = fb.ins().iconst(types::I64, 0);
+                fb.ins().store(ir::MemFlags::new(), zero, dst, 0);
+                let capv = fb.ins().iconst(types::I64, CAP);
+                fb.ins().store(ir::MemFlags::new(), capv, dst, 8);
+                // outer i over src
+                let ih = fb.create_block(); fb.append_block_param(ih, types::I64);
+                let ib = fb.create_block();
+                let ie = fb.create_block();
+                fb.ins().jump(ih, &[zero]);
+                fb.switch_to_block(ih);
+                let i = fb.block_params(ih)[0];
+                let ilt = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, i, slen);
+                fb.ins().brif(ilt, ib, &[], ie, &[]);
+                fb.switch_to_block(ib);
+                let so = fb.ins().imul_imm(i, 8);
+                let so16 = fb.ins().iadd_imm(so, 16);
+                let saddr = fb.ins().iadd(src, so16);
+                let elem = fb.ins().load(types::I64, ir::MemFlags::new(), saddr, 0);
+                // scan dst[0..dlen] for elem
+                let dlen = fb.ins().load(types::I64, ir::MemFlags::new(), dst, 0);
+                let present_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+                let paddr = fb.ins().stack_addr(types::I64, present_slot, 0);
+                fb.ins().store(ir::MemFlags::new(), zero, paddr, 0);
+                let jh = fb.create_block(); fb.append_block_param(jh, types::I64);
+                let jb = fb.create_block();
+                let je = fb.create_block();
+                fb.ins().jump(jh, &[zero]);
+                fb.switch_to_block(jh);
+                let j = fb.block_params(jh)[0];
+                let jlt = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, j, dlen);
+                fb.ins().brif(jlt, jb, &[], je, &[]);
+                fb.switch_to_block(jb);
+                let jo = fb.ins().imul_imm(j, 8);
+                let jo16 = fb.ins().iadd_imm(jo, 16);
+                let daddr = fb.ins().iadd(dst, jo16);
+                let dv = fb.ins().load(types::I64, ir::MemFlags::new(), daddr, 0);
+                let eq = fb.ins().icmp(ir::condcodes::IntCC::Equal, dv, elem);
+                let foundb = fb.create_block();
+                let jn = fb.create_block();
+                fb.ins().brif(eq, foundb, &[], jn, &[]);
+                fb.switch_to_block(foundb);
+                let one = fb.ins().iconst(types::I64, 1);
+                fb.ins().store(ir::MemFlags::new(), one, paddr, 0);
+                fb.ins().jump(je, &[]);
+                fb.switch_to_block(jn);
+                let nj = fb.ins().iadd_imm(j, 1);
+                fb.ins().jump(jh, &[nj]);
+                fb.switch_to_block(je);
+                // if not present: dst[dlen] = elem; dst.count = dlen+1
+                let present = fb.ins().load(types::I64, ir::MemFlags::new(), paddr, 0);
+                let absent = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, present, 0);
+                let appb = fb.create_block();
+                let contb = fb.create_block();
+                fb.ins().brif(absent, appb, &[], contb, &[]);
+                fb.switch_to_block(appb);
+                let dlen2 = fb.ins().load(types::I64, ir::MemFlags::new(), dst, 0);
+                let do2 = fb.ins().imul_imm(dlen2, 8);
+                let do216 = fb.ins().iadd_imm(do2, 16);
+                let daddr2 = fb.ins().iadd(dst, do216);
+                fb.ins().store(ir::MemFlags::new(), elem, daddr2, 0);
+                let ond = fb.ins().iadd_imm(dlen2, 1);
+                fb.ins().store(ir::MemFlags::new(), ond, dst, 0);
+                fb.ins().jump(contb, &[]);
+                fb.switch_to_block(contb);
+                let ni = fb.ins().iadd_imm(i, 1);
+                fb.ins().jump(ih, &[ni]);
+                fb.switch_to_block(ie);
+                reg_val.insert(*r, dst);
             } else if matches!(b, crate::ir::B::Sorted) && args.len()==1 {
                 let base = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_list_sorted_native(fb, base, data_va));
@@ -3407,6 +3565,12 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
                         let v = fb.ins().load(types::I64, ir::MemFlags::new(), base, 0);
                         reg_val.insert(*r, v);
                     }
+                }
+                CollOp::DictRemove if dict_set.contains(&args[0]) => {
+                    let dict = get(reg_val, args[0])?;
+                    let key = get(reg_val, args[1])?;
+                    emit_dict_remove(fb, dict, key);
+                    reg_val.insert(*r, dict);
                 }
                 CollOp::DictGet if dict_set.contains(&args[0]) => {
                     let dict = get(reg_val, args[0])?;

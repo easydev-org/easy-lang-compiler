@@ -1704,7 +1704,15 @@ impl Checker {
                 }
                 Ty::List(Box::new(elem))
             }
-            Expr::Call(name, args) if name == "mapOf" => {
+            Expr::Call(name, args) if name == "setOf" || name == "mutableSetOf" || name == "hashSetOf" => {
+                let mut elem = Ty::Int;
+                for (i, a) in args.iter().enumerate() {
+                    let t = self.check_expr(a);
+                    if i == 0 { elem = t; }
+                }
+                Ty::List(Box::new(elem))
+            }
+            Expr::Call(name, args) if name == "mapOf" || name == "mutableMapOf" || name == "hashMapOf" => {
                 if args.len() % 2 != 0 { self.fail("`mapOf` takes an even number of args (k, v, ...)".into()); }
                 let mut kt = Ty::Int; let mut vt = Ty::Int;
                 for i in 0..args.len() {
@@ -3183,6 +3191,7 @@ fn infer_recv_ty(e: &Expr, env: &BTreeMap<String, Ty>, structs: &BTreeMap<String
         // Result combinator result chains as a Result (map/andThen can be applied again).
         Expr::ResultOp(..) => Some(Ty::Result(Box::new(Ty::Int), Box::new(Ty::Int))),
         Expr::Err(_) => Some(Ty::Result(Box::new(Ty::Int), Box::new(Ty::Str))),
+        Expr::Call(n, _) if n == "setOf" || n == "mutableSetOf" || n == "hashSetOf" => Some(Ty::List(Box::new(Ty::Int))),
         Expr::Call(n, args) if n == "listOf" || n == "mutableListOf" || n == "arrayListOf" || n == "listOfNotNull" => {
             let et = args.first().and_then(|a| infer_recv_ty(a, env, structs, gens)).unwrap_or(Ty::Int);
             Some(Ty::List(Box::new(et)))
@@ -4844,7 +4853,13 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
             for a in args { regs.push(jssa_expr(b, a, fns)?); }
             b.coll_op(CollOp::NewList, &regs)
         }
-        Expr::Call(name, args) if name == "mapOf" => {
+        Expr::Call(name, args) if name == "setOf" || name == "mutableSetOf" || name == "hashSetOf" => {
+            let mut regs = Vec::new();
+            for a in args { regs.push(jssa_expr(b, a, fns)?); }
+            let lst = b.coll_op(CollOp::NewList, &regs);
+            b.builtin(B::SetNew, &[lst], STy::Unit)
+        }
+        Expr::Call(name, args) if name == "mapOf" || name == "mutableMapOf" || name == "hashMapOf" => {
             let mut regs = Vec::new();
             for a in args { regs.push(jssa_expr(b, a, fns)?); }
             b.coll_op(CollOp::NewDict, &regs)

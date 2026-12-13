@@ -285,6 +285,8 @@ pub enum CollOp {
     DictGet,
     /// dict_set(dict, key, val) -> the dict with key=val (mutates in place, returns it)
     DictSet,
+    /// dict_remove(dict, key) -> removes the key in place (no-op if absent), returns the dict
+    DictRemove,
     /// len(coll) -> element/entry count
     Len,
     /// slice(coll, start, end) -> a sub-list/sub-string (negative indices from the end)
@@ -1678,6 +1680,16 @@ impl Interp {
                                     SVal::List(l) => { if let SVal::Int(idx) = k { let idx = idx as usize; if idx < l.len() { l[idx] = v; } else { l.push(v); } } }
                                     _ => {}
                                 }
+                            }
+                        }
+                        cv
+                    }
+                    DictRemove => {
+                        let cv = self.get(regs, args[0])?.clone();
+                        let k = self.get(regs, args[1])?.clone();
+                        if let SVal::Cell(i) = &cv {
+                            if let Some(SVal::Dict(d)) = self.cells.get_mut(*i) {
+                                if let Some(pos) = d.iter().position(|(kk, _)| cmp_vals(kk, &k) == core::cmp::Ordering::Equal) { d.remove(pos); }
                             }
                         }
                         cv

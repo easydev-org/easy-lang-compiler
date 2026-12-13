@@ -393,21 +393,29 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
         Some(Tk::Id(w)) if w == "let" || w == "var" || w == "val" => {
             let mut p = p + 1;
             let name = match ci.peek(p) { Some(Tk::Id(n)) => { p += 1; n.clone() }, _ => return Err("name expected".into()) };
-            // array decl `name : [T; N]`
+            // array decl `name : [T; N]` — a FIXED array with a compile-time size. Only this form
+            // allocates zeros eagerly; `name : [T]` (no `;`, a dynamic list) must fall through so its
+            // `= [a, b, c]` initializer is honoured (previously BOTH forms were zero-allocated and
+            // the initializer dropped, so `let xs: [i64] = [1,2,3]` became an empty array).
             if matches!(ci.peek(p), Some(Tk::Op(o)) if o == ":") && matches!(ci.peek(p + 1), Some(Tk::Op(o)) if o == "[") {
                 let mut q = p + 2;
                 while !matches!(ci.peek(q), Some(Tk::Op(o)) if o == ";" || o == "]") { q += 1; }
-                let n = if matches!(ci.peek(q), Some(Tk::Op(o)) if o == ";") {
+                if matches!(ci.peek(q), Some(Tk::Op(o)) if o == ";") {
                     let nv = match ci.peek(q + 1) { Some(Tk::Int(v)) => *v as u16, _ => return Err("array size expected".into()) };
-                    q += 2; nv
-                } else { q += 1; 0 };
+                    q += 2;
+                    while !matches!(ci.peek(q), Some(Tk::Op(o)) if o == "]") { q += 1; }
+                    q += 1;
+                    let dim = b.const_i64(nv as i64);
+                    let arr = b.zeros(&[dim]);
+                    b.define(&name, arr);
+                    ci.vars.insert(name, Var::Array(nv));
+                    return Ok(q);
+                }
+                // `[T]` dynamic list: skip the `: [T]` type annotation and continue to the
+                // normal `= [literal]` parsing below (don't allocate).
                 while !matches!(ci.peek(q), Some(Tk::Op(o)) if o == "]") { q += 1; }
-                q += 1;
-                let dim = b.const_i64(n as i64);
-                let arr = b.zeros(&[dim]);
-                b.define(&name, arr);
-                ci.vars.insert(name, Var::Array(n));
-                return Ok(q);
+                q += 1; // past `]`
+                p = q;
             }
             // `let p: StructName;` or `let p: StructName = ...` — a record local.
             if matches!(ci.peek(p), Some(Tk::Op(o)) if o == ":") {

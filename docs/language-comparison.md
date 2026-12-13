@@ -245,6 +245,9 @@ The five languages are **not five islands**. The family is built so they compose
   plain (unprefixed) name and the single linked ELF runs it (`tests/interop_*`, `tests/cli_ext_dispatch.rs`).
 - **EarthVM:** cross-domain `send`/`recv` works for all five; multi-domain concurrency with per-domain
   GC policy/stats and OTP-style supervision are tested (`tests/earthvm_core_*.rs`).
+- **Typed list literals** `let xs: [i64] = [a, b, c]` retain their elements (the mini_ssa lowering
+  zero-allocated BOTH `[T]` and `[T; N]`, dropping the `[a,b,c]` initializer; only `[T; N]` is
+  zero-allocated now, `[T]` parses its literal) — `tests/gorn_typed_lists.rs`.
 - **Strings + collections** are present in all five (see the matrix below), with `map/filter/fold` in
   all five and maps in four, and first-class functions/closures are in all five. The remaining gap is
   advanced-feature surface (closures, generators, async/await) is now aligned across the five;

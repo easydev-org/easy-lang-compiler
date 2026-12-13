@@ -199,7 +199,6 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
             b'|' => { out.push(Tok::Pipe); i += 1; }
             b'^' => { out.push(Tok::Caret); i += 1; }
             b'<' if i + 1 < b.len() && b[i + 1] == b'<' => { out.push(Tok::Shl); i += 2; }
-            b'>' if i + 1 < b.len() && b[i + 1] == b'>' => { out.push(Tok::Shr); i += 2; }
             b'-' if i + 1 < b.len() && b[i + 1] == b'>' => { out.push(Tok::Arrow); i += 2; }
             b'-' => { out.push(Tok::Minus); i += 1; }
             b'/' => { out.push(Tok::Slash); i += 1; }
@@ -571,7 +570,17 @@ fn parse_bitand(p: &mut P) -> Result<Expr, String> {
 }
 fn parse_shift(p: &mut P) -> Result<Expr, String> {
     let mut lhs = parse_add(p)?;
-    loop { let op = match p.peek() { Some(Tok::Shl) => BinOp::Shl, Some(Tok::Shr) => BinOp::Shr, _ => break }; p.i += 1; let rhs = parse_add(p)?; lhs = Expr::Binary { op, lhs: lhs.into(), rhs: rhs.into() }; }
+    loop {
+        // `<<` is a single Shl token; `>>` is two adjacent `Gt` tokens (kept split so nested generic
+        // close `Pair<Box<i64>>` still parses). Recognize both here in expression position.
+        let op = match (p.t.get(p.i), p.t.get(p.i + 1)) {
+            (Some(Tok::Shl), _) => { p.i += 1; BinOp::Shl }
+            (Some(Tok::Gt), Some(Tok::Gt)) => { p.i += 2; BinOp::Shr }
+            _ => break,
+        };
+        let rhs = parse_add(p)?;
+        lhs = Expr::Binary { op, lhs: lhs.into(), rhs: rhs.into() };
+    }
     Ok(lhs)
 }
 

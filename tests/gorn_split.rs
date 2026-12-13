@@ -16,7 +16,7 @@ fn native(src: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = basalt::to_ssa(src).expect("gorn lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/gorn_split_{}_{}.elf", n, elf.len());
+    let path = format!("/tmp/gorn_split_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -52,4 +52,12 @@ fn split_elements_in_a_loop() {
     let src = "func main() { let s = \"a,bb,ccc\"; let parts = s.split(\",\"); let i = 0; let t = 0; while i < parts.len() { t = t + parts[i].len(); i = i + 1 } print(t) }";
     assert_eq!(interp(src), vec!["6"]);
     assert_eq!(native(src), "6");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

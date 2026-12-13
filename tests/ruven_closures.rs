@@ -18,7 +18,7 @@ fn native(src: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = graphite::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/ruven_clo_{}_{}.elf", n, elf.len());
+    let path = format!("/tmp/ruven_clo_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -52,4 +52,12 @@ fn closure_passed_to_function_interpreter() {
     // Crossing a function boundary works on the interpreter (native support is a follow-up).
     let src = "fn apply(g: i64, v: i64) -> i64 { return g(v); }\nfn main() { let f: i64 = |x: i64| x + 1; print(apply(f, 41)); }";
     assert_eq!(interp(src), vec!["42"]);
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

@@ -109,7 +109,7 @@ fn native_nested_object_field_does_not_free_prematurely() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let path = format!("/tmp/sylth_cycle_nested_{}_{}.elf", n, elf.len());
+    let path = format!("/tmp/sylth_cycle_nested_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -117,4 +117,12 @@ fn native_nested_object_field_does_not_free_prematurely() {
     let txt = String::from_utf8_lossy(&out.stdout);
     // First printed line is the value 7 (deinits may follow).
     assert!(txt.lines().next().map(|l| l.trim()) == Some("7"), "native printed: {:?}", txt);
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

@@ -16,7 +16,7 @@ fn run(app_is: &str, src: &str, lib_src: &str) -> i32 {
     let lib = flint_ssa::lower_ssa(lib_src).expect("faleth lib lower");
     app.link("", lib).expect("link");
     let elf = ssa_native::compile_program_elf_for(&app, Target::Linux).expect("elf");
-    let path = format!("/tmp/sl_{}_{}_{}.elf", app_is, n, elf.len());
+    let path = format!("/tmp/sl_{}_{}_{}.elf_", app_is, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let st = std::process::Command::new("timeout").arg("5").arg(&path).status().unwrap();
@@ -34,4 +34,12 @@ fn kael_ruven_sylth_call_faleth_in_one_elf() {
     assert_eq!(run("ruven", "fn main() -> i64 { return add3(10, 20, 12); }", LIB), 42, "Ruven 3-arg");
     assert_eq!(run("sylth", "func main() -> Int { return twice(21); }", LIB), 42, "Sylth -> Faleth");
     assert_eq!(run("sylth", "func main() -> Int { return add3(10, 20, 12); }", LIB), 42, "Sylth 3-arg");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

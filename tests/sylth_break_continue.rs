@@ -13,7 +13,7 @@ fn native(src: &str, tag: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = quartz::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/sylth_bc_{}_{}_{}.elf", tag, n, elf.len());
+    let path = format!("/tmp/sylth_bc_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -51,4 +51,12 @@ fn continue_in_for_in_list() {
 fn break_out_of_nested_loop_affects_inner_only() {
     let src = "func main() { var i: Int = 0; while i < 3 { var j: Int = 0; while j < 5 { if j == 2 { break; } print(i * 10 + j); j = j + 1; } i = i + 1; } }";
     assert_eq!(native(src, "nested"), "0,1,10,11,20,21");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

@@ -15,7 +15,7 @@ fn native(src: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = basalt::to_ssa(src).expect("gorn lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/gorn_comb_{}_{}.elf", n, elf.len());
+    let path = format!("/tmp/gorn_comb_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -101,4 +101,12 @@ fn associate_group_combinators() {
     let src = "func main() { let xs = [1, 2, 3, 4, 5, 6]; let g = xs.groupBy(|x| x % 2); print(g.len()); print(g.get(0).len()); print(g.get(1).len()); print(g.get(0)[0]) }";
     assert_eq!(interp(src), vec!["2", "3", "3", "2"]);
     assert_eq!(native(src), "2\n3\n3\n2");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

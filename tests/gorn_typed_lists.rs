@@ -18,7 +18,7 @@ fn native(src: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = basalt::to_ssa(src).expect("gorn lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/gorn_typed_list_{}_{}.elf", n, elf.len());
+    let path = format!("/tmp/gorn_typed_list_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -63,4 +63,12 @@ fn fixed_array_declaration_still_zero_allocates() {
 fn untyped_list_still_works() {
     let src = "func main() { let xs = [1, 2, 3]\nprint(xs) }";
     assert_eq!(interp(src), vec!["[1, 2, 3]"]);
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

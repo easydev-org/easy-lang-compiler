@@ -17,7 +17,7 @@ fn native(src: &str, tag: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = quartz::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/struct_print_{}_{}_{}.elf", tag, n, elf.len());
+    let path = format!("/tmp/struct_print_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -67,7 +67,7 @@ fn kael_native(src: &str, tag: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = jade::lower_ssa(src).expect("kael lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/kael_struct_{}_{}_{}.elf", tag, n, elf.len());
+    let path = format!("/tmp/kael_struct_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -87,4 +87,12 @@ fn kael_data_class_prints_matching_interpreter() {
 fn kael_data_class_fields_print() {
     let src = "data class P(x: i64, y: i64)\nfun main() { val p = P(7, 8)\nprintln(p.x); println(p.y) }";
     assert_eq!(kael_native(src, "kdcf"), "7,8");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

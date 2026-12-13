@@ -9,7 +9,7 @@ fn run_native(src: &str) -> i32 {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = graphite::lower_ssa(src).expect("graphite lower_ssa");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/graphite_aot_{}_{}.elf", n, elf.len());
+    let path = format!("/tmp/graphite_aot_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let st = std::process::Command::new("timeout").arg("5").arg(&path).status().unwrap();
@@ -44,4 +44,12 @@ fn ownership_violations_rejected_before_codegen() {
 fn borrow_then_deref_accepted() {
     // Shared borrows + deref are accepted and compile natively (returns a value, exit fits 8 bits).
     assert_eq!(run_native("fn main() -> i64 { let a: i64 = 5; let r: &i64 = &a; return *r + *r; }"), 10);
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

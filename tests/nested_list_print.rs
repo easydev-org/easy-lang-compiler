@@ -12,7 +12,7 @@ fn native_out(p: easy_lang_compiler::ssa::Program, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/nested_print_{}_{}_{}.elf", tag, n, elf.len());
+    let path = format!("/tmp/nested_print_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -52,4 +52,12 @@ fn nested_three_level_and_single_inner() {
     let src = "func main() { var m: [[Int]] = [[7]]; print(m); }";
     assert_eq!(quartz::run(src).unwrap()[0], "[[7]]");
     assert_eq!(native_out(quartz::lower_ssa(src).unwrap(), "one"), "[[7]]");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

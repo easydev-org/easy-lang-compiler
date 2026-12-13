@@ -20,7 +20,7 @@ fn native(src: &str, tag: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = jade::lower_ssa(src).expect("kael lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/kael_hof_{}_{}_{}.elf", tag, n, elf.len());
+    let path = format!("/tmp/kael_hof_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -107,4 +107,12 @@ fn ten_captures_cross_boundary() {
     let src = "fun ap(f: (i64) -> i64, x: i64) -> i64 { return f(x) }\nfun main() { val a=1\nval b=2\nval c=3\nval d=4\nval e=5\nval g=6\nval h=7\nval i=8\nval j=9\nval l=10\nprintln(ap({ n -> n + a+b+c+d+e+g+h+i+j+l }, 0)) }";
     assert_eq!(jade::run(src).unwrap(), vec!["55"]);
     assert_eq!(native(src, "cap10"), "55");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

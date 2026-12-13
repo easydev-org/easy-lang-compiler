@@ -11,7 +11,7 @@ fn nat(src: &str) -> Vec<String> {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = jade::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/jade_sb_{}_{}.elf", n, elf.len());
+    let path = format!("/tmp/jade_sb_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -39,4 +39,12 @@ fn sorted_by_negated_key() {
     let src = "fun main() { val s = [5,2,8].sortedBy { x -> 0 - x }\nprint(s[0])\nprint(s[1])\nprint(s[2]) }";
     assert_eq!(jade::run(src).unwrap(), vec!["8","5","2"]);
     assert_eq!(nat(src), vec!["8","5","2"], "native AOT negated key");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

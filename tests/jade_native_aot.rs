@@ -7,7 +7,7 @@ use easy_lang_compiler::{jade, ssa_native};
 fn run_native(src: &str) -> i32 {
     let p = jade::lower_ssa(src).expect("jade lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/jade_aot_{}.elf", elf.len());
+    let path = format!("/tmp/jade_aot_{}.elf_", uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let st = std::process::Command::new("timeout").arg("5").arg(&path).status().unwrap();
@@ -19,7 +19,7 @@ fn run_native(src: &str) -> i32 {
 fn run_native_out(src: &str) -> (i32, String) {
     let p = jade::lower_ssa(src).expect("jade lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/jade_aot_out_{}.elf", elf.len());
+    let path = format!("/tmp/jade_aot_out_{}.elf_", uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -299,4 +299,12 @@ fn native_collection_properties_and_zip_with_next() {
     assert_eq!(run_native_out("struct S { size: i64 }\nfun main() { val s = S { size: 7 }\nprint(s.size) }").1, "7\n");
     // zipWithNext adjacent pairs.
     assert_eq!(run_native_out("fun main() { print([1,2,3,4].zipWithNext().len()) }").1, "3\n");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

@@ -47,3 +47,11 @@ fn plain_easyc_dispatches_app_languages_by_extension() {
     // All four app languages now use the SAME unprefixed external-call convention.
     assert_eq!(compile_and_run("func main() -> i64 { return twice(21) }", "gorn", LIB), 42, ".gorn");
 }
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
+}

@@ -14,7 +14,7 @@ fn run_native(src: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = basalt::to_ssa(src).expect("gorn lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/gorn_str_{}_{}.elf", n, elf.len());
+    let path = format!("/tmp/gorn_str_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -37,4 +37,12 @@ fn string_find_and_replace() {
     assert_eq!(run_interp("func main() { let s = \"hello\"; print(s.find(\"xyz\")) }"), vec!["-1"]);
     assert_eq!(run_interp("func main() { let s = \"a-b-c\"; print(s.replace(\"-\", \"/\")) }"), vec!["a/b/c"]);
     assert_eq!(run_native("func main() { let s = \"hello world\"; print(s.find(\"world\")) }"), "6");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

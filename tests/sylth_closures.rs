@@ -13,7 +13,7 @@ fn native(src: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = quartz::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/sylth_clo_{}_{}.elf", n, elf.len());
+    let path = format!("/tmp/sylth_clo_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -40,4 +40,12 @@ fn closure_called_multiple_times() {
     let src = "func main() { let sq: Int = { x in x * x }; print(sq(6)); print(sq(7)); }";
     assert_eq!(interp(src)[0..2].to_vec(), vec!["36", "49"]);
     assert_eq!(native(src), "36\n49");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

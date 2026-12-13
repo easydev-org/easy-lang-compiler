@@ -12,7 +12,7 @@ fn native(src: &str, tag: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = quartz::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/split_{}_{}_{}.elf", tag, n, elf.len());
+    let path = format!("/tmp/split_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -50,4 +50,12 @@ fn split_then_iterate_sum_of_lengths() {
     let src = "func main() { let xs: [Str] = \"ab,cde,f\".split(\",\"); var i: Int = 0; var t: Int = 0; while i < xs.len() { t = t + xs[i].len(); i = i + 1; } print(t); }";
     // "ab"=2 + "cde"=3 + "f"=1 = 6
     assert_eq!(quartz::run(src).unwrap()[0], "6");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

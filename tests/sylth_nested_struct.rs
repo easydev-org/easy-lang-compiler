@@ -14,7 +14,7 @@ fn native(src: &str, tag: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = quartz::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/nested_struct_{}_{}_{}.elf", tag, n, elf.len());
+    let path = format!("/tmp/nested_struct_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -54,4 +54,12 @@ fn three_level_nesting() {
 fn nested_struct_arithmetic() {
     let src = "struct Inner { var v: Int; }\nstruct Outer { var i: Inner; }\nfunc main() { var o: Outer = Outer(); o.i = Inner(); o.i.v = 20; print(o.i.v + 5); }";
     assert_eq!(native(src, "arith"), "25");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

@@ -45,10 +45,11 @@ fn sylth_sorted_elements_via_loop() {
 
 #[test]
 fn kael_sorted_indexes_on_native() {
+    let _p = format!("/tmp/sorted_kael_{}.elf", uniq_tmp());
     let src = "fun main() { val xs: [i64] = [3, 1, 2]\nval s = xs.sorted()\nprintln(s[0]); println(s[2]) }";
     let p = jade::lower_ssa(src).expect("kael lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = "/tmp/sorted_kael.elf";
+    let path = &_p;
     std::fs::write(path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(path).output().unwrap();
@@ -63,4 +64,12 @@ fn sorted_single_element_and_empty() {
     assert_eq!(native(one, "one"), "7");
     let empty = "func main() { let xs: [Int] = []; let s: [Int] = xs.sorted(); print(s.len()); }";
     assert_eq!(native(empty, "empty"), "0");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

@@ -16,7 +16,7 @@ fn native_out(p: easy_lang_compiler::ssa::Program, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/list_print_{}_{}_{}.elf", tag, n, elf.len());
+    let path = format!("/tmp/list_print_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -81,4 +81,12 @@ fn integer_print_still_works() {
     // The int path is unchanged (prints the number + newline, not bracketed).
     let src = "func main() { print(42); }";
     assert_eq!(native_out(quartz::lower_ssa(src).unwrap(), "ip"), "42");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

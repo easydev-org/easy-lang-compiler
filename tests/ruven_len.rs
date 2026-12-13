@@ -11,7 +11,7 @@ fn native(src: &str, tag: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = graphite::lower_ssa(src).expect("ruven lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/ruven_len_{}_{}_{}.elf", tag, n, elf.len());
+    let path = format!("/tmp/ruven_len_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -51,4 +51,12 @@ fn len_usable_in_expression() {
     let src = "fn main() { let s: str = \"xyz\"; let n: i64 = len(s) + 10; print(n); }";
     assert_eq!(graphite::run(src).unwrap(), vec!["13"]);
     assert_eq!(native(src, "expr"), "13");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

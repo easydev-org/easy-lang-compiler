@@ -14,7 +14,7 @@ fn native(src: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = graphite::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/ruven_ho_{}_{}.elf", n, elf.len());
+    let path = format!("/tmp/ruven_ho_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -55,4 +55,12 @@ fn plain_loop_still_works() {
     let src = "fn main() { let xs: [i64] = [1, 2, 3, 4]; let mut i: i64 = 0; let mut s: i64 = 0; while i < xs.len() { s = s + xs[i]; i = i + 1; } print(s); }";
     assert_eq!(interp(src), vec!["10"]);
     assert_eq!(native(src), "10");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

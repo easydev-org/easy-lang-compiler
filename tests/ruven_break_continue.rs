@@ -12,7 +12,7 @@ fn native(src: &str, tag: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = graphite::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/ruven_bc_{}_{}_{}.elf", tag, n, elf.len());
+    let path = format!("/tmp/ruven_bc_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -44,4 +44,12 @@ fn break_in_for_range() {
 fn break_in_for_range_accepts() {
     // The ownership checker must accept break/continue inside loops.
     assert!(graphite::lower_ssa("fn main() { for i in 0..5 { if i == 2 { continue; } print(i); } }").is_ok());
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

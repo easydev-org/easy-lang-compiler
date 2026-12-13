@@ -18,7 +18,7 @@ fn native(src: &str, tag: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = flint_ssa::lower_ssa(src).expect("faleth lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/faleth_structret_{}_{}_{}.elf", tag, n, elf.len());
+    let path = format!("/tmp/faleth_structret_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -61,4 +61,12 @@ fn struct_param_by_ref_still_works() {
     let src = "struct P { x: i64, y: i64 }\nfn sumP(p: ref P) -> i64 { return p.x + p.y; }\nfn main() -> i64 { let q: P; q.x = 5; q.y = 6; return sumP(q); }";
     let (_, r) = interp_ret(src);
     assert_eq!(r, 11);
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

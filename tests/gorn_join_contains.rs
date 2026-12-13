@@ -18,7 +18,7 @@ fn native(src: &str, tag: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = mini_ssa::golike_with_std(src).expect("gorn lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/gorn_join_{}_{}_{}.elf", tag, n, elf.len());
+    let path = format!("/tmp/gorn_join_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -61,4 +61,12 @@ fn contains_on_int_and_str_lists() {
     let strs = "func main() { let xs = [\"a\",\"b\"]\nprint(xs.contains(\"b\"))\nprint(xs.contains(\"z\")) }";
     assert_eq!(interp(strs), vec!["true", "false"]);
     assert_eq!(native(strs, "strs"), "1,0");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

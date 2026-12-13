@@ -13,7 +13,7 @@ fn run(src: &str, mods: &[(&str, &str)]) -> i32 {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let sources: Vec<(String, String)> = mods.iter().map(|(a, b)| ((*a).to_string(), (*b).to_string())).collect();
     let elf = compile_source_with_modules(src, &sources, Target::Linux).expect("compile");
-    let path = format!("/tmp/xlang_bits_{}_{}.elf", n, elf.len());
+    let path = format!("/tmp/xlang_bits_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let st = std::process::Command::new("timeout").arg("5").arg(&path).status().unwrap();
@@ -43,4 +43,12 @@ fn nested_calls_through_boundary() {
     // lib.bits(lib.xor_mask(300,0)) & 255 -> ((300&255)|512)&255 = 44.
     let g = "func main() -> i64 { return lib.bits(lib.xor_mask(300, 0)) & 255 }";
     assert_eq!(run(&basalt::to_flint(g).unwrap(), &[("lib", FAL_LIB)]), 44);
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

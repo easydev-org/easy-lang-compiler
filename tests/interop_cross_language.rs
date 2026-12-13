@@ -11,7 +11,7 @@ fn run_main(src: &str, mods: &[(&str, &str)]) -> i32 {
     let sources: Vec<(String, String)> = mods.iter().map(|(a, b)| ((*a).to_string(), (*b).to_string())).collect();
     let elf = if sources.is_empty() { compile_source_for(src, Target::Linux).unwrap() }
               else { compile_source_with_modules(src, &sources, Target::Linux).unwrap() };
-    let path = format!("/tmp/xlang_{}_{}.elf", n, elf.len());
+    let path = format!("/tmp/xlang_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let st = std::process::Command::new("timeout").arg("5").arg(&path).status().unwrap();
@@ -38,4 +38,12 @@ fn faleth_calls_faleth_module_in_one_elf() {
     // baseline: a Faleth caller importing a Faleth module (control for the test above).
     let main = "fn main() -> i64 { return lib.twice(21); }";
     assert_eq!(run_main(main, &[("lib", FALETH_LIB)]), 42);
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

@@ -16,7 +16,7 @@ fn native(src: &str, tag: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = quartz::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/nest_ms_{}_{}_{}.elf", tag, n, elf.len());
+    let path = format!("/tmp/nest_ms_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -56,4 +56,12 @@ fn scalar_map_value_still_scalar() {
 fn struct_map_field_element_in_arithmetic() {
     let src = "struct P { var m: {Int: Int}; }\nfunc main() { var p: P = P(); p.m = {1: 40, 2: 2}; print(p.m[1] + p.m[2]); }";
     assert_eq!(native(src, "arith"), "42");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

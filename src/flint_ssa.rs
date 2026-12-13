@@ -1091,6 +1091,12 @@ pub fn lower_program(prog: &Program) -> Result<SP, String> {
             let base_ty = ty.trim_start_matches("ref ").trim();
             if let Some(fields) = structs.get(base_ty) {
                 cx.aggs.kinds.insert(n.clone(), (i as Reg, Kind::Struct, fields.clone()));
+            } else if base_ty.starts_with('[') {
+                // Fixed-array PARAMETER (`x: [i64; N]` / `x: ref [i64; N]`): its value is a pointer;
+                // register it so `x[i]` indexes it (previously "index on unknown `x`").
+                b.define(n, i as Reg);
+                let len = base_ty.trim_matches(|c| c == '[' || c == ']').split(';').nth(1).and_then(|x| x.trim().parse::<i64>().ok()).unwrap_or(0);
+                cx.aggs.kinds.insert(n.clone(), (i as Reg, Kind::Array, alloc::vec![(alloc::string::String::from("__len"), len, alloc::string::String::new())]));
             } else {
                 b.define(n, i as Reg);
             }

@@ -14,7 +14,7 @@ fn native_out(p: ssa::Program, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/strlist_{}_{}_{}.elf", tag, n, elf.len());
+    let path = format!("/tmp/strlist_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -61,4 +61,12 @@ fn gorn_sorted_works_interp_and_native() {
 fn gorn_sort_alias_and_reverse_still_work() {
     let rev = "func main() { let xs = [1, 2, 3]\nlet r = xs.reversed()\nprint(r[0]); print(r[2]) }";
     assert_eq!(native_out(mini_ssa::golike_with_std(rev).unwrap(), "gr"), "3,1");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

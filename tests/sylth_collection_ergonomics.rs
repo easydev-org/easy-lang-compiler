@@ -15,7 +15,7 @@ fn native(src: &str, tag: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = quartz::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/sylth_coll_{}_{}_{}.elf", tag, n, elf.len());
+    let path = format!("/tmp/sylth_coll_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -95,4 +95,12 @@ fn sorted_by_custom_comparator() {
 fn sorted_by_five_elements() {
     let src = "func main() { let xs: [Int] = [5,3,9,1,7]; let ys: [Int] = xs.sorted(by: { a, b in a < b }); for y in ys { print(y); } }";
     assert_eq!(native(src, "five"), "1,3,5,7,9");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

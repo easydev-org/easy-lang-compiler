@@ -12,7 +12,7 @@ fn native(src: &str, tag: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = jade::lower_ssa(src).expect("kael lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/kael_bits_{}_{}_{}.elf", tag, n, elf.len());
+    let path = format!("/tmp/kael_bits_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -45,4 +45,12 @@ fn bitwise_with_variables_and_masks() {
     // 12&10=8 ; 12^10=6 ; 255&15=15
     assert_eq!(jade::run(src).unwrap(), vec!["8", "6", "15"]);
     assert_eq!(native(src, "masks"), "8,6,15");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

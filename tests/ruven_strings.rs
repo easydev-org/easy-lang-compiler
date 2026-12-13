@@ -13,7 +13,7 @@ fn native(src: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = graphite::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/ruven_str_{}_{}.elf", n, elf.len());
+    let path = format!("/tmp/ruven_str_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -34,4 +34,12 @@ fn ruven_string_find_replace() {
     assert_eq!(native("fn main() -> i64 { let s: str = \"hello world\"; print(s.find(\"world\")); return 0; }"), "6");
     assert_eq!(interp("fn main() -> i64 { let s: str = \"hello\"; print(s.find(\"xyz\")); return 0; }"), vec!["-1"]);
     assert_eq!(interp("fn main() -> i64 { let s: str = \"a-b-c\"; print(s.replace(\"-\", \"/\")); return 0; }"), vec!["a/b/c"]);
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

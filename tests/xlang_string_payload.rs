@@ -18,7 +18,7 @@ fn run(src: &str, mods: &[(&str, &str)]) -> i32 {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let sources: Vec<(String, String)> = mods.iter().map(|(a, b)| ((*a).to_string(), (*b).to_string())).collect();
     let elf = compile_source_with_modules(src, &sources, Target::Linux).expect("compile");
-    let path = format!("/tmp/xlang_strpay_{}_{}.elf", n, elf.len());
+    let path = format!("/tmp/xlang_strpay_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let st = std::process::Command::new("timeout").arg("5").arg(&path).status().unwrap();
@@ -46,4 +46,12 @@ fn measure_returned_string() {
 fn nested_string_roundtrip() {
     // Module returns a string; caller passes it straight back to another module fn that measures it.
     assert_eq!(run("fn main() -> i64 { return lib.strlen2(lib.greet()); }", &[("lib", LIB_STR)]), 5);
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

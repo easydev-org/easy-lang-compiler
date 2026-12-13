@@ -122,7 +122,7 @@ fn native_out(src: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = jade::lower_ssa(src).expect("kael lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/kael_native_result_{}_{}.elf", n, elf.len());
+    let path = format!("/tmp/kael_native_result_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -167,4 +167,12 @@ fn result_with_nullable_ok_accepts_nonnull_and_null() {
 fn result_with_nullable_ok_still_rejects_wrong_inner_type() {
     // Covariance must not accept an incompatible inner type.
     assert!(rejected("fun main() { val r: Result<i64?, str> = Ok(\"x\")\nprint(1) }"));
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

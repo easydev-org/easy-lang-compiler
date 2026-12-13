@@ -16,7 +16,7 @@ fn native(src: &str, tag: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = quartz::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/bprint_{}_{}_{}.elf", tag, n, elf.len());
+    let path = format!("/tmp/bprint_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -59,4 +59,12 @@ fn reversed_result_prints_as_list() {
 fn plain_list_and_nested_still_print() {
     assert_eq!(native("func main() { let xs: [Int] = [10, 20, 30]; print(xs); }", "p"), "[10, 20, 30]");
     assert_eq!(native("func main() { var m: [[Int]] = [[1, 2], [3]]; print(m); }", "n"), "[[1, 2], [3]]");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

@@ -9,7 +9,7 @@ fn run_native_out(src: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = quartz::lower_ssa(src).expect("quartz lower_ssa");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/quartz_aot_{}_{}.elf", n, elf.len());
+    let path = format!("/tmp/quartz_aot_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -43,4 +43,12 @@ fn class_arc_deinit_observable_on_aot() {
     // Aliasing an object (b = a) does NOT create a second object, so exactly one deinit at exit.
     let alias = "class Box { var v: Int\n}\nfunc main() { var a: Box = Box(); a.v = 5; var b: Box = a; print(b.v); }";
     assert_eq!(run_native_out(alias), "5\ndeinit\n", "alias shares one object -> one deinit");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

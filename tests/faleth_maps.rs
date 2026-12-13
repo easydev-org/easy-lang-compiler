@@ -13,7 +13,7 @@ fn native_out(src: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = flint_ssa::lower_ssa(src).expect("faleth lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/faleth_out_{}_{}.elf", n, elf.len());
+    let path = format!("/tmp/faleth_out_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -27,7 +27,7 @@ fn native_exit(src: &str) -> i32 {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = flint_ssa::lower_ssa(src).expect("faleth lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/faleth_map_{}_{}.elf", n, elf.len());
+    let path = format!("/tmp/faleth_map_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -107,4 +107,12 @@ fn associate_group_combinators() {
     assert_eq!(native_out("fn main() -> i64 { let xs: [i64] = [10, 20, 30]; let m = xs.associateBy(|x| x / 10); print(m.len()); print(m.get(2)); print(m.get(3)); return 0; }"), "3\n20\n30");
     assert_eq!(native_out("fn main() -> i64 { let xs: [i64] = [1, 2, 3]; let m = xs.associateWith(|x| x * 100); print(m.get(2)); return 0; }"), "200");
     assert_eq!(native_out("fn main() -> i64 { let xs: [i64] = [1, 2, 3, 4, 5, 6]; let g = xs.groupBy(|x| x % 2); print(g.len()); print(g.get(0).len()); print(g.get(1).len()); return 0; }"), "2\n3\n3");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

@@ -9,7 +9,7 @@ fn native(src: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = quartz::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/sylth_loop_{}_{}.elf", n, elf.len());
+    let path = format!("/tmp/sylth_loop_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -36,4 +36,12 @@ fn for_each_over_list() {
     let src = "func main() { let xs: [Int] = [10, 20, 30]; var s: Int = 0; for x in xs { s = s + x; } print(s); }";
     assert_eq!(interp(src)[0], "60");
     assert_eq!(native(src), "60");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

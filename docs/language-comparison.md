@@ -47,6 +47,7 @@ surface (the ABI's systems endpoint). This is the language *every other* languag
 | **C preprocessor / macros** | ✘ | unsound, textual; not transplanted |
 | **implicit integer promotions & UB** | ✘ | width-exact + defined behavior instead |
 | fixed-array `[i64; N]` **bounds safety** | ✔ | in-bounds reads/writes exact; an out-of-range index is a no-op/0 on the native backend (no arbitrary-memory read, no corruption, no crash) and an explicit error on the interpreter (`tests/faleth_array_bounds.rs`) |
+| fixed-array **parameters** indexable | ✔ | a `ref [i64; N]` parameter can be indexed (`xs[i]`) in the callee, including across an `export fn` module boundary — `tests/faleth_array_param.rs` |
 | **manual `malloc/free` pointer soup** | ✘ | `ref T` + allocators + escape checks, not raw pointers |
 | **header/source split, ODR, link-order fragility** | ✘ | real modules (`--import`), one namespace |
 | `syscall` returns `i64` errno (error-as-value) | ✔ | no exceptions in the systems tier |

@@ -14,7 +14,7 @@ fn native(src: &str, tag: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = quartz::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/sylth_cret_{}_{}_{}.elf", tag, n, elf.len());
+    let path = format!("/tmp/sylth_cret_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -47,4 +47,12 @@ fn returned_class_no_leak() {
 fn returned_class_assigned_to_existing() {
     let src = "class Item { var v: Int; }\nfunc mk() -> Item { var a: Item = Item(); a.v = 9; return a; }\nfunc main() { var x: Item = Item(); x = mk(); print(x.v); }";
     assert_eq!(native(src, "assign"), "9");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

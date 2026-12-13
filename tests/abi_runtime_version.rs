@@ -11,7 +11,7 @@ fn run_native(src: &str) -> i32 {
     let full = format!("{}\n{}", src, library::abi_version_fn_src());
     let p = flint_ssa::lower_ssa(&full).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/abi_rtver_{}_{}.elf", n, elf.len());
+    let path = format!("/tmp/abi_rtver_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let st = std::process::Command::new("timeout").arg("5").arg(&path).status().unwrap();
@@ -29,4 +29,12 @@ fn emitted_abi_version_is_callable_and_correct() {
 #[test]
 fn packed_version_matches_constants() {
     assert_eq!(library::packed_version(), 65537, "1.1 -> 0x00010001");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

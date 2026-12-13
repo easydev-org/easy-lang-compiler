@@ -13,7 +13,7 @@ fn native(src: &str) -> String {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = quartz::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/sylth_gen_{}_{}.elf", n, elf.len());
+    let path = format!("/tmp/sylth_gen_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -40,4 +40,12 @@ fn generator_single_value() {
     let src = "func one() -> Int { yield 42; return 0; }\nfunc main() { let xs: [Int] = one(); print(xs.len()); print(xs[0]); }";
     assert_eq!(interp(src)[0..2].to_vec(), vec!["1", "42"]);
     assert_eq!(native(src), "1\n42");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

@@ -10,7 +10,7 @@ fn nat(src: &str) -> Vec<String> {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = jade::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/jade_lazy_{}_{}.elf", n, elf.len());
+    let path = format!("/tmp/jade_lazy_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -45,4 +45,12 @@ fn generator_value_use_still_collects() {
     let src = "fun g() -> i64 { yield(10)\nyield(20) }\nfun main() { print(g().len())\nprint(g()[1]) }";
     assert_eq!(jade::run(src).unwrap(), vec!["2","20"]);
     assert_eq!(nat(src), vec!["2","20"], "native AOT value use");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

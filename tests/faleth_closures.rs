@@ -14,7 +14,7 @@ fn native_exit(src: &str) -> i32 {
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = flint_ssa::lower_ssa(src).expect("faleth lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
-    let path = format!("/tmp/faleth_clo_{}_{}.elf", n, elf.len());
+    let path = format!("/tmp/faleth_clo_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
@@ -42,4 +42,12 @@ fn closure_called_multiple_times() {
 fn interpreter_agrees() {
     // The SSA interpreter produces no printed output for pure returns; verify it runs without error.
     let _ = interp("fn main() -> i64 { let f = |x| x * 2; return f(21); }");
+}
+
+
+#[allow(dead_code)]
+fn uniq_tmp() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    ((std::process::id() as u64) << 24) ^ N.fetch_add(1, Ordering::Relaxed)
 }

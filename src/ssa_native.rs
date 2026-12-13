@@ -2967,7 +2967,22 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
         Inst::Builtin(r, b, args) => {
             if matches!(b, crate::ir::B::Append) && args.len() == 2 {
                 let base = get(reg_val, args[0])?;
-                let v = get(reg_val, args[1])?;
+                let mut v = get(reg_val, args[1])?;
+                // Appending a RECORD (a stack-slot value) into a list: the stack slot is reused
+                // across loop iterations, so every appended element would alias the last-built
+                // record. Deep-copy the record onto the heap so each element is independent.
+                if rec_slot.contains_key(&args[1]) {
+                    let n = nfields.max(1) as i64;
+                    let sz = fb.ins().iconst(types::I64, n * 8);
+                    let dst = emit_obj_alloc(fb, data_va, sz);
+                    let mut off = 0i32;
+                    while (off as i64) < n * 8 {
+                        let w = fb.ins().load(types::I64, ir::MemFlags::new(), v, off);
+                        fb.ins().store(ir::MemFlags::new(), w, dst, off);
+                        off += 8;
+                    }
+                    v = dst;
+                }
                 let len = fb.ins().load(types::I64, ir::MemFlags::new(), base, 0);
                 let off = fb.ins().imul_imm(len, 8);
                 let o16 = fb.ins().iadd_imm(off, 16);

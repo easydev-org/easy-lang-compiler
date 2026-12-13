@@ -5,8 +5,8 @@
 // * `unzip()` on a list of pairs / 2-element lists was unknown. Added: [[a,b], ...] ->
 //   [[a...], [b...]].
 //
-// Known limitation (unchanged): printing a whole list of PAIR records on native renders each pair
-// as a pointer; element/field access (p[0].first) and the transform/lambda form are correct.
+// A loop-built list of records is deep-copied per element on native, so `p[0]`/`p[1]` refer to
+// distinct pairs (previously all elements aliased the last-built stack record).
 use easy_lang_compiler::{jade, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -31,13 +31,12 @@ fn zip_with_next_lambda() {
 }
 
 #[test]
-fn zip_with_next_no_arg_len() {
-    // The no-arg pair form yields (n-1) pairs. Only length is asserted here: indexing INTO the
-    // pair list and reading a field (p[1].second) is a separate native gap (off-by-one) that is not
-    // yet fixed, so it is intentionally not asserted.
-    let src = "fun main() { val p = [1,2,3].zipWithNext()\nprintln(p.size) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["2"]);
-    assert_eq!(native(src, "pairs"), "2");
+fn zip_with_next_no_arg_pairs() {
+    // The no-arg form yields (n-1) pairs; each pair is an INDEPENDENT record (a loop-built list of
+    // records is deep-copied per element on native — previously every element aliased the last pair).
+    let src = "fun main() { val p = [1,2,3].zipWithNext()\nprintln(p.size)\nprintln(p[0].first)\nprintln(p[0].second)\nprintln(p[1].first)\nprintln(p[1].second) }";
+    assert_eq!(jade::run(src).unwrap(), vec!["2", "1", "2", "2", "3"]);
+    assert_eq!(native(src, "pairs"), "2,1,2,2,3");
 }
 
 #[test]

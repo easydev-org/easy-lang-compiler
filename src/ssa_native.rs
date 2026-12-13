@@ -641,15 +641,32 @@ fn emit_print_dict_scalar(fb: &mut FunctionBuilder, fr: ir::FuncRef, v: ir::Valu
     let has_ptr = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, hi, 0);
     let small_len = fb.ins().icmp_imm(ir::condcodes::IntCC::UnsignedLessThan, lo, 4096);
     let is_str = fb.ins().band(has_ptr, small_len);
+    // A LIST value is a bare mmap pointer (high 32 bits 0, address in the huge mmap region,
+    // >= 1<<40 — ordinary integers never reach there). Detect it and print the list recursively
+    // instead of the raw pointer, so `print(map)` renders `{k: [e0, e1], ...}`.
+    // A list value is a full 64-bit mmap pointer (address >= 1<<40) whose low 32 bits are NOT a
+    // small packed-string length (a packed string has lo < 4096). This distinguishes a bare list
+    // pointer from a packed (ptr<<32|len) string and from ordinary integers.
+    let big = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThanOrEqual, v, 1i64 << 40);
+    let lo_big = fb.ins().icmp_imm(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, lo, 4096);
+    let is_list = fb.ins().band(big, lo_big);
     let strb = fb.create_block();
+    let listb = fb.create_block();
     let intb = fb.create_block();
     let done = fb.create_block();
-    fb.ins().brif(is_str, strb, &[], intb, &[]);
+    // priority: string (packed) -> list (bare ptr) -> int
+    fb.ins().brif(is_str, strb, &[], listb, &[]);
     fb.switch_to_block(strb);
-    // write(1, hi, lo)
     let one = fb.ins().iconst(types::I64, 1);
     let nr = fb.ins().iconst(types::I64, 1);
     let _ = fb.ins().call(fr, &[nr, one, hi, lo, one, one, one]);
+    fb.ins().jump(done, &[]);
+    fb.switch_to_block(listb);
+    let lb = fb.create_block();
+    fb.ins().brif(is_list, lb, &[], intb, &[]);
+    fb.switch_to_block(lb);
+    // print the value as a list (elements may themselves be lists/strings; use the generic path).
+    emit_print_list(fb, fr, v, false, false, false);
     fb.ins().jump(done, &[]);
     fb.switch_to_block(intb);
     emit_print_int_nonl(fb, fr, v);

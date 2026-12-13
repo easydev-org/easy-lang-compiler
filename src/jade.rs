@@ -1694,6 +1694,16 @@ impl Checker {
                 self.check_expr(&args[0]);
                 Ty::Void
             }
+            Expr::Call(name, args) if name == "listOf" || name == "mutableListOf" || name == "arrayListOf" || name == "listOfNotNull" => {
+                // Kotlin list constructors: `listOf(a, b, ...)` / mutable/array variants.
+                let mut elem = Ty::Int;
+                for (i, a) in args.iter().enumerate() {
+                    let t = self.check_expr(a);
+                    if i == 0 { elem = t; }
+                    else if !self.assignable(&t, &elem) && !self.assignable(&elem, &t) { self.fail(format!("`{}` element types differ", name)); }
+                }
+                Ty::List(Box::new(elem))
+            }
             Expr::Call(name, args) if name == "mapOf" => {
                 if args.len() % 2 != 0 { self.fail("`mapOf` takes an even number of args (k, v, ...)".into()); }
                 let mut kt = Ty::Int; let mut vt = Ty::Int;
@@ -3173,6 +3183,10 @@ fn infer_recv_ty(e: &Expr, env: &BTreeMap<String, Ty>, structs: &BTreeMap<String
         // Result combinator result chains as a Result (map/andThen can be applied again).
         Expr::ResultOp(..) => Some(Ty::Result(Box::new(Ty::Int), Box::new(Ty::Int))),
         Expr::Err(_) => Some(Ty::Result(Box::new(Ty::Int), Box::new(Ty::Str))),
+        Expr::Call(n, args) if n == "listOf" || n == "mutableListOf" || n == "arrayListOf" || n == "listOfNotNull" => {
+            let et = args.first().and_then(|a| infer_recv_ty(a, env, structs, gens)).unwrap_or(Ty::Int);
+            Some(Ty::List(Box::new(et)))
+        }
         Expr::StructLit(n, _) => Some(Ty::Struct(n.clone())),
         Expr::Call(n, _) if structs.contains_key(n) => Some(Ty::Struct(n.clone())),
         // Generator call (mangled `__gen_*`): returns a collected [i64] of its yields.
@@ -4096,6 +4110,8 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
             match fname.as_str() {
                 "keys" => b.builtin(B::Keys, &[r], STy::Unit),
                 "values" => b.builtin(B::Values, &[r], STy::Unit),
+                // `.size`/`.length` on a collection are rewritten to `.len()` by the type-aware pass
+                // (rewrite_ext_typed_expr); a struct FIELD named `size` must still read as a field.
                 _ => b.field_get(r, fname),
             }
         }
@@ -4822,6 +4838,11 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
             let a = jssa_expr(b, &args[0], fns)?;
             b.print(a);
             b.const_i64(0)
+        }
+        Expr::Call(name, args) if name == "listOf" || name == "mutableListOf" || name == "arrayListOf" || name == "listOfNotNull" => {
+            let mut regs = Vec::new();
+            for a in args { regs.push(jssa_expr(b, a, fns)?); }
+            b.coll_op(CollOp::NewList, &regs)
         }
         Expr::Call(name, args) if name == "mapOf" => {
             let mut regs = Vec::new();

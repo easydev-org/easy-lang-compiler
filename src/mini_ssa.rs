@@ -189,7 +189,14 @@ pub fn compile_program(src: &str, d: &Dialect) -> Result<SsaProgram, String> {
     let mut pb = ProgramBuilder::new();
     let gens: alloc::collections::BTreeSet<u16> = defs.iter().enumerate().filter(|(_, d)| d.is_gen).map(|(i, _)| i as u16).collect();
     for d in &defs {
-        let params: Vec<(&str, Ty)> = d.params.iter().map(|p| (p.as_str(), Ty::I64)).collect();
+        let params: Vec<(&str, Ty)> = d.params.iter().enumerate().map(|(i, p)| {
+            let t = match d.ptypes.get(i).and_then(|t| t.as_ref()).map(|s| s.as_str()) {
+                Some("str") | Some("String") | Some("string") => Ty::Str,
+                Some("bool") | Some("Bool") => Ty::Bool,
+                _ => Ty::I64,
+            };
+            (p.as_str(), t)
+        }).collect();
         let mut b = FnBuilder::new(&d.name, &params);
         b.gens = gens.clone();
         let mut ci = Ci { toks: toks[d.bs..d.be].to_vec(), fns: fns.clone(), vars: BTreeMap::new(), print_kw: dialect_pk.to_string(), gens: gens.clone(), structs: structs.clone() };

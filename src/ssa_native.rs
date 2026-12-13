@@ -198,12 +198,13 @@ pub fn compile_program_at_base_data(p: &Program, base: u64, data_va: u64) -> Res
         }
     }
     let stub = stub_func();
+    let ret_str = functions_returning_str(&p.funcs);
     let mut compiled: Vec<CompiledFn> = Vec::with_capacity(p.funcs.len());
     for (i, f) in p.funcs.iter().enumerate() {
         if reachable.contains(&i) {
-            compiled.push(compile_one(&*isa, f, &p.funcs, &field_index, nfields, base, &str_off, data_va)?);
+            compiled.push(compile_one(&*isa, f, &p.funcs, &ret_str, &field_index, nfields, base, &str_off, data_va)?);
         } else {
-            compiled.push(compile_one(&*isa, &stub, &p.funcs, &field_index, nfields, base, &str_off, data_va)?);
+            compiled.push(compile_one(&*isa, &stub, &p.funcs, &ret_str, &field_index, nfields, base, &str_off, data_va)?);
         }
     }
     let mut starts = Vec::with_capacity(compiled.len());
@@ -317,7 +318,7 @@ pub fn compile_program_elf_for(p: &Program, target: easy_elf::Target) -> Result<
     }
 }
 
-fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, strs: &BTreeMap<String, (u64,u64)>, data_va: u64) -> Result<CompiledFn, String> {
+fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], ret_str: &alloc::collections::BTreeSet<u16>, field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, strs: &BTreeMap<String, (u64,u64)>, data_va: u64) -> Result<CompiledFn, String> {
     let nparams = f.blocks.get(0).map(|b| b.params.len()).unwrap_or(0);
     let mut sig = Signature::new(isa.default_call_conv());
     for _ in 0..nparams {
@@ -392,7 +393,7 @@ fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], field_index: &BTreeM
     // Zero-capture closures: register holding a code pointer -> its static target func index.
     let mut clo_target: BTreeMap<u32, (u16, Vec<u32>)> = BTreeMap::new();
     let list_set = list_regs(f);
-    let str_set = str_regs(f);
+    let str_set = str_regs(f, ret_str);
     let dict_set = dict_regs(f);
 
     // Emit blocks. Entry gets the function params as its block params.
@@ -1786,7 +1787,24 @@ fn str_list_regs(f: &Func) -> alloc::collections::BTreeSet<u32> {
     is_ls
 }
 
-fn str_regs(f: &Func) -> alloc::collections::BTreeSet<u32> {
+/// Compute the set of function indices whose `Ret` value is a string, by a program-wide fixpoint
+/// (a call result is a string iff its callee returns a string). Seeds from the static type table and
+/// string literals, then propagates through calls. Used so `print(f("x"))` prints a string.
+fn functions_returning_str(all: &[Func]) -> alloc::collections::BTreeSet<u16> {
+    let mut ret_str: alloc::collections::BTreeSet<u16> = alloc::collections::BTreeSet::new();
+    loop {
+        let mut changed = false;
+        for (i, f) in all.iter().enumerate() {
+            let ss = str_regs(f, &ret_str);
+            let returns_str = f.blocks.iter().any(|b| if let crate::ssa::Term::Ret(r) = &b.term { ss.contains(r) } else { false });
+            if returns_str && ret_str.insert(i as u16) { changed = true; }
+        }
+        if !changed { break; }
+    }
+    ret_str
+}
+
+fn str_regs(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>) -> alloc::collections::BTreeSet<u32> {
     use crate::ssa::{Inst, Term};
     let str_lists = str_list_regs(f);
     let mut is_str: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
@@ -1804,6 +1822,7 @@ fn str_regs(f: &Func) -> alloc::collections::BTreeSet<u32> {
                     // recv messages render as a packed "tag=val" / "none" string.
                     Inst::RecvTag(r, _) | Inst::RecvAny(r) => seeds.push(*r),
                     Inst::Copy(r, a) => if is_str.contains(a) { seeds.push(*r); },
+                    Inst::Call(r, fi, _) => { if ret_str.contains(fi) { seeds.push(*r); } },
                     Inst::Bin(r, BinOp::Add, a, b2) => if is_str.contains(a) && is_str.contains(b2) { seeds.push(*r); },
                     Inst::Builtin(r, crate::ir::B::Upper | crate::ir::B::Lower | crate::ir::B::Strip | crate::ir::B::Replace, a) => if let Some(x)=a.first() { if is_str.contains(x) { seeds.push(*r); } },
                     _ => {}

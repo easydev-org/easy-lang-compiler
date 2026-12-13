@@ -1044,7 +1044,11 @@ pub fn lower_program(prog: &Program) -> Result<SP, String> {
     let gens: alloc::collections::BTreeSet<u16> = order.iter().enumerate().filter(|(_, f)| f.is_gen).map(|(i, _)| i as u16).collect();
     let mut pb = SPB::new();
     for f in &order {
-        let params: Vec<(&str, STy)> = f.params.iter().map(|(n, _)| (n.as_str(), STy::I64)).collect();
+        let params: Vec<(&str, STy)> = f.params.iter().map(|(n, t)| {
+            let t = t.trim();
+            let sty = if t == "str" || t == "string" || t == "String" { STy::Str } else if t == "bool" { STy::Bool } else { STy::I64 };
+            (n.as_str(), sty)
+        }).collect();
         let mut b = Sb::new(&f.name, &params);
         b.gens = gens.clone();
         let mut cx = Cx { fns: &idx, structs: &structs, aggs: Agg { kinds: BTreeMap::new() }, defer_stack: Vec::new(), int_kind: BTreeMap::new(), loop_defer_bases: Vec::new() };

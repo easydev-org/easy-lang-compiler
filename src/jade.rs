@@ -3761,6 +3761,9 @@ pub fn plugin() -> alloc::boxed::Box<dyn crate::plugin::Language> { alloc::boxed
 use crate::ir::B;
 use crate::ssa::{BinOp, CollOp, FnBuilder as Sb, Program as SP, ProgramBuilder as SPB, Reg, Ty as STy};
 
+/// Map a Kael type to the SSA static Ty so the AOT backend can tell a Str from an I64 (print mode).
+fn jsty(t: &Ty) -> STy { match t { Ty::Str => STy::Str, Ty::Bool => STy::Bool, _ => STy::I64 } }
+
 fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>) -> Result<Reg, String> {
     Ok(match e {
         Expr::NamedArg(_, inner) => jssa_expr(b, inner, fns)?,
@@ -5025,7 +5028,7 @@ pub fn lower_ssa(src: &str) -> Result<SP, String> {
     let gens: alloc::collections::BTreeSet<u16> = order.iter().enumerate().filter(|(_, f)| f.is_gen).map(|(i, _)| i as u16).collect();
     let mut pb = SPB::new();
     for f in &order {
-        let params: Vec<(&str, STy)> = f.params.iter().map(|(n, _)| (n.as_str(), STy::I64)).collect();
+        let params: Vec<(&str, STy)> = f.params.iter().map(|(n, t)| (n.as_str(), jsty(t))).collect();
         let mut b = Sb::new(&f.name, &params);
         b.gens = gens.clone();
         jssa_stmts(&mut b, &f.body, &idx).map_err(|e| format!("{}", e))?;

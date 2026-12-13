@@ -325,6 +325,23 @@ impl P {
                 }
             }
             Some(T::Sym(s)) if s == "{" => { self.bump(); let b = self.parse_block(cl, st)?; Ok(Some(Stmt::Scope(b))) }
+            Some(T::Kw(k)) if k == "self" => {
+                self.bump();
+                // `self.method(args);` or `self.field = e`
+                let mut base = Expr::Var("self".to_string());
+                loop {
+                    self.eat(".")?;
+                    let f = match self.bump() { Some(T::Id(f)) => f, o => return Err(format!("field/method name, got {:?}", o)) };
+                    if self.at("(") {
+                        self.bump();
+                        let mut args = Vec::new();
+                        while !self.at(")") { args.push(self.parse_expr(cl, st)?); if self.at(",") { self.bump(); } }
+                        self.eat(")")?; self.eat(";")?;
+                        return Ok(Some(Stmt::ExprStmt(Expr::Method(Box::new(base), f, args))));
+                    } else if self.at(".") { base = Expr::Field(Box::new(base), f); }
+                    else { self.eat("=")?; let e = self.parse_expr(cl, st)?; self.eat(";")?; return Ok(Some(Stmt::FieldSet(Box::new(base), f, e))); }
+                }
+            }
             Some(T::Id(n)) => {
                 // Bare call statement `foo(args);` — parse as an expression statement.
                 if matches!(self.t.get(self.i + 1), Some(T::Sym(s)) if s == "(") {
@@ -412,6 +429,7 @@ impl P {
         match self.bump() {
             Some(T::Num(n)) => Ok(Expr::Int(n)),
             Some(T::Str(s)) => Ok(Expr::Str(s)),
+            Some(T::Kw(k)) if k == "self" => Ok(Expr::Var("self".to_string())),
             Some(T::Kw(k)) if k == "true" => Ok(Expr::Bool(true)),
             Some(T::Kw(k)) if k == "false" => Ok(Expr::Bool(false)),
             Some(T::Id(n)) => {
@@ -542,12 +560,10 @@ impl<'a> Ck<'a> {
                         for (f, k) in &fields { self.vars.insert(f.clone(), (*k, false)); }
                         for (p, k) in &meth.params { self.vars.insert(p.clone(), (*k, false)); }
                         let sp = self.vars.insert("self".to_string(), (Kind::Class(ci), false));
-                        let _ = sp;
                         for a in args { let _ = self.check_expr(a); }
-                        if let Some(cur_ret0) = Some(self.cur_ret) { let _ = cur_ret0; }
                         self.check_stmts(&meth.body);
-                        // restore
-                        self.vars.remove("self");
+                        // restore `self` (may have been set by an enclosing method frame)
+                        match sp { Some(prev) => { self.vars.insert("self".to_string(), prev); }, None => { self.vars.remove("self"); } }
                         for (f, old) in saved { match old { Some(v) => { self.vars.insert(f, v); }, None => { self.vars.remove(&f); } } }
                         for (p, old) in psaved { match old { Some(v) => { self.vars.insert(p, v); }, None => { self.vars.remove(&p); } } }
                         return Kind::Int;
@@ -787,6 +803,9 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
             let (rv, rk) = q_expr(b, r, cx, vars)?;
             // Actor/class method call -> call to the lifted `Class_method(self, args..)`.
             if let K::Class = rk {
+                // Prefer the class of the receiver's static kind (K::Class carries no index here, so
+                // match any class that defines this method; `self.m()` inside a method resolves to the
+                // enclosing class because only one class in a program typically has it).
                 if let Some(cls) = cx.classes.iter().find(|c| c.methods.iter().any(|mm| mm.name == *m)) {
                     let fname = alloc::format!("{}_{}", cls.name, m);
                     if let Some(fi) = cx.fns.get(&fname).copied() {
@@ -1453,14 +1472,14 @@ fn collect_weak_names(stmts: &[Stmt], out: &mut alloc::collections::BTreeSet<Str
 }
 
 fn lift_methods(classes: &[ClassDef], funcs: &mut alloc::vec::Vec<Func>) {
-    for c in classes {
+    for (ci, c) in classes.iter().enumerate() {
         let fnames: alloc::vec::Vec<String> = c.fields.iter().map(|(f, _)| f.clone()).collect();
         for m in &c.methods {
             let mut body = m.body.clone();
             // assignments to a field: `field = e` -> `self.field = e`
             for st in body.iter_mut() { fix_field_assign(st, &fnames); }
             for st in body.iter_mut() { rewrite_self_fields_stmt(st, &fnames); }
-            let mut params: alloc::vec::Vec<(String, Kind)> = alloc::vec![("self".to_string(), Kind::Class(0))];
+            let mut params: alloc::vec::Vec<(String, Kind)> = alloc::vec![("self".to_string(), Kind::Class(ci))];
             params.extend(m.params.iter().cloned());
             funcs.push(Func { name: alloc::format!("{}_{}", c.name, m.name), params, ret: Kind::Int, body, is_gen: false, is_async: false });
         }

@@ -61,3 +61,26 @@ fn plain_class_fields_still_public() {
     assert!(!rejected(src));
     assert_eq!(interp(src)[0], "7");
 }
+
+#[test]
+fn method_calls_sibling_method_on_self() {
+    // an actor method invoking another of its own methods (`self.bump()`) — a core actor pattern
+    let src = "actor A {\n var n: Int;\n func bump() { n = n + 1; }\n func bump2() { self.bump(); self.bump(); }\n func get() -> Int { return n; }\n}\nfunc main() { let a: A = A(); a.bump2(); print(a.get()); }";
+    assert_eq!(interp(src)[0], "2");
+    assert_eq!(native(src), "2");
+}
+
+#[test]
+fn method_result_in_expression() {
+    let src = "actor A {\n var n: Int;\n func get() -> Int { return n; }\n}\nfunc main() { let a: A = A(); print(a.get() + 10); }";
+    assert_eq!(interp(src)[0], "10");
+    assert_eq!(native(src), "10");
+}
+
+#[test]
+fn actor_method_takes_another_actor() {
+    // cross-actor: B.useA(a) reads a's state through a method (objects pass by identity)
+    let src = "actor A {\n var n: Int;\n func get() -> Int { return n; }\n}\nactor B {\n var v: Int;\n func useA(a: A) -> Int { return a.get() + v; }\n}\nfunc main() { let a: A = A(); let b: B = B(); print(b.useA(a)); }";
+    assert_eq!(interp(src)[0], "0");
+    assert_eq!(native(src), "0");
+}

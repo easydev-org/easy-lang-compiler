@@ -2004,7 +2004,7 @@ impl Checker {
                             }
                         }
                         "len" | "size" => { if !args.is_empty() { self.fail("`len()` takes no args".into()); } return Ty::Int; }
-                        "first" | "last" => { if !args.is_empty() { self.fail(format!("`{}()` takes no args", mname)); } return Ty::Nullable(Box::new(elem)); }
+                        "first" | "last" | "firstOrNull" | "lastOrNull" => { if !args.is_empty() { self.fail(format!("`{}()` takes no args", mname)); } return Ty::Nullable(Box::new(elem)); }
                         "isEmpty" | "is_empty" => { if !args.is_empty() { self.fail(format!("`{}()` takes no args", mname)); } return Ty::Bool; }
                         "isNotEmpty" | "is_not_empty" => { if !args.is_empty() { self.fail(format!("`{}()` takes no args", mname)); } return Ty::Bool; }
                         "any" | "all" => {
@@ -3143,6 +3143,12 @@ fn infer_recv_ty(e: &Expr, env: &BTreeMap<String, Ty>, structs: &BTreeMap<String
             Some(Ty::List(Box::new(et)))
         }
         Expr::Field(recv, f) => {
+            // Map properties: `m.keys` -> List<K>, `m.values` -> List<V>.
+            if f == "keys" || f == "values" {
+                if let Some(Ty::Map(k, v)) = infer_recv_ty(recv, env, structs, gens) {
+                    return Some(Ty::List(if f == "keys" { k } else { v }));
+                }
+            }
             if let Some(Ty::Struct(sn)) = infer_recv_ty(recv, env, structs, gens) {
                 structs.get(&sn).and_then(|fs| fs.iter().find(|(n, _)| n == f)).map(|(_, t)| t.clone())
             } else { None }
@@ -3192,6 +3198,11 @@ fn infer_recv_ty(e: &Expr, env: &BTreeMap<String, Ty>, structs: &BTreeMap<String
         Expr::ResultOp(..) => Some(Ty::Result(Box::new(Ty::Int), Box::new(Ty::Int))),
         Expr::Err(_) => Some(Ty::Result(Box::new(Ty::Int), Box::new(Ty::Str))),
         Expr::Call(n, _) if n == "setOf" || n == "mutableSetOf" || n == "hashSetOf" => Some(Ty::List(Box::new(Ty::Int))),
+        Expr::Call(n, args) if n == "mapOf" || n == "mutableMapOf" || n == "hashMapOf" => {
+            let kt = args.first().and_then(|a| infer_recv_ty(a, env, structs, gens)).unwrap_or(Ty::Int);
+            let vt = args.get(1).and_then(|a| infer_recv_ty(a, env, structs, gens)).unwrap_or(Ty::Int);
+            Some(Ty::Map(Box::new(kt), Box::new(vt)))
+        }
         Expr::Call(n, args) if n == "listOf" || n == "mutableListOf" || n == "arrayListOf" || n == "listOfNotNull" => {
             let et = args.first().and_then(|a| infer_recv_ty(a, env, structs, gens)).unwrap_or(Ty::Int);
             Some(Ty::List(Box::new(et)))
@@ -3820,7 +3831,9 @@ pub fn check(src: &str) -> Result<(), TypeError> {
     let gens_names = rets.clone();
     {
         let exts = build_ext_map(&funcs);
-        if !exts.is_empty() {
+        {
+            // Run regardless of extensions: this pass ALSO rewrites collection properties
+            // (`.size`/`.length`/`.isEmpty` on list/map/str -> the zero-arg method).
             let efields = effective_fields(&struct_defs, &parents).map_err(TypeError)?;
             for f in funcs.iter_mut() {
                 let mut env: BTreeMap<String, Ty> = f.params.iter().map(|(n, t)| (n.clone(), t.clone())).collect();
@@ -4187,14 +4200,14 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
             if mname == "isErr" { return Ok(b.builtin(B::IsErr, &[r], STy::Bool)); }
             if mname == "okOr" || mname == "unwrapOr" || mname == "getOrElse" { let d = jssa_expr(b, &args[0], fns)?; return Ok(b.builtin(B::UnwrapOr, &[r, d], STy::I64)); }
             // List higher-order methods: map/filter/forEach over a lambda.
-            if mname == "first" || mname == "last" {
+            if mname == "first" || mname == "last" || mname == "firstOrNull" || mname == "lastOrNull" {
                 // first()/last(): element at 0 / len-1, or null (0) when empty.
                 let len = b.coll_op(CollOp::Len, &[r]);
                 let zero = b.const_i64(0);
                 let empty = b.bin(BinOp::Le, len, zero);
                 let z = b.const_i64(0);
                 let out = b.ref_new(z);
-                let is_last = mname == "last";
+                let is_last = mname == "last" || mname == "lastOrNull";
                 b.if_else(empty,
                     |br| { let nv = br.const_null(); br.ref_set(out, nv); Ok(()) },
                     |br| {
@@ -5165,7 +5178,8 @@ pub fn lower_ssa(src: &str) -> Result<SP, String> {
     // methods, already lowered above, are never hijacked by e.g. a prelude `[i64].sum`).
     {
         let exts = build_ext_map(&funcs);
-        if !exts.is_empty() {
+        {
+            // Always run: this pass also rewrites collection properties (.size/.length/...).
             let efields = effective_fields(&structs, &parents)?;
             for f in funcs.iter_mut() {
                 let mut env: BTreeMap<String, Ty> = f.params.iter().map(|(n, t)| (n.clone(), t.clone())).collect();

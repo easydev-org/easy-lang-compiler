@@ -292,6 +292,12 @@ fn run_defers(b: &mut FnBuilder, ci: &mut Ci) -> Result<(), String> {
     Ok(())
 }
 
+
+/// Best-effort root variable name of an expression starting at token `p` (for dict-vs-list checks).
+fn extract_root_name(ci: &Ci, p: usize) -> &str {
+    match ci.peek(p) { Some(Tk::Id(n)) => n.as_str(), _ => "" }
+}
+
 fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
     if matches!(ci.peek(p), Some(Tk::Id(w)) if w == "struct") {
         // skip `struct Name { ... }` inside a block
@@ -488,6 +494,50 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
             {
                 let mut k = p + 1;
                 if matches!(ci.peek(k), Some(Tk::Id(x)) if x == "let" || x == "var" || x == "val") { k += 1; }
+                // Two-variable range: `for k, v in coll { .. }` (Go: key,value for maps; index,elem
+                // for lists). Detect `Id , Id in` before the single-variable form.
+                if matches!(ci.peek(k), Some(Tk::Id(_))) && matches!(ci.peek(k+1), Some(Tk::Op(o)) if o == ",") {
+                    if let (Some(Tk::Id(k1)), Some(Tk::Id(k2)), Some(Tk::Id(kw2))) = (ci.peek(k).cloned(), ci.peek(k+2).cloned(), ci.peek(k+3).cloned()) {
+                        if kw2 == "in" {
+                            let mut q = k + 4;
+                            let (coll_r, nq) = bool_expr(b, ci, q)?; q = nq;
+                            let body_start = ci.expect(q, "{")?;
+                            let body_end = match_brace(&ci.toks, body_start)?;
+                            let body_toks = ci.toks[body_start..body_end].to_vec();
+                            let is_dict = matches!(ci.vars.get(extract_root_name(ci, k + 4)), Some(Var::Dict));
+                            let len = b.coll_op(crate::ssa::CollOp::Len, &[coll_r]);
+                            let zero = b.const_i64(0);
+                            let icell = b.ref_new(zero);
+                            let mut body_ci = operand_ci(ci, body_toks);
+                            body_ci.vars.insert(k1.clone(), Var::Scalar);
+                            body_ci.vars.insert(k2.clone(), Var::Scalar);
+                            let c2 = coll_r;
+                            b.while_loop(
+                                |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                                |bb| {
+                                    let i = bb.ref_get(icell);
+                                    let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[c2, i]);
+                                    if is_dict {
+                                        // dict iteration yields (key, value): key by keys()[i], value by values()[i]
+                                        let ks = bb.builtin(crate::ir::B::Keys, &[c2], crate::ssa::Ty::Unit);
+                                        let vs = bb.builtin(crate::ir::B::Values, &[c2], crate::ssa::Ty::Unit);
+                                        let kk = bb.coll_op(crate::ssa::CollOp::ListGet, &[ks, i]);
+                                        let vv = bb.coll_op(crate::ssa::CollOp::ListGet, &[vs, i]);
+                                        bb.define(&k1, kk); bb.define(&k2, vv);
+                                    } else {
+                                        // list iteration yields (index, element)
+                                        bb.define(&k1, i); bb.define(&k2, elem);
+                                    }
+                                    let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                                    let mut q2 = 0usize;
+                                    while q2 < body_ci.toks.len() { q2 = stmt(bb, &mut body_ci, q2).map_err(crate::ssa::SsaError::Msg)?; }
+                                    Ok(())
+                                },
+                            ).map_err(|e| alloc::format!("{}", e))?;
+                            return Ok(body_end + 1);
+                        }
+                    }
+                }
                 if let (Some(Tk::Id(_v)), Some(Tk::Id(kw))) = (ci.peek(k).cloned(), ci.peek(k + 1).cloned()) {
                     if kw == "in" {
                         let vname = match ci.peek(k) { Some(Tk::Id(n)) => n.clone(), _ => unreachable!() };
@@ -1139,6 +1189,7 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                         "indexOf" | "index_of" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::IndexOf, &[recv, a], crate::ssa::Ty::I64), q)); }
                         "containsKey" | "hasKey" => { let (k, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; let ks = b.builtin(crate::ir::B::Keys, &[recv], crate::ssa::Ty::Unit); return Ok((b.builtin(crate::ir::B::Contains, &[ks, k], crate::ssa::Ty::Bool), q)); }
                         "containsValue" => { let (v, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; let vs = b.builtin(crate::ir::B::Values, &[recv], crate::ssa::Ty::Unit); return Ok((b.builtin(crate::ir::B::Contains, &[vs, v], crate::ssa::Ty::Bool), q)); }
+                        "entries" => { q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Keys, &[recv], crate::ssa::Ty::Unit); return chain_method(b, ci, v, Var::List, q); }
                         "keys" => { q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Keys, &[recv], crate::ssa::Ty::Unit); return chain_method(b, ci, v, Var::List, q); }
                         "values" => { q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Values, &[recv], crate::ssa::Ty::Unit); return chain_method(b, ci, v, Var::List, q); }
                         "reversed" | "reverse" => { q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Reversed, &[recv], crate::ssa::Ty::Unit); return chain_method(b, ci, v, Var::List, q); }

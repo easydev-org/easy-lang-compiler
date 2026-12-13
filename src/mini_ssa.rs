@@ -1567,7 +1567,8 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                             ).map_err(|e| alloc::format!("{}", e))?;
                             return Ok((acc, close));
                         }
-                        "map" | "filter" | "fold" | "flatMap" | "any" | "all" | "countIf" => {
+                        "map" | "filter" | "fold" | "flatMap" | "any" | "all" | "countIf"
+                        | "takeWhile" | "dropWhile" | "firstWhere" => {
                             // map/filter/flatMap(|x| expr), fold([init,] |a,x| expr), any/all/countIf(|x| pred).
                             // `fold` accepts the init BEFORE the lambda (Gorn/Kotlin form `fold(0, |a,b| ..)`).
                             let mut lp = q;
@@ -1639,6 +1640,50 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                             let icell = b.ref_new(zero);
                             let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
                             let recv2 = recv; let recv3 = recv;
+                            if m == "takeWhile" || m == "dropWhile" || m == "firstWhere" {
+                                // These need a "decided" flag: takeWhile stops appending after the
+                                // first false; dropWhile starts appending after the first false;
+                                // firstWhere records the first matching element and stops.
+                                let pn0 = params.first().cloned().unwrap_or_else(|| "__x".into());
+                                let body0 = body_toks.clone();
+                                // decided: 0 = still deciding, 1 = done deciding
+                                let z0 = b.const_i64(0);
+                                let done0 = b.ref_new(z0);
+                                let found0 = b.ref_new(z0);
+                                let src0 = recv;
+                                b.while_loop(
+                                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                                    |bb| {
+                                        let i = bb.ref_get(icell);
+                                        let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[src0, i]);
+                                        bb.define(&pn0, elem);
+                                        let mut ci2 = operand_ci(ci, body0.clone());
+                                        ci2.vars.insert(pn0.clone(), Var::Scalar);
+                                        let mut bq = 0usize; let mut pred = bb.const_i64(0);
+                                        while bq < ci2.toks.len() { let (r, nq) = bool_expr(bb, &mut ci2, bq).map_err(|e| crate::ssa::SsaError::Msg(e))?; pred = r; bq = nq; if nq == bq { break; } }
+                                        let decided = bb.ref_get(done0);
+                                        let not_done = { let z = bb.const_i64(0); bb.bin(BinOp::Eq, decided, z) };
+                                        if m == "takeWhile" {
+                                            // append while pred; once pred false, stop & mark decided
+                                            let do_it = bb.bin(BinOp::And, not_done, pred);
+                                            bb.if_else(do_it, |c| { c.builtin(crate::ir::B::Append, &[acc, elem], crate::ssa::Ty::Unit); Ok(()) }, |_| Ok(()))?;
+                                            bb.if_else(pred, |_| Ok(()), |c| { let one = c.const_i64(1); c.ref_set(done0, one); Ok(()) })?;
+                                        } else if m == "dropWhile" {
+                                            // skip while pred (still deciding); on first false mark decided and append
+                                            bb.if_else(pred, |_| Ok(()), |c| { let one = c.const_i64(1); c.ref_set(done0, one); Ok(()) })?;
+                                            let now_decided = { let z = bb.const_i64(0); let d = bb.ref_get(done0); bb.bin(BinOp::Ne, d, z) };
+                                            bb.if_else(now_decided, |c| { c.builtin(crate::ir::B::Append, &[acc, elem], crate::ssa::Ty::Unit); Ok(()) }, |_| Ok(()))?;
+                                        } else {
+                                            // firstWhere: record the first matching element, then stop
+                                            let hit = bb.bin(BinOp::And, not_done, pred);
+                                            bb.if_else(hit, |c| { c.ref_set(found0, elem); let one = c.const_i64(1); c.ref_set(done0, one); Ok(()) }, |_| Ok(()))?;
+                                        }
+                                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+                                    },
+                                ).map_err(|e| alloc::format!("{}", e))?;
+                                if m == "firstWhere" { return Ok((b.ref_get(found0), close)); }
+                                return Ok((acc, close));
+                            }
                             if m == "fold" {
                                 let init = init_reg.unwrap_or_else(|| b.const_i64(0));
                                 let accv = b.ref_new(init);

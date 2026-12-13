@@ -1308,7 +1308,7 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                 "min" => b.builtin(B::MinList, &[rv], STy::I64),
                 "max" => b.builtin(B::MaxList, &[rv], STy::I64),
                 "contains" => b.builtin(B::Contains, &[rv, aregs[0]], STy::Bool),
-                "indexOf" | "index_of" => b.builtin(B::IndexOf, &[rv, aregs[0]], STy::I64),
+                "indexOf" | "index_of" | "index" | "firstIndex" => b.builtin(B::IndexOf, &[rv, aregs[0]], STy::I64),
                 "reversed" | "reverse" => b.builtin(B::Reversed, &[rv], STy::Unit),
                 "enumerate" => b.builtin(B::Enumerate, &[rv], STy::Unit),
                 "zip" => b.builtin(B::Zip, &[rv, aregs[0]], STy::Unit),

@@ -1566,6 +1566,42 @@ fn emit_list_contains_native(fb: &mut FunctionBuilder, base: ir::Value, val: ir:
 }
 
 /// indexOf(list, value) -> first index or -1.
+fn emit_list_lastindexof_native(fb: &mut FunctionBuilder, base: ir::Value, val: ir::Value) -> ir::Value {
+    // Scan from the end to index 0; return the last index where base[i] == val, else -1.
+    let zero = fb.ins().iconst(types::I64, 0);
+    let one = fb.ins().iconst(types::I64, 1);
+    let neg1 = fb.ins().iconst(types::I64, -1);
+    let len = fb.ins().load(types::I64, ir::MemFlags::new(), base, 0);
+    let st = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 16, 3));
+    let i_a = fb.ins().stack_addr(types::I64, st, 0);
+    let res_a = fb.ins().iadd_imm(i_a, 8);
+    let start = fb.ins().isub(len, one);
+    fb.ins().store(ir::MemFlags::new(), start, i_a, 0);
+    fb.ins().store(ir::MemFlags::new(), neg1, res_a, 0);
+    let hdr = fb.create_block(); let body = fb.create_block(); let found = fb.create_block(); let cont = fb.create_block(); let exit = fb.create_block();
+    fb.ins().jump(hdr, &[]);
+    fb.switch_to_block(hdr);
+    let i = fb.ins().load(types::I64, ir::MemFlags::new(), i_a, 0);
+    let ge = fb.ins().icmp(ir::condcodes::IntCC::SignedGreaterThanOrEqual, i, zero);
+    fb.ins().brif(ge, body, &[], exit, &[]);
+    fb.switch_to_block(body);
+    let off = fb.ins().imul_imm(i, 8);
+    let o16 = fb.ins().iadd_imm(off, 16);
+    let addr = fb.ins().iadd(base, o16);
+    let v = fb.ins().load(types::I64, ir::MemFlags::new(), addr, 0);
+    let eq = fb.ins().icmp(ir::condcodes::IntCC::Equal, v, val);
+    fb.ins().brif(eq, found, &[], cont, &[]);
+    fb.switch_to_block(found);
+    fb.ins().store(ir::MemFlags::new(), i, res_a, 0);
+    fb.ins().jump(exit, &[]);
+    fb.switch_to_block(cont);
+    let ni = fb.ins().isub(i, one);
+    fb.ins().store(ir::MemFlags::new(), ni, i_a, 0);
+    fb.ins().jump(hdr, &[]);
+    fb.switch_to_block(exit);
+    fb.ins().load(types::I64, ir::MemFlags::new(), res_a, 0)
+}
+
 fn emit_list_indexof_native(fb: &mut FunctionBuilder, base: ir::Value, val: ir::Value) -> ir::Value {
     let zero = fb.ins().iconst(types::I64, 0);
     let neg1 = fb.ins().iconst(types::I64, -1);
@@ -3155,7 +3191,11 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
                 reg_val.insert(*r, emit_str_trim_native(fb, data_va, a));
             } else if matches!(b, crate::ir::B::LastIndex) && args.len()==2 {
                 let base = get(reg_val, args[0])?; let val = get(reg_val, args[1])?;
-                reg_val.insert(*r, emit_str_last_find_native(fb, base, val));
+                if str_set.contains(&args[0]) {
+                    reg_val.insert(*r, emit_str_last_find_native(fb, base, val));
+                } else {
+                    reg_val.insert(*r, emit_list_lastindexof_native(fb, base, val));
+                }
             } else if matches!(b, crate::ir::B::Find) && args.len()==2 && str_set.contains(&args[0]) && str_set.contains(&args[1]) {
                 let a = get(reg_val, args[0])?; let b2 = get(reg_val, args[1])?;
                 reg_val.insert(*r, emit_str_find_native(fb, a, b2));

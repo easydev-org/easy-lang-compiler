@@ -2074,6 +2074,7 @@ impl Checker {
                         "sumOf" => { if args.len() != 1 { self.fail("`sumOf(lambda)` takes 1 lambda".into()); } let at = self.check_expr(&args[0]); if let Ty::Fn(_, r) = &at { if !self.assignable(r, &Ty::Int) && !self.assignable(&Ty::Int, r) { self.fail("`sumOf` lambda must return an int".into()); } } return Ty::Int; }
                         "distinctBy" => { if args.len() != 1 { self.fail("`distinctBy(lambda)` takes 1 lambda".into()); } let _ = self.check_expr(&args[0]); return Ty::List(Box::new(elem)); }
                         "indexOf" => { if args.len() != 1 { self.fail("`indexOf(x)` takes 1 arg".into()); } let at = self.check_expr(&args[0]); if !self.assignable(&at, &elem) { self.fail(format!("`indexOf` arg `{}` vs [{}]", at.show(), elem.show())); } return Ty::Int; }
+                        "lastIndexOf" => { if args.len() != 1 { self.fail("`lastIndexOf(x)` takes 1 arg".into()); } let _ = self.check_expr(&args[0]); return Ty::Int; }
                         "getOrNull" => { if args.len() != 1 { self.fail("`getOrNull(i)` takes 1 arg".into()); } let at = self.check_expr(&args[0]); if at != Ty::Int { self.fail("`getOrNull` index must be i64".into()); } return Ty::Nullable(Box::new(elem)); }
                         "intersect" | "union" | "subtract" => { if args.len() != 1 { self.fail("`{}` takes 1 list".into()); } let _ = self.check_expr(&args[0]); return Ty::List(Box::new(elem)); }
                         "take" | "drop" | "takeLast" | "dropLast" => { if args.len() != 1 { self.fail(format!("`{}`(n) takes 1 arg", mname)); } let at = self.check_expr(&args[0]); if at != Ty::Int { self.fail(format!("`{}` needs an i64", mname)); } return Ty::List(Box::new(elem)); }
@@ -5146,6 +5147,9 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                         bb.if_else(keep, |c| { c.builtin(B::Append, &[acc, e], STy::Unit); Ok(()) }, |_| Ok(()))?;
                         let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(ic, ni); Ok(()) }).map_err(|e| format!("{}", e))?;
                 return Ok(acc);
+            } else if mname == "lastIndexOf" {
+                let a = jssa_expr(b, &args[0], fns)?;
+                b.builtin(B::LastIndex, &[r, a], STy::I64)
             } else if mname == "indexOf" {
                 let a = jssa_expr(b, &args[0], fns)?;
                 b.builtin(B::IndexOf, &[r, a], STy::I64)

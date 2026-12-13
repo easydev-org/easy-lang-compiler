@@ -2141,7 +2141,17 @@ fn eval_builtin(b: crate::ir::B, args: &[SVal]) -> Result<SVal, SsaError> {
             SVal::Str(strs.join(&sep))
         }
         Find => SVal::Int(s(arg(0)).find(s(arg(1)).as_str()).map(|i| i as i64).unwrap_or(-1)),
-        LastIndex => SVal::Int(s(arg(0)).rfind(s(arg(1)).as_str()).map(|i| i as i64).unwrap_or(-1)),
+        LastIndex => {
+            // String receiver: last substring offset. List receiver: last index of an equal element.
+            match arg(0) {
+                SVal::Str(hay) => SVal::Int(hay.rfind(s(arg(1)).as_str()).map(|i| i as i64).unwrap_or(-1)),
+                _ => {
+                    let target = arg(1);
+                    let items = as_list(arg(0));
+                    SVal::Int(items.iter().rposition(|x| cmp_vals(x, target) == core::cmp::Ordering::Equal).map(|i| i as i64).unwrap_or(-1))
+                }
+            }
+        }
         StartsWith => SVal::Bool(s(arg(0)).starts_with(s(arg(1)).as_str())),
         EndsWith => SVal::Bool(s(arg(0)).ends_with(s(arg(1)).as_str())),
         Replace => SVal::Str(s(arg(0)).replace(s(arg(1)).as_str(), s(arg(2)).as_str())),

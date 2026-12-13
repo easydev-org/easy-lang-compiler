@@ -84,12 +84,17 @@ enum Stmt {
     ForRange { var: String, lo: Expr, hi: Expr, body: Vec<Stmt> },
     /// `for var in list { body }` — iterate list elements.
     ForIn { var: String, list: Expr, body: Vec<Stmt> },
+    /// `break;` — exit the innermost loop.
+    Break,
+    /// `continue;` — next iteration of the innermost loop.
+    Continue,
 }
 
 
 fn stmt_has_yield(s: &Stmt) -> bool {
     match s {
         Stmt::Yield(_) => true,
+        Stmt::Break | Stmt::Continue => false,
         Stmt::If { then, els, .. } => then.iter().any(stmt_has_yield) || els.iter().any(stmt_has_yield),
         Stmt::While { body, .. } => body.iter().any(stmt_has_yield),
         Stmt::Block(b) => b.iter().any(stmt_has_yield),
@@ -117,7 +122,7 @@ fn lex(src: &str) -> Result<Vec<T>, String> {
         if c.is_ascii_alphabetic() || c == b'_' {
             let s = i; while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
             let w = core::str::from_utf8(&b[s..i]).unwrap_or("").to_string();
-            let kw = matches!(w.as_str(), "fn"|"let"|"mut"|"return"|"if"|"else"|"while"|"true"|"false"|"drop"|"print"|"yield"|"async"|"await"|"struct"|"for"|"in");
+            let kw = matches!(w.as_str(), "fn"|"let"|"mut"|"return"|"if"|"else"|"while"|"true"|"false"|"drop"|"print"|"yield"|"async"|"await"|"struct"|"for"|"in"|"break"|"continue");
             o.push(if kw { T::Kw(w) } else { T::Id(w) }); continue;
         }
         let two = if i + 1 < b.len() { &src[i..i + 2] } else { "" };
@@ -270,6 +275,8 @@ impl P {
                 self.bump(); let cond = self.parse_expr()?; self.eat("{")?; let body = self.parse_block()?;
                 Ok(Some(Stmt::While { cond, body }))
             }
+            Some(T::Kw(k)) if k == "break" => { self.bump(); self.eat(";")?; Ok(Some(Stmt::Break)) }
+            Some(T::Kw(k)) if k == "continue" => { self.bump(); self.eat(";")?; Ok(Some(Stmt::Continue)) }
             Some(T::Kw(k)) if k == "for" => {
                 self.bump();
                 let var = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("for var, got {:?}", o)) };
@@ -873,6 +880,7 @@ impl Ck {
             }
             Stmt::Expr(e) => { let _ = self.check_expr(e); }
             Stmt::Yield(e) => { let _ = self.check_expr(e); }
+            Stmt::Break | Stmt::Continue => {}
             Stmt::ForIn { var, list, body } => {
                 let _lt = self.check_expr(list);
                 let prev = self.vars.insert(var.clone(), VarInfo::new(Ty::Int, false));
@@ -886,6 +894,7 @@ impl Ck {
                 self.check_stmts(body);
                 match prev { Some(p) => { self.vars.insert(var.clone(), p); }, None => { self.vars.remove(var); } }
             }
+            Stmt::Break | Stmt::Continue => {}
             Stmt::Block(body) => {
                 let save = self.vars.clone();
                 self.check_stmts(body);
@@ -1005,6 +1014,8 @@ fn lower_to_flint(src: &str) -> Result<String, String> {
             Stmt::Expr(e) => { out.push_str(&pad); ex(e, out); out.push_str(";\n"); }
             Stmt::Yield(e) => { out.push_str(&pad); out.push_str("__last = "); ex(e, out); out.push_str(";\n"); }
             Stmt::ForRange { .. } | Stmt::ForIn { .. } => { out.push_str(&pad); out.push_str(";\n"); }
+            Stmt::Break => { out.push_str(&pad); out.push_str("break;\n"); }
+            Stmt::Continue => { out.push_str(&pad); out.push_str("continue;\n"); }
         }
     }
     let mut p = P { t: lex(src)?, i: 0, structs: alloc::collections::BTreeMap::new() };
@@ -1621,6 +1632,8 @@ fn g_stmts(b: &mut Sb, stmts: &[Stmt], fns: &alloc::collections::BTreeMap<String
                         g_stmts(bb, &body2, fns, vars)
                     })?;
             }
+            Stmt::Break => { b.break_loop()?; }
+            Stmt::Continue => { b.continue_loop()?; }
             Stmt::ForIn { var, list, body } => {
                 let list_r = gf!(list);
                 let len = b.coll_op(crate::ssa::CollOp::Len, &[list_r]);

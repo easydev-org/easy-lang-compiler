@@ -98,6 +98,7 @@ Defining mechanism: a real **ownership checker** rejects the classic memory erro
 | use-after-move / double-move / use-after-drop | ✔ (rejected) | compile-time, zero runtime cost |
 | move-while-borrowed | ✔ (rejected) | soundness |
 | lifetimes / borrow regions | ✔ (lexical to block end) | simple & sound; no annotation burden yet |
+| loop `break` / `continue` | ✔ | in `while` and `for .. in lo..hi`; `break` exits the innermost loop, `continue` skips to the next iteration — `tests/ruven_break_continue.rs` |
 | **`unsafe` blocks** | ✘ | we do **not** transplant `unsafe` (interop goes through the typed ABI + a systems tier, not C-ABI UB) |
 | **trait/impl coherence, blanket impls, specialization** | ✘ | Rust's trait system tax; not transplanted into a core language |
 | **macro_rules! / procedural macros** | ✘ | compile-time build complexity; dropped |

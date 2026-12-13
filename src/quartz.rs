@@ -752,7 +752,7 @@ impl<'a> Ck<'a> {
                         return Kind::Int;
                     }
                 }
-                if matches!(m.as_str(), "map" | "filter" | "fold" | "reduce" | "forEach" | "any" | "all" | "zipWith" | "partition" | "associateBy" | "associateWith" | "groupBy") {
+                if matches!(m.as_str(), "map" | "filter" | "fold" | "reduce" | "forEach" | "any" | "all" | "allSatisfy" | "zipWith" | "partition" | "associateBy" | "associateWith" | "groupBy") {
                     if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
                         if let Expr::Lambda(params, body) = &args[li] {
                             let saved: Vec<(String, bool)> = params.iter().map(|p| (p.clone(), self.vars.contains_key(p))).collect();
@@ -764,7 +764,7 @@ impl<'a> Ck<'a> {
                         return match m.as_str() {
                             "map" | "filter" | "zipWith" | "partition" => Kind::List(0),
                             "associateBy" | "associateWith" | "groupBy" => Kind::Map(0, 0),
-                            "any" | "all" => Kind::Bool,
+                            "any" | "all" | "allSatisfy" => Kind::Bool,
                             _ => Kind::Int,
                         };
                     }
@@ -1108,7 +1108,7 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                     return Ok((work, K::List(0)));
                 }
             }
-            let lam_ix = if matches!(m.as_str(), "map" | "filter" | "fold" | "reduce" | "forEach" | "any" | "all") {
+            let lam_ix = if matches!(m.as_str(), "map" | "filter" | "fold" | "reduce" | "forEach" | "any" | "all" | "allSatisfy") {
                 args.iter().position(|a| matches!(a, Expr::Lambda(..)))
             } else { None };
             if let Some(li) = lam_ix {
@@ -1141,6 +1141,31 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                     ).map_err(|e| format!("{}", e))?;
                     return Ok((b.ref_get(accv), K::Int));
                 }
+                // any/all/allSatisfy: accumulate a boolean (any: OR from false; all/allSatisfy: AND
+                // from true). A separate bool cell is used so the result reflects ALL elements.
+                if matches!(m.as_str(), "any" | "all" | "allSatisfy") {
+                    let pn = params.first().cloned().unwrap_or_else(|| "__x".to_string());
+                    let body2 = body.clone();
+                    let mut inner = vars.clone();
+                    let is_any = m == "any";
+                    let initb = b.const_bool(!is_any);
+                    let accb = b.ref_new(initb);
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[r3, i]);
+                            bb.define(&pn, elem);
+                            inner.insert(pn.clone(), (elem, K::Int));
+                            let (res, _) = q_expr(bb, &body2, cx, &inner).map_err(crate::ssa::SsaError::Msg)?;
+                            let cur = bb.ref_get(accb);
+                            let nv = if is_any { bb.bin(crate::ssa::BinOp::Or, cur, res) } else { bb.bin(crate::ssa::BinOp::And, cur, res) };
+                            bb.ref_set(accb, nv);
+                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+                        },
+                    ).map_err(|e| format!("{}", e))?;
+                    return Ok((b.ref_get(accb), K::Int));
+                }
                 let pn = params.first().cloned().unwrap_or_else(|| "__x".to_string());
                 let body2 = body.clone();
                 let mut inner = vars.clone();
@@ -1155,13 +1180,11 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                         match m.as_str() {
                             "map" => { bb.builtin(crate::ir::B::Append, &[acc, res], STy::Unit); }
                             "filter" => { bb.if_else(res, |c| { c.builtin(crate::ir::B::Append, &[acc, elem], STy::Unit); Ok(()) }, |_| Ok(()))?; }
-                            "any" | "all" => { bb.ref_set(acc, res); }
                             _ => {}
                         }
                         let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
                     },
                 ).map_err(|e| format!("{}", e))?;
-                if matches!(m.as_str(), "any" | "all") { return Ok((b.ref_get(acc), K::Int)); }
                 return Ok((acc, K::Int));
             }
             if m == "associateBy" || m == "associateWith" || m == "groupBy" {

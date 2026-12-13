@@ -1684,6 +1684,26 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                             return chain_method(b, ci, acc, Var::List, close);
                         }
                         "first" => { q = ci.expect(q, ")")?; let z = b.const_i64(0); let v = b.coll_op(crate::ssa::CollOp::ListGet, &[recv, z]); return chain_method(b, ci, v, Var::List, q); }
+                        "firstOrNull" | "lastOrNull" => {
+                            q = ci.expect(q, ")")?;
+                            let len = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
+                            let z = b.const_i64(0);
+                            let idxc = b.ref_new(z);
+                            if m == "lastOrNull" { let one = b.const_i64(1); let li = b.bin(BinOp::Sub, len, one); b.ref_set(idxc, li); }
+                            // guard index in range (avoid -1 / len reads) via if
+                            let idx = b.ref_get(idxc);
+                            let ok = b.bin(BinOp::Gt, len, z);
+                            let nul = b.const_null();
+                            let outc = b.ref_new(nul);
+                            b.if_else(ok, |c| { let ix = idx; let v = c.coll_op(crate::ssa::CollOp::ListGet, &[recv, ix]); c.ref_set(outc, v); Ok(()) }, |_| Ok(())).map_err(|e| alloc::format!("{}", e))?;
+                            return Ok((b.ref_get(outc), q));
+                        }
+                        "isEmpty" | "is_empty" => {
+                            q = ci.expect(q, ")")?;
+                            let len = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
+                            let z = b.const_i64(0);
+                            return Ok((b.bin(BinOp::Eq, len, z), q));
+                        }
                         "last" => { q = ci.expect(q, ")")?; let one = b.const_i64(1); let ln = b.coll_op(crate::ssa::CollOp::Len, &[recv]); let ix = b.bin(BinOp::Sub, ln, one); let v = b.coll_op(crate::ssa::CollOp::ListGet, &[recv, ix]); return chain_method(b, ci, v, Var::List, q); }
                         "push" => { let (v, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; if matches!(ci.vars.get(&n), Some(Var::Vec)) { let h = b.vec_op(VecOp::Push, &[recv, v]); b.define(&n, h); return Ok((h, q)); } b.builtin(crate::ir::B::Append, &[recv, v], crate::ssa::Ty::Unit); return Ok((recv, q)); }
                         "set" => { let (i, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ",")?; let (v, nq2) = bool_expr(b, ci, q)?; q = nq2; q = ci.expect(q, ")")?; if matches!(ci.vars.get(&n), Some(Var::Vec)) { let _ = b.vec_op(VecOp::Set, &[recv, i, v]); } else { let _ = b.coll_op(crate::ssa::CollOp::DictSet, &[recv, i, v]); } return Ok((b.const_i64(0), q)); }

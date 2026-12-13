@@ -2047,7 +2047,7 @@ impl Checker {
                         "first" | "last" | "second" | "firstOrNull" | "lastOrNull" => { if !args.is_empty() { self.fail(format!("`{}()` takes no args", mname)); } return Ty::Nullable(Box::new(elem)); }
                         "isEmpty" | "is_empty" => { if !args.is_empty() { self.fail(format!("`{}()` takes no args", mname)); } return Ty::Bool; }
                         "isNotEmpty" | "is_not_empty" => { if !args.is_empty() { self.fail(format!("`{}()` takes no args", mname)); } return Ty::Bool; }
-                        "any" | "all" => {
+                        "any" | "all" | "none" => {
                             if args.len() != 1 { self.fail(format!("`{}` takes 1 lambda", mname)); }
                             let at = self.check_expr(&args[0]);
                             match &at {
@@ -3102,6 +3102,7 @@ fun [i64].reversed() -> [i64] { var r: [i64] = []
   while i >= 0 { r = r + [self[i]]
     i = i - 1 }
   return r }
+fun [i64].asReversed() -> [i64] { return self.reversed() }
 fun abs(x: i64) -> i64 { if x < 0 { return 0 - x } else { return x } }
 fun min(a: i64, b: i64) -> i64 { if a < b { return a } else { return b } }
 fun max(a: i64, b: i64) -> i64 { if a > b { return a } else { return b } }
@@ -4883,15 +4884,16 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                         Ok(())
                     }).map_err(|e| format!("{}", e))?;
                 b.ref_get(acc)
-            } else if matches!(mname.as_str(), "any" | "all") {
-                // any/all: short-circuit loop with CallInd predicate.
+            } else if matches!(mname.as_str(), "any" | "all" | "none") {
+                // any/all/none: short-circuit loop with CallInd predicate.
                 let fv = jssa_expr(b, &args[0], fns)?;
                 let len = b.coll_op(CollOp::Len, &[r]);
                 let zero = b.const_i64(0);
                 let icell = b.ref_new(zero);
                 let is_any = mname == "any";
+                let is_none = mname == "none";
                 // result cell: for any -> false, all -> true
-                let init = b.const_bool(!is_any);
+                let init = b.const_bool(!is_any); // none starts true like all
                 let out = b.ref_new(init);
                 let r2 = b.coll_op(CollOp::Len, &[r]); let _ = r2;
                 let list = r;
@@ -4911,7 +4913,9 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                         let res = bb.call_ind(fv, elem);
                         // any: out = out || res ; all: out = out && res
                         let cur = bb.ref_get(out);
-                        let nv = if is_any { bb.bin(BinOp::Or, cur, res) } else { bb.bin(BinOp::And, cur, res) };
+                        // none: out = out && !res
+                        let rneg = if is_none { let z = bb.const_i64(0); bb.bin(BinOp::Eq, res, z) } else { res };
+                        let nv = if is_any { bb.bin(BinOp::Or, cur, res) } else { bb.bin(BinOp::And, cur, rneg) };
                         bb.ref_set(out, nv);
                         let one = bb.const_i64(1);
                         let ni = bb.bin(BinOp::Add, i, one);

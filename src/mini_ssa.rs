@@ -362,6 +362,85 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
         }
         Some(Tk::Id(w)) if w == "break" => { b.break_loop().map_err(|e| alloc::format!("{}", e))?; Ok(p + 1) }
         Some(Tk::Id(w)) if w == "continue" => { b.continue_loop().map_err(|e| alloc::format!("{}", e))?; Ok(p + 1) }
+        Some(Tk::Id(w)) if w == "switch" => {
+            // `switch scrut { case C: body... default: body }` — match on equality against each case,
+            // running exactly one body (NO fallthrough; a case body ends at the next `case`/`default`/`}`).
+            let mut q = p + 1;
+            // scrutinee tokens up to `{`
+            let scr_start = q;
+            while !matches!(ci.peek(q), Some(Tk::Op(o)) if o == "{") { if q >= ci.toks.len() { return Err("switch body expected".into()); } q += 1; }
+            let scr_toks = ci.toks[scr_start..q].to_vec();
+            let body_open = ci.expect(q, "{")?;
+            let body_close = match_brace(&ci.toks, body_open)?;
+            // Parse the arms: sequence of (label position, label kind, body token range).
+            // label kind: Case(tokens) or Default.
+            let mut pos = body_open;
+            let mut arms: alloc::vec::Vec<(Option<alloc::vec::Vec<Tk>>, alloc::vec::Vec<Tk>)> = alloc::vec::Vec::new();
+            let mut cur_label: Option<Option<alloc::vec::Vec<Tk>>> = None; // None = not started
+            let mut cur_body_start = body_open;
+            // helper to find the next top-level `{` after a case label (the body starts after `:` or `{`)
+            while pos < body_close {
+                match ci.peek(pos) {
+                    Some(Tk::Id(x)) if x == "case" || x == "default" => {
+                        // close the previous arm's body (from cur_body_start to pos)
+                        if let Some(lbl) = cur_label.take() {
+                            arms.push((lbl, ci.toks[cur_body_start..pos].to_vec()));
+                        }
+                        pos += 1;
+                        if x == "default" {
+                            cur_label = Some(None);
+                            // optional `:` after default
+                            if matches!(ci.peek(pos), Some(Tk::Op(o)) if o == ":") { pos += 1; }
+                            cur_body_start = pos;
+                        } else {
+                            // case <expr> :  (label expr tokens up to `:` or `{`)
+                            let lab_start = pos;
+                            while pos < body_close && !matches!(ci.peek(pos), Some(Tk::Op(o)) if o == ":" || o == "{") { pos += 1; }
+                            let lab_toks = ci.toks[lab_start..pos].to_vec();
+                            if matches!(ci.peek(pos), Some(Tk::Op(o)) if o == ":") { pos += 1; }
+                            cur_label = Some(Some(lab_toks));
+                            cur_body_start = pos;
+                        }
+                    }
+                    _ => { pos += 1; }
+                }
+            }
+            if let Some(lbl) = cur_label.take() { arms.push((lbl, ci.toks[cur_body_start..body_close].to_vec())); }
+
+            // Lower: evaluate scrutinee once, then chain if/else comparing against each case; default is
+            // the final else. Each body runs in its own Ci. `break` inside a switch exits the switch:
+            // we model it as a one-iteration while_loop wrapper so break_loop targets the switch.
+            let scr_r = { let mut sc = operand_ci(ci, scr_toks); let (r, _) = bool_expr(b, &mut sc, 0)?; r };
+            let fns = ci.fns.clone(); let pk = ci.print_kw.clone(); let vars_snap = ci.vars.clone();
+            // Pre-clone each body into a Ci (reused across the recursive lowering closure calls).
+            let mut bodies: alloc::vec::Vec<(Option<alloc::vec::Vec<Tk>>, Ci)> = alloc::vec::Vec::new();
+            for (lbl, body_toks) in arms.into_iter() {
+                let mut bc = Ci { toks: body_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone(), defers: ci.defers.clone() };
+                bodies.push((lbl, bc));
+            }
+            // Build a recursive chain. Index into bodies; the last `default` (label None) becomes the
+            // else of the deepest if; cases without a following default simply fall through to nil.
+            fn lower_switch(b: &mut FnBuilder, scr: Reg, bodies: &mut [(Option<alloc::vec::Vec<Tk>>, Ci)], fns: &BTreeMap<String,u16>) -> Result<(), String> {
+                if bodies.is_empty() { return Ok(()); }
+                let (first, rest) = bodies.split_first_mut().unwrap();
+                let (lbl, body_ci) = first;
+                match lbl.clone() {
+                    None => { // default: run it (and stop)
+                        let mut q = 0usize; while q < body_ci.toks.len() { q = stmt(b, body_ci, q)?; if q == 0 { break; } }
+                        Ok(())
+                    }
+                    Some(lab) => {
+                        let cond = { let mut lc = operand_ci(body_ci, lab); let (r, _) = bool_expr(b, &mut lc, 0)?; b.bin(BinOp::Eq, scr, r) };
+                        b.if_else(cond,
+                            |bb| { let mut q = 0usize; while q < body_ci.toks.len() { q = stmt(bb, body_ci, q).map_err(crate::ssa::SsaError::Msg)?; if q == 0 { break; } } Ok(()) },
+                            |eb| lower_switch(eb, scr, rest, fns).map_err(crate::ssa::SsaError::Msg),
+                        ).map_err(|e| alloc::format!("{}", e))
+                    }
+                }
+            }
+            lower_switch(b, scr_r, &mut bodies, &fns)?;
+            Ok(body_close + 1)
+        }
         Some(Tk::Id(w)) if w == "while" => {
             let p = p + 1;
             // extract condition tokens up to `{` and body to matching `}`

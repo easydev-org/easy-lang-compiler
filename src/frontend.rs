@@ -157,7 +157,7 @@ pub enum Expr {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BinOp { Add, Sub, Mul, Div, Rem, Eq, Ne, Lt, Gt, Le, Ge }
+pub enum BinOp { Add, Sub, Mul, Div, Rem, Eq, Ne, Lt, Gt, Le, Ge, BitAnd, BitOr, BitXor, Shl, Shr }
 
 // ---------------- lexer ----------------
 #[derive(Clone, PartialEq, Debug)]
@@ -166,7 +166,7 @@ enum Tok {
     Switch, Case, Default, For, Break, Continue, As, Import,
     Ident(String), Int(i64), Str(String),
     LParen, RParen, LBrace, RBrace, LBracket, RBracket, Semi, Comma, Colon, Arrow,
-    Plus, Minus, Star, Slash, Percent, Assign, Dot, Amp, Pipe,
+    Plus, Minus, Star, Slash, Percent, Assign, Dot, Amp, Pipe, Caret, Shl, Shr,
     EqEq, Ne, Lt, Gt, Le, Ge,
     DotDot, DotDotEq,
 }
@@ -197,6 +197,9 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
             b'.' => { out.push(Tok::Dot); i += 1; }
             b'&' => { out.push(Tok::Amp); i += 1; }
             b'|' => { out.push(Tok::Pipe); i += 1; }
+            b'^' => { out.push(Tok::Caret); i += 1; }
+            b'<' if i + 1 < b.len() && b[i + 1] == b'<' => { out.push(Tok::Shl); i += 2; }
+            b'>' if i + 1 < b.len() && b[i + 1] == b'>' => { out.push(Tok::Shr); i += 2; }
             b'-' if i + 1 < b.len() && b[i + 1] == b'>' => { out.push(Tok::Arrow); i += 2; }
             b'-' => { out.push(Tok::Minus); i += 1; }
             b'/' => { out.push(Tok::Slash); i += 1; }
@@ -535,7 +538,7 @@ fn parse_stmt(p: &mut P) -> Result<Stmt, String> {
 fn parse_expr(p: &mut P) -> Result<Expr, String> { parse_cmp(p) }
 
 fn parse_cmp(p: &mut P) -> Result<Expr, String> {
-    let lhs = parse_add(p)?;
+    let lhs = parse_bitor(p)?;
     let op = match p.peek() {
         Some(Tok::EqEq) => Some(BinOp::Eq), Some(Tok::Ne) => Some(BinOp::Ne),
         Some(Tok::Lt) => Some(BinOp::Lt), Some(Tok::Gt) => Some(BinOp::Gt),
@@ -544,11 +547,32 @@ fn parse_cmp(p: &mut P) -> Result<Expr, String> {
     };
     if let Some(op) = op {
         p.i += 1;
-        let rhs = parse_add(p)?;
+        let rhs = parse_bitor(p)?;
         Ok(Expr::Binary { op, lhs: lhs.into(), rhs: rhs.into() })
     } else {
         Ok(lhs)
     }
+}
+
+fn parse_bitor(p: &mut P) -> Result<Expr, String> {
+    let mut lhs = parse_bitxor(p)?;
+    loop { let op = match p.peek() { Some(Tok::Pipe) => BinOp::BitOr, _ => break }; p.i += 1; let rhs = parse_bitxor(p)?; lhs = Expr::Binary { op, lhs: lhs.into(), rhs: rhs.into() }; }
+    Ok(lhs)
+}
+fn parse_bitxor(p: &mut P) -> Result<Expr, String> {
+    let mut lhs = parse_bitand(p)?;
+    loop { let op = match p.peek() { Some(Tok::Caret) => BinOp::BitXor, _ => break }; p.i += 1; let rhs = parse_bitand(p)?; lhs = Expr::Binary { op, lhs: lhs.into(), rhs: rhs.into() }; }
+    Ok(lhs)
+}
+fn parse_bitand(p: &mut P) -> Result<Expr, String> {
+    let mut lhs = parse_shift(p)?;
+    loop { let op = match p.peek() { Some(Tok::Amp) => BinOp::BitAnd, _ => break }; p.i += 1; let rhs = parse_shift(p)?; lhs = Expr::Binary { op, lhs: lhs.into(), rhs: rhs.into() }; }
+    Ok(lhs)
+}
+fn parse_shift(p: &mut P) -> Result<Expr, String> {
+    let mut lhs = parse_add(p)?;
+    loop { let op = match p.peek() { Some(Tok::Shl) => BinOp::Shl, Some(Tok::Shr) => BinOp::Shr, _ => break }; p.i += 1; let rhs = parse_add(p)?; lhs = Expr::Binary { op, lhs: lhs.into(), rhs: rhs.into() }; }
+    Ok(lhs)
 }
 
 fn parse_add(p: &mut P) -> Result<Expr, String> {

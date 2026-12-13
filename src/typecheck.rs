@@ -125,7 +125,7 @@ impl<'a> Checker<'a> {
                 let l = self.expr(lhs, false)?;
                 let r = self.expr(rhs, false)?;
                 match op {
-                    Add | Sub | Mul | Div | Rem => {
+                    Add | Sub | Mul | Div | Rem | BitAnd | BitOr | BitXor | Shl | Shr => {
                         if !is_int(&l) || !is_int(&r) {
                             return Err(self.err(format!(
                                 "arithmetic `{}` requires i64 operands, got `{}` and `{}`",
@@ -509,6 +509,7 @@ fn op_str(op: &crate::frontend::BinOp) -> &'static str {
     match op {
         Add => "+", Sub => "-", Mul => "*", Div => "/", Rem => "%",
         Eq => "==", Ne => "!=", Lt => "<", Gt => ">", Le => "<=", Ge => ">=",
+        BitAnd => "&", BitOr => "|", BitXor => "^", Shl => "<<", Shr => ">>",
     }
 }
 

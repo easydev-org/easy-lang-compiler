@@ -24,6 +24,8 @@ fn sbin(op: &BinOp) -> SBin {
         BinOp::Div => SBin::Div, BinOp::Rem => SBin::Mod,
         BinOp::Eq => SBin::Eq, BinOp::Ne => SBin::Ne, BinOp::Lt => SBin::Lt,
         BinOp::Gt => SBin::Gt, BinOp::Le => SBin::Le, BinOp::Ge => SBin::Ge,
+        BinOp::BitAnd => SBin::BitAnd, BinOp::BitOr => SBin::BitOr, BinOp::BitXor => SBin::BitXor,
+        BinOp::Shl => SBin::Shl, BinOp::Shr => SBin::Shr,
     }
 }
 

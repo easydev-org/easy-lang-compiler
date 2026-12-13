@@ -298,6 +298,43 @@ fn extract_root_name(ci: &Ci, p: usize) -> &str {
     match ci.peek(p) { Some(Tk::Id(n)) => n.as_str(), _ => "" }
 }
 
+fn gen_sort_inplace(b: &mut FnBuilder, list: Reg) {
+    let len = b.coll_op(crate::ssa::CollOp::Len, &[list]);
+    let one = b.const_i64(1);
+    let oi = b.ref_new(one);
+    let _ = b.while_loop(
+        |bb| { let o = bb.ref_get(oi); Ok(bb.bin(BinOp::Lt, o, len)) },
+        |bb| {
+            let o = bb.ref_get(oi);
+            // Store the key in a CELL so it survives control flow (a plain reg defined in one block
+            // and used in nested-loop blocks is not threaded as a block param by while_loop).
+            let key = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, o]);
+            let oim = bb.bin(BinOp::Sub, o, one);
+            let jc = bb.ref_new(oim);
+            let _ = bb.while_loop(
+                |cb| {
+                    let j = cb.ref_get(jc); let z = cb.const_i64(0);
+                    // Short-circuit: only read list[j] when j >= 0 (Bin::And does NOT short-circuit,
+                    // and list[-1] would yield Unit -> a runtime type error in the interpreter).
+                    let ge = cb.bin(BinOp::Ge, j, z);
+                    let res = cb.ref_new(z);
+                    cb.if_else(ge, |e| {
+                        let jv = e.coll_op(crate::ssa::CollOp::ListGet, &[list, j]);
+                        let gt = e.bin(BinOp::Gt, jv, key);
+                        e.ref_set(res, gt); Ok(())
+                    }, |_| Ok(())).map_err(|_| ()).ok();
+                    Ok(cb.ref_get(res))
+                },
+                |cb| { let j = cb.ref_get(jc); let jv = cb.coll_op(crate::ssa::CollOp::ListGet, &[list, j]); let j1 = cb.bin(BinOp::Add, j, one); cb.coll_op(crate::ssa::CollOp::DictSet, &[list, j1, jv]); let jm = cb.bin(BinOp::Sub, j, one); cb.ref_set(jc, jm); Ok(()) },
+            );
+            let j = bb.ref_get(jc); let j1 = bb.bin(BinOp::Add, j, one);
+            bb.coll_op(crate::ssa::CollOp::DictSet, &[list, j1, key]);
+            let no = bb.bin(BinOp::Add, o, one); bb.ref_set(oi, no);
+            Ok(())
+        },
+    );
+}
+
 fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
     if matches!(ci.peek(p), Some(Tk::Id(w)) if w == "struct") {
         // skip `struct Name { ... }` inside a block
@@ -1201,7 +1238,11 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                         "keys" => { q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Keys, &[recv], crate::ssa::Ty::Unit); return chain_method(b, ci, v, Var::List, q); }
                         "values" => { q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Values, &[recv], crate::ssa::Ty::Unit); return chain_method(b, ci, v, Var::List, q); }
                         "reversed" | "reverse" => { q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Reversed, &[recv], crate::ssa::Ty::Unit); return chain_method(b, ci, v, Var::List, q); }
-                        "sorted" | "sort" => { q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Sorted, &[recv], crate::ssa::Ty::Unit); return chain_method(b, ci, v, Var::List, q); }
+                        "sorted" | "sort" => {
+                            q = ci.expect(q, ")")?;
+                            gen_sort_inplace(b, recv);
+                            return chain_method(b, ci, recv, Var::List, q);
+                        }
                         "enumerate" => { q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Enumerate, &[recv], crate::ssa::Ty::Unit); return chain_method(b, ci, v, Var::ListOfList, q); }
                         "zip" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Zip, &[recv, a], crate::ssa::Ty::Unit); return chain_method(b, ci, v, Var::ListOfList, q); }
                         "distinct" => {

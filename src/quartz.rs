@@ -21,7 +21,17 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Kind { Int, Bool, Str, List, Map, Class(usize), Struct(usize), TypeVar } // TypeVar = an erased generic type parameter (accepts anything)
+enum Kind { Int, Bool, Str, List(usize), Map(usize), Class(usize), Struct(usize), TypeVar } // TypeVar = an erased generic type parameter (accepts anything)
+
+// `Kind::List(tag)` carries the ELEMENT kind so `xs[0]` on `[Class]`/`[Struct]` resolves its fields.
+// Because `Kind` must stay `Copy`, the element kind is encoded as a `usize` tag:
+//   0 = Int/unknown, 1 = Bool, 2 = Str, 3 = Class(i) as `10 + i`, 4 = Struct(i) as `100 + i`.
+fn elem_tag(k: Kind) -> usize {
+    match k { Kind::Int | Kind::TypeVar => 0, Kind::Bool => 1, Kind::Str => 2, Kind::Class(i) => 10 + i, Kind::Struct(i) => 100 + i, Kind::List(t) => t, Kind::Map(kt) => kt }
+}
+fn tag_elem(t: usize) -> Kind {
+    if t >= 100 { Kind::Struct(t - 100) } else if t >= 10 { Kind::Class(t - 10) } else { match t { 1 => Kind::Bool, 2 => Kind::Str, _ => Kind::Int } }
+}
 
 /// Type compatibility for the checker. An erased generic parameter (`T`) is a wildcard: a value of
 /// any type may flow into/out of it (monomorphization is elided; the runtime is dynamically typed).
@@ -149,15 +159,15 @@ impl P {
     fn parse_type(&mut self, classes: &[String], structs: &[String]) -> Result<Kind, String> {
         if self.at("[") {
             self.bump();
-            let _inner = self.parse_type(classes, structs)?;
+            let inner = self.parse_type(classes, structs)?;
             self.eat("]")?;
-            return Ok(Kind::List);
+            return Ok(Kind::List(elem_tag(inner)));
         }
         if self.at("{") {
             self.bump();
-            let _k = self.parse_type(classes, structs)?; self.eat(":")?; let _v = self.parse_type(classes, structs)?;
+            let kk = self.parse_type(classes, structs)?; self.eat(":")?; let _v = self.parse_type(classes, structs)?;
             self.eat("}")?;
-            return Ok(Kind::Map);
+            return Ok(Kind::Map(elem_tag(kk)));
         }
         match self.bump() {
             Some(T::Id(n)) if n == "Int" || n == "i64" => Ok(Kind::Int),
@@ -589,8 +599,16 @@ impl<'a> Ck<'a> {
     }
     fn check_expr(&mut self, e: &Expr) -> Kind {
         match e {
-            Expr::ListLit(items) => { for it in items { let _ = self.check_expr(it); } Kind::List }
-            Expr::MapLit(items) => { for (k, v) in items { let _ = self.check_expr(k); let _ = self.check_expr(v); } Kind::Map }
+            Expr::ListLit(items) => {
+                let mut tag = 0usize;
+                for (i, it) in items.iter().enumerate() { let k = self.check_expr(it); if i == 0 { tag = elem_tag(k); } }
+                Kind::List(tag)
+            }
+            Expr::MapLit(items) => {
+                let mut kt = 0usize;
+                for (i, (k, v)) in items.iter().enumerate() { let kk = self.check_expr(k); let _ = self.check_expr(v); if i == 0 { kt = elem_tag(kk); } }
+                Kind::Map(kt)
+            }
             Expr::Lambda(params, body) => {
                 let saved: alloc::vec::Vec<(String, bool)> = params.iter().map(|p| (p.clone(), self.vars.contains_key(p))).collect();
                 for p in params { self.vars.insert(p.clone(), (Kind::Int, false)); }
@@ -604,7 +622,10 @@ impl<'a> Ck<'a> {
                 if let Expr::Call(name, _) = &**inner { if let Some((_, ret)) = self.sigs.get(name).cloned() { return ret; } }
                 Kind::Int
             }
-            Expr::Index(c, i) => { let ck = self.check_expr(c); let _ = self.check_expr(i); if ck == Kind::List { Kind::Int } else { Kind::Int } }
+            Expr::Index(c, i) => {
+                let ck = self.check_expr(c); let _ = self.check_expr(i);
+                match ck { Kind::List(t) => tag_elem(t), _ => Kind::Int }
+            }
             Expr::Int(_) => Kind::Int,
             Expr::Bool(_) => Kind::Bool,
             Expr::Str(_) => Kind::Str,
@@ -655,8 +676,8 @@ impl<'a> Ck<'a> {
                         }
                         for (i, a) in args.iter().enumerate() { if i != li { let _ = self.check_expr(a); } }
                         return match m.as_str() {
-                            "map" | "filter" | "zipWith" | "partition" => Kind::List,
-                            "associateBy" | "associateWith" | "groupBy" => Kind::Map,
+                            "map" | "filter" | "zipWith" | "partition" => Kind::List(0),
+                            "associateBy" | "associateWith" | "groupBy" => Kind::Map(0),
                             "any" | "all" => Kind::Bool,
                             _ => Kind::Int,
                         };
@@ -665,7 +686,10 @@ impl<'a> Ck<'a> {
                 for a in args { let _ = self.check_expr(a); }
                 // String/collection methods: case/trim/replace return Str; len/find/bytes/index-of Int.
                 match m.as_str() {
-                    "reversed" | "reverse" | "sorted" | "enumerate" | "distinct" | "take" | "drop" | "skip" | "zip" | "flatten" | "chunked" | "flatMap" | "windowed" | "zipWith" | "partition" | "keys" | "values" | "split" => Kind::List,
+                    "reversed" | "reverse" | "sorted" | "enumerate" | "distinct" | "take" | "drop" | "skip" | "zip" | "flatten" | "chunked" | "flatMap" | "windowed" | "zipWith" | "partition" => Kind::List(0),
+                    "split" | "bytes" => Kind::List(2),
+                    "keys" => match recv_k { Kind::Map(kt) => Kind::List(kt), _ => Kind::List(0) },
+                    "values" => Kind::List(0),
                     // String-returning methods.
                     "upper" | "uppercase" | "lower" | "lowercase" | "trim" | "replace" | "join" => Kind::Str,
                     _ => Kind::Int,
@@ -769,7 +793,7 @@ impl<'a> Ck<'a> {
 pub fn check(src: &str) -> Result<(), ArcErr> {
     let (classes, structs, funcs) = parse(src).map_err(ArcErr)?;
     let mut sigs = BTreeMap::new();
-    for f in &funcs { let ret = if f.is_gen { Kind::List } else { f.ret }; sigs.insert(f.name.clone(), (f.params.iter().map(|(_, k)| *k).collect(), ret)); }
+    for f in &funcs { let ret = if f.is_gen { Kind::List(0) } else { f.ret }; sigs.insert(f.name.clone(), (f.params.iter().map(|(_, k)| *k).collect(), ret)); }
     for f in &funcs {
         let mut ck = Ck { classes: &classes, structs: &structs, sigs: sigs.clone(), vars: BTreeMap::new(), cur_ret: f.ret, err: None };
         for (n, k) in &f.params { ck.vars.insert(n.clone(), (*k, false)); }
@@ -814,7 +838,7 @@ use crate::ssa::{BinOp, FnBuilder as Sb, Program as SP, ProgramBuilder as SPB, R
 
 /// Static kind of a variable/expression, enough to pick object- vs value-field ops.
 #[derive(Clone, Copy, PartialEq)]
-enum K { Int, Str, Class(usize), Struct(usize) }
+enum K { Int, Str, Class(usize), Struct(usize), List(usize) }
 
 fn kind_of(e: &Expr, classes: &[ClassDef], structs: &[StructDef]) -> K {
     match e {
@@ -841,8 +865,13 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
         Expr::Str(s) => (b.const_str(s), K::Str),
         Expr::ListLit(items) => {
             let mut regs = alloc::vec::Vec::new();
-            for it in items { regs.push(q_expr(b, it, cx, vars)?.0); }
-            (b.coll_op(crate::ssa::CollOp::NewList, &regs), K::Int)
+            let mut tag = 0usize;
+            for (idx, it) in items.iter().enumerate() {
+                let (r, k) = q_expr(b, it, cx, vars)?;
+                if idx == 0 { tag = match k { K::Str => 2, K::Class(i) => 10 + i, K::Struct(i) => 100 + i, K::List(t) => t, _ => 0 }; }
+                regs.push(r);
+            }
+            (b.coll_op(crate::ssa::CollOp::NewList, &regs), K::List(tag))
         }
         Expr::MapLit(items) => {
             let mut regs = alloc::vec::Vec::new();
@@ -863,9 +892,10 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
             q_expr(b, inner, cx, vars)?
         }
         Expr::Index(c, i) => {
-            let cv = q_expr(b, c, cx, vars)?.0;
+            let (cv, ck) = q_expr(b, c, cx, vars)?;
             let iv = q_expr(b, i, cx, vars)?.0;
-            (b.coll_op(crate::ssa::CollOp::DictGet, &[cv, iv]), K::Int)
+            let ek = match ck { K::List(t) => match tag_elem(t) { Kind::Str => K::Str, Kind::Class(ci) => K::Class(ci), Kind::Struct(si) => K::Struct(si), _ => K::Int }, _ => K::Int };
+            (b.coll_op(crate::ssa::CollOp::DictGet, &[cv, iv]), ek)
         }
         Expr::Var(n) => {
             match vars.get(n) {
@@ -906,7 +936,7 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                         _ => (v, K::Int),
                     }
                 }
-                K::Int | K::Str => (b.obj_get(rv, f), K::Int),
+                K::Int | K::Str | K::List(_) => (b.obj_get(rv, f), K::Int),
             }
         }
         Expr::Method(r, m, args) => {
@@ -1415,7 +1445,10 @@ fn q_stmts(b: &mut Sb, stmts: &[Stmt], cx: &QCtx, vars: &mut alloc::collections:
                     // (`var a = C()`) transfers its initial +1 to this binding, so it does not retain.
                     // A `weak` binding NEVER retains (it must not keep the target alive).
                     // The scope-exit release (below) balances exactly one strong binding.
-                    if matches!(k, K::Class(_)) && !*weak && !matches!(init, Expr::New(_)) {
+                    // A fresh allocation (`C()`) and a function-call RESULT already carry an owned +1
+                    // (the callee transfers ownership of a returned object); only an ALIAS of an
+                    // existing binding retains. So retain only for a plain variable alias.
+                    if matches!(k, K::Class(_)) && !*weak && !matches!(init, Expr::New(_)) && !matches!(init, Expr::Call(_, _)) {
                         b.obj_retain(r);
                     }
                     // A `weak` binding never owns a fresh temporary (`weak var w = C()`): the
@@ -1440,7 +1473,7 @@ fn q_stmts(b: &mut Sb, stmts: &[Stmt], cx: &QCtx, vars: &mut alloc::collections:
                         if let Some((old, K::Class(_))) = vars.get(n).cloned() {
                             b.obj_release(old);
                         }
-                        if !matches!(e, Expr::New(_)) {
+                        if !matches!(e, Expr::New(_)) && !matches!(e, Expr::Call(_, _)) {
                             b.obj_retain(r);
                         }
                     }
@@ -1640,8 +1673,8 @@ fn q_kind_to_shared(k: &Kind, struct_names: &[String]) -> crate::types::Type {
         Kind::Int => T::I64,
         Kind::Bool => T::Bool,
         Kind::Str => T::Str,
-        Kind::List => T::I64, // lists cross as an opaque handle/index at the ABI boundary
-        Kind::Map => T::Handle, // maps cross as an opaque handle
+        Kind::List(_) => T::I64, // lists cross as an opaque handle/index at the ABI boundary
+        Kind::Map(_) => T::Handle, // maps cross as an opaque handle
         Kind::Struct(i) => T::Named(struct_names.get(*i).cloned().unwrap_or_else(|| "Struct".into())),
         Kind::Class(_) => T::Handle, // ARC objects cross as opaque handles
         Kind::TypeVar => T::Handle, // erased generic param crosses as an opaque handle
@@ -1718,6 +1751,22 @@ fn rewrite_self_fields_stmt(st: &mut Stmt, fields: &[String]) {
 }
 
 /// Lift each class/actor method to a top-level SSA function `Class_method(self, params..)`.
+
+/// Names returned by `return <var>;` (at any nesting). Their scope-exit release is skipped (the
+/// returned object's ownership transfers to the caller instead of being dropped on return).
+fn collect_returned_names(stmts: &[Stmt], out: &mut alloc::collections::BTreeSet<String>) {
+    for st in stmts {
+        match st {
+            Stmt::Return(Expr::Var(n)) => { out.insert(n.clone()); }
+            Stmt::If { then, els, .. } => { collect_returned_names(then, out); collect_returned_names(els, out); }
+            Stmt::While { body, .. } => collect_returned_names(body, out),
+            Stmt::ForIn { body, .. } => collect_returned_names(body, out),
+            Stmt::ForRange { body, .. } => collect_returned_names(body, out),
+            Stmt::Scope(b) => collect_returned_names(b, out),
+            _ => {}
+        }
+    }
+}
 
 fn collect_weak_names(stmts: &[Stmt], out: &mut alloc::collections::BTreeSet<String>) {
     for st in stmts {
@@ -1813,8 +1862,16 @@ pub fn lower_ssa(src: &str) -> Result<SP, String> {
         // the owner's object) — skip weak vars here.
         let mut weak_names: alloc::collections::BTreeSet<String> = alloc::collections::BTreeSet::new();
         collect_weak_names(&f.body, &mut weak_names);
+        let mut returned: alloc::collections::BTreeSet<String> = alloc::collections::BTreeSet::new();
+        collect_returned_names(&f.body, &mut returned);
         for (n, (r, k)) in vars.iter() {
-            if matches!(*k, K::Class(_)) && !weak_names.contains(n) { b.obj_release(*r); }
+            if !matches!(*k, K::Class(_)) || weak_names.contains(n) { continue; }
+            if returned.contains(n) {
+                // The returned object's ownership transfers to the caller: retain one extra ref so it
+                // survives the callee's scope-exit release (which is emitted below for its +1).
+                b.obj_retain(*r);
+            }
+            b.obj_release(*r);
         }
         pb.add(b.finish());
     }

@@ -635,7 +635,7 @@ fn emit_print_list(fb: &mut FunctionBuilder, fr: ir::FuncRef, list: ir::Value, e
 /// Print one dict key/value: if the value is a packed string (high 32 = pointer, low 32 = a small
 /// length), render it as text; otherwise as an integer. This matches the interpreter, where a map
 /// with string keys prints `{a: 1}`, while int keys print `{1: 10}`.
-fn emit_print_dict_scalar(fb: &mut FunctionBuilder, fr: ir::FuncRef, v: ir::Value) {
+fn emit_print_dict_scalar(fb: &mut FunctionBuilder, fr: ir::FuncRef, v: ir::Value, depth: u32) {
     let hi = fb.ins().ushr_imm(v, 32);
     let lo = fb.ins().band_imm(v, 0xffff_ffff);
     let has_ptr = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, hi, 0);
@@ -647,19 +647,47 @@ fn emit_print_dict_scalar(fb: &mut FunctionBuilder, fr: ir::FuncRef, v: ir::Valu
     // A list value is a full 64-bit mmap pointer (address >= 1<<40) whose low 32 bits are NOT a
     // small packed-string length (a packed string has lo < 4096). This distinguishes a bare list
     // pointer from a packed (ptr<<32|len) string and from ordinary integers.
-    let big = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThanOrEqual, v, 1i64 << 40);
+    // A bare pointer (list/dict) is a 64-bit mmap address >= 1<<40 whose low 32 bits are NOT a
+    // small packed-string length (< 4096). A packed string has lo = byte length (< 4096), so it is
+    // excluded here; a bare pointer's low word is part of the address (essentially always >= 4096).
+    let bigv = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThanOrEqual, v, 1i64 << 40);
     let lo_big = fb.ins().icmp_imm(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, lo, 4096);
-    let is_list = fb.ins().band(big, lo_big);
+    let bare = fb.ins().band(bigv, lo_big);
+    let is_list = bare;
+    // A DICT value is a bare pointer (big) whose cap slot (offset 8) is the -2 tag written by
+    // NewDict. Probe it only when `v` is a bare pointer (a small int has no valid +8 slot).
+    let tag_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let tag_a = fb.ins().stack_addr(types::I64, tag_slot, 0);
+    let one_probe = fb.ins().iconst(types::I64, 0);
+    fb.ins().store(ir::MemFlags::new(), one_probe, tag_a, 0);
+    let probeb = fb.create_block();
+    let nodictb = fb.create_block();
+    fb.ins().brif(bare, probeb, &[], nodictb, &[]);
+    fb.switch_to_block(probeb);
+    let cap = fb.ins().load(types::I64, ir::MemFlags::new(), v, 8);
+    let is_dict = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, cap, -2);
+    fb.ins().store(ir::MemFlags::new(), is_dict, tag_a, 0);
+    fb.ins().jump(nodictb, &[]);
+    fb.switch_to_block(nodictb);
+    let is_dict_v = fb.ins().load(types::I64, ir::MemFlags::new(), tag_a, 0);
+    let is_dict_b = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, is_dict_v, 0);
     let strb = fb.create_block();
+    let dictb = fb.create_block();
     let listb = fb.create_block();
     let intb = fb.create_block();
     let done = fb.create_block();
-    // priority: string (packed) -> list (bare ptr) -> int
-    fb.ins().brif(is_str, strb, &[], listb, &[]);
+    // priority: string (packed) -> dict (tagged) -> list (bare ptr) -> int
+    fb.ins().brif(is_str, strb, &[], dictb, &[]);
     fb.switch_to_block(strb);
     let one = fb.ins().iconst(types::I64, 1);
     let nr = fb.ins().iconst(types::I64, 1);
     let _ = fb.ins().call(fr, &[nr, one, hi, lo, one, one, one]);
+    fb.ins().jump(done, &[]);
+    fb.switch_to_block(dictb);
+    let dl = fb.create_block();
+    fb.ins().brif(is_dict_b, dl, &[], listb, &[]);
+    fb.switch_to_block(dl);
+    if depth < 8 { emit_print_dict_body(fb, fr, v, false, depth + 1); } else { emit_print_int_nonl(fb, fr, v); }
     fb.ins().jump(done, &[]);
     fb.switch_to_block(listb);
     let lb = fb.create_block();
@@ -677,6 +705,11 @@ fn emit_print_dict_scalar(fb: &mut FunctionBuilder, fr: ir::FuncRef, v: ir::Valu
 /// Print a native dict `[count@0][cap@8][k,v pairs from 16]` as `{k: v, k: v, ...}` + newline,
 /// matching the interpreter's Map rendering. Keys/values are integers (the native subset).
 fn emit_print_dict(fb: &mut FunctionBuilder, fr: ir::FuncRef, dict: ir::Value) {
+    emit_print_dict_body(fb, fr, dict, true, 0);
+}
+
+/// Body of `emit_print_dict`; `newline=false` when printing a dict nested inside another container.
+fn emit_print_dict_body(fb: &mut FunctionBuilder, fr: ir::FuncRef, dict: ir::Value, newline: bool, depth: u32) {
     emit_write_byte(fb, fr, b'{');
     let count = fb.ins().load(types::I64, ir::MemFlags::new(), dict, 0);
     let islot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
@@ -710,16 +743,16 @@ fn emit_print_dict(fb: &mut FunctionBuilder, fr: ir::FuncRef, dict: ir::Value) {
     let vaddr = fb.ins().iadd_imm(eaddr, 8);
     let vv = fb.ins().load(types::I64, ir::MemFlags::new(), vaddr, 0);
     // key : value, printing a packed-string key/value as text when it looks like one.
-    emit_print_dict_scalar(fb, fr, kk);
+    emit_print_dict_scalar(fb, fr, kk, depth + 1);
     emit_write_byte(fb, fr, b':');
     emit_write_byte(fb, fr, b' ');
-    emit_print_dict_scalar(fb, fr, vv);
+    emit_print_dict_scalar(fb, fr, vv, depth + 1);
     let ni = fb.ins().iadd_imm(i, 1);
     fb.ins().store(ir::MemFlags::new(), ni, iaddr, 0);
     fb.ins().jump(hdr, &[]);
     fb.switch_to_block(done);
     emit_write_byte(fb, fr, b'}');
-    emit_write_byte(fb, fr, 10);
+    if newline { emit_write_byte(fb, fr, 10); }
 }
 
 
@@ -2710,7 +2743,7 @@ fn emit_print_record(fb: &mut FunctionBuilder, fr: ir::FuncRef, val: ir::Value, 
         let idx = *field_index.get(*name).unwrap_or(&0) as i32;
         let v = fb.ins().load(types::I64, ir::MemFlags::new(), rec, idx * 8);
         // A packed-string field (e.g. a data-class `__type` name) prints as text; else an integer.
-        emit_print_dict_scalar(fb, fr, v);
+        emit_print_dict_scalar(fb, fr, v, 0);
     }
     emit_write_byte(fb, fr, b'}');
     emit_write_byte(fb, fr, 10);
@@ -3491,7 +3524,9 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
                     let base = fb.inst_results(c)[0];
                     let nval = fb.ins().iconst(types::I64, npairs);
                     fb.ins().store(ir::MemFlags::new(), nval, base, 0);
-                    let capv = fb.ins().iconst(types::I64, CAP);
+                    // Tag the (never-read) cap slot with -2 so the printer can tell a DICT from a
+                    // LIST at runtime (both are bare mmap pointers with no other type info).
+                    let capv = fb.ins().iconst(types::I64, -2);
                     fb.ins().store(ir::MemFlags::new(), capv, base, 8);
                     for (i, a) in args.iter().enumerate() {
                         let v = get(reg_val, *a)?;

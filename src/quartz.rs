@@ -1425,7 +1425,30 @@ fn q_stmts(b: &mut Sb, stmts: &[Stmt], cx: &QCtx, vars: &mut alloc::collections:
     for s in stmts {
         match s {
             Stmt::Var { name, init, weak, .. } => {
-                let (r, k) = qf!(init);
+                // A list/map literal whose CLASS-typed element is a fresh CALL RESULT owns that
+                // element's +1 (the callee transferred it) but the container only borrows. Lower such
+                // literals element-by-element and hoist each such element into a hidden local so the
+                // function-exit ARC release drops it (no leak) while the element stays alive for the
+                // field reads in between.
+                let (r, k) = if let Expr::ListLit(items) = init {
+                    let mut regs = alloc::vec::Vec::new();
+                    let mut tag = 0usize;
+                    let mut hoisted: alloc::vec::Vec<(String, Reg)> = alloc::vec::Vec::new();
+                    for (idx, it) in items.iter().enumerate() {
+                        let (ir, ik) = qf!(it);
+                        if idx == 0 { tag = match ik { K::Str => 2, K::Class(i) => 10 + i, K::Struct(i) => 100 + i, K::List(t) => t, _ => 0 }; }
+                        if matches!(ik, K::Class(_)) && matches!(it, Expr::Call(_, _)) {
+                            let hid = alloc::format!("__tmp_obj_{}_{}", name, idx);
+                            hoisted.push((hid, ir));
+                        }
+                        regs.push(ir);
+                    }
+                    let lst = b.coll_op(crate::ssa::CollOp::NewList, &regs);
+                    for (hid, ir) in hoisted { vars.insert(hid, (ir, K::Class(0))); }
+                    (lst, K::List(tag))
+                } else {
+                    qf!(init)
+                };
                 // A struct value is cell-backed; copying it into a new var must copy the
                 // record (value semantics), not share the cell.
                 if let K::Struct(ix) = k {

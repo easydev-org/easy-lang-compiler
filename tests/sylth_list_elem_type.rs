@@ -59,3 +59,15 @@ fn split_str_list_element_still_prints() {
     assert!(quartz::check(src).is_ok());
     assert_eq!(native(src, "split"), "2,a");
 }
+
+#[test]
+fn inline_call_result_element_no_leak() {
+    // A list literal whose element is a FRESH call result (`[mk()]`) owns that element's +1; the
+    // element is hoisted into a hidden local released at function exit, so it neither leaks nor dies
+    // before the field read. Previously this left `live=1`.
+    let src = "class Item { var v: Int; }\nfunc mk() -> Item { var a: Item = Item(); a.v = 7; return a; }\nfunc main() { var xs: [Item] = [mk()]; print(xs[0].v); }";
+    let out = quartz::run(src).unwrap();
+    assert_eq!(out[0], "7");
+    assert_eq!(out.last().map(|s| s.as_str()), Some("live=0"), "inline call-result element must not leak");
+    assert_eq!(native(src, "inline"), "7");
+}

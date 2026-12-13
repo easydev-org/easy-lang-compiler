@@ -259,7 +259,9 @@ The five languages are **not five islands**. The family is built so they compose
   builtin list result** (`m.keys()`/`values()`/`xs.sorted()`/`reversed()`) renders `[...]` on native
   via a print-only list set (element access unaffected) — `tests/builtin_list_print.rs`; **string-keyed
   `m.keys()` elements/whole-print render as text** `[a, b]` on native (a str-keyed dict is detected
-  from its `NewDict` keys, with a str_set/str_list_set fixpoint) — `tests/string_key_map_print.rs`.
+  from its `NewDict` keys, with a str_set/str_list_set fixpoint) — `tests/string_key_map_print.rs`; **nested
+  map/struct**: a struct's map field (`p.m["a"]` / `print(p.m)`) and a list stored as a map value
+  (`print(m[1])` -> `[10, 20]`) work on native — `tests/nested_map_struct.rs`.
 - **Five languages ABI-parity:** the same `add(i64,i64)->i64` is byte-identical across Faleth, Kael,
   Ruven, Sylth and Gorn (`tests/abi_cross_language.rs`).
 - **Cross-language in one ELF:** a Ruven/Gorn/Sylth/Kael program calls a Faleth `export fn` by its

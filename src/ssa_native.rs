@@ -202,13 +202,14 @@ pub fn compile_program_at_base_data(p: &Program, base: u64, data_va: u64) -> Res
     let ret_list = functions_returning_list(&p.funcs);
     let ret_dict = functions_returning_dict(&p.funcs);
     let ret_rec = functions_returning_rec(&p.funcs);
+    let gdfields = global_dict_fields(&p.funcs);
     let gfields = global_list_fields(&p.funcs);
     let mut compiled: Vec<CompiledFn> = Vec::with_capacity(p.funcs.len());
     for (i, f) in p.funcs.iter().enumerate() {
         if reachable.contains(&i) {
-            compiled.push(compile_one(&*isa, f, &p.funcs, &gfields, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va)?);
+            compiled.push(compile_one(&*isa, f, &p.funcs, &gfields, &gdfields, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va)?);
         } else {
-            compiled.push(compile_one(&*isa, &stub, &p.funcs, &gfields, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va)?);
+            compiled.push(compile_one(&*isa, &stub, &p.funcs, &gfields, &gdfields, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va)?);
         }
     }
     let mut starts = Vec::with_capacity(compiled.len());
@@ -322,7 +323,7 @@ pub fn compile_program_elf_for(p: &Program, target: easy_elf::Target) -> Result<
     }
 }
 
-fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::collections::BTreeSet<alloc::string::String>, ret_str: &alloc::collections::BTreeSet<u16>, ret_list: &alloc::collections::BTreeSet<u16>, ret_dict: &alloc::collections::BTreeSet<u16>, ret_rec: &alloc::collections::BTreeMap<u16, (alloc::vec::Vec<alloc::string::String>, bool)>, field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, strs: &BTreeMap<String, (u64,u64)>, data_va: u64) -> Result<CompiledFn, String> {
+fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::collections::BTreeSet<alloc::string::String>, gdfields: &alloc::collections::BTreeSet<alloc::string::String>, ret_str: &alloc::collections::BTreeSet<u16>, ret_list: &alloc::collections::BTreeSet<u16>, ret_dict: &alloc::collections::BTreeSet<u16>, ret_rec: &alloc::collections::BTreeMap<u16, (alloc::vec::Vec<alloc::string::String>, bool)>, field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, strs: &BTreeMap<String, (u64,u64)>, data_va: u64) -> Result<CompiledFn, String> {
     let nparams = f.blocks.get(0).map(|b| b.params.len()).unwrap_or(0);
     let mut sig = Signature::new(isa.default_call_conv());
     for _ in 0..nparams {
@@ -419,10 +420,10 @@ fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::col
         str_set = ss; str_list_set = sl;
         if stable { break; }
     }
-    let dict_set = dict_regs(f, ret_dict);
+    let dict_set = dict_regs(f, ret_dict, gdfields);
     let rec_slot = build_rec_slot(f, ret_rec);
     let lol_set = list_of_list_regs(f, &list_set);
-    let builtin_list_set = builtin_list_regs(f);
+    let builtin_list_set = builtin_list_regs(f, &list_set);
     let mut print_list_set = list_set.clone();
     print_list_set.extend(builtin_list_set.iter().copied());
 
@@ -2028,7 +2029,32 @@ fn emit_list_copy(fb: &mut FunctionBuilder, dst: ir::Value, src: ir::Value, dst_
 
 /// Registers holding a DICT value: NewDict defines; Copy/Jmp/Br propagate; first operand of
 /// DictSet/DictGet/DictGetOr is a dict.
-fn dict_regs(f: &Func, ret_dict: &alloc::collections::BTreeSet<u16>) -> alloc::collections::BTreeSet<u32> {
+/// Program-wide: field names that receive a DICT value in any function (a FieldSet/ObjSet of a
+/// dict). Lets a struct's map field (`s.m`) be read/printed as a dict (`s.m["a"]`, `print(s.m)`).
+fn global_dict_fields(all: &[Func]) -> alloc::collections::BTreeSet<alloc::string::String> {
+    use crate::ssa::Inst;
+    let mut fields: alloc::collections::BTreeSet<alloc::string::String> = alloc::collections::BTreeSet::new();
+    loop {
+        let mut changed = false;
+        for f in all {
+            let mut is_dict: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
+            for b in &f.blocks { for ins in &b.insts { match ins {
+                Inst::CollOp(r, crate::ssa::CollOp::NewDict, _) | Inst::CollOp(r, crate::ssa::CollOp::DictSet, _) => { is_dict.insert(*r); }
+                Inst::Copy(r, a) => { if is_dict.contains(a) { is_dict.insert(*r); } }
+                Inst::FieldGet(r, _, name) | Inst::ObjGet(r, _, name) => { if fields.contains(name) { is_dict.insert(*r); } }
+                _ => {} } } }
+            for b in &f.blocks { for ins in &b.insts {
+                if let Inst::FieldSet(_, _, name, v) | Inst::ObjSet(_, name, v) = ins {
+                    if is_dict.contains(v) { if fields.insert(name.clone()) { changed = true; } }
+                }
+            } }
+        }
+        if !changed { break; }
+    }
+    fields
+}
+
+fn dict_regs(f: &Func, ret_dict: &alloc::collections::BTreeSet<u16>, gdfields: &alloc::collections::BTreeSet<alloc::string::String>) -> alloc::collections::BTreeSet<u32> {
     use crate::ssa::{CollOp, Inst, Term};
     let mut is_dict: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
     loop {
@@ -2041,6 +2067,8 @@ fn dict_regs(f: &Func, ret_dict: &alloc::collections::BTreeSet<u16>) -> alloc::c
                     Inst::Copy(r, a) => if is_dict.contains(a) { seeds.push(*r); },
                     Inst::CollOp(r, CollOp::DictSet, _) => seeds.push(*r),
                     Inst::Call(r, fi, _) => { if ret_dict.contains(fi) { seeds.push(*r); } }
+                    // A field holding a dict: reading it yields a dict.
+                    Inst::FieldGet(r, _, name) | Inst::ObjGet(r, _, name) => { if gdfields.contains(name) { seeds.push(*r); } }
                     _ => {}
                 }
             }
@@ -2169,7 +2197,7 @@ fn functions_returning_dict(all: &[Func]) -> alloc::collections::BTreeSet<u16> {
     loop {
         let mut changed = false;
         for (i, f) in all.iter().enumerate() {
-            let ds = dict_regs(f, &ret_dict);
+            let ds = dict_regs(f, &ret_dict, &alloc::collections::BTreeSet::new());
             let returns_dict = f.blocks.iter().any(|b| if let crate::ssa::Term::Ret(r) = &b.term { ds.contains(r) } else { false });
             if returns_dict && ret_dict.insert(i as u16) { changed = true; }
         }
@@ -2396,7 +2424,7 @@ fn list_of_list_regs(f: &Func, list_set: &alloc::collections::BTreeSet<u32>) -> 
 /// Enumerate/Split). These carry a real list pointer; using a PRINT-ONLY set (distinct from
 /// list_regs, which drives Bin-Add etc.) lets `print(m.keys())` render without disturbing element
 /// access/other semantics.
-fn builtin_list_regs(f: &Func) -> alloc::collections::BTreeSet<u32> {
+fn builtin_list_regs(f: &Func, list_set: &alloc::collections::BTreeSet<u32>) -> alloc::collections::BTreeSet<u32> {
     use crate::ssa::Inst;
     let mut out: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
     let mut changed = true;
@@ -2409,6 +2437,17 @@ fn builtin_list_regs(f: &Func) -> alloc::collections::BTreeSet<u32> {
                         | crate::ir::B::Keys | crate::ir::B::Values | crate::ir::B::Split, _) => { if out.insert(*r) { true } else { false } }
                     Inst::Copy(r, a) => { if out.contains(a) { if out.insert(*r) { true } else { false } } else { false } }
                     Inst::Call(r, fi, _) => { if out.contains(&(*fi as u32)) { false } else { false } } // (calls handled via ret_list)
+                    // A DictGet of a dict whose VALUES are lists yields a list (`m[1]` where m is
+                    // {Int:[Int]}). Mark it for printing.
+                    Inst::CollOp(r, crate::ssa::CollOp::DictGet, a) => {
+                        if let Some(dict) = a.first() {
+                            let has_list_val = b.insts.iter().any(|i| match i {
+                                crate::ssa::Inst::CollOp(dr, crate::ssa::CollOp::NewDict, da) if dr == dict => da.iter().skip(1).step_by(2).any(|v| out.contains(v) || list_set.contains(v)),
+                                _ => false,
+                            });
+                            if has_list_val { out.insert(*r) } else { false }
+                        } else { false }
+                    }
                     _ => false,
                 };
                 let _ = add;

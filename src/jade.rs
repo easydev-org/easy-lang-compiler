@@ -2057,7 +2057,7 @@ impl Checker {
                         "sumOf" => { if args.len() != 1 { self.fail("`sumOf(lambda)` takes 1 lambda".into()); } let at = self.check_expr(&args[0]); if let Ty::Fn(_, r) = &at { if !self.assignable(r, &Ty::Int) && !self.assignable(&Ty::Int, r) { self.fail("`sumOf` lambda must return an int".into()); } } return Ty::Int; }
                         "distinctBy" => { if args.len() != 1 { self.fail("`distinctBy(lambda)` takes 1 lambda".into()); } let _ = self.check_expr(&args[0]); return Ty::List(Box::new(elem)); }
                         "indexOf" => { if args.len() != 1 { self.fail("`indexOf(x)` takes 1 arg".into()); } let at = self.check_expr(&args[0]); if !self.assignable(&at, &elem) { self.fail(format!("`indexOf` arg `{}` vs [{}]", at.show(), elem.show())); } return Ty::Int; }
-                        "take" | "drop" => { if args.len() != 1 { self.fail(format!("`{}`(n) takes 1 arg", mname)); } let at = self.check_expr(&args[0]); if at != Ty::Int { self.fail(format!("`{}` needs an i64", mname)); } return Ty::List(Box::new(elem)); }
+                        "take" | "drop" | "takeLast" | "dropLast" => { if args.len() != 1 { self.fail(format!("`{}`(n) takes 1 arg", mname)); } let at = self.check_expr(&args[0]); if at != Ty::Int { self.fail(format!("`{}` needs an i64", mname)); } return Ty::List(Box::new(elem)); }
                         "zip" => {
                             if args.len() != 1 { self.fail("`zip(other)` takes 1 list".into()); }
                             let ot = self.check_expr(&args[0]);
@@ -2159,9 +2159,8 @@ impl Checker {
                             return Ty::List(Box::new(Ty::List(Box::new(elem.clone()))));
                         }
                         "windowed" => {
-                            if args.len() != 1 { self.fail("`windowed(n)` takes 1 arg".into()); }
-                            let n = self.check_expr(&args[0]);
-                            if n != Ty::Int { self.fail("`windowed` size must be i64".into()); }
+                            if args.is_empty() || args.len() > 2 { self.fail("`windowed(n[, step])`".into()); }
+                            for a in args { let t = self.check_expr(a); if t != Ty::Int { self.fail("`windowed` args must be i64".into()); } }
                             return Ty::List(Box::new(Ty::List(Box::new(elem.clone()))));
                         }
                         "reduce" => { if args.len() != 1 { self.fail("`reduce(lambda)` takes 1 lambda".into()); } let _ = self.check_expr(&args[0]); return elem; }
@@ -4672,8 +4671,9 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                     }).map_err(|e| format!("{}", e))?;
                 out
             } else if mname == "windowed" {
-                // [[T]]: sliding windows of size `n` (step 1); window i starts at i, i in 0..len-n+1.
+                // [[T]]: windows of size `n`, step `step` (default 1). Window b starts at b*step.
                 let n = jssa_expr(b, &args[0], fns)?;
+                let step = if args.len() >= 2 { jssa_expr(b, &args[1], fns)? } else { b.const_i64(1) };
                 let len = b.coll_op(CollOp::Len, &[r]);
                 let zero = b.const_i64(0);
                 let icell = b.ref_new(zero);
@@ -4681,18 +4681,25 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                 let list = r;
                 let one0 = b.const_i64(1);
                 let last = b.bin(BinOp::Sub, len, n);
-                let count = b.bin(BinOp::Add, last, one0); // number of windows = len-n+1
+                // count = (len-n)/step + 1 when len>=n, else 0
+                let last_nonneg = b.bin(BinOp::Ge, last, zero);
+                let q = b.bin(BinOp::Div, last, step);
+                let cnt0 = b.bin(BinOp::Add, q, one0);
+                let countc = b.ref_new(one0);
+                b.if_else(last_nonneg, |c| { c.ref_set(countc, cnt0); Ok(()) }, |c| { c.ref_set(countc, zero); Ok(()) }).map_err(|e| format!("{}", e))?;
+                let count = b.ref_get(countc);
                 b.while_loop(
                     |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, count)) },
                     |bb| {
                         let i = bb.ref_get(icell);
+                        let start = bb.bin(BinOp::Mul, i, step);
                         let grp = bb.coll_op(CollOp::NewList, &[]);
                         let jcell = bb.ref_new(zero);
                         bb.while_loop(
                             |c| { let j = c.ref_get(jcell); Ok(c.bin(BinOp::Lt, j, n)) },
                             |c| {
                                 let j = c.ref_get(jcell);
-                                let idx = c.bin(BinOp::Add, i, j);
+                                let idx = c.bin(BinOp::Add, start, j);
                                 let elem = c.coll_op(CollOp::ListGet, &[list, idx]);
                                 c.builtin(B::Append, &[grp, elem], STy::Unit);
                                 let one = c.const_i64(1);
@@ -4958,6 +4965,27 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
             } else if mname == "indexOf" {
                 let a = jssa_expr(b, &args[0], fns)?;
                 b.builtin(B::IndexOf, &[r, a], STy::I64)
+            } else if mname == "takeLast" || mname == "dropLast" {
+                // takeLast(n) = elements [len-min(n,len) .. len); dropLast(n) = [0 .. len-min(n,len))
+                let n = jssa_expr(b, &args[0], fns)?;
+                let len = b.coll_op(CollOp::Len, &[r]);
+                let zero = b.const_i64(0);
+                // m = min(n, len)
+                let lt = b.bin(BinOp::Lt, n, len);
+                let mc = b.ref_new(len);
+                b.if_else(lt, |c| { c.ref_set(mc, n); Ok(()) }, |c| { c.ref_set(mc, len); Ok(()) }).map_err(|e| format!("{}", e))?;
+                let m = b.ref_get(mc);
+                let cut = b.bin(BinOp::Sub, len, m);
+                let is_tl = mname == "takeLast";
+                let start = if is_tl { cut } else { zero };
+                let end = if is_tl { len } else { cut };
+                let icell = b.ref_new(start);
+                let acc = b.coll_op(CollOp::NewList, &[]);
+                let list = r;
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, end)) },
+                    |bb| { let i = bb.ref_get(icell); let elem = bb.coll_op(CollOp::ListGet, &[list, i]); bb.builtin(B::Append, &[acc, elem], STy::Unit); let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(()) }).map_err(|e| format!("{}", e))?;
+                acc
             } else if mname == "take" || mname == "drop" {
                 let n = jssa_expr(b, &args[0], fns)?;
                 let len = b.coll_op(CollOp::Len, &[r]);

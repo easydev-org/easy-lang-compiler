@@ -2325,8 +2325,12 @@ fn global_dict_fields(all: &[Func]) -> alloc::collections::BTreeSet<alloc::strin
 fn dict_regs(f: &Func, ret_dict: &alloc::collections::BTreeSet<u16>, gdfields: &alloc::collections::BTreeSet<alloc::string::String>) -> alloc::collections::BTreeSet<u32> {
     use crate::ssa::{CollOp, Inst, Term};
     let mut is_dict: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
+    // Registers known to hold a LIST OF DICTS (so `list_of_dict[i]` is a dict). Kept alongside
+    // is_dict so `{1: [{2: 3}]}` -> `m[1]` (a list) -> `m[1][0]` (a dict) works.
+    let mut lod: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
     loop {
         let mut changed = false;
+        let mut lod_seeds: alloc::vec::Vec<u32> = alloc::vec::Vec::new();
         let mut seeds: alloc::vec::Vec<u32> = alloc::vec::Vec::new();
         for b in &f.blocks {
             for ins in &b.insts {
@@ -2348,6 +2352,24 @@ fn dict_regs(f: &Func, ret_dict: &alloc::collections::BTreeSet<u16>, gdfields: &
                             if dict_valued { seeds.push(*r); }
                         }
                     }
+                    // Indexing a list-of-dicts yields a dict (`{1: [{2: 3}]}` -> `m[1][0]`).
+                    Inst::CollOp(r, CollOp::ListGet, a) => {
+                        if let Some(base) = a.first() { if lod.contains(base) { seeds.push(*r); } }
+                    }
+                    // A list LITERAL whose elements are all dicts is a list-of-dicts.
+                    Inst::CollOp(r, CollOp::NewList, ba) => {
+                        if !ba.is_empty() && ba.iter().all(|x| is_dict.contains(x)) { lod_seeds.push(*r); }
+                    }
+                    // A DictGet whose source dict's values are lists-of-dicts yields a list-of-dicts.
+                    Inst::CollOp(r, CollOp::DictGet, a) => {
+                        if let Some(d) = a.first() {
+                            let vv_lod = f.blocks.iter().flat_map(|bb| bb.insts.iter()).any(|i| match i {
+                                crate::ssa::Inst::CollOp(_, CollOp::DictSet, da) if da.first() == Some(d) => da.get(2).map(|vv| lod.contains(vv)).unwrap_or(false),
+                                _ => false,
+                            });
+                            if vv_lod { lod_seeds.push(*r); }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -2358,6 +2380,7 @@ fn dict_regs(f: &Func, ret_dict: &alloc::collections::BTreeSet<u16>, gdfields: &
             }
         }
         for r in seeds { if is_dict.insert(r) { changed = true; } }
+        for r in lod_seeds { if lod.insert(r) { changed = true; } }
         if !changed { break; }
     }
     is_dict
@@ -3770,14 +3793,47 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
                     reg_val.insert(*r, v);
                 }
                 CollOp::ListGet | CollOp::DictGet => {
-                    // list index: load element at [base + 16 + 8*idx]
+                    // Runtime dispatch: a DICT carries the -2 tag in its cap slot (offset 8); a LIST
+                    // does not. This lets arbitrarily nested `m[k1][i][k2]..` resolve correctly even
+                    // when the static kind of the intermediate value isn't inferable. Index value is
+                    // used as a KEY for a dict and as an element index for a list.
                     let base = get(reg_val, args[0])?;
                     let idx = get(reg_val, args[1])?;
-                    let byteoff = fb.ins().imul_imm(idx, 8);
-                    let plus16 = fb.ins().iadd_imm(byteoff, 16);
-                    let addr = fb.ins().iadd(base, plus16);
-                    let v = fb.ins().load(types::I64, ir::MemFlags::new(), addr, 0);
-                    reg_val.insert(*r, v);
+                    let bigv = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThanOrEqual, base, 1i64 << 40);
+                    let is_dex = fb.create_block();
+                    let is_lst = fb.create_block();
+                    let join = fb.create_block();
+                    let out_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+                    let out_a = fb.ins().stack_addr(types::I64, out_slot, 0);
+                    fb.ins().brif(bigv, is_dex, &[], is_lst, &[]);
+                    fb.switch_to_block(is_dex);
+                    let cap = fb.ins().load(types::I64, ir::MemFlags::new(), base, 8);
+                    let is_dict = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, cap, -2);
+                    let dblk = fb.create_block();
+                    let lblk2 = fb.create_block();
+                    fb.ins().brif(is_dict, dblk, &[], lblk2, &[]);
+                    fb.switch_to_block(dblk);
+                    let z = fb.ins().iconst(types::I64, 0);
+                    let dv = emit_dict_lookup(fb, base, idx, z);
+                    fb.ins().store(ir::MemFlags::new(), dv, out_a, 0);
+                    fb.ins().jump(join, &[]);
+                    fb.switch_to_block(lblk2);
+                    let bo = fb.ins().imul_imm(idx, 8);
+                    let p16 = fb.ins().iadd_imm(bo, 16);
+                    let addr = fb.ins().iadd(base, p16);
+                    let lv = fb.ins().load(types::I64, ir::MemFlags::new(), addr, 0);
+                    fb.ins().store(ir::MemFlags::new(), lv, out_a, 0);
+                    fb.ins().jump(join, &[]);
+                    fb.switch_to_block(is_lst);
+                    let bo2 = fb.ins().imul_imm(idx, 8);
+                    let p162 = fb.ins().iadd_imm(bo2, 16);
+                    let addr2 = fb.ins().iadd(base, p162);
+                    let lv2 = fb.ins().load(types::I64, ir::MemFlags::new(), addr2, 0);
+                    fb.ins().store(ir::MemFlags::new(), lv2, out_a, 0);
+                    fb.ins().jump(join, &[]);
+                    fb.switch_to_block(join);
+                    let res = fb.ins().load(types::I64, ir::MemFlags::new(), out_a, 0);
+                    reg_val.insert(*r, res);
                 }
                 _ => {
                     return Err(String::from("native backend: this collection op is outside the native subset; use the interpreter"));

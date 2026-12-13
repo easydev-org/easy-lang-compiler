@@ -2121,6 +2121,8 @@ impl Checker {
                             if n != Ty::Int { self.fail("`windowed` size must be i64".into()); }
                             return Ty::List(Box::new(Ty::List(Box::new(elem.clone()))));
                         }
+                        "reduce" => { if args.len() != 1 { self.fail("`reduce(lambda)` takes 1 lambda".into()); } let _ = self.check_expr(&args[0]); return elem; }
+                        "partition" => { if args.len() != 1 { self.fail("`partition(lambda)` takes 1 lambda".into()); } let _ = self.check_expr(&args[0]); return Ty::List(Box::new(Ty::List(Box::new(elem)))); }
                         "fold" => {
                             if args.len() != 2 { self.fail("`fold(init, f)` takes 2 args".into()); }
                             let init_t = self.check_expr(&args[0]);
@@ -4620,6 +4622,50 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                         Ok(())
                     }).map_err(|e| format!("{}", e))?;
                 map
+            } else if mname == "reduce" {
+                // reduce(lambda): first element is the seed, then fold over the rest.
+                let fv = jssa_expr(b, &args[0], fns)?;
+                let len = b.coll_op(CollOp::Len, &[r]);
+                let zero = b.const_i64(0);
+                let seed = b.coll_op(CollOp::ListGet, &[r, zero]);
+                let one0 = b.const_i64(1);
+                let icell = b.ref_new(one0);
+                let acc = b.ref_new(seed);
+                let list = r;
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                    |bb| {
+                        let i = bb.ref_get(icell);
+                        let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
+                        let cur = bb.ref_get(acc);
+                        let nv = bb.call_ind2(fv, cur, elem);
+                        bb.ref_set(acc, nv);
+                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                        Ok(())
+                    }).map_err(|e| format!("{}", e))?;
+                return Ok(b.ref_get(acc));
+            } else if mname == "partition" {
+                // partition(pred): [[matching...], [non-matching...]] (Kotlin returns a Pair;
+                // here a 2-element list for family consistency).
+                let fv = jssa_expr(b, &args[0], fns)?;
+                let len = b.coll_op(CollOp::Len, &[r]);
+                let zero = b.const_i64(0);
+                let icell = b.ref_new(zero);
+                let yes = b.coll_op(CollOp::NewList, &[]);
+                let no = b.coll_op(CollOp::NewList, &[]);
+                let list = r;
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                    |bb| {
+                        let i = bb.ref_get(icell);
+                        let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
+                        let pred = bb.call_ind(fv, elem);
+                        bb.if_else(pred, |c| { c.builtin(B::Append, &[yes, elem], STy::Unit); Ok(()) }, |c| { c.builtin(B::Append, &[no, elem], STy::Unit); Ok(()) })?;
+                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                        Ok(())
+                    }).map_err(|e| format!("{}", e))?;
+                let out = b.coll_op(CollOp::NewList, &[yes, no]);
+                return Ok(out);
             } else if mname == "fold" {
                 let init = jssa_expr(b, &args[0], fns)?;
                 let fv = jssa_expr(b, &args[1], fns)?;

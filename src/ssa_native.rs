@@ -2415,7 +2415,9 @@ fn str_list_regs(f: &Func, str_set: &alloc::collections::BTreeSet<u32>) -> alloc
                             let str_keyed = b.insts.iter().any(|i| match i {
                                 // NewDict dest reg == dict; keys are the even operands (0,2,4,...).
                                 crate::ssa::Inst::CollOp(dr, crate::ssa::CollOp::NewDict, da) if dr == dict => da.iter().step_by(2).any(|kk| str_set.contains(kk)),
-                                crate::ssa::Inst::CollOp(dr, crate::ssa::CollOp::DictSet, da) if dr == dict => da.get(1).map(|kk| str_set.contains(kk)).unwrap_or(false),
+                                // DictSet args are [dict, key, val]; the dictionary is operand 0 (NOT the
+                                // result register). Compare the dict OPERAND, else the check never fires.
+                                crate::ssa::Inst::CollOp(_, crate::ssa::CollOp::DictSet, da) if da.first() == Some(dict) => da.get(1).map(|kk| str_set.contains(kk)).unwrap_or(false),
                                 _ => false,
                             });
                             if str_keyed { seeds.push(*r); }
@@ -2502,7 +2504,16 @@ fn str_regs(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>, str_lists: &a
             for ins in &b.insts {
                 match ins {
                     Inst::Str(r, _) => seeds.push(*r),
-                    Inst::CollOp(r, crate::ssa::CollOp::ListGet, a) | Inst::CollOp(r, crate::ssa::CollOp::DictGet, a) => { if let Some(x)=a.first() { if str_lists.contains(x) { seeds.push(*r); } } },
+                    Inst::CollOp(r, crate::ssa::CollOp::ListGet, a) | Inst::CollOp(r, crate::ssa::CollOp::DictGet, a) => {
+                        if let Some(x)=a.first() {
+                            // element of a str-list, OR a value read from a STR-valued dict.
+                            let str_valued = b.insts.iter().any(|i| match i {
+                                crate::ssa::Inst::CollOp(_, crate::ssa::CollOp::DictSet, da) if da.first() == Some(x) => da.get(2).map(|vv| is_str.contains(vv)).unwrap_or(false),
+                                _ => false,
+                            });
+                            if str_lists.contains(x) || str_valued { seeds.push(*r); }
+                        }
+                    },
                     // A string slice (substring) of a string is a string.
                     Inst::CollOp(r, crate::ssa::CollOp::Slice, a) => { if let Some(x)=a.first() { if is_str.contains(x) { seeds.push(*r); } } },
                     // recv messages render as a packed "tag=val" / "none" string.
@@ -2683,10 +2694,19 @@ fn list_of_list_regs(f: &Func, list_set: &alloc::collections::BTreeSet<u32>) -> 
     let mut out: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
     for b in &f.blocks {
         for ins in &b.insts {
-            if let Inst::CollOp(r, crate::ssa::CollOp::NewList, operands) = ins {
-                if !operands.is_empty() && operands.iter().all(|x| list_set.contains(x)) {
-                    out.insert(*r);
+            match ins {
+                Inst::CollOp(r, crate::ssa::CollOp::NewList, operands) => {
+                    if !operands.is_empty() && operands.iter().all(|x| list_set.contains(x)) {
+                        out.insert(*r);
+                    }
                 }
+                // A list that has a LIST appended to it (e.g. chunked/windowed building [[T]] by
+                // appending group lists to an initially-empty container) holds lists -> print as
+                // a list-of-lists (recursively) rather than element pointers.
+                Inst::Builtin(_, crate::ir::B::Append, a) => {
+                    if a.len() == 2 && list_set.contains(&a[1]) { out.insert(a[0]); }
+                }
+                _ => {}
             }
         }
     }

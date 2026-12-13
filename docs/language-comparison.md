@@ -41,6 +41,7 @@ surface (the ABI's systems endpoint). This is the language *every other* languag
 | width-exact integers `i8..u64`, `usize` | ✔ | no integer-promotion footguns |
 | string literals + `str` type | ✔ | `[len][bytes]` heap strings; `print("hi")` / a `str` local / a `str`-returning call print on interpreter AND native (`str_print` writes the bytes; the SSA interpreter honours `write` syscalls) — `tests/faleth_strings.rs` |
 | `ref T` with **escape checking** | ✔ | refs to locals cannot escape (caught at compile time) |
+| struct **return by value** | ✔ | `fn mk() -> P { .. return p }` then `q = mk(); q.x` works (assigning a call result to a struct var keeps the field layout) — `tests/faleth_struct_return.rs` |
 | `export fn` typed library ABI | ✔ | the family's systems endpoint (`library-abi.md`) |
 | **C preprocessor / macros** | ✘ | unsound, textual; not transplanted |
 | **implicit integer promotions & UB** | ✘ | width-exact + defined behavior instead |

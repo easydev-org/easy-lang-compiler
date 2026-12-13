@@ -717,7 +717,11 @@ fn lower_stmt(b: &mut Sb, s: &Stmt, cx: &mut Cx) -> Result<(), String> {
                 let mask = b.const_i64(0xff);
                 r = b.bin(SBin::And, r, mask);
             }
-            if cx.aggs.kinds.contains_key(name) { cx.aggs.kinds.insert(name.clone(), (r, Kind::Struct, Vec::new())); }
+            // Assigning to an existing aggregate var: keep its field layout (only refresh the reg),
+            // so `q = mk()` on a `let q: P` keeps P's fields and `q.x` still resolves.
+            if let Some((_, k, flds)) = cx.aggs.kinds.get(name).cloned() {
+                cx.aggs.kinds.insert(name.clone(), (r, k, flds));
+            }
             else { b.define(name, r); }
         }
         Stmt::FieldAssign { base, field, value } => {

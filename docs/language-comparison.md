@@ -253,7 +253,8 @@ The five languages are **not five islands**. The family is built so they compose
   native and Gorn has `sorted()` (`tests/strlist_and_gorn_sorted.rs`); **`"a,b".split(",")`
   type-checks as `[Str]`** and runs/prints on native (`tests/sylth_split.rs`); **string methods that
   return a string (`trim`/`replace`/`upper`/`lower`) type-check as `Str`** and chain
-  (`trim().upper()`), running on both backends (`tests/sylth_string_methods.rs`).
+  (`trim().upper()`), running on both backends; **`xs.join(sep)`** joins a `[Str]` list into a string
+  on native too (two-pass length-then-copy) — `tests/sylth_string_methods.rs`.
 - **Five languages ABI-parity:** the same `add(i64,i64)->i64` is byte-identical across Faleth, Kael,
   Ruven, Sylth and Gorn (`tests/abi_cross_language.rs`).
 - **Cross-language in one ELF:** a Ruven/Gorn/Sylth/Kael program calls a Faleth `export fn` by its

@@ -63,10 +63,17 @@ fn find_stays_int() {
 }
 
 #[test]
-fn join_typechecks_as_str() {
-    // join() type-checks as Str (the checker fix). Runs on the interpreter; the native `B::Join`
-    // builtin is a separate, still-unimplemented feature (native join yields "" for now).
+fn join_typechecks_and_runs_native() {
+    // join() type-checks as Str AND runs on native (emit_list_join_native: two-pass copy).
     let src = "func main() { let xs: [Str] = \"a,b,c\".split(\",\"); let s: Str = xs.join(\"-\"); print(s); }";
     assert!(quartz::check(src).is_ok());
     assert_eq!(quartz::run(src).unwrap()[0], "a-b-c");
+    assert_eq!(native(src, "j"), "a-b-c");
+}
+
+#[test]
+fn join_edge_cases_native() {
+    // empty separator concatenates; single element has no separator.
+    assert_eq!(native("func main() { let xs: [Str] = [\"x\", \"y\"]; print(xs.join(\"\")); }", "je"), "xy");
+    assert_eq!(native("func main() { let xs: [Str] = [\"solo\"]; print(xs.join(\"-\")); }", "j1"), "solo");
 }

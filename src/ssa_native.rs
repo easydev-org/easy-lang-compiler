@@ -822,6 +822,94 @@ fn emit_ws_advance(fb: &mut FunctionBuilder, ptr: ir::Value, lo_a: ir::Value, hi
 }
 
 /// Bump-allocate `n` bytes in the string heap (data segment at DATA_OFFSET+4MiB). Returns the pointer.
+/// `join(sep, list)` -> a packed string of the list's [Str] elements separated by `sep`.
+/// Two passes: sum element lengths + sep*(n-1); allocate; copy each element (and sep between them).
+fn emit_list_join_native(fb: &mut FunctionBuilder, data_va: u64, sep: ir::Value, list: ir::Value) -> ir::Value {
+    let len = fb.ins().load(types::I64, ir::MemFlags::new(), list, 0);
+    let sep_l = fb.ins().band_imm(sep, 0xffff_ffff);
+    let zero = fb.ins().iconst(types::I64, 0);
+    // pass 1: total = sum(elem_lens) + sep_l*(n-1)  (n>=1). n==0 -> total 0.
+    let total_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let total_a = fb.ins().stack_addr(types::I64, total_slot, 0);
+    fb.ins().store(ir::MemFlags::new(), zero, total_a, 0);
+    let islot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let i_a = fb.ins().stack_addr(types::I64, islot, 0);
+    fb.ins().store(ir::MemFlags::new(), zero, i_a, 0);
+    let hdr = fb.create_block(); let body = fb.create_block(); let done = fb.create_block();
+    fb.ins().jump(hdr, &[]);
+    fb.switch_to_block(hdr);
+    let i = fb.ins().load(types::I64, ir::MemFlags::new(), i_a, 0);
+    let lt = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, i, len);
+    fb.ins().brif(lt, body, &[], done, &[]);
+    fb.switch_to_block(body);
+    // elem = list[16+8*i] ; el = elem & 0xffffffff
+    let off = fb.ins().imul_imm(i, 8);
+    let o16 = fb.ins().iadd_imm(off, 16);
+    let eaddr = fb.ins().iadd(list, o16);
+    let elem = fb.ins().load(types::I64, ir::MemFlags::new(), eaddr, 0);
+    let el = fb.ins().band_imm(elem, 0xffff_ffff);
+    let cur = fb.ins().load(types::I64, ir::MemFlags::new(), total_a, 0);
+    let mut nsum = fb.ins().iadd(cur, el);
+    // add separator length for all but the last element (i < len-1)
+    let one = fb.ins().iconst(types::I64, 1);
+    let last = fb.ins().isub(len, one);
+    let is_mid = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, i, last);
+    let sepl_or0 = fb.ins().select(is_mid, sep_l, zero);
+    nsum = fb.ins().iadd(nsum, sepl_or0);
+    fb.ins().store(ir::MemFlags::new(), nsum, total_a, 0);
+    let ni = fb.ins().iadd_imm(i, 1);
+    fb.ins().store(ir::MemFlags::new(), ni, i_a, 0);
+    fb.ins().jump(hdr, &[]);
+    fb.switch_to_block(done);
+    let total = fb.ins().load(types::I64, ir::MemFlags::new(), total_a, 0);
+    // allocate result of total bytes
+    let out = emit_str_alloc(fb, data_va, total);
+    // pass 2: copy elements + separators
+    let pos_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let pos_a = fb.ins().stack_addr(types::I64, pos_slot, 0);
+    fb.ins().store(ir::MemFlags::new(), zero, pos_a, 0);
+    fb.ins().store(ir::MemFlags::new(), zero, i_a, 0);
+    let h2 = fb.create_block(); let b2 = fb.create_block(); let d2 = fb.create_block();
+    fb.ins().jump(h2, &[]);
+    fb.switch_to_block(h2);
+    let i2 = fb.ins().load(types::I64, ir::MemFlags::new(), i_a, 0);
+    let lt2 = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, i2, len);
+    fb.ins().brif(lt2, b2, &[], d2, &[]);
+    fb.switch_to_block(b2);
+    let off2 = fb.ins().imul_imm(i2, 8);
+    let o162 = fb.ins().iadd_imm(off2, 16);
+    let eaddr2 = fb.ins().iadd(list, o162);
+    let elem2 = fb.ins().load(types::I64, ir::MemFlags::new(), eaddr2, 0);
+    let ep = fb.ins().ushr_imm(elem2, 32);
+    let el2 = fb.ins().band_imm(elem2, 0xffff_ffff);
+    let pos = fb.ins().load(types::I64, ir::MemFlags::new(), pos_a, 0);
+    let dst = fb.ins().iadd(out, pos);
+    let zo = fb.ins().iconst(types::I64, 0);
+    emit_memcpy(fb, dst, ep, el2, zo);
+    let npos = fb.ins().iadd(pos, el2);
+    // separator (if not last)
+    let one_b2 = fb.ins().iconst(types::I64, 1);
+    let last2 = fb.ins().isub(len, one_b2);
+    let is_mid2 = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, i2, last2);
+    let sp = fb.ins().ushr_imm(sep, 32);
+    let sdst = fb.ins().iadd(out, npos);
+    let spb = fb.create_block(); let noSep = fb.create_block();
+    fb.ins().brif(is_mid2, spb, &[], noSep, &[]);
+    fb.switch_to_block(spb);
+    emit_memcpy(fb, sdst, sp, sep_l, zero);
+    fb.ins().jump(noSep, &[]);
+    fb.switch_to_block(noSep);
+    let sepl_or0b = fb.ins().select(is_mid2, sep_l, zero);
+    let npos2 = fb.ins().iadd(npos, sepl_or0b);
+    fb.ins().store(ir::MemFlags::new(), npos2, pos_a, 0);
+    let ni2 = fb.ins().iadd_imm(i2, 1);
+    fb.ins().store(ir::MemFlags::new(), ni2, i_a, 0);
+    fb.ins().jump(h2, &[]);
+    fb.switch_to_block(d2);
+    let packed = fb.ins().ishl_imm(out, 32);
+    fb.ins().bor(packed, total)
+}
+
 fn emit_str_alloc(fb: &mut FunctionBuilder, data_va: u64, n: ir::Value) -> ir::Value {
     const STR_HEAP_BASE: u64 = 4 * 1024 * 1024;
     let cursor_addr = data_va + STR_HEAP_BASE;
@@ -2518,6 +2606,10 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
             } else if matches!(b, crate::ir::B::Sorted) && args.len()==1 {
                 let base = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_list_sorted_native(fb, base, data_va));
+            } else if matches!(b, crate::ir::B::Join) && args.len()==2 {
+                let sep = get(reg_val, args[0])?;
+                let list = get(reg_val, args[1])?;
+                reg_val.insert(*r, emit_list_join_native(fb, data_va, sep, list));
             } else if matches!(b, crate::ir::B::Enumerate) && args.len()==1 {
                 let base = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_enumerate_native(fb, base, data_va));

@@ -870,6 +870,7 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                         "contains" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Contains, &[recv, a], crate::ssa::Ty::Bool), q)); }
                         "indexOf" | "index_of" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::IndexOf, &[recv, a], crate::ssa::Ty::I64), q)); }
                         "reversed" | "reverse" => { q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Reversed, &[recv], crate::ssa::Ty::Unit); return chain_method(b, ci, v, Var::List, q); }
+                        "sorted" | "sort" => { q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Sorted, &[recv], crate::ssa::Ty::Unit); return chain_method(b, ci, v, Var::List, q); }
                         "enumerate" => { q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Enumerate, &[recv], crate::ssa::Ty::Unit); return chain_method(b, ci, v, Var::ListOfList, q); }
                         "zip" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Zip, &[recv, a], crate::ssa::Ty::Unit); return chain_method(b, ci, v, Var::ListOfList, q); }
                         "distinct" => {

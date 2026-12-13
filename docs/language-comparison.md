@@ -116,7 +116,7 @@ Defining mechanism: reference types with a real refcount + value types with copy
 |---|---|---|
 | `class` = refcounted reference, `deinit` on zero | ✔ | ARC, observable deinit |
 | `struct` = value type, copied on assignment | ✔ | mutations don't alias |
-| `weak` references (non-retaining, nil-able) | ✔ | dangling raw use rejected |
+| `weak` references (non-retaining, nil-able) | ✔ | a weak ref to a deallocated object reads nil, never stale; dangling raw use rejected |
 | statically-typed, no implicit numeric conversion | ✔ | predictable |
 | **retain cycles solved by `unowned`/manual `weak` discipline only** | △ | we keep `weak`; a cycle collector is *not* promised for Sylth (Sylth is ARC, not GC) |
 | **implicit `self` capture rules that surprise** | ✘ | explicit capture; no hidden `[weak self]` dance required |
@@ -304,7 +304,8 @@ happy-path).
 | language | distinctive feature | guarantee pinned by | suite |
 |---|---|---|---|
 | **Ruven** (Rust) | compile-time **ownership / borrow checker** | use-after-move, double-move, use-after-drop, move-while-borrowed, two `&mut`, `&mut`-then-`&`, read-while-`&mut` all REJECTED; Copy use, shared borrows, read-through-`&mut` ACCEPTED | `tests/ruven_ownership.rs` |
-| **Sylth** (Swift) | **value semantics + ARC + `actor` isolation (async-by-default)** | struct copy independence, pass-by-value, struct return value, class reference sharing/alias, two structs don't share; **actor**: method-mutations persist, distinct actors independent, external field read AND write rejected (isolation), plain class keeps public fields; **dispatch**: a bare `obj.m();` statement on an actor is a *message* — deferred to the mailbox phase and run serialized in FIFO order after the sender continues (async is the default); `sync obj.m();` opts into an inline call; value-position calls (`print(obj.get())`) stay synchronous; a non-actor class with a same-named method is never deferred | `tests/sylth_value_semantics.rs`, `tests/sylth_actors.rs` |
+| **Sylth** (Swift) | **value semantics + ARC + `weak`** | struct copy independence, pass-by-value, struct return value, class alias sharing, two structs don't share; **ARC**: alias retains, reassignment releases the old value, a callee owning a class param retains/releases so the caller survives; **weak**: a weak ref to a deallocated object reads **nil, never a stale value** (interpreter AND native AOT), weak-to-temporary drops immediately (no leak) | `tests/sylth_value_semantics.rs`, `tests/sylth_weak.rs` |
+| **Sylth** (Swift) | **`actor` isolation (async-by-default)** | method-mutations persist, distinct actors independent, external field read AND write rejected (isolation), plain class keeps public fields; **dispatch**: a bare `obj.m();` statement on an actor is a *message* — deferred to the mailbox phase, run serialized in FIFO order after the sender continues (async is the default); a message closure retains its actor so it survives `main`'s exit; `sync obj.m();` opts into an inline call; value-position calls stay synchronous; a non-actor class with a same-named method is never deferred | `tests/sylth_actors.rs` |
 | **Faleth** (C/Zig) | **`defer`** deterministic cleanup | LIFO order, runs on `return`, captures args at defer time (Go semantics), nested-block scope order | `tests/faleth_defer.rs` |
 | **Kael** (Kotlin) | **null safety via flow narrowing** | nullable-as-nonnull rejected, then/else narrowing sound, early-return narrowing complete, narrowed program runs | `tests/kael_null_narrowing.rs` |
 | **Gorn** (Go) | **goroutine-style send/recv + EarthVM domains** | ordered message delivery, sum of N messages, cross-language messaging | `tests/earthvm_core_*.rs`, `tests/gorn_foreach.rs`, `tests/gorn_structs.rs`, `tests/gorn_channels.rs` |

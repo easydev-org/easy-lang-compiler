@@ -147,6 +147,9 @@ pub enum Inst {
     /// Release one strong reference to an identity object (ARC decrement). At zero the object
     /// becomes non-live. Used to model scope-exit deinit / `live=` observability.
     ObjRelease(Reg),
+    /// Retain one strong reference to an identity object (ARC increment). Balances an alias
+    /// binding (`var b = a`) or a callee owning its class-typed parameter.
+    ObjRetain(Reg),
     /// Mark an object as a GC root (kept live across a minor collection).
     ObjRoot(Reg),
     /// Enqueue a closure value as a microtask (event-loop scheduling).
@@ -312,6 +315,7 @@ impl Inst {
             Inst::NewObj(r, _) | Inst::ObjGet(r, _, _) => Some(*r),
             Inst::ObjSet(_, _, _) => None,
             Inst::ObjRelease(_) => None,
+            Inst::ObjRetain(_) => None,
             Inst::ObjRoot(_) => None,
             Inst::Schedule(_) => None,
             Inst::SendMsg(_, _) => None,
@@ -623,6 +627,8 @@ pub struct Interp {
     cells: Vec<SVal>,
     objs: Vec<alloc::vec::Vec<(String, SVal)>>,
     obj_live: Vec<bool>,
+    /// ARC strong reference counts, parallel to `objs`. An object is live iff its count > 0.
+    obj_rc: Vec<i64>,
     /// Object generation: false = young, true = old (promoted). For generational GC.
     obj_old: Vec<bool>,
     /// Objects reachable from live envs (roots) — survive a minor collection.
@@ -665,7 +671,7 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None }
+        Interp { output: Vec::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None }
     }
     /// Recursively replace cell references with their backing values (so prints/builtins see
     /// real nested lists/dicts rather than `Cell` handles).
@@ -712,9 +718,29 @@ impl Interp {
             let task = self.microtasks.remove(0);
             if let SVal::Clo(fi, caps) = task {
                 self.call(prog, fi, &caps)?;
+                // Release the strong refs the closure env held on captured identity objects now
+                // that the message has run (balances MakeClosure's retain).
+                for c in &caps { self.release_val(c); }
             }
         }
         Ok(())
+    }
+    /// ARC retain of an identity-object value (no-op for non-objects).
+    fn retain_val(&mut self, v: &SVal) {
+        if let SVal::Obj(i) = v {
+            if *i < self.obj_rc.len() && self.obj_live.get(*i).copied().unwrap_or(false) {
+                self.obj_rc[*i] += 1;
+            }
+        }
+    }
+    /// ARC release of an identity-object value (no-op for non-objects / already-dead).
+    fn release_val(&mut self, v: &SVal) {
+        if let SVal::Obj(i) = v {
+            if *i < self.obj_rc.len() && self.obj_live.get(*i).copied().unwrap_or(false) {
+                self.obj_rc[*i] -= 1;
+                if self.obj_rc[*i] <= 0 { self.obj_live[*i] = false; }
+            }
+        }
     }
 
     /// Run a whole program (entry = func 0, called with no args). Returns printed output.
@@ -1244,7 +1270,14 @@ impl Interp {
             }
             Inst::MakeClosure(r, fi, caps) => {
                 let mut captured = Vec::with_capacity(caps.len());
-                for c in caps { captured.push(self.get(regs, *c)?.clone()); }
+                for c in caps {
+                    let v = self.get(regs, *c)?.clone();
+                    // ARC: a closure env owns a strong ref to each captured identity object, so the
+                    // value stays alive after the creating scope releases its own binding (e.g. a
+                    // deferred actor message outliving main). `drain_microtasks` releases these.
+                    self.retain_val(&v);
+                    captured.push(v);
+                }
                 self.set(regs, *r, SVal::Clo(*fi, captured))
             }
             Inst::CallInd(r, f, arg) => {
@@ -1391,6 +1424,7 @@ impl Interp {
                 let init: alloc::vec::Vec<(String, SVal)> = fields.iter().map(|f| (f.clone(), SVal::Int(0))).collect();
                 self.objs.push(init);
                 self.obj_live.push(true);
+                self.obj_rc.push(1);
                 self.obj_old.push(false);
                 self.obj_roots.push(true); // allocated objects are live roots by default
                 self.set(regs, *r, SVal::Obj(self.objs.len() - 1))
@@ -1629,6 +1663,9 @@ impl Interp {
             Inst::ObjGet(r, obj, name) => {
                 let ov = self.get(regs, *obj)?.clone();
                 let out = match ov {
+                    // Reading a field of a DEAD object (e.g. a weak ref whose target was
+                    // deallocated) yields Unit (nil) rather than a stale value.
+                    SVal::Obj(i) if !self.obj_live.get(i).copied().unwrap_or(false) => SVal::Unit,
                     SVal::Obj(i) => self.objs.get(i).and_then(|m| m.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())).unwrap_or(SVal::Int(0)),
                     _ => SVal::Int(0),
                 };
@@ -1647,7 +1684,19 @@ impl Interp {
             Inst::ObjRelease(obj) => {
                 let ov = self.get(regs, *obj)?.clone();
                 if let SVal::Obj(i) = ov {
-                    if let Some(slot) = self.obj_live.get_mut(i) { *slot = false; }
+                    if i < self.obj_rc.len() && self.obj_live.get(i).copied().unwrap_or(false) {
+                        self.obj_rc[i] -= 1;
+                        if self.obj_rc[i] <= 0 { self.obj_live[i] = false; }
+                    }
+                }
+                Ok(())
+            }
+            Inst::ObjRetain(obj) => {
+                let ov = self.get(regs, *obj)?.clone();
+                if let SVal::Obj(i) = ov {
+                    if i < self.obj_rc.len() && self.obj_live.get(i).copied().unwrap_or(false) {
+                        self.obj_rc[i] += 1;
+                    }
                 }
                 Ok(())
             }
@@ -2506,6 +2555,10 @@ impl FnBuilder {
     /// Release one strong ref to an identity object.
     pub fn obj_release(&mut self, obj: Reg) {
         self.push(Inst::ObjRelease(obj));
+    }
+    /// Retain one strong ref to an identity object (balances an alias / param ownership).
+    pub fn obj_retain(&mut self, obj: Reg) {
+        self.push(Inst::ObjRetain(obj));
     }
     /// Mark an object as a GC root.
     pub fn obj_root(&mut self, obj: Reg) {

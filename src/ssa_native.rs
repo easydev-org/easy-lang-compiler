@@ -1925,7 +1925,13 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
             let base = get(reg_val, *obj)?;
             let idx = (*field_index.get(name).unwrap_or(&0) as i32) + 1;
             let v = fb.ins().load(types::I64, ir::MemFlags::new(), base, idx * 8);
-            reg_val.insert(*r, v);
+            // Soundness: reading a field of a DEAD object (rc <= 0, e.g. a weak ref whose target
+            // was deallocated) must not yield stale data — return 0 (nil) instead.
+            let rc = fb.ins().load(types::I64, ir::MemFlags::new(), base, 0);
+            let live = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThan, rc, 0);
+            let zero = fb.ins().iconst(types::I64, 0);
+            let sel = fb.ins().select(live, v, zero);
+            reg_val.insert(*r, sel);
         }
         Inst::NewAgg(r, _) | Inst::AggGet(r, _, _) | Inst::AggSet(r, _, _, _)
         | Inst::MakeThunk(r, _, _) | Inst::Force(r, _) => {
@@ -2085,6 +2091,20 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
         Inst::ObjRelease(obj) => {
             let ptr = get(reg_val, *obj)?;
             emit_obj_release(fb, funcrefs, ptr);
+        }
+        Inst::ObjRetain(obj) => {
+            let ptr = get(reg_val, *obj)?;
+            // rc += 1, but only if the object is still live (rc > 0); a dead-object retain is a no-op.
+            let rc = fb.ins().load(types::I64, ir::MemFlags::new(), ptr, 0);
+            let live = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThan, rc, 0);
+            let inc_b = fb.create_block();
+            let done_b = fb.create_block();
+            fb.ins().brif(live, inc_b, &[], done_b, &[]);
+            fb.switch_to_block(inc_b);
+            let rc1 = fb.ins().iadd_imm(rc, 1);
+            fb.ins().store(ir::MemFlags::new(), rc1, ptr, 0);
+            fb.ins().jump(done_b, &[]);
+            fb.switch_to_block(done_b);
         }
         Inst::SendMsg(tag, val) => {
             let t = get(reg_val, *tag)?;

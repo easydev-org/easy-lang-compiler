@@ -1246,7 +1246,7 @@ fn q_stmts(b: &mut Sb, stmts: &[Stmt], cx: &QCtx, vars: &mut alloc::collections:
     macro_rules! qf { ($e:expr) => { q_expr(b, $e, cx, vars).map_err(crate::ssa::SsaError::Msg)? }; }
     for s in stmts {
         match s {
-            Stmt::Var { name, init, .. } => {
+            Stmt::Var { name, init, weak, .. } => {
                 let (r, k) = qf!(init);
                 // A struct value is cell-backed; copying it into a new var must copy the
                 // record (value semantics), not share the cell.
@@ -1263,6 +1263,18 @@ fn q_stmts(b: &mut Sb, stmts: &[Stmt], cx: &QCtx, vars: &mut alloc::collections:
                     b.define(name, fresh);
                     vars.insert(name.clone(), (fresh, K::Struct(ix)));
                 } else {
+                    // ARC: a class-typed ALIAS binding (`var b = a`) retains; a fresh allocation
+                    // (`var a = C()`) transfers its initial +1 to this binding, so it does not retain.
+                    // A `weak` binding NEVER retains (it must not keep the target alive).
+                    // The scope-exit release (below) balances exactly one strong binding.
+                    if matches!(k, K::Class(_)) && !*weak && !matches!(init, Expr::New(_)) {
+                        b.obj_retain(r);
+                    }
+                    // A `weak` binding never owns a fresh temporary (`weak var w = C()`): the
+                    // allocation's +1 has no strong holder, so drop it here -> w observes nil.
+                    if *weak && matches!(init, Expr::New(_)) {
+                        b.obj_release(r);
+                    }
                     b.define(name, r);
                     vars.insert(name.clone(), (r, k));
                 }
@@ -1273,6 +1285,17 @@ fn q_stmts(b: &mut Sb, stmts: &[Stmt], cx: &QCtx, vars: &mut alloc::collections:
                 if let Some((old, K::Struct(_))) = vars.get(n).cloned() {
                     b.ref_set(old, r);
                 } else {
+                    // ARC reassignment of a class-typed var: release the OLD value it held, then take
+                    // ownership of the new one (retain unless it's a fresh allocation). This makes a
+                    // weak reference to the old value correctly observe it as nil afterwards.
+                    if matches!(k, K::Class(_)) {
+                        if let Some((old, K::Class(_))) = vars.get(n).cloned() {
+                            b.obj_release(old);
+                        }
+                        if !matches!(e, Expr::New(_)) {
+                            b.obj_retain(r);
+                        }
+                    }
                     b.define(n, r);
                     vars.insert(n.clone(), (r, k));
                 }
@@ -1603,6 +1626,10 @@ pub fn lower_ssa(src: &str) -> Result<SP, String> {
                 b.define(n, fresh);
                 vars.insert(n.clone(), (fresh, K::Struct(ix)));
             } else {
+                // ARC: a class-typed parameter aliases the caller's object, so it retains on entry.
+                // The scope-exit release below balances it — without this, the callee's release
+                // would over-release the caller's object (use-after-free after the call returns).
+                if matches!(kind, K::Class(_)) { b.obj_retain(i as Reg); }
                 vars.insert(n.clone(), (i as Reg, kind));
             }
         }

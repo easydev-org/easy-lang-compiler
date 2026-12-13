@@ -1451,7 +1451,7 @@ fn emit_inst(out: &mut Vec<u8>, l: &Layout, f: &Func, ins: &Inst, clo: &mut allo
             lget(out, lreg(l, *val));
             out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 0);
         }
-        Inst::ObjSet(_, _, _) | Inst::ObjRelease(_)
+        Inst::ObjSet(_, _, _) | Inst::ObjRelease(_) | Inst::ObjRetain(_)
         | Inst::ObjRoot(_) | Inst::Schedule(_) | Inst::SendMsg(_, _) => { /* gated out of wasm subset */ }
         Inst::Builtin(r, b, args) => {
             if matches!(b, crate::ir::B::Append) && args.len() == 2 {
@@ -1682,7 +1682,7 @@ pub fn ssa_wasm_supported(p: &Program) -> bool {
             Inst::NewAgg(..) | Inst::AggGet(..) | Inst::AggSet(..)
             | Inst::MakeThunk(..) | Inst::Force(..)
             | Inst::ArrOp(..)
-            | Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) | Inst::ObjRelease(..) | Inst::ObjRoot(..) | Inst::Schedule(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MapOp(..)
+            | Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) | Inst::ObjRelease(..) | Inst::ObjRetain(..) | Inst::ObjRoot(..) | Inst::Schedule(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MapOp(..)
             | Inst::Syscall(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemAlloc(..) | Inst::AtomicOp(..) | Inst::FnAddr(..) | Inst::CtxSwitch(..) | Inst::VecOp(..) | Inst::StrLenBytes(..) | Inst::StrCharCount(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..))))
     })
 }

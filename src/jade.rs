@@ -2202,6 +2202,14 @@ impl Checker {
                         }
                         "reduce" => { if args.len() != 1 { self.fail("`reduce(lambda)` takes 1 lambda".into()); } let _ = self.check_expr(&args[0]); return elem; }
                         "partition" => { if args.len() != 1 { self.fail("`partition(lambda)` takes 1 lambda".into()); } let _ = self.check_expr(&args[0]); return Ty::List(Box::new(Ty::List(Box::new(elem)))); }
+                        "runningFold" | "scan" => {
+                            if args.len() != 2 { self.fail("`runningFold(init, f)` takes 2 args".into()); }
+                            let init_t = self.check_expr(&args[0]);
+                            let at = self.check_expr(&args[1]);
+                            if matches!(at, Ty::Fn2(_, _, _)) { return Ty::List(Box::new(init_t)); }
+                            self.fail(format!("`runningFold` needs a 2-arg lambda, got `{}`", at.show()));
+                            return Ty::List(Box::new(init_t));
+                        }
                         "fold" => {
                             if args.len() != 2 { self.fail("`fold(init, f)` takes 2 args".into()); }
                             let init_t = self.check_expr(&args[0]);
@@ -4864,6 +4872,34 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                     }).map_err(|e| format!("{}", e))?;
                 let out = b.coll_op(CollOp::NewList, &[yes, no]);
                 return Ok(out);
+            } else if mname == "runningFold" || mname == "scan" {
+                // runningFold(init, f): [init, f(init,x0), f(f(init,x0),x1), ...] (len+1 elements).
+                let init = jssa_expr(b, &args[0], fns)?;
+                let fv = jssa_expr(b, &args[1], fns)?;
+                let len = b.coll_op(CollOp::Len, &[r]);
+                let zero = b.const_i64(0);
+                let acc = b.ref_new(init);
+                let first = b.ref_get(acc);
+                let out = b.coll_op(CollOp::NewList, &[]);
+                b.builtin(B::Append, &[out, first], STy::Unit);
+                let icell = b.ref_new(zero);
+                let list = r;
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                    |bb| {
+                        let i = bb.ref_get(icell);
+                        let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
+                        let cur = bb.ref_get(acc);
+                        let nv = bb.call_ind2(fv, cur, elem);
+                        bb.ref_set(acc, nv);
+                        let nvv = bb.ref_get(acc);
+                        bb.builtin(B::Append, &[out, nvv], STy::Unit);
+                        let one = bb.const_i64(1);
+                        let ni = bb.bin(BinOp::Add, i, one);
+                        bb.ref_set(icell, ni);
+                        Ok(())
+                    }).map_err(|e| format!("{}", e))?;
+                out
             } else if mname == "fold" {
                 let init = jssa_expr(b, &args[0], fns)?;
                 let fv = jssa_expr(b, &args[1], fns)?;

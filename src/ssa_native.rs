@@ -278,8 +278,33 @@ pub fn compile_program_elf_for(p: &Program, target: easy_elf::Target) -> Result<
         easy_elf::Target::Linux => {
             // Prepend a 15-byte `_start` stub: call main; mov rdi,rax; mov rax,60; syscall
             // (exit). Code (incl. main at offset 0) shifts by 15, so Abs8 base must include it.
+            //
+            // The ELF header size differs by layout: a single PT_LOAD (no data segment) puts code at
+            // 64 + 1*56 = 120, while the two-program-header data-segment layout puts it at
+            // 64 + 2*56 = 176 (see build_for_data_bytes_at). Function absolute addresses baked at
+            // compile time (fn_addr sentinels, indirect calls / closures) MUST match the loaded VAs,
+            // so the header size must be known BEFORE codegen. Decide whether a data segment is
+            // needed first (strings / heaps / list allocators), then use the matching base and ELF
+            // builder — keeping the single-header layout for simple programs.
             const STUB: usize = 15;
-            let base = target.base() + 120 + STUB as u64;
+            const HDR_PLAIN: u64 = 64 + 56;       // 120
+            const HDR_WITH_DATA: u64 = 64 + 2 * 56; // 176
+            let has_gen = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::GenNew(..) | Inst::Yield(..)))));
+            let has_obj = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::NewObj(..)))));
+            let has_mbox = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..)))));
+            let has_list_alloc = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
+                i,
+                Inst::Builtin(_, crate::ir::B::Reversed | crate::ir::B::Sorted | crate::ir::B::Split
+                    | crate::ir::B::Enumerate | crate::ir::B::Keys | crate::ir::B::Values
+                    | crate::ir::B::Range | crate::ir::B::Range1 | crate::ir::B::ToTuple
+                    | crate::ir::B::MapOk | crate::ir::B::MapErr, _)
+                | Inst::CollOp(_, crate::ssa::CollOp::NewList | crate::ssa::CollOp::Concat, _)
+            ))));
+            // Any string literal implies a string blob the codegen references at data_va.
+            let has_any_str = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::Str(..) | Inst::CollOp(_, crate::ssa::CollOp::NewList, _)))));
+            let need_data = has_gen || has_obj || has_mbox || has_list_alloc || has_any_str;
+            let hdr = if need_data { HDR_WITH_DATA } else { HDR_PLAIN };
+            let base = target.base() + hdr + STUB as u64;
             let data_va_aligned = target.base() + easy_elf::DATA_OFFSET;
             let (body, str_blob) = compile_program_at_base_data(p, base, data_va_aligned)?;
             // entry (main) is at body offset 0 -> after stub at 15. call target computed so
@@ -293,27 +318,7 @@ pub fn compile_program_elf_for(p: &Program, target: easy_elf::Target) -> Result<
             code.extend_from_slice(&[0x0f, 0x05]); // syscall
             debug_assert_eq!(code.len(), STUB);
             code.extend_from_slice(&body);
-            // entry_off = 0 (the stub), which calls main then exits. If the program has generators,
-            // reserve a writable data segment for the yield buffer.
-            let has_gen = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::GenNew(..) | Inst::Yield(..)))));
-            let has_obj = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::NewObj(..)))));
-            let has_mbox = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..)))));
-            // List-producing builtins too allocate from the bump heap (Reversed, Sorted, Split, ...),
-            // so the writable data segment must be reserved whenever one is present, even with no
-            // string literals in the program.
-            let has_list_alloc = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
-                i,
-                Inst::Builtin(_, crate::ir::B::Reversed | crate::ir::B::Sorted | crate::ir::B::Split
-                    | crate::ir::B::Enumerate | crate::ir::B::Keys | crate::ir::B::Values
-                    | crate::ir::B::Range | crate::ir::B::Range1 | crate::ir::B::ToTuple
-                    | crate::ir::B::MapOk | crate::ir::B::MapErr, _)
-                | Inst::CollOp(_, crate::ssa::CollOp::NewList | crate::ssa::CollOp::Concat, _)
-            ))));
-            let has_str = !str_blob.is_empty() || has_list_alloc;
-            // Heaps in the writable data segment: string heap @+4MiB, object heap @+8MiB, actor mailbox
-            // @+12MiB, generator active-stack @+15MiB and generator blocks @+16MiB. Reserve enough so
-            // all of them (plus string bytes) fit: 32 MiB total.
-            if has_str || has_obj || has_mbox || has_gen {
+            if need_data {
                 let data_len = (str_blob.len() as u64 + 32 * 1024 * 1024).max(1024);
                 Ok(easy_elf::build_for_data_bytes_at(target, &code, 0, &str_blob, data_len, data_va_aligned))
             } else {
@@ -2946,7 +2951,23 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
             reg_val.insert(*r, x);
         }
         Inst::CallInd(r, f, arg) => {
-            let (tgt, caps) = clo_target.get(f).cloned().ok_or_else(|| String::from("native: CallInd on non-static closure; use the interpreter"))?;
+            let Some((tgt, caps)) = clo_target.get(f).cloned() else {
+            // Dynamic call: the callee is not a closure created in this function (e.g. a
+            // function-typed parameter). Its value is a code pointer, so call it indirectly.
+            {
+                let mut csig = Signature::new(fb.func.signature.call_conv);
+                for _ in 0..1 { csig.params.push(AbiParam::new(types::I64)); }
+                csig.returns.push(AbiParam::new(types::I64));
+                let sr = fb.import_signature(csig);
+                let callee = get(reg_val, *f)?;
+                let mut cargs: Vec<ir::Value> = Vec::with_capacity(1);
+                cargs.push(get(reg_val, *arg)?);
+                let c = fb.ins().call_indirect(sr, callee, &cargs);
+                let v = fb.inst_results(c)[0];
+                reg_val.insert(*r, v);
+            }
+                return Ok(());
+            };
             let fr = *funcrefs.get(tgt as usize).ok_or_else(|| alloc::format!("call target {} out of range", tgt))?;
             let mut cargs = Vec::with_capacity(caps.len() + 1);
             for cr in &caps { cargs.push(get(reg_val, *cr)?); }
@@ -2956,7 +2977,23 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
             reg_val.insert(*r, v);
         }
         Inst::CallInd2(r, f, a1, a2) => {
-            let (tgt, caps) = clo_target.get(f).cloned().ok_or_else(|| String::from("native: CallInd2 on non-static closure; use the interpreter"))?;
+            let Some((tgt, caps)) = clo_target.get(f).cloned() else {
+            // Dynamic call: the callee is not a closure created in this function (e.g. a
+            // function-typed parameter). Its value is a code pointer, so call it indirectly.
+            {
+                let mut csig = Signature::new(fb.func.signature.call_conv);
+                for _ in 0..2 { csig.params.push(AbiParam::new(types::I64)); }
+                csig.returns.push(AbiParam::new(types::I64));
+                let sr = fb.import_signature(csig);
+                let callee = get(reg_val, *f)?;
+                let mut cargs: Vec<ir::Value> = Vec::with_capacity(2);
+                cargs.push(get(reg_val, *a1)?); cargs.push(get(reg_val, *a2)?);
+                let c = fb.ins().call_indirect(sr, callee, &cargs);
+                let v = fb.inst_results(c)[0];
+                reg_val.insert(*r, v);
+            }
+                return Ok(());
+            };
             let fr = *funcrefs.get(tgt as usize).ok_or_else(|| alloc::format!("call target {} out of range", tgt))?;
             let mut cargs = Vec::with_capacity(caps.len() + 2);
             for cr in &caps { cargs.push(get(reg_val, *cr)?); }
@@ -2967,7 +3004,23 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
             reg_val.insert(*r, v);
         }
         Inst::Apply(r, f, args) => {
-            let (tgt, caps) = clo_target.get(f).cloned().ok_or_else(|| String::from("native: Apply on non-static closure; use the interpreter"))?;
+            let Some((tgt, caps)) = clo_target.get(f).cloned() else {
+            // Dynamic call: the callee is not a closure created in this function (e.g. a
+            // function-typed parameter). Its value is a code pointer, so call it indirectly.
+            {
+                let mut csig = Signature::new(fb.func.signature.call_conv);
+                for _ in 0..args.len() { csig.params.push(AbiParam::new(types::I64)); }
+                csig.returns.push(AbiParam::new(types::I64));
+                let sr = fb.import_signature(csig);
+                let callee = get(reg_val, *f)?;
+                let mut cargs: Vec<ir::Value> = Vec::with_capacity(args.len());
+                for a in args { cargs.push(get(reg_val, *a)?); }
+                let c = fb.ins().call_indirect(sr, callee, &cargs);
+                let v = fb.inst_results(c)[0];
+                reg_val.insert(*r, v);
+            }
+                return Ok(());
+            };
             let fr = *funcrefs.get(tgt as usize).ok_or_else(|| alloc::format!("call target {} out of range", tgt))?;
             let mut cargs = Vec::with_capacity(caps.len() + args.len());
             for cr in &caps { cargs.push(get(reg_val, *cr)?); }

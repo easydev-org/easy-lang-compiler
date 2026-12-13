@@ -1408,6 +1408,28 @@ impl P {
                 Ok(Expr::ListLit(items))
             }
             Some(T::Sym(s)) if s == "{" => {
+                // Trailing lambda with an IMPLICIT single parameter: `{ it * 2 }` (no `->`). Scan for a
+                // top-level `->` before the matching `}`; if absent, this is an implicit-`it` lambda.
+                {
+                    let mut depth = 1i32; // we are inside the already-consumed `{`
+                    let mut q = self.i;
+                    let mut arrow_at_top = false;
+                    while q < self.t.len() {
+                        match &self.t[q] {
+                            T::Sym(x) if x == "{" => depth += 1,
+                            T::Sym(x) if x == "}" => { depth -= 1; if depth == 0 { break; } }
+                            T::Sym(x) if x == "->" && depth == 1 => { arrow_at_top = true; break; }
+                            _ => {}
+                        }
+                        q += 1;
+                    }
+                    if !arrow_at_top {
+                        // `{` was already consumed by parse_primary's leading bump.
+                        let body = self.parse_lambda_body()?;
+                        self.eat_sym("}")?;
+                        return Ok(Expr::Lambda(alloc::vec!["it".to_string()], Box::new(body)));
+                    }
+                }
                 // lambda: `{ x -> expr }` or `{ a, b -> expr }` (multi-param, for fold)
                 let mut params = alloc::vec::Vec::new();
                 while !self.at_sym("->") {
@@ -2099,7 +2121,9 @@ impl Checker {
                             match &at { Ty::Fn(a, r) => { if **a != elem { self.fail(format!("`count` lambda must take `{}`", elem.show())); } if **r != Ty::Bool { self.fail("`count` lambda must return bool".into()); } } other => { self.fail(format!("`count` needs a lambda, got `{}`", other.show())); } }
                             return Ty::Int;
                         }
-                        _ => { self.fail(format!("unknown list method `{}`", mname)); return Ty::Int; }
+                        // Not a builtin list method: fall through to extension-function resolution
+                        // below (e.g. prelude extensions like `sortedDescending`, `minBy`, `sumOf`).
+                        _ => {}
                     }
                 }
                 if matches!(rt, Ty::Int | Ty::Bool) && (mname == "toString" || mname == "to_string") {

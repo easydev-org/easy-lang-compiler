@@ -2052,6 +2052,7 @@ impl Checker {
                             }
                         }
                         "distinct" => { if !args.is_empty() { self.fail("`distinct()` takes no args".into()); } return Ty::List(Box::new(elem)); }
+                        "minOrNull" | "maxOrNull" | "min" | "max" => { if !args.is_empty() { self.fail("`{}()` takes no args".into()); } return Ty::Nullable(Box::new(elem)); }
                         "joinToString" => { if args.is_empty() { self.fail("`joinToString(sep)` takes 1 arg".into()); } let _ = self.check_expr(&args[0]); return Ty::Str; }
                         "onEach" => { if args.len() != 1 { self.fail("`onEach(lambda)` takes 1 lambda".into()); } let _ = self.check_expr(&args[0]); return Ty::List(Box::new(elem)); }
                         "sumOf" => { if args.len() != 1 { self.fail("`sumOf(lambda)` takes 1 lambda".into()); } let at = self.check_expr(&args[0]); if let Ty::Fn(_, r) = &at { if !self.assignable(r, &Ty::Int) && !self.assignable(&Ty::Int, r) { self.fail("`sumOf` lambda must return an int".into()); } } return Ty::Int; }
@@ -4941,6 +4942,9 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                         Ok(())
                     }).map_err(|e| format!("{}", e))?;
                 return Ok(acc);
+            } else if mname == "minOrNull" || mname == "maxOrNull" || mname == "min" || mname == "max" {
+                let b2 = if matches!(mname.as_str(), "minOrNull" | "min") { B::MinList } else { B::MaxList };
+                return Ok(b.builtin(b2, &[r], STy::I64));
             } else if mname == "distinct" {
                 let len = b.coll_op(CollOp::Len, &[r]);
                 let zero = b.const_i64(0);

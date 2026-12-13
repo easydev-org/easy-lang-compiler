@@ -1222,6 +1222,18 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                         "sum" => { q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Sum, &[recv], crate::ssa::Ty::I64), q)); }
                         "min" => { q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::MinList, &[recv], crate::ssa::Ty::I64), q)); }
                         "max" => { q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::MaxList, &[recv], crate::ssa::Ty::I64), q)); }
+                        "hasPrefix" | "hasSuffix" | "startsWith" | "endsWith" => {
+                            let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?;
+                            let op = if matches!(m.as_str(), "hasPrefix" | "startsWith") { crate::ir::B::StartsWith } else { crate::ir::B::EndsWith };
+                            return Ok((b.builtin(op, &[recv, a], crate::ssa::Ty::Bool), q));
+                        }
+                        "avg" => {
+                            // mean of an int list (integer division).
+                            q = ci.expect(q, ")")?;
+                            let sm = b.builtin(crate::ir::B::Sum, &[recv], crate::ssa::Ty::I64);
+                            let ln = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
+                            return Ok((b.bin(BinOp::Div, sm, ln), q));
+                        }
                         "contains" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Contains, &[recv, a], crate::ssa::Ty::Bool), q)); }
                         "indexOf" | "index_of" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::IndexOf, &[recv, a], crate::ssa::Ty::I64), q)); }
                         "containsKey" | "hasKey" => { let (k, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; let ks = b.builtin(crate::ir::B::Keys, &[recv], crate::ssa::Ty::Unit); return Ok((b.builtin(crate::ir::B::Contains, &[ks, k], crate::ssa::Ty::Bool), q)); }

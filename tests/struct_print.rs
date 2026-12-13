@@ -1,0 +1,60 @@
+// Struct values print correctly on the native AOT backend (matching the interpreter), including a
+// struct RETURNED from a function.
+//
+// Sylth (and other value-semantics tiers) lower a struct to a record held in a cell
+// (`NewRec` + `RefNew`). The native backend's Print had no record branch, so `print(struct)` on the
+// stack printed the cell pointer as a decimal integer (garbage). And a struct returned from a
+// function wasn't recognised as a record at the call site. Fixes:
+//   * `Print` renders a rec-cell as `{f: v, ...}` + newline by loading the cell, then each field at
+//     `record + field_index[f]*8`, in declaration order;
+//   * a program-wide fixpoint (`functions_returning_rec`) marks a call result as a rec-cell when its
+//     callee returns a struct, carrying the field-name list — so `print(f(...))` and wrappers work.
+use easy_lang_compiler::{quartz, ssa_native};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+fn native(src: &str, tag: &str) -> String {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let p = quartz::lower_ssa(src).expect("lower");
+    let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
+    let path = format!("/tmp/struct_print_{}_{}_{}.elf", tag, n, elf.len());
+    std::fs::write(&path, &elf).unwrap();
+    std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
+    let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
+    let _ = std::fs::remove_file(&path);
+    String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.trim() != "deinit").collect::<Vec<_>>().join(",")
+}
+
+#[test]
+fn struct_whole_prints_matching_interpreter() {
+    let src = "struct P { var x: Int; var y: Int; }\nfunc main() { var p: P = P(); p.x = 3; p.y = 4; print(p); }";
+    assert_eq!(quartz::run(src).unwrap()[0], "{x: 3, y: 4}");
+    assert_eq!(native(src, "w"), "{x: 3, y: 4}");
+}
+
+#[test]
+fn returned_struct_prints() {
+    let src = "struct P { var x: Int; var y: Int; }\nfunc mk() -> P { var p: P = P(); p.x = 5; p.y = 6; return p; }\nfunc main() { print(mk()); }";
+    assert_eq!(quartz::run(src).unwrap()[0], "{x: 5, y: 6}");
+    assert_eq!(native(src, "r"), "{x: 5, y: 6}");
+}
+
+#[test]
+fn returned_struct_through_wrapper_prints() {
+    let src = "struct P { var x: Int; }\nfunc inner() -> P { var p: P = P(); p.x = 9; return p; }\nfunc outer() -> P { return inner(); }\nfunc main() { print(outer()); }";
+    assert_eq!(native(src, "wr"), "{x: 9}");
+}
+
+#[test]
+fn struct_fields_still_print_individually() {
+    let src = "struct P { var x: Int; var y: Int; }\nfunc mk() -> P { var p: P = P(); p.x = 3; p.y = 4; return p; }\nfunc main() { var q: P = mk(); print(q.x); print(q.y); }";
+    assert_eq!(native(src, "fld"), "3,4");
+}
+
+#[test]
+fn struct_value_semantics_preserved() {
+    // Copy then mutate the copy: the original is unchanged (value semantics) — print both.
+    let src = "struct P { var x: Int; }\nfunc main() { var a: P = P(); a.x = 1; var b: P = a; b.x = 2; print(a); print(b); }";
+    assert_eq!(quartz::run(src).unwrap()[0..2].to_vec(), vec!["{x: 1}", "{x: 2}"]);
+    assert_eq!(native(src, "vs"), "{x: 1},{x: 2}");
+}

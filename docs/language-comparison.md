@@ -240,7 +240,8 @@ The five languages are **not five islands**. The family is built so they compose
   `tests/sylth_string_return.rs`; **a list prints as `[e0, e1, ...]` on the AOT backend, including a
   list RETURNED from a function** (interprocedural; `tests/list_return_print.rs`); a **map prints as
   `{k: v, ...}`** with string keys rendered as text, including a returned map, and Gorn parses
-  `{k: v, ...}` dict literals (previously the parser hung on them) — `tests/map_print.rs`.
+  `{k: v, ...}` dict literals (previously the parser hung on them) — `tests/map_print.rs`; a **struct
+  prints as `{f: v, ...}`** including a returned struct (interprocedural) — `tests/struct_print.rs`.
 - **Five languages ABI-parity:** the same `add(i64,i64)->i64` is byte-identical across Faleth, Kael,
   Ruven, Sylth and Gorn (`tests/abi_cross_language.rs`).
 - **Cross-language in one ELF:** a Ruven/Gorn/Sylth/Kael program calls a Faleth `export fn` by its

@@ -693,6 +693,42 @@ impl Interp {
     pub fn live_objects(&self) -> usize {
         self.obj_live.iter().filter(|b| **b).count()
     }
+    /// Names/indices of live identity objects that are only kept alive by a reference CYCLE.
+    /// With reference counting, an object that survives to the end of a program while holding a
+    /// strong field reference to another still-live object it is part of a strongly-connected
+    /// component — i.e. a retain cycle that ARC cannot break (the classic ARC leak). We report the
+    /// object arena indices so a frontend can turn this into a "possible retain cycle" diagnostic.
+    pub fn cycle_leak_roots(&self) -> alloc::vec::Vec<usize> {
+        // Build the live-object reference graph: edge i -> j when live object i has a field holding
+        // live object j. A live object that reached the end of the program is suspicious iff it has
+        // an out-edge into a live object (it participates in a cycle-ish retention).
+        let n = self.obj_live.len();
+        let mut edges: alloc::vec::Vec<alloc::vec::Vec<usize>> = alloc::vec![alloc::vec::Vec::new(); n];
+        for i in 0..n {
+            if !self.obj_live[i] { continue; }
+            if let Some(fields) = self.objs.get(i) {
+                for (_, v) in fields {
+                    if let SVal::Obj(j) = v {
+                        if *j < n && self.obj_live[*j] { edges[i].push(*j); }
+                    }
+                }
+            }
+        }
+        // Nodes on a cycle: i is on a cycle iff it can reach itself in >=1 step. (Small heaps; O(n^2).)
+        let mut on_cycle = alloc::vec![false; n];
+        for start in 0..n {
+            if !self.obj_live[start] { continue; }
+            let mut stack: alloc::vec::Vec<usize> = edges[start].clone();
+            let mut seen = alloc::vec![false; n];
+            while let Some(x) = stack.pop() {
+                if x == start { on_cycle[start] = true; break; }
+                if seen[x] { continue; }
+                seen[x] = true;
+                for &y in &edges[x] { stack.push(y); }
+            }
+        }
+        (0..n).filter(|&i| self.obj_live[i] && on_cycle[i]).collect()
+    }
     /// Live young / old object counts (generational GC observability).
     pub fn young_live(&self) -> usize {
         (0..self.obj_live.len()).filter(|&i| self.obj_live[i] && !self.obj_old[i]).count()
@@ -1675,9 +1711,16 @@ impl Interp {
                 let ov = self.get(regs, *obj)?.clone();
                 let v = self.get(regs, *val)?.clone();
                 if let SVal::Obj(i) = ov {
+                    // ARC for stored fields: the object now OWNS a strong ref to the new value, so
+                    // retain it; and RELEASE whatever object reference it previously held in that
+                    // slot. This makes ownership through fields real — and makes a genuine reference
+                    // CYCLE leak (rc never reaches 0), which is exactly what a cycle detector must see.
+                    self.retain_val(&v);
+                    let oldval = self.objs.get(i).and_then(|m| m.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()));
                     if let Some(m) = self.objs.get_mut(i) {
                         match m.iter_mut().find(|(k, _)| k == name) { Some(slot) => slot.1 = v, None => m.push((name.clone(), v)) }
                     }
+                    if let Some(ov2) = oldval { self.release_val(&ov2); }
                 }
                 Ok(())
             }
@@ -1686,7 +1729,14 @@ impl Interp {
                 if let SVal::Obj(i) = ov {
                     if i < self.obj_rc.len() && self.obj_live.get(i).copied().unwrap_or(false) {
                         self.obj_rc[i] -= 1;
-                        if self.obj_rc[i] <= 0 { self.obj_live[i] = false; }
+                        if self.obj_rc[i] <= 0 {
+                            // Object is deallocated: cascade-release the object references it owned
+                            // through its fields. A reference CYCLE keeps rc > 0 (each object is held
+                            // by its partner) and so never reaches here — the classic ARC leak.
+                            self.obj_live[i] = false;
+                            let held: alloc::vec::Vec<SVal> = self.objs.get(i).map(|m| m.iter().map(|(_, v)| v.clone()).collect()).unwrap_or_default();
+                            for v in held { self.release_val(&v); }
+                        }
                     }
                 }
                 Ok(())

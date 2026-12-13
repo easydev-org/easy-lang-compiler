@@ -50,6 +50,10 @@ struct Cx<'a> {
     defer_stack: Vec<Deferred>,
     /// integer kind per scalar local: 0=signed, 1=unsigned, 2=byte(u8-truncate)
     int_kind: BTreeMap<String, u8>,
+    /// Defer-stack length at the entry of each enclosing loop body. `break`/`continue` must run the
+    /// defers registered since the innermost loop body began (Go semantics: leaving the loop-body
+    /// scope runs its defers), so they use the top of this stack as the base.
+    loop_defer_bases: Vec<usize>,
 }
 
 fn expr_unsigned(e: &Expr, cx: &Cx) -> bool {
@@ -90,7 +94,7 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                     let map = b.coll_op(crate::ssa::CollOp::NewDict, &[]);
                     let list = rv;
                     let pn = params.first().cloned().unwrap_or_else(|| String::from("__x"));
-                    let cx2 = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: cx.aggs.kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone() };
+                    let cx2 = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: cx.aggs.kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone(), loop_defer_bases: cx.loop_defer_bases.clone() };
                     let body2 = body.clone();
                     let nm = name.clone();
                     b.while_loop(
@@ -99,7 +103,7 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                             let i = bb.ref_get(icell);
                             let elem = bb.coll_op(crate::ssa::CollOp::DictGet, &[list, i]);
                             bb.define(&pn, elem);
-                            let mut cxi = Cx { fns: cx2.fns, structs: cx2.structs, aggs: Agg { kinds: cx2.aggs.kinds.clone() }, defer_stack: cx2.defer_stack.clone(), int_kind: cx2.int_kind.clone() };
+                            let mut cxi = Cx { fns: cx2.fns, structs: cx2.structs, aggs: Agg { kinds: cx2.aggs.kinds.clone() }, defer_stack: cx2.defer_stack.clone(), int_kind: cx2.int_kind.clone(), loop_defer_bases: cx2.loop_defer_bases.clone() };
                             let r2 = lower_expr(bb, &body2, &mut cxi).map_err(crate::ssa::SsaError::Msg)?;
                             if nm == "groupBy" {
                                 let fresh = bb.coll_op(crate::ssa::CollOp::NewList, &[]);
@@ -128,7 +132,7 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                     let no = b.coll_op(crate::ssa::CollOp::NewList, &[]);
                     let list = rv;
                     let pn = params.first().cloned().unwrap_or_else(|| String::from("__x"));
-                    let cx2 = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: cx.aggs.kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone() };
+                    let cx2 = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: cx.aggs.kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone(), loop_defer_bases: cx.loop_defer_bases.clone() };
                     let body2 = body.clone();
                     b.while_loop(
                         |bb| { let i = bb.ref_get(icell); Ok(bb.bin(SBin::Lt, i, len)) },
@@ -136,7 +140,7 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                             let i = bb.ref_get(icell);
                             let elem = bb.coll_op(crate::ssa::CollOp::DictGet, &[list, i]);
                             bb.define(&pn, elem);
-                            let mut cxi = Cx { fns: cx2.fns, structs: cx2.structs, aggs: Agg { kinds: cx2.aggs.kinds.clone() }, defer_stack: cx2.defer_stack.clone(), int_kind: cx2.int_kind.clone() };
+                            let mut cxi = Cx { fns: cx2.fns, structs: cx2.structs, aggs: Agg { kinds: cx2.aggs.kinds.clone() }, defer_stack: cx2.defer_stack.clone(), int_kind: cx2.int_kind.clone(), loop_defer_bases: cx2.loop_defer_bases.clone() };
                             let res = lower_expr(bb, &body2, &mut cxi).map_err(crate::ssa::SsaError::Msg)?;
                             bb.if_else(res,
                                 |c| { c.builtin(B::Append, &[yes, elem], STy::Unit); Ok(()) },
@@ -166,7 +170,7 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                     let a1 = rv; let b1 = other;
                     let pa = params.first().cloned().unwrap_or_else(|| String::from("__a"));
                     let pb = params.get(1).cloned().unwrap_or_else(|| String::from("__b"));
-                    let cx2 = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: cx.aggs.kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone() };
+                    let cx2 = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: cx.aggs.kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone(), loop_defer_bases: cx.loop_defer_bases.clone() };
                     let body2 = body.clone();
                     b.while_loop(
                         |bb| { let i = bb.ref_get(icell); Ok(bb.bin(SBin::Lt, i, end)) },
@@ -175,7 +179,7 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                             let ea = bb.coll_op(crate::ssa::CollOp::DictGet, &[a1, i]);
                             let eb = bb.coll_op(crate::ssa::CollOp::DictGet, &[b1, i]);
                             bb.define(&pa, ea); bb.define(&pb, eb);
-                            let mut cxi = Cx { fns: cx2.fns, structs: cx2.structs, aggs: Agg { kinds: cx2.aggs.kinds.clone() }, defer_stack: cx2.defer_stack.clone(), int_kind: cx2.int_kind.clone() };
+                            let mut cxi = Cx { fns: cx2.fns, structs: cx2.structs, aggs: Agg { kinds: cx2.aggs.kinds.clone() }, defer_stack: cx2.defer_stack.clone(), int_kind: cx2.int_kind.clone(), loop_defer_bases: cx2.loop_defer_bases.clone() };
                             let res = lower_expr(bb, &body2, &mut cxi).map_err(crate::ssa::SsaError::Msg)?;
                             bb.builtin(B::Append, &[acc, res], STy::Unit);
                             let one = bb.const_i64(1); let ni = bb.bin(SBin::Add, i, one); bb.ref_set(icell, ni); Ok(())
@@ -202,7 +206,7 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                     let accv = b.ref_new(init);
                     let an = params.first().cloned().unwrap_or_else(|| String::from("__a"));
                     let xn = params.get(1).cloned().unwrap_or_else(|| String::from("__x"));
-                    let cx2 = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: cx.aggs.kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone() };
+                    let cx2 = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: cx.aggs.kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone(), loop_defer_bases: cx.loop_defer_bases.clone() };
                     b.while_loop(
                         |bb| { let i = bb.ref_get(icell); Ok(bb.bin(SBin::Lt, i, len)) },
                         |bb| {
@@ -210,7 +214,7 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                             let elem = bb.coll_op(crate::ssa::CollOp::DictGet, &[r2, i]);
                             let cur = bb.ref_get(accv);
                             bb.define(&an, cur); bb.define(&xn, elem);
-                            let mut cxi = Cx { fns: cx2.fns, structs: cx2.structs, aggs: Agg { kinds: cx2.aggs.kinds.clone() }, defer_stack: cx2.defer_stack.clone(), int_kind: cx2.int_kind.clone() };
+                            let mut cxi = Cx { fns: cx2.fns, structs: cx2.structs, aggs: Agg { kinds: cx2.aggs.kinds.clone() }, defer_stack: cx2.defer_stack.clone(), int_kind: cx2.int_kind.clone(), loop_defer_bases: cx2.loop_defer_bases.clone() };
                             let r3v = lower_expr(bb, &body, &mut cxi).map_err(crate::ssa::SsaError::Msg)?;
                             bb.ref_set(accv, r3v);
                             let one = bb.const_i64(1); let ni = bb.bin(SBin::Add, i, one); bb.ref_set(icell, ni); Ok(())
@@ -219,7 +223,7 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                     return Ok(b.ref_get(accv));
                 }
                 let pn = params.first().cloned().unwrap_or_else(|| String::from("__x"));
-                let cx2 = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: cx.aggs.kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone() };
+                let cx2 = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: cx.aggs.kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone(), loop_defer_bases: cx.loop_defer_bases.clone() };
                 let nm = name.clone();
                 b.while_loop(
                     |bb| { let i = bb.ref_get(icell); Ok(bb.bin(SBin::Lt, i, len)) },
@@ -227,7 +231,7 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                         let i = bb.ref_get(icell);
                         let elem = bb.coll_op(crate::ssa::CollOp::DictGet, &[r3, i]);
                         bb.define(&pn, elem);
-                        let mut cxi = Cx { fns: cx2.fns, structs: cx2.structs, aggs: Agg { kinds: cx2.aggs.kinds.clone() }, defer_stack: cx2.defer_stack.clone(), int_kind: cx2.int_kind.clone() };
+                        let mut cxi = Cx { fns: cx2.fns, structs: cx2.structs, aggs: Agg { kinds: cx2.aggs.kinds.clone() }, defer_stack: cx2.defer_stack.clone(), int_kind: cx2.int_kind.clone(), loop_defer_bases: cx2.loop_defer_bases.clone() };
                         let res = lower_expr(bb, &body, &mut cxi).map_err(crate::ssa::SsaError::Msg)?;
                         match nm.as_str() {
                             "map" => { bb.builtin(B::Append, &[acc, res], STy::Unit); }
@@ -548,6 +552,19 @@ fn run_deferred(b: &mut Sb, d: &Deferred, cx: &mut Cx) -> Result<(), String> {
     }
 }
 
+/// Run the defers registered since the innermost loop body began (LIFO), then discard them.
+/// Called from `break`/`continue`: leaving the loop-body scope must run the defers it registered,
+/// just like a normal block exit — Go's `defer` runs on any control-flow exit of the enclosing block.
+fn run_loop_exit_defers(b: &mut Sb, cx: &mut Cx) -> Result<(), String> {
+    let base = *cx.loop_defer_bases.last().unwrap_or(&0);
+    if base < cx.defer_stack.len() {
+        let own: Vec<Deferred> = cx.defer_stack[base..].to_vec();
+        cx.defer_stack.truncate(base);
+        for d in own.iter().rev() { run_deferred(b, d, cx)?; }
+    }
+    Ok(())
+}
+
 fn lower_block(b: &mut Sb, blk: &Block, cx: &mut Cx) -> Result<(), String> {
     let base = cx.defer_stack.len();
     for s in &blk.stmts {
@@ -719,8 +736,8 @@ fn lower_stmt(b: &mut Sb, s: &Stmt, cx: &mut Cx) -> Result<(), String> {
             let then_b = then.clone();
             let els_b = els.clone();
             // aggregates are identity (shared), so both branches can use the same agg map.
-            let mut then_cx = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: cx.aggs.kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone() };
-            let mut els_cx = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: cx.aggs.kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone() };
+            let mut then_cx = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: cx.aggs.kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone(), loop_defer_bases: cx.loop_defer_bases.clone() };
+            let mut els_cx = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: cx.aggs.kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone(), loop_defer_bases: cx.loop_defer_bases.clone() };
             b.if_else(c,
                 |bb| lower_block(bb, &then_b, &mut then_cx).map_err(crate::ssa::SsaError::Msg),
                 |bb| match &els_b { Some(e) => lower_block(bb, e, &mut els_cx).map_err(crate::ssa::SsaError::Msg), None => Ok(()) },
@@ -732,8 +749,10 @@ fn lower_stmt(b: &mut Sb, s: &Stmt, cx: &mut Cx) -> Result<(), String> {
             // scalars thread via the builder env; aggregates are identity regs (stable), so
             // each closure can hold its own copy of the (stable) agg map.
             let kinds = cx.aggs.kinds.clone();
-            let mut cond_cx = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone() };
-            let mut body_cx = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone() };
+            let mut cond_cx = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone(), loop_defer_bases: cx.loop_defer_bases.clone() };
+            let mut body_cx = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone(), loop_defer_bases: cx.loop_defer_bases.clone() };
+            // Record the loop-body's defer-stack base so break/continue run its defers.
+            body_cx.loop_defer_bases.push(body_cx.defer_stack.len());
             b.while_loop(
                 |bb| lower_expr(bb, &cond2, &mut cond_cx).map_err(crate::ssa::SsaError::Msg),
                 |bb| lower_block(bb, &body2, &mut body_cx).map_err(crate::ssa::SsaError::Msg),
@@ -755,7 +774,8 @@ fn lower_stmt(b: &mut Sb, s: &Stmt, cx: &mut Cx) -> Result<(), String> {
             let icell = b.ref_new(zero);
             let body2 = body.clone();
             let kinds = cx.aggs.kinds.clone();
-            let mut body_cx = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone() };
+            let mut body_cx = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone(), loop_defer_bases: cx.loop_defer_bases.clone() };
+            body_cx.loop_defer_bases.push(body_cx.defer_stack.len());
             let var2 = var.clone();
             b.while_loop(
                 |bb| { let i = bb.ref_get(icell); Ok(bb.bin(SBin::Lt, i, len)) },
@@ -776,7 +796,8 @@ fn lower_stmt(b: &mut Sb, s: &Stmt, cx: &mut Cx) -> Result<(), String> {
             let body2 = body.clone();
             let incl = *inclusive;
             let kinds = cx.aggs.kinds.clone();
-            let mut body_cx = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone() };
+            let mut body_cx = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone(), loop_defer_bases: cx.loop_defer_bases.clone() };
+            body_cx.loop_defer_bases.push(body_cx.defer_stack.len());
             b.for_range(var, start_r,
                 |bb| {
                     let i = bb.load(var)?;
@@ -795,8 +816,14 @@ fn lower_stmt(b: &mut Sb, s: &Stmt, cx: &mut Cx) -> Result<(), String> {
             lower_switch_arms(b, subject, arms, 0, cx)?;
         }
         Stmt::Import { .. } => { /* modules are linked up-front (lower_ssa_with_modules) */ }
-        Stmt::Break => { b.break_loop().map_err(|e| format!("{}", e))?; }
-        Stmt::Continue => { b.continue_loop().map_err(|e| format!("{}", e))?; }
+        Stmt::Break => {
+            run_loop_exit_defers(b, cx)?;
+            b.break_loop().map_err(|e| format!("{}", e))?;
+        }
+        Stmt::Continue => {
+            run_loop_exit_defers(b, cx)?;
+            b.continue_loop().map_err(|e| format!("{}", e))?;
+        }
         Stmt::Defer(_) => { /* collected by lower_block */ }
     }
     Ok(())
@@ -835,8 +862,8 @@ fn lower_switch_arms(b: &mut Sb, subject: &Expr, arms: &[SwitchArm], i: usize, c
             let subject2 = subject.clone();
             let arms2: Vec<SwitchArm> = arms.to_vec();
             let kinds = cx.aggs.kinds.clone();
-            let mut then_cx = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone() };
-            let mut els_cx = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone() };
+            let mut then_cx = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone(), loop_defer_bases: cx.loop_defer_bases.clone() };
+            let mut els_cx = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone(), loop_defer_bases: cx.loop_defer_bases.clone() };
             b.if_else(cond,
                 |bb| lower_block(bb, &body, &mut then_cx).map_err(crate::ssa::SsaError::Msg),
                 |bb| lower_switch_arms(bb, &subject2, &arms2, i + 1, &mut els_cx).map_err(crate::ssa::SsaError::Msg),
@@ -1012,7 +1039,7 @@ pub fn lower_program(prog: &Program) -> Result<SP, String> {
         let params: Vec<(&str, STy)> = f.params.iter().map(|(n, _)| (n.as_str(), STy::I64)).collect();
         let mut b = Sb::new(&f.name, &params);
         b.gens = gens.clone();
-        let mut cx = Cx { fns: &idx, structs: &structs, aggs: Agg { kinds: BTreeMap::new() }, defer_stack: Vec::new(), int_kind: BTreeMap::new() };
+        let mut cx = Cx { fns: &idx, structs: &structs, aggs: Agg { kinds: BTreeMap::new() }, defer_stack: Vec::new(), int_kind: BTreeMap::new(), loop_defer_bases: Vec::new() };
         for (i, (n, ty)) in f.params.iter().enumerate() {
             let base_ty = ty.trim_start_matches("ref ").trim();
             if let Some(fields) = structs.get(base_ty) {

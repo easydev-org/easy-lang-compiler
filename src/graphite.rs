@@ -435,6 +435,10 @@ impl core::fmt::Display for OwErr { fn fmt(&self, f: &mut core::fmt::Formatter<'
 
 struct Ck {
     vars: BTreeMap<String, VarInfo>,
+    /// Names bound by `let` inside the current function (function-local, stack/owner-owned). A
+    /// reference to one of these must NOT escape via `return` (it would dangle: the local is
+    /// destroyed at function exit). Parameters are NOT in this set (the caller owns them).
+    locals: alloc::collections::BTreeSet<String>,
     sigs: BTreeMap<String, (Vec<Ty>, Ty)>,
     structs: BTreeMap<String, Vec<(String, Ty)>>,
     cur_ret: Ty,
@@ -664,6 +668,7 @@ impl Ck {
                     self.fail(format!("cannot init `{}` of type `{}` with `{}`", name, ty.show(), it.show()));
                 }
                 self.vars.insert(name.clone(), VarInfo { ty: ty.clone(), mutable: *mutable, st: St::Owned, borrow: Borrow::None });
+                self.locals.insert(name.clone());
             }
             Stmt::Assign(name, e) => {
                 let t = self.check_expr(e);
@@ -685,7 +690,19 @@ impl Ck {
                     if let Some(x) = self.vars.get_mut(name) { x.st = St::Dropped; }
                 } else { self.fail(format!("drop of unknown `{}`", name)); }
             }
-            Stmt::Return(e) => { let t = self.check_expr(e); if let Expr::Var(v) = e { if t.is_owned() { self.move_out(v); } } if t != self.cur_ret && !(self.cur_ret.is_owned() && t.is_owned()) { self.fail(format!("return `{}` != declared `{}`", t.show(), self.cur_ret.show())); } }
+            Stmt::Return(e) => {
+                // Dangling-reference check: returning a reference to a function-LOCAL value would
+                // outlive the storage (the local dies at function exit). Reject it. Returning a
+                // reference to a parameter is fine — the caller owns that storage.
+                if let Expr::Borrow(n) | Expr::BorrowMut(n) = e {
+                    if self.locals.contains(n) {
+                        self.fail(format!("cannot return a reference to local `{}` (it would dangle after the function returns)", n));
+                    }
+                }
+                let t = self.check_expr(e);
+                if let Expr::Var(v) = e { if t.is_owned() { self.move_out(v); } }
+                if t != self.cur_ret && !(self.cur_ret.is_owned() && t.is_owned()) { self.fail(format!("return `{}` != declared `{}`", t.show(), self.cur_ret.show())); }
+            }
             Stmt::Print(e) => { self.check_expr(e); }
             Stmt::If { cond, then, els } => {
                 let ct = self.check_expr(cond); if ct != Ty::Bool { self.fail("if cond must be bool".into()); }
@@ -753,7 +770,7 @@ pub fn check(src: &str) -> Result<(), OwErr> {
         sigs.insert(f.name.clone(), (f.params.iter().map(|(_, t)| t.clone()).collect(), ret));
     }
     for f in &funcs {
-        let mut ck = Ck { vars: BTreeMap::new(), sigs: sigs.clone(), structs: p.structs.clone(), cur_ret: f.ret.clone(), err: None };
+        let mut ck = Ck { vars: BTreeMap::new(), locals: alloc::collections::BTreeSet::new(), sigs: sigs.clone(), structs: p.structs.clone(), cur_ret: f.ret.clone(), err: None };
         for (n, t) in &f.params { ck.vars.insert(n.clone(), VarInfo { ty: t.clone(), mutable: false, st: St::Owned, borrow: Borrow::None }); }
         ck.check_stmts(&f.body);
         if let Some(e) = ck.err.take() { return Err(OwErr(format!("in fn `{}`: {}", f.name, e))); }

@@ -722,6 +722,13 @@ pub fn run(src: &str) -> Result<Vec<String>, String> {
     // main's locals are released at scope exit — report the observable live count after.
     let mut out = it.output.clone();
     out.push(format!("live={}", it.live_objects()));
+    // ARC retain-cycle diagnostic: reference counting cannot reclaim a cycle, so any live objects
+    // left after the program ends that sit on a reference cycle are a leak. Report it explicitly
+    // rather than letting tests silently see a nonzero live count with no explanation.
+    let cyc = it.cycle_leak_roots();
+    if !cyc.is_empty() {
+        out.push(format!("retain-cycle: {} object(s) leaked ({}); break the cycle with `weak`", cyc.len(), alloc::format!("{:?}", cyc)));
+    }
     Ok(out)
 }
 

@@ -52,3 +52,36 @@ fn defer_in_nested_block_scope() {
     assert_eq!(interp(src), vec!["2", "3", "1"]);
     assert_eq!(native(src), "2\n3\n1");
 }
+
+#[test]
+fn defer_runs_on_break() {
+    // Go semantics: leaving the loop-body block via `break` runs the defers it registered.
+    // i=0,1: defer 7 at natural body exit; i=2: defer 7 then break -> three 7s, then 100.
+    let src = "fn main() -> i64 { let i = 0; while i < 5 { defer print(7); if i == 2 { break; } i = i + 1; } print(100); return 0; }";
+    assert_eq!(interp(src), vec!["7", "7", "7", "100"]);
+    assert_eq!(native(src), "7\n7\n7\n100");
+}
+
+#[test]
+fn defer_runs_on_continue() {
+    // Each iteration's defer runs when `continue` leaves the body (LIFO within the body).
+    let src = "fn main() -> i64 { let i = 0; while i < 4 { defer print(i); i = i + 1; if i == 2 { continue; } } return 0; }";
+    assert_eq!(interp(src), vec!["0", "1", "2", "3"]);
+    assert_eq!(native(src), "0\n1\n2\n3");
+}
+
+#[test]
+fn defer_runs_on_for_break() {
+    let src = "fn main() -> i64 { for k in 0..5 { defer print(k + 10); if k == 1 { break; } } return 0; }";
+    assert_eq!(interp(src), vec!["10", "11"]);
+    assert_eq!(native(src), "10\n11");
+}
+
+#[test]
+fn return_inside_loop_unwinds_whole_defer_stack() {
+    // Iteration 1's body defer runs at its natural exit (99); iteration 2 returns, unwinding the
+    // remaining stack LIFO: body defer (99) then the outer defer (1).
+    let src = "fn main() -> i64 { defer print(1); let i = 0; while i < 5 { defer print(99); i = i + 1; if i == 2 { return 0; } } return 1; }";
+    assert_eq!(interp(src), vec!["99", "99", "1"]);
+    assert_eq!(native(src), "99\n99\n1");
+}

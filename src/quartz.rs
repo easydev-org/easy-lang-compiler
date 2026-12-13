@@ -21,7 +21,11 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Kind { Int, Bool, Str, List, Map, Class(usize), Struct(usize) } // index into class/struct tables
+enum Kind { Int, Bool, Str, List, Map, Class(usize), Struct(usize), TypeVar } // TypeVar = an erased generic type parameter (accepts anything)
+
+/// Type compatibility for the checker. An erased generic parameter (`T`) is a wildcard: a value of
+/// any type may flow into/out of it (monomorphization is elided; the runtime is dynamically typed).
+fn kcompat(a: Kind, b: Kind) -> bool { a == b || matches!(a, Kind::TypeVar) || matches!(b, Kind::TypeVar) }
 
 #[derive(Clone, Debug)]
 struct MethodDef { name: String, params: Vec<(String, Kind)>, body: Vec<Stmt> }
@@ -117,8 +121,23 @@ fn lex(src: &str) -> Result<Vec<T>, String> {
 
 // ---------------- Parser ----------------
 
-struct P { t: Vec<T>, i: usize }
+struct P { t: Vec<T>, i: usize, tparams: alloc::collections::BTreeSet<alloc::string::String> }
 impl P {
+    /// Consume an optional `<T, U, ...>` type-parameter list; return the names (empty if none).
+    fn parse_type_params(&mut self) -> Result<alloc::vec::Vec<alloc::string::String>, String> {
+        let mut names = alloc::vec::Vec::new();
+        if !self.at("<") { return Ok(names); }
+        self.bump();
+        loop {
+            if self.at(">") { break; }
+            let n = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("type parameter name, got {:?}", o)) };
+            names.push(n);
+            if self.at(",") { self.bump(); }
+        }
+        self.eat(">")?;
+        Ok(names)
+    }
+
     fn peek(&self) -> Option<&T> { self.t.get(self.i) }
     fn bump(&mut self) -> Option<T> { let v = self.t.get(self.i).cloned(); self.i += 1; v }
     fn eat(&mut self, s: &str) -> Result<(), String> { match self.bump() { Some(T::Sym(x)) if x == s => Ok(()), o => Err(format!("expected `{}`, got {:?}", s, o)) } }
@@ -143,7 +162,8 @@ impl P {
             Some(T::Id(n)) if n == "Bool" || n == "bool" => Ok(Kind::Bool),
             Some(T::Id(n)) if n == "Str" || n == "str" || n == "String" => Ok(Kind::Str),
             Some(T::Id(n)) => {
-                if let Some(ix) = classes.iter().position(|c| *c == n) { Ok(Kind::Class(ix)) }
+                if self.tparams.contains(&n) { Ok(Kind::TypeVar) }
+                else if let Some(ix) = classes.iter().position(|c| *c == n) { Ok(Kind::Class(ix)) }
                 else if let Some(ix) = structs.iter().position(|c| *c == n) { Ok(Kind::Struct(ix)) }
                 else { Err(format!("unknown type `{}`", n)) }
             }
@@ -154,7 +174,7 @@ impl P {
 
 fn parse(src: &str) -> Result<(Vec<ClassDef>, Vec<StructDef>, Vec<Func>), String> {
     let toks = lex(src)?;
-    let mut p = P { t: toks, i: 0 };
+    let mut p = P { t: toks, i: 0, tparams: alloc::collections::BTreeSet::new() };
 
     // Pass 0: pre-scan type names so fields/params can reference them.
     let mut class_names: Vec<String> = Vec::new();
@@ -183,6 +203,9 @@ fn parse(src: &str) -> Result<(Vec<ClassDef>, Vec<StructDef>, Vec<Func>), String
                 let is_actor = k == "actor";
                 let is_class = k == "class" || is_actor; // actors are class-like (reference), with isolation
                 let name = match p.bump() { Some(T::Id(n)) => n, o => return Err(format!("type name, got {:?}", o)) };
+                let tps = p.parse_type_params()?;
+                let saved_tp = core::mem::take(&mut p.tparams);
+                for tp in &tps { p.tparams.insert(tp.clone()); }
                 p.eat("{")?;
                 let mut fields = Vec::new();
                 let mut methods: Vec<MethodDef> = Vec::new();
@@ -200,6 +223,9 @@ fn parse(src: &str) -> Result<(Vec<ClassDef>, Vec<StructDef>, Vec<Func>), String
                             // capture `func name(params) -> R { body }` as a method.
                             p.bump();
                             let mname = match p.bump() { Some(T::Id(n)) => n, o => return Err(format!("method name, got {:?}", o)) };
+                            let mtps = p.parse_type_params()?;
+                            let saved_tp = core::mem::take(&mut p.tparams);
+                            for tp in &mtps { p.tparams.insert(tp.clone()); }
                             p.eat("(")?;
                             let mut mparams = Vec::new();
                             while !p.at(")") {
@@ -211,6 +237,7 @@ fn parse(src: &str) -> Result<(Vec<ClassDef>, Vec<StructDef>, Vec<Func>), String
                             if p.at("->") { p.bump(); let _ = p.parse_type(&class_names, &struct_names)?; }
                             p.eat("{")?;
                             let body = p.parse_block(&class_names, &struct_names)?;
+                            p.tparams = saved_tp;
                             methods.push(MethodDef { name: mname, params: mparams, body });
                         }
                         Some(T::Kw(m)) if m == "init" || m == "deinit" => {
@@ -222,12 +249,16 @@ fn parse(src: &str) -> Result<(Vec<ClassDef>, Vec<StructDef>, Vec<Func>), String
                         None => break,
                     }
                 }
+                p.tparams = saved_tp;
                 if is_class { classes.push(ClassDef { name, fields, methods, is_actor }); } else { structs.push(StructDef { name, fields }); }
             }
             Some(T::Kw(k)) if k == "async" => {
                 // `async func name(...) { .. }` (the `async` token is already consumed)
                 if !matches!(p.bump(), Some(T::Kw(x)) if x == "func") { return Err("expected `func` after `async`".into()); }
                 let name = match p.bump() { Some(T::Id(n)) => n, o => return Err(format!("func name, got {:?}", o)) };
+                let tps = p.parse_type_params()?;
+                let saved_tp = core::mem::take(&mut p.tparams);
+                for tp in &tps { p.tparams.insert(tp.clone()); }
                 p.eat("(")?;
                 let mut params = Vec::new();
                 while !p.at(")") {
@@ -239,11 +270,15 @@ fn parse(src: &str) -> Result<(Vec<ClassDef>, Vec<StructDef>, Vec<Func>), String
                 let ret = if p.at("->") { p.bump(); p.parse_type(&class_names, &struct_names)? } else { Kind::Int };
                 p.eat("{")?;
                 let body = p.parse_block(&class_names, &struct_names)?;
+                p.tparams = saved_tp;
                 let is_gen = body.iter().any(q_stmt_has_yield);
                 funcs.push(Func { name, params, ret, body, is_gen, is_async: true });
             }
             Some(T::Kw(k)) if k == "func" => {
                 let name = match p.bump() { Some(T::Id(n)) => n, o => return Err(format!("func name, got {:?}", o)) };
+                let tps = p.parse_type_params()?;
+                let saved_tp = core::mem::take(&mut p.tparams);
+                for tp in &tps { p.tparams.insert(tp.clone()); }
                 p.eat("(")?;
                 let mut params = Vec::new();
                 while !p.at(")") {
@@ -257,6 +292,7 @@ fn parse(src: &str) -> Result<(Vec<ClassDef>, Vec<StructDef>, Vec<Func>), String
                 let ret = if p.at("->") { p.bump(); p.parse_type(&class_names, &struct_names)? } else { Kind::Int };
                 p.eat("{")?;
                 let body = p.parse_block(&class_names, &struct_names)?;
+                p.tparams = saved_tp;
                 let is_gen = body.iter().any(q_stmt_has_yield);
                 funcs.push(Func { name, params, ret, body, is_gen, is_async: false });
             }
@@ -612,7 +648,7 @@ impl<'a> Ck<'a> {
             Expr::Bin(op, a, b) => {
                 let ta = self.check_expr(a); let tb = self.check_expr(b);
                 match op.as_str() {
-                    "+"|"-"|"*"|"/"|"%" => { if ta != Kind::Int || tb != Kind::Int { self.fail(format!("`{}` needs Int operands", op)); } Kind::Int }
+                    "+"|"-"|"*"|"/"|"%" => { if !(kcompat(ta, Kind::Int) && ta != Kind::Str) || !(kcompat(tb, Kind::Int) && tb != Kind::Str) { self.fail(format!("`{}` needs Int operands", op)); } Kind::Int }
                     "=="|"!="|"<"|">"|"<="|">=" => { if ta != tb { self.fail(format!("cannot compare {:?} with {:?}", ta, tb)); } Kind::Bool }
                     _ => Kind::Int,
                 }
@@ -632,7 +668,7 @@ impl<'a> Ck<'a> {
                     None => { for a in args { let _ = self.check_expr(a); } return Kind::Int; }
                 };
                 if ps.len() != args.len() { self.fail(format!("`{}` expects {} args, got {}", name, ps.len(), args.len())); }
-                for (i, a) in args.iter().enumerate() { let at = self.check_expr(a); if let Some(pt) = ps.get(i) { if at != *pt { self.fail(format!("arg {} of `{}`: expected {:?}, got {:?}", i + 1, name, pt, at)); } } }
+                for (i, a) in args.iter().enumerate() { let at = self.check_expr(a); if let Some(pt) = ps.get(i) { if !kcompat(at, *pt) { self.fail(format!("arg {} of `{}`: expected {:?}, got {:?}", i + 1, name, pt, at)); } } }
                 ret
             }
         }
@@ -646,7 +682,7 @@ impl<'a> Ck<'a> {
                 if *weak {
                     if !matches!(kind, Kind::Class(_)) { self.fail(format!("`weak` variable `{}` must have class type", name)); }
                     if !matches!(it, Kind::Class(_)) { self.fail(format!("`weak` initializer for `{}` must be a class instance", name)); }
-                } else if it != *kind {
+                } else if !kcompat(it, *kind) {
                     self.fail(format!("cannot init `{}`: expected {:?}, got {:?}", name, kind, it));
                 }
                 self.vars.insert(name.clone(), (*kind, *weak));
@@ -654,7 +690,7 @@ impl<'a> Ck<'a> {
             Stmt::Assign(name, e) => {
                 let t = self.check_expr(e);
                 match self.vars.get(name).cloned() {
-                    Some((k, _)) if k == t => {}
+                    Some((k, _)) if kcompat(k, t) => {}
                     Some((k, _)) => self.fail(format!("cannot assign {:?} to `{}` of type {:?}", t, name, k)),
                     None => self.fail(format!("assign to unknown `{}`", name)),
                 }
@@ -671,10 +707,10 @@ impl<'a> Ck<'a> {
                 }
                 let ft = self.field_kind(rk, f);
                 let et = self.check_expr(e);
-                match ft { Some(t) if t == et => {}, Some(t) => self.fail(format!("field `{}` expected {:?}, got {:?}", f, t, et)), None => self.fail(format!("no field `{}`", f)) }
+                match ft { Some(t) if kcompat(t, et) => {}, Some(t) => self.fail(format!("field `{}` expected {:?}, got {:?}", f, t, et)), None => self.fail(format!("no field `{}`", f)) }
             }
             Stmt::Print(e) => { self.check_expr(e); }
-            Stmt::Return(e) => { let t = self.check_expr(e); if t != self.cur_ret { self.fail(format!("return {:?} != {:?}", t, self.cur_ret)); } }
+            Stmt::Return(e) => { let t = self.check_expr(e); if !kcompat(t, self.cur_ret) { self.fail(format!("return {:?} != {:?}", t, self.cur_ret)); } }
             Stmt::If { cond, then, els } => { let c = self.check_expr(cond); if c != Kind::Bool { self.fail("if cond must be Bool".into()); } self.check_stmts(then); self.check_stmts(els); }
             Stmt::While { cond, body } => { let c = self.check_expr(cond); if c != Kind::Bool { self.fail("while cond must be Bool".into()); } self.check_stmts(body); }
             Stmt::ForIn { var, list, body } => {
@@ -1528,6 +1564,7 @@ fn q_kind_to_shared(k: &Kind, struct_names: &[String]) -> crate::types::Type {
         Kind::Map => T::Handle, // maps cross as an opaque handle
         Kind::Struct(i) => T::Named(struct_names.get(*i).cloned().unwrap_or_else(|| "Struct".into())),
         Kind::Class(_) => T::Handle, // ARC objects cross as opaque handles
+        Kind::TypeVar => T::Handle, // erased generic param crosses as an opaque handle
     }
 }
 

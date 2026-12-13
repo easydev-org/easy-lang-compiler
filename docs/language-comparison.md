@@ -125,7 +125,7 @@ Defining mechanism: reference types with a real refcount + value types with copy
 | **protocol witness-table complexity / existentials** | ✘ | not transplanted (interfaces stay simple) |
 | **`@objc`/runtime reflection** | ✘ | no Obj-C runtime baggage |
 | optionals + `guard`-style early exit | ✔ | via the shared `T?` (same as Kael's null safety) |
-| generics (monomorphized) | ✔ | per-language instantiation |
+| generics (monomorphized, erased) | ✔ | `<T>` on funcs/methods/structs/classes; type parameters are ERASED (the runtime is dynamically typed), so `T` is a checker wildcard — syntax, arity and bodies are fully checked, programs run identically on interpreter + AOT (`tests/sylth_generics.rs`) |
 | ➕ deinit/ARC **observable on the AOT backend** | ➕ | struct copy independent, class `deinit` printed (the Sylth AOT test suite) |
 | ➕ one `T?` semantics shared with Kael | ➕ | the family has a *single* optional model |
 

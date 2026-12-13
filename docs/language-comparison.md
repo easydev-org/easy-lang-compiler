@@ -247,7 +247,11 @@ The five languages are **not five islands**. The family is built so they compose
   a **nested list (`[[1,2],[3]]`)** recurses into each inner list (one newline on the outermost only),
   matching the interpreter, for Sylth/Kael/Gorn — `tests/nested_list_print.rs`; a **struct's list
   field prints as `[...]`** (direct and when the struct is returned from another function, via a
-  program-wide field-name analysis) — `tests/struct_list_field.rs`.
+  program-wide field-name analysis) — `tests/struct_list_field.rs`; `xs.sorted()` returns a real
+  ascending list on native (`tests/sorted_native.rs`); `map.keys()`/`values()` type-check as
+  list-producing (`tests/map_keys_values.rs`); a **list-of-strings prints as text** `[ab, cd]` on
+  native and Gorn has `sorted()` (`tests/strlist_and_gorn_sorted.rs`); **`"a,b".split(",")`
+  type-checks as `[Str]`** and runs/prints on native (`tests/sylth_split.rs`).
 - **Five languages ABI-parity:** the same `add(i64,i64)->i64` is byte-identical across Faleth, Kael,
   Ruven, Sylth and Gorn (`tests/abi_cross_language.rs`).
 - **Cross-language in one ELF:** a Ruven/Gorn/Sylth/Kael program calls a Faleth `export fn` by its

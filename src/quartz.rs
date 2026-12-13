@@ -21,21 +21,31 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Kind { Int, Bool, Str, List(usize), Map(usize), Class(usize), Struct(usize), TypeVar } // TypeVar = an erased generic type parameter (accepts anything)
+enum Kind { Int, Bool, Str, List(usize), Map(usize, usize), Class(usize), Struct(usize), TypeVar } // TypeVar = an erased generic type parameter (accepts anything)
 
 // `Kind::List(tag)` carries the ELEMENT kind so `xs[0]` on `[Class]`/`[Struct]` resolves its fields.
 // Because `Kind` must stay `Copy`, the element kind is encoded as a `usize` tag:
 //   0 = Int/unknown, 1 = Bool, 2 = Str, 3 = Class(i) as `10 + i`, 4 = Struct(i) as `100 + i`.
 fn elem_tag(k: Kind) -> usize {
-    match k { Kind::Int | Kind::TypeVar => 0, Kind::Bool => 1, Kind::Str => 2, Kind::Class(i) => 10 + i, Kind::Struct(i) => 100 + i, Kind::List(t) => t, Kind::Map(kt) => kt }
+    // Tags: 0=Int/unknown, 1=Bool, 2=Str, 10+i=Class(i), 100+i=Struct(i), 1000+t=List(t).
+    // Keeping a DISTINCT List encoding (rather than folding to the element tag) lets a list-valued
+    // map/list element stay a list (`{Int:[Int]}` -> m[1] is `[Int]`, not Int).
+    match k { Kind::Int | Kind::TypeVar => 0, Kind::Bool => 1, Kind::Str => 2, Kind::Class(i) => 10 + i, Kind::Struct(i) => 100 + i, Kind::List(t) => 1000 + t, Kind::Map(_, _) => 0 }
 }
 fn tag_elem(t: usize) -> Kind {
-    if t >= 100 { Kind::Struct(t - 100) } else if t >= 10 { Kind::Class(t - 10) } else { match t { 1 => Kind::Bool, 2 => Kind::Str, _ => Kind::Int } }
+    if t >= 1000 { Kind::List(t - 1000) } else if t >= 100 { Kind::Struct(t - 100) } else if t >= 10 { Kind::Class(t - 10) } else { match t { 1 => Kind::Bool, 2 => Kind::Str, _ => Kind::Int } }
 }
 
 /// Type compatibility for the checker. An erased generic parameter (`T`) is a wildcard: a value of
 /// any type may flow into/out of it (monomorphization is elided; the runtime is dynamically typed).
-fn kcompat(a: Kind, b: Kind) -> bool { a == b || matches!(a, Kind::TypeVar) || matches!(b, Kind::TypeVar) }
+fn kcompat(a: Kind, b: Kind) -> bool {
+    // Lists and maps are compatible regardless of their carried element/key tags: the tag is a
+    // best-effort hint for field/element resolution, not a strict type identity (Sylth is a
+    // dynamically-typed runtime for collections).
+    if matches!(a, Kind::List(_)) && matches!(b, Kind::List(_)) { return true; }
+    if matches!(a, Kind::Map(_, _)) && matches!(b, Kind::Map(_, _)) { return true; }
+    a == b || matches!(a, Kind::TypeVar) || matches!(b, Kind::TypeVar)
+}
 
 #[derive(Clone, Debug)]
 struct MethodDef { name: String, params: Vec<(String, Kind)>, body: Vec<Stmt> }
@@ -165,9 +175,9 @@ impl P {
         }
         if self.at("{") {
             self.bump();
-            let kk = self.parse_type(classes, structs)?; self.eat(":")?; let _v = self.parse_type(classes, structs)?;
+            let kk = self.parse_type(classes, structs)?; self.eat(":")?; let vv = self.parse_type(classes, structs)?;
             self.eat("}")?;
-            return Ok(Kind::Map(elem_tag(kk)));
+            return Ok(Kind::Map(elem_tag(kk), elem_tag(vv)));
         }
         match self.bump() {
             Some(T::Id(n)) if n == "Int" || n == "i64" => Ok(Kind::Int),
@@ -673,9 +683,9 @@ impl<'a> Ck<'a> {
                 Kind::List(tag)
             }
             Expr::MapLit(items) => {
-                let mut kt = 0usize;
-                for (i, (k, v)) in items.iter().enumerate() { let kk = self.check_expr(k); let _ = self.check_expr(v); if i == 0 { kt = elem_tag(kk); } }
-                Kind::Map(kt)
+                let mut kt = 0usize; let mut vt = 0usize;
+                for (i, (k, v)) in items.iter().enumerate() { let kk = self.check_expr(k); let vk = self.check_expr(v); if i == 0 { kt = elem_tag(kk); vt = elem_tag(vk); } }
+                Kind::Map(kt, vt)
             }
             Expr::Lambda(params, body) => {
                 let saved: alloc::vec::Vec<(String, bool)> = params.iter().map(|p| (p.clone(), self.vars.contains_key(p))).collect();
@@ -692,7 +702,7 @@ impl<'a> Ck<'a> {
             }
             Expr::Index(c, i) => {
                 let ck = self.check_expr(c); let _ = self.check_expr(i);
-                match ck { Kind::List(t) => tag_elem(t), _ => Kind::Int }
+                match ck { Kind::List(t) => tag_elem(t), Kind::Map(_, vt) => tag_elem(vt), _ => Kind::Int }
             }
             Expr::Int(_) => Kind::Int,
             Expr::Bool(_) => Kind::Bool,
@@ -715,7 +725,7 @@ impl<'a> Ck<'a> {
                 // Swift-style collection properties: `xs.count` (Int), `xs.first` / `xs.last`
                 // (element, optional in Swift; here its value, or 0/nil-ish when empty).
                 if matches!(f.as_str(), "count" | "length") {
-                    if matches!(rk, Kind::List(_) | Kind::Str | Kind::Map(_)) { return Kind::Int; }
+                    if matches!(rk, Kind::List(_) | Kind::Str | Kind::Map(_, _)) { return Kind::Int; }
                 }
                 if matches!(f.as_str(), "first" | "last") {
                     if let Kind::List(t) = rk { return tag_elem(t); }
@@ -753,7 +763,7 @@ impl<'a> Ck<'a> {
                         for (i, a) in args.iter().enumerate() { if i != li { let _ = self.check_expr(a); } }
                         return match m.as_str() {
                             "map" | "filter" | "zipWith" | "partition" => Kind::List(0),
-                            "associateBy" | "associateWith" | "groupBy" => Kind::Map(0),
+                            "associateBy" | "associateWith" | "groupBy" => Kind::Map(0, 0),
                             "any" | "all" => Kind::Bool,
                             _ => Kind::Int,
                         };
@@ -765,8 +775,9 @@ impl<'a> Ck<'a> {
                     "reversed" | "reverse" | "sorted" | "enumerate" | "distinct" | "take" | "drop" | "skip" | "zip" | "flatten" | "chunked" | "flatMap" | "windowed" | "zipWith" | "partition" => Kind::List(0),
                     "sort" => Kind::List(0),
                     "split" | "bytes" => Kind::List(2),
-                    "keys" => match recv_k { Kind::Map(kt) => Kind::List(kt), _ => Kind::List(0) },
+                    "keys" => match recv_k { Kind::Map(kt, _) => Kind::List(kt), _ => Kind::List(0) },
                     "values" => Kind::List(0),
+                    "containsKey" | "hasKey" => Kind::Bool,
                     // String-returning methods.
                     "upper" | "uppercase" | "lower" | "lowercase" | "trim" | "replace" | "join" => Kind::Str,
                     _ => Kind::Int,
@@ -915,7 +926,7 @@ use crate::ssa::{BinOp, FnBuilder as Sb, Program as SP, ProgramBuilder as SPB, R
 
 /// Static kind of a variable/expression, enough to pick object- vs value-field ops.
 #[derive(Clone, Copy, PartialEq)]
-enum K { Int, Str, Class(usize), Struct(usize), List(usize) }
+enum K { Int, Str, Class(usize), Struct(usize), List(usize), Map(usize) }
 
 fn kind_of(e: &Expr, classes: &[ClassDef], structs: &[StructDef]) -> K {
     match e {
@@ -945,15 +956,21 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
             let mut tag = 0usize;
             for (idx, it) in items.iter().enumerate() {
                 let (r, k) = q_expr(b, it, cx, vars)?;
-                if idx == 0 { tag = match k { K::Str => 2, K::Class(i) => 10 + i, K::Struct(i) => 100 + i, K::List(t) => t, _ => 0 }; }
+                if idx == 0 { tag = match k { K::Str => 2, K::Class(i) => 10 + i, K::Struct(i) => 100 + i, K::List(t) => 1000 + t, _ => 0 }; }
                 regs.push(r);
             }
             (b.coll_op(crate::ssa::CollOp::NewList, &regs), K::List(tag))
         }
         Expr::MapLit(items) => {
             let mut regs = alloc::vec::Vec::new();
-            for (k, v) in items { regs.push(q_expr(b, k, cx, vars)?.0); regs.push(q_expr(b, v, cx, vars)?.0); }
-            (b.coll_op(crate::ssa::CollOp::NewDict, &regs), K::Int)
+            let mut vt = 0usize;
+            for (i, (k, v)) in items.iter().enumerate() {
+                let kr = q_expr(b, k, cx, vars)?.0;
+                let (vr, vk) = q_expr(b, v, cx, vars)?;
+                if i == 0 { vt = match vk { K::Str => 2, K::Class(x) => 10 + x, K::Struct(x) => 100 + x, K::List(t) => 1000 + t, _ => 0 }; }
+                regs.push(kr); regs.push(vr);
+            }
+            (b.coll_op(crate::ssa::CollOp::NewDict, &regs), K::Map(vt))
         }
         Expr::Lambda(_, _) => return Err("quartz: a lambda is only valid as a map/filter/fold argument".into()),
         Expr::Closure(fi) => (b.make_closure(*fi, &[]), K::Int),
@@ -971,7 +988,7 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
         Expr::Index(c, i) => {
             let (cv, ck) = q_expr(b, c, cx, vars)?;
             let iv = q_expr(b, i, cx, vars)?.0;
-            let ek = match ck { K::List(t) => match tag_elem(t) { Kind::Str => K::Str, Kind::Class(ci) => K::Class(ci), Kind::Struct(si) => K::Struct(si), _ => K::Int }, _ => K::Int };
+            let ek = match ck { K::List(t) => match tag_elem(t) { Kind::Str => K::Str, Kind::Class(ci) => K::Class(ci), Kind::Struct(si) => K::Struct(si), _ => K::Int }, K::Map(vt) => match tag_elem(vt) { Kind::Str => K::Str, Kind::Class(ci) => K::Class(ci), Kind::Struct(si) => K::Struct(si), Kind::List(t) => K::List(t), _ => K::Int }, _ => K::Int };
             (b.coll_op(crate::ssa::CollOp::DictGet, &[cv, iv]), ek)
         }
         Expr::Var(n) => {
@@ -1029,7 +1046,7 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                         _ => (v, K::Int),
                     }
                 }
-                K::Int | K::Str | K::List(_) => (b.obj_get(rv, f), K::Int),
+                K::Int | K::Str | K::List(_) | K::Map(_) => (b.obj_get(rv, f), K::Int),
             }
         }
         Expr::Method(r, m, args) => {
@@ -1260,6 +1277,7 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                 "insert" | "put" => { b.coll_op(crate::ssa::CollOp::DictSet, &[rv, aregs[0], aregs[1]]); rv }
                 "keys" => b.builtin(B::Keys, &[rv], STy::Unit),
                 "values" => b.builtin(B::Values, &[rv], STy::Unit),
+                "containsKey" | "hasKey" => { let ks = b.builtin(B::Keys, &[rv], STy::Unit); b.builtin(B::Contains, &[ks, aregs[0]], STy::Bool) }
                 "push" => { b.builtin(B::Append, &[rv, aregs[0]], STy::Unit); rv }
                 "first" => { let z = b.const_i64(0); b.coll_op(crate::ssa::CollOp::ListGet, &[rv, z]) }
                 "last" => { let ln = b.coll_op(crate::ssa::CollOp::Len, &[rv]); let one = b.const_i64(1); let ix = b.bin(crate::ssa::BinOp::Sub, ln, one); b.coll_op(crate::ssa::CollOp::ListGet, &[rv, ix]) }
@@ -1569,7 +1587,7 @@ fn q_stmts(b: &mut Sb, stmts: &[Stmt], cx: &QCtx, vars: &mut alloc::collections:
                     let mut hoisted: alloc::vec::Vec<(String, Reg)> = alloc::vec::Vec::new();
                     for (idx, it) in items.iter().enumerate() {
                         let (ir, ik) = qf!(it);
-                        if idx == 0 { tag = match ik { K::Str => 2, K::Class(i) => 10 + i, K::Struct(i) => 100 + i, K::List(t) => t, _ => 0 }; }
+                        if idx == 0 { tag = match ik { K::Str => 2, K::Class(i) => 10 + i, K::Struct(i) => 100 + i, K::List(t) => 1000 + t, _ => 0 }; }
                         if matches!(ik, K::Class(_)) && matches!(it, Expr::Call(_, _)) {
                             let hid = alloc::format!("__tmp_obj_{}_{}", name, idx);
                             hoisted.push((hid, ir));
@@ -1845,7 +1863,7 @@ fn q_kind_to_shared(k: &Kind, struct_names: &[String]) -> crate::types::Type {
         Kind::Bool => T::Bool,
         Kind::Str => T::Str,
         Kind::List(_) => T::I64, // lists cross as an opaque handle/index at the ABI boundary
-        Kind::Map(_) => T::Handle, // maps cross as an opaque handle
+        Kind::Map(_, _) => T::Handle, // maps cross as an opaque handle
         Kind::Struct(i) => T::Named(struct_names.get(*i).cloned().unwrap_or_else(|| "Struct".into())),
         Kind::Class(_) => T::Handle, // ARC objects cross as opaque handles
         Kind::TypeVar => T::Handle, // erased generic param crosses as an opaque handle

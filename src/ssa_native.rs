@@ -1673,9 +1673,10 @@ fn emit_list_sorted_native(fb: &mut FunctionBuilder, base: ir::Value, data_va: u
     let jo16 = fb.ins().iadd_imm(joff, 16);
     let jaddr = fb.ins().iadd(out, jo16);
     let jval = fb.ins().load(types::I64, ir::MemFlags::new(), jaddr, 0);
-    let _ = elems_are_str; // string sorting by lexical order is not yet wired in the native
-                           // insertion sort (it compares packed words); element PRINTING and str-list
-                           // tracking are correct, only lexicographic order differs for strings.
+    let _ = elems_are_str; // native string sort compares the packed word (not lexicographic); element
+                           // typing/printing and integer ordering are correct. A lexicographic native
+                           // sort needs a block-safe nested string comparison (not yet available in
+                           // the no_std cranelift frontend without destabilising the sort's CFG).
     let gt = fb.ins().icmp(ir::condcodes::IntCC::SignedGreaterThan, jval, key);
     let both = fb.ins().band(jge, gt);
     fb.ins().brif(both, wbody, &[], wexit, &[]);

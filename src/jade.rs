@@ -1198,7 +1198,7 @@ impl P {
                     // method call (`if xs.contains(2) { print(..) }`) starts with `{ Id (` etc. and
                     // must NOT be taken as a lambda, so require `->`/`,`/`}` right after the param id.
                     let lambda_follows = match (self.t.get(self.i + 1), self.t.get(self.i + 2)) {
-                        (Some(T::Id(_)), Some(T::Sym(x))) => x == "->" || x == ",",
+                        (Some(T::Id(n)), Some(T::Sym(x))) => x == "->" || x == "," || n == "it",
                         (Some(T::Sym(x)), _) => x == "}",
                         _ => false,
                     };
@@ -2001,7 +2001,7 @@ impl Checker {
                         "reduceIndexed" => { if args.len() != 1 { self.fail("`reduceIndexed` takes 1 lambda".into()); } let _ = self.check_expr(&args[0]); return elem; }
                         "foldIndexed" => { if args.len() != 2 { self.fail("`foldIndexed(init, lambda)`".into()); } let _ = self.check_expr(&args[0]); let _ = self.check_expr(&args[1]); return Ty::Int; }
                         "flatMapIndexed" => { if args.len() != 1 { self.fail("`flatMapIndexed` takes 1 lambda".into()); } let _ = self.check_expr(&args[0]); return Ty::List(Box::new(elem)); }
-                        "map" | "filter" | "forEach" => {
+                        "map" | "filter" | "filterNot" | "forEach" => {
                             if args.len() != 1 { self.fail(format!("`{}` takes 1 lambda argument", mname)); }
                             // Bind the lambda parameter to the element type so method calls on it
                             // (e.g. `xs.map { s -> s.uppercase() }`) resolve.
@@ -2030,7 +2030,7 @@ impl Checker {
                             }
                         }
                         "len" | "size" => { if !args.is_empty() { self.fail("`len()` takes no args".into()); } return Ty::Int; }
-                        "first" | "last" | "firstOrNull" | "lastOrNull" => { if !args.is_empty() { self.fail(format!("`{}()` takes no args", mname)); } return Ty::Nullable(Box::new(elem)); }
+                        "first" | "last" | "second" | "firstOrNull" | "lastOrNull" => { if !args.is_empty() { self.fail(format!("`{}()` takes no args", mname)); } return Ty::Nullable(Box::new(elem)); }
                         "isEmpty" | "is_empty" => { if !args.is_empty() { self.fail(format!("`{}()` takes no args", mname)); } return Ty::Bool; }
                         "isNotEmpty" | "is_not_empty" => { if !args.is_empty() { self.fail(format!("`{}()` takes no args", mname)); } return Ty::Bool; }
                         "any" | "all" => {
@@ -2405,9 +2405,11 @@ impl Checker {
                         } }
                     },
                     // Kotlin-style properties on lists.
-                    Ty::List(_) => match fname.as_str() {
+                    Ty::List(t) => match fname.as_str() {
                         "size" | "count" => Ty::Int,
                         "isEmpty" | "isNotEmpty" => Ty::Bool,
+                        // Kotlin Pair-like element accessors (used by partition): first/second/last.
+                        "first" | "last" | "second" => *t.clone(),
                         other => { self.fail(format!("list has no field `{}` (use size/isEmpty, or a method)", other)); Ty::Int }
                     },
                     Ty::Str => match fname.as_str() {
@@ -3236,6 +3238,11 @@ fn infer_recv_ty(e: &Expr, env: &BTreeMap<String, Ty>, structs: &BTreeMap<String
             };
             Some(Ty::List(Box::new(Ty::List(Box::new(et)))))
         }
+        // partition -> [[matching], [non-matching]] (a list of two lists).
+        Expr::Method(recv2, m, _) if m == "partition" => {
+            let et = match infer_recv_ty(recv2, env, structs, gens) { Some(Ty::List(t)) => *t, _ => Ty::Int };
+            Some(Ty::List(Box::new(Ty::List(Box::new(et)))))
+        }
         // zipWithNext -> [(T,T)] pairs.
         Expr::Method(recv2, m, _) if m == "zipWithNext" || m == "zip_with_next" => {
             let et = match infer_recv_ty(recv2, env, structs, gens) {
@@ -3355,12 +3362,18 @@ fn rewrite_ext_typed_expr(e: &mut Expr, env: &mut BTreeMap<String, Ty>, exts: &B
     if let Expr::Field(recv, fname) = e {
         let prop_method = match fname.as_str() {
             "size" | "length" | "isEmpty" | "isNotEmpty" => Some(fname.clone()),
+            // On a LIST, `.first`/`.last`/`.second` are element accessors (Kotlin Pair-like usage of
+            // partition results) -> rewrite to a method call; a struct field of the same name is
+            // untouched because the receiver type disambiguates below.
+            "first" | "last" | "second" => Some(fname.clone()),
             _ => None,
         };
         if let Some(m) = prop_method {
             let rt = infer_recv_ty(recv, env, structs, gens);
             let is_coll = matches!(rt, Some(Ty::List(_)) | Some(Ty::Map(..)) | Some(Ty::Str));
-            if is_coll {
+            // first/last/second only apply to lists (not maps/str here).
+            let ok = is_coll && (!matches!(m.as_str(), "first" | "last" | "second") || matches!(rt, Some(Ty::List(_))));
+            if ok {
                 let recv_e = (**recv).clone();
                 let mnorm = if m == "length" { "len".to_string() } else { m };
                 *e = Expr::Method(Box::new(recv_e), mnorm, Vec::new());
@@ -4255,7 +4268,7 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
             if mname == "isErr" { return Ok(b.builtin(B::IsErr, &[r], STy::Bool)); }
             if mname == "okOr" || mname == "unwrapOr" || mname == "getOrElse" { let d = jssa_expr(b, &args[0], fns)?; return Ok(b.builtin(B::UnwrapOr, &[r, d], STy::I64)); }
             // List higher-order methods: map/filter/forEach over a lambda.
-            if mname == "first" || mname == "last" || mname == "firstOrNull" || mname == "lastOrNull" {
+            if mname == "first" || mname == "last" || mname == "second" || mname == "firstOrNull" || mname == "lastOrNull" {
                 // first()/last(): element at 0 / len-1, or null (0) when empty.
                 let len = b.coll_op(CollOp::Len, &[r]);
                 let zero = b.const_i64(0);
@@ -4266,7 +4279,7 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                 b.if_else(empty,
                     |br| { let nv = br.const_null(); br.ref_set(out, nv); Ok(()) },
                     |br| {
-                        let idx = if is_last { let one = br.const_i64(1); br.bin(BinOp::Sub, len, one) } else { br.const_i64(0) };
+                        let idx = if is_last { let one = br.const_i64(1); br.bin(BinOp::Sub, len, one) } else if mname == "second" { br.const_i64(1) } else { br.const_i64(0) };
                         let elem = br.coll_op(CollOp::ListGet, &[r, idx]);
                         br.ref_set(out, elem); Ok(())
                     }).map_err(|e| format!("{}", e))?;
@@ -5125,14 +5138,15 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                         Ok(())
                     }).map_err(|e| format!("{}", e))?;
                 acc
-            } else if matches!(mname.as_str(), "map" | "filter" | "forEach") {
+            } else if matches!(mname.as_str(), "map" | "filter" | "filterNot" | "forEach") {
                 let fv = jssa_expr(b, &args[0], fns)?;
                 let len = b.coll_op(CollOp::Len, &[r]);
                 let zero = b.const_i64(0);
                 let icell = b.ref_new(zero);
                 let acc = b.coll_op(CollOp::NewList, &[]); // result list (cell)
                 let is_map = mname == "map";
-                let is_filter = mname == "filter";
+                let is_filter = mname == "filter" || mname == "filterNot";
+                let negate = mname == "filterNot";
                 let r2 = r;
                 b.while_loop(
                     |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
@@ -5143,8 +5157,9 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                         if is_map {
                             bb.builtin(B::Append, &[acc, res], STy::Unit);
                         } else if is_filter {
-                            // if res { acc.append(elem) }
-                            bb.if_else(res,
+                            // if res { acc.append(elem) } ; filterNot negates res.
+                            let keep = if negate { let z = bb.const_i64(0); bb.bin(BinOp::Eq, res, z) } else { res };
+                            bb.if_else(keep,
                                 |c| { c.builtin(B::Append, &[acc, elem], STy::Unit); Ok(()) },
                                 |_| Ok(()))?;
                         }

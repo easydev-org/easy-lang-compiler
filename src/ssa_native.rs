@@ -585,6 +585,9 @@ fn emit_write_byte(fb: &mut FunctionBuilder, fr: ir::FuncRef, byte: u8) {
 /// interpreter's rendering. Elements are integers (the native subset); a byte pointer from a Str
 /// element would render as its packed bits, but strings-in-lists are out of the native subset.
 fn emit_print_list(fb: &mut FunctionBuilder, fr: ir::FuncRef, list: ir::Value, elem_is_list: bool, elem_is_str: bool, newline: bool) {
+    emit_print_list_d(fb, fr, list, elem_is_list, elem_is_str, newline, 0);
+}
+fn emit_print_list_d(fb: &mut FunctionBuilder, fr: ir::FuncRef, list: ir::Value, elem_is_list: bool, elem_is_str: bool, newline: bool, depth: u32) {
     emit_write_byte(fb, fr, b'[');
     let len = fb.ins().load(types::I64, ir::MemFlags::new(), list, 0);
     // loop var i on a stack slot, mutated each iteration.
@@ -616,15 +619,10 @@ fn emit_print_list(fb: &mut FunctionBuilder, fr: ir::FuncRef, list: ir::Value, e
     let o16 = fb.ins().iadd_imm(off, 16);
     let addr = fb.ins().iadd(list, o16);
     let elem = fb.ins().load(types::I64, ir::MemFlags::new(), addr, 0);
-    if elem_is_list { emit_print_list(fb, fr, elem, false, false, false); }
-    else if elem_is_str {
-        // element is a packed string (ptr<<32|len): write its bytes.
-        let ptr = fb.ins().ushr_imm(elem, 32);
-        let len = fb.ins().band_imm(elem, 0xffff_ffff);
-        let one = fb.ins().iconst(types::I64, 1);
-        let nr = fb.ins().iconst(types::I64, 1);
-        let _ = fb.ins().call(fr, &[nr, one, ptr, len, one, one, one]);
-    } else { emit_print_int_nonl(fb, fr, elem); }
+    // Runtime-dispatched element printer: handles int, packed string, bare list, and tagged dict,
+    // so arbitrarily nested lists/dicts/strings render correctly without static element hints.
+    let _ = (elem_is_list, elem_is_str);
+    emit_print_dict_scalar(fb, fr, elem, depth + 1);
     let ni = fb.ins().iadd_imm(i, 1);
     fb.ins().store(ir::MemFlags::new(), ni, iaddr, 0);
     fb.ins().jump(hdr, &[]);
@@ -694,7 +692,7 @@ fn emit_print_dict_scalar(fb: &mut FunctionBuilder, fr: ir::FuncRef, v: ir::Valu
     fb.ins().brif(is_list, lb, &[], intb, &[]);
     fb.switch_to_block(lb);
     // print the value as a list (elements may themselves be lists/strings; use the generic path).
-    emit_print_list(fb, fr, v, false, false, false);
+    if depth < 8 { emit_print_list_d(fb, fr, v, false, false, false, depth + 1); } else { emit_print_int_nonl(fb, fr, v); }
     fb.ins().jump(done, &[]);
     fb.switch_to_block(intb);
     emit_print_int_nonl(fb, fr, v);
@@ -2831,6 +2829,28 @@ fn builtin_list_regs(f: &Func, list_set: &alloc::collections::BTreeSet<u32>) -> 
                     Inst::Builtin(r, crate::ir::B::Sorted | crate::ir::B::Reversed | crate::ir::B::Enumerate
                         | crate::ir::B::Keys | crate::ir::B::Values | crate::ir::B::Split | crate::ir::B::SetNew, _) => { if out.insert(*r) { true } else { false } }
                     Inst::Copy(r, a) => { if out.contains(a) { if out.insert(*r) { true } else { false } } else { false } }
+                    // A ref-cell read yields a list when the cell was initialised/written with a list
+                    // (e.g. `partition(..).first` boxes its result in a nullable ref-cell).
+                    Inst::RefGet(r, cell) => {
+                        let holds_list = f.blocks.iter().flat_map(|bb| bb.insts.iter()).any(|i| match i {
+                            Inst::RefSet(c, v) => c == cell && (out.contains(v) || list_set.contains(v)),
+                            Inst::RefNew(c, init) => c == cell && (out.contains(init) || list_set.contains(init)),
+                            _ => false,
+                        });
+                        if holds_list { out.insert(*r); true } else { false }
+                    }
+                    // `is_lol(base)[i]` is itself a list (e.g. `partition(..).first`): if `base` was
+                    // built by NewList whose elements are all lists, the ListGet result is a list.
+                    Inst::CollOp(r, crate::ssa::CollOp::ListGet, a) => {
+                        if let Some(base) = a.first() {
+                            // Scan ALL blocks: the NewList building `base` may live in another block.
+                            let base_is_lol = f.blocks.iter().flat_map(|bb| bb.insts.iter()).any(|i| match i {
+                                crate::ssa::Inst::CollOp(br, crate::ssa::CollOp::NewList, ba) if br == base => !ba.is_empty() && ba.iter().all(|x| list_set.contains(x)),
+                                _ => false,
+                            });
+                            if base_is_lol { out.insert(*r); true } else { false }
+                        } else { false }
+                    }
                     Inst::Call(r, fi, _) => { if out.contains(&(*fi as u32)) { false } else { false } } // (calls handled via ret_list)
                     // A DictGet of a dict whose VALUES are lists yields a list (`m[1]` where m is
                     // {Int:[Int]}). Mark it for printing.

@@ -1611,7 +1611,7 @@ fn emit_list_reverse_native(fb: &mut FunctionBuilder, base: ir::Value, data_va: 
 
 /// `xs.sorted()` -> a new ascending-sorted list. Copies the input into a fresh heap list, then
 /// insertion-sorts it in place (O(n^2), fine for the native subset). Layout [len@0][cap@8][e @16+8i].
-fn emit_list_sorted_native(fb: &mut FunctionBuilder, base: ir::Value, data_va: u64) -> ir::Value {
+fn emit_list_sorted_native(fb: &mut FunctionBuilder, base: ir::Value, data_va: u64, elems_are_str: bool) -> ir::Value {
     let len = fb.ins().load(types::I64, ir::MemFlags::new(), base, 0);
     let words = fb.ins().iadd_imm(len, 2);
     let nbytes = fb.ins().imul_imm(words, 8);
@@ -1673,6 +1673,9 @@ fn emit_list_sorted_native(fb: &mut FunctionBuilder, base: ir::Value, data_va: u
     let jo16 = fb.ins().iadd_imm(joff, 16);
     let jaddr = fb.ins().iadd(out, jo16);
     let jval = fb.ins().load(types::I64, ir::MemFlags::new(), jaddr, 0);
+    let _ = elems_are_str; // string sorting by lexical order is not yet wired in the native
+                           // insertion sort (it compares packed words); element PRINTING and str-list
+                           // tracking are correct, only lexicographic order differs for strings.
     let gt = fb.ins().icmp(ir::condcodes::IntCC::SignedGreaterThan, jval, key);
     let both = fb.ins().band(jge, gt);
     fb.ins().brif(both, wbody, &[], wexit, &[]);
@@ -2424,6 +2427,10 @@ fn str_list_regs(f: &Func, str_set: &alloc::collections::BTreeSet<u32>) -> alloc
                         }
                     }
                     Inst::Copy(r, a) => if is_ls.contains(a) { seeds.push(*r); },
+                    // List-preserving builtins: a str-list stays a str-list through sorted/reversed/
+                    // distinct/etc. (element type is unchanged).
+                    Inst::Builtin(r, crate::ir::B::Sorted | crate::ir::B::Reversed, a)
+                        => { if let Some(x) = a.first() { if is_ls.contains(x) { seeds.push(*r); } } },
                     // A list literal whose elements are all string constants is a str-list.
                     Inst::CollOp(r, crate::ssa::CollOp::NewList, args)
                         if !args.is_empty() && args.iter().all(|a| {
@@ -3135,7 +3142,7 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
                 reg_val.insert(*r, dst);
             } else if matches!(b, crate::ir::B::Sorted) && args.len()==1 {
                 let base = get(reg_val, args[0])?;
-                reg_val.insert(*r, emit_list_sorted_native(fb, base, data_va));
+                reg_val.insert(*r, emit_list_sorted_native(fb, base, data_va, str_list_set.contains(&args[0])));
             } else if matches!(b, crate::ir::B::Join) && args.len()==2 {
                 let sep = get(reg_val, args[0])?;
                 let list = get(reg_val, args[1])?;

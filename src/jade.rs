@@ -1723,6 +1723,17 @@ impl Checker {
                 Ty::List(Box::new(elem))
             }
             Expr::Call(name, args) if name == "mapOf" || name == "mutableMapOf" || name == "hashMapOf" => {
+                // Kotlin overload `mapOf(pair, pair, ...)`: if every arg is a Pair, use its arms.
+                if !args.is_empty() {
+                    let tys: alloc::vec::Vec<Ty> = args.iter().map(|a| self.check_expr(a)).collect();
+                    if tys.iter().all(|t| matches!(t, Ty::Pair(_, _))) {
+                        let (mut kt, mut vt) = (Ty::Int, Ty::Int);
+                        for (i, t) in tys.iter().enumerate() {
+                            if let Ty::Pair(k, v) = t { if i == 0 { kt = (**k).clone(); vt = (**v).clone(); } }
+                        }
+                        return Ty::Map(Box::new(kt), Box::new(vt));
+                    }
+                }
                 if args.len() % 2 != 0 { self.fail("`mapOf` takes an even number of args (k, v, ...)".into()); }
                 let mut kt = Ty::Int; let mut vt = Ty::Int;
                 for i in 0..args.len() {
@@ -5154,8 +5165,24 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
             b.builtin(B::SetNew, &[lst], STy::Unit)
         }
         Expr::Call(name, args) if name == "mapOf" || name == "mutableMapOf" || name == "hashMapOf" => {
+            // If args are Pair expressions (`1 to 10`), flatten to (k, v) operands.
+            let all_pairs = args.iter().all(|a| matches!(a, Expr::Call(n, _) if n == "__pair"));
             let mut regs = Vec::new();
-            for a in args { regs.push(jssa_expr(b, a, fns)?); }
+            if all_pairs {
+                for a in args {
+                    if let Expr::Call(_, parts) = a {
+                        if parts.len() == 2 {
+                            let pr = jssa_expr(b, a, fns)?;
+                            let k = b.field_get(pr, "first");
+                            let v = b.field_get(pr, "second");
+                            regs.push(k); regs.push(v);
+                            continue;
+                        }
+                    }
+                }
+            } else {
+                for a in args { regs.push(jssa_expr(b, a, fns)?); }
+            }
             b.coll_op(CollOp::NewDict, &regs)
         }
         Expr::Call(name, args) => {

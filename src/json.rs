@@ -68,8 +68,14 @@ pub fn encode(env: &TypeEnv, ty: &Type, v: &Value, out: &mut String) -> Result<(
             }
             out.push(']');
         }
-        (Type::Result(ok, err), Value::Some(b)) => { out.push_str("{\"Ok\":"); encode(env, ok, b, out)?; out.push('}'); }
-        (Type::Result(_, err), Value::None) => { let _ = err; out.push_str("{\"Err\":null}"); }
+        (Type::Result(ok, err), Value::Result { ok: is_ok, payload }) => {
+            if *is_ok { out.push_str("{\"Ok\":"); encode(env, ok, payload, out)?; }
+            else { out.push_str("{\"Err\":"); encode(env, err, payload, out)?; }
+            out.push('}');
+        }
+        // Ok-payload convention (Some) still supported for older callers; Err keeps its payload too.
+        (Type::Result(ok, _), Value::Some(b)) => { out.push_str("{\"Ok\":"); encode(env, ok, b, out)?; out.push('}'); }
+        (Type::Result(_, err), Value::None) => { out.push_str("{\"Err\":"); encode(env, err, &Value::I64(0), out)?; out.push('}'); }
         (Type::Named(n), v) => {
             let def = env.get(n).ok_or_else(|| JsonError::Unknown(n.clone()))?;
             match (def, v) {
@@ -201,9 +207,11 @@ fn decode_at(env: &TypeEnv, ty: &Type, p: &mut P) -> Result<Value, JsonError> {
             p.eat(b'{')?;
             let key = p.string()?;
             p.eat(b':')?;
-            let v = decode_at(env, if key == "Ok" { ok } else { err }, p)?;
+            let is_ok = key == "Ok";
+            let v = decode_at(env, if is_ok { ok } else { err }, p)?;
             p.eat(b'}')?;
-            Ok(if key == "Ok" { Value::Some(alloc::boxed::Box::new(v)) } else { Value::None })
+            // Preserve tag AND payload (was: Err mapped to None, dropping its payload).
+            Ok(Value::Result { ok: is_ok, payload: alloc::boxed::Box::new(v) })
         }
         Type::Named(n) => {
             let def = env.get(n).ok_or_else(|| JsonError::Unknown(n.clone()))?;
@@ -293,9 +301,13 @@ mod tests {
         assert_eq!(decode(&env, &ty, &json).unwrap(), v);
 
         let rt = Type::Result(alloc::boxed::Box::new(Type::I64), alloc::boxed::Box::new(Type::Str));
-        let okv = Value::Some(alloc::boxed::Box::new(Value::I64(42)));
+        let okv = Value::Result { ok: true, payload: alloc::boxed::Box::new(Value::I64(42)) };
         assert_eq!(to_string(&env, &rt, &okv).unwrap(), "{\"Ok\":42}");
         assert_eq!(decode(&env, &rt, "{\"Ok\":42}").unwrap(), okv);
+        // Err now keeps its payload (was: {"Err":null} and decode -> None, losing the payload).
+        let errv = Value::Result { ok: false, payload: alloc::boxed::Box::new(Value::Str("boom".into())) };
+        assert_eq!(to_string(&env, &rt, &errv).unwrap(), "{\"Err\":\"boom\"}");
+        assert_eq!(decode(&env, &rt, "{\"Err\":\"boom\"}").unwrap(), errv);
     }
 
     #[test]

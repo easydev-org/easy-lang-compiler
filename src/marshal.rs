@@ -37,6 +37,10 @@ pub enum Value {
     Struct(Vec<Value>),
     /// An enum: the variant index.
     Enum(u32),
+    /// A `Result<T,E>`: `ok` selects whether `payload` is the success (Ok) or failure (Err) value.
+    /// Carried across the boundary with BOTH the tag and the payload (previously the payload was
+    /// dropped on the binary and JSON paths).
+    Result { ok: bool, payload: alloc::boxed::Box<Value> },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -71,13 +75,14 @@ pub fn encode(env: &TypeEnv, ty: &Type, v: &Value, out: &mut Vec<u8>) -> Result<
             out.extend_from_slice(s.as_bytes());
             Ok(())
         }
-        (Type::Result(ok, err), Value::Enum(tag)) => {
-            // tag 0 = Ok, 1 = Err ; encoding here only carries the discriminant for
-            // the type-shape (payloads are encoded via Ok/Err helper values below).
-            out.push(*tag as u8);
-            let _ = (ok, err);
-            Ok(())
+        (Type::Result(ok, err), Value::Result { ok: is_ok, payload }) => {
+            // tag 0 = Ok, 1 = Err, then the payload encoded against the matching arm's type.
+            out.push(if *is_ok { 0 } else { 1 });
+            encode(env, if *is_ok { ok } else { err }, payload, out)
         }
+        // A bare discriminant (Value::Enum) is not a full Result; require Value::Result so the
+        // payload is always carried. (Kept as an error rather than silently dropping the payload.)
+        (Type::Result(_, _), Value::Enum(_)) => Err(MarshalError::TypeMismatch),
         (Type::Optional(inner), Value::None) => { out.push(0); Ok(()) }
         (Type::Optional(inner), Value::Some(boxed)) => {
             out.push(1);
@@ -162,12 +167,14 @@ pub fn decode(env: &TypeEnv, ty: &Type, buf: &[u8], pos: &mut usize) -> Result<V
             Ok(Value::Str(s))
         }
         Type::Param(n) => Err(MarshalError::Unknown(n.clone())),
-        Type::Result(_, _) => {
-            // discriminant only; payload decoding is context-specific (Ok/Err).
+        Type::Result(ok, err) => {
             need(buf, *pos, 1)?;
-            let tag = buf[*pos] as u32; *pos += 1;
+            let tag = buf[*pos]; *pos += 1;
             if tag > 1 { return Err(MarshalError::BadTag); }
-            Ok(Value::Enum(tag))
+            let arm = if tag == 0 { ok } else { err };
+            // Payload follows the discriminant, encoded against the selected arm's type.
+            let payload = decode(env, arm, buf, pos)?;
+            Ok(Value::Result { ok: tag == 0, payload: alloc::boxed::Box::new(payload) })
         }
         Type::Optional(inner) => {
             need(buf, *pos, 1)?;
@@ -245,6 +252,20 @@ mod tests {
         let mut out3 = Vec::new();
         encode(&env, &Type::int(16, false), &Value::U64(60000), &mut out3).unwrap();
         assert_eq!(out3.len(), 2);
+    }
+
+    #[test]
+    fn result_roundtrip_preserves_tag_and_payload() {
+        // The binary marshaller used to drop the Result payload (tag only). Both arms now carry
+        // the payload encoded against the matching arm's type.
+        let env = schema::parse("struct Dummy { x: i64 }").unwrap();
+        let i64s = alloc::boxed::Box::new(Type::I64);
+        let strs = alloc::boxed::Box::new(Type::Str);
+        let rt = Type::Result(i64s, strs);
+        let ok = Value::Result { ok: true, payload: alloc::boxed::Box::new(Value::I64(42)) };
+        assert_eq!(roundtrip(&env, &rt, &ok).unwrap(), ok, "Ok(payload) round-trips");
+        let err = Value::Result { ok: false, payload: alloc::boxed::Box::new(Value::Str("boom".into())) };
+        assert_eq!(roundtrip(&env, &rt, &err).unwrap(), err, "Err(payload) round-trips");
     }
 
     #[test]

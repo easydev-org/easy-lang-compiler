@@ -230,7 +230,10 @@ The five languages are **not five islands**. The family is built so they compose
 
 - **ABI:** data layout frozen at v1.1 (iN/bool/f32/f64/str/[T]/?/Result/struct/enum/handle); version
   handshake (text + runtime), per-value `size_of`, drift check, ownership pairing, small-aggregate by
-  value, real calling-convention test — all CI-green.
+  value, real calling-convention test — all CI-green. **`Result<T,E>` and `T?` cross the wire (binary
+  `marshal` and JSON) with tag AND payload intact** (an `Err("boom")` stays `Err("boom")`, `Ok(42)`
+  stays `Ok(42)`) — previously the binary codec dropped the Result payload and JSON turned Err into
+  `{"Err":null}` (`tests/abi_result_payload.rs`).
 - **Five languages ABI-parity:** the same `add(i64,i64)->i64` is byte-identical across Faleth, Kael,
   Ruven, Sylth and Gorn (`tests/abi_cross_language.rs`).
 - **Cross-language in one ELF:** a Ruven/Gorn/Sylth/Kael program calls a Faleth `export fn` by its

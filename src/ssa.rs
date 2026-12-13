@@ -3312,6 +3312,13 @@ fn sval_to_nodule(nod: &mut crate::nodule::Nodule, dom: usize, v: &SVal) -> crat
                 None => V::Int(0),
             }
         }
+        SVal::Res { ok, payload } => {
+            // A Result crosses the mailbox WITH its tag and payload intact — it is the family's
+            // error channel, not a value to stringify. (Previously this fell through to the
+            // string fallback and the receiver saw "Err(42)" as text, losing the tag/payload.)
+            let inner = sval_to_nodule(nod, dom, payload);
+            V::Result { ok: *ok, payload: alloc::boxed::Box::new(inner) }
+        }
         other => {
             // Fallbacks: render as a string.
             let h = nod.str_new(dom, other.show().as_bytes());

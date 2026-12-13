@@ -264,6 +264,19 @@ impl Nodule {
                 if self.obj_alive(from, h) { self.pin(r); self.send(to, V::Ref(r)); }
                 else { self.send(to, V::Obj(h)); }
             }
+            // A Result is a container: its payload may be a heap object owned by the SENDER's
+            // domain. Wrap such a payload as a Ref so the receiver reads it from the right heap
+            // (otherwise a cross-domain Err("boom") lost its string payload).
+            V::Result { ok, payload } => {
+                let inner = match *payload {
+                    V::Obj(h) => {
+                        let r = Ref { dom: from, handle: h };
+                        if self.obj_alive(from, h) { self.pin(r); V::Ref(r) } else { V::Obj(h) }
+                    }
+                    other => other,
+                };
+                self.send(to, V::Result { ok, payload: alloc::boxed::Box::new(inner) });
+            }
             other => self.send(to, other),
         }
     }

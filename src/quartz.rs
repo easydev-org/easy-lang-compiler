@@ -866,9 +866,21 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
         }
         Expr::Field(r, f) => {
             let (rv, k) = q_expr(b, r, cx, vars)?;
+            // The field's declared kind drives how the value is represented and chained: a
+            // struct-valued field holds the inner struct's cell (so `o.i.v` does ref_get then
+            // field_get), while scalar fields are plain values.
+            let fk = field_kind(cx, &k, f);
             match k {
                 K::Class(_) => (b.obj_get(rv, f), K::Int),
-                K::Struct(_) => { let rec = b.ref_get(rv); (b.field_get(rec, f), K::Int) }
+                K::Struct(_) => {
+                    let rec = b.ref_get(rv);
+                    let v = b.field_get(rec, f);
+                    match fk {
+                        Some(Kind::Struct(ix2)) => (v, K::Struct(ix2)), // inner struct cell, chainable
+                        Some(Kind::Class(ix2)) => (v, K::Class(ix2)),
+                        _ => (v, K::Int),
+                    }
+                }
                 K::Int | K::Str => (b.obj_get(rv, f), K::Int),
             }
         }
@@ -1314,10 +1326,18 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
 }
 
 fn field_kind<'a>(cx: &'a QCtx, base_kind: &K, f: &str) -> Option<Kind> {
-    if let K::Class(ix) = base_kind {
-        if let Some(c) = cx.classes.get(*ix) {
-            if let Some((_, k)) = c.fields.iter().find(|(n, _)| n == f) { return Some(*k); }
+    match base_kind {
+        K::Class(ix) => {
+            if let Some(c) = cx.classes.get(*ix) {
+                if let Some((_, k)) = c.fields.iter().find(|(n, _)| n == f) { return Some(*k); }
+            }
         }
+        K::Struct(ix) => {
+            if let Some(c) = cx.structs.get(*ix) {
+                if let Some((_, k)) = c.fields.iter().find(|(n, _)| n == f) { return Some(*k); }
+            }
+        }
+        _ => {}
     }
     None
 }

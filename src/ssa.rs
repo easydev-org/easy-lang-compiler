@@ -629,6 +629,8 @@ impl From<String> for SsaError {
 /// Maximum instructions executed (deterministic termination).
 pub struct Interp {
     pub output: Vec<String>,
+    /// Partial line buffer for byte-wise writes (Faleth str_print writes a byte at a time).
+    pending_line: String,
     budget: u64,
     cells: Vec<SVal>,
     objs: Vec<alloc::vec::Vec<(String, SVal)>>,
@@ -677,7 +679,7 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None }
+        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None }
     }
     /// Recursively replace cell references with their backing values (so prints/builtins see
     /// real nested lists/dicts rather than `Cell` handles).
@@ -1795,6 +1797,30 @@ impl Interp {
                     let base = (self.mem.len() + 4095) & !4095;
                     self.mem.resize(base + len + 4096, 0);
                     base as i64
+                } else if nr == 1 {
+                    // write(fd, buf, count): append `count` bytes at `buf` from the interp's mem to
+                    // the output. This lets Faleth's `[len][bytes]` string printer (str_print) emit
+                    // real text on the interpreter, matching the native backend.
+                    let buf = a[2].max(0) as usize;
+                    let count = a[3].max(0) as usize;
+                    let mut bytes = alloc::vec::Vec::with_capacity(count);
+                    for k in 0..count { bytes.push(self.mem.get(buf + k).copied().unwrap_or(0)); }
+                    // strip a single trailing newline into its own line (Faleth's str_print writes
+                    // byte-by-byte then a '\n'); accumulate then split on newline.
+                    let text = String::from_utf8_lossy(&bytes);
+                    if !text.is_empty() {
+                        let mut pending = self.pending_line.split_off(0);
+                        pending.push_str(&text);
+                        // split into complete lines; keep any trailing partial
+                        let mut rest = pending;
+                        while let Some(pos) = rest.find('\n') {
+                            let line: String = rest.drain(..=pos).collect();
+                            let line = line.trim_end_matches('\n').to_string();
+                            self.output.push(line);
+                        }
+                        self.pending_line = rest;
+                    }
+                    count as i64
                 } else {
                     0
                 };

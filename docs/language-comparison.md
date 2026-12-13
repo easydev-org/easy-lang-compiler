@@ -39,6 +39,7 @@ surface (the ABI's systems endpoint). This is the language *every other* languag
 | manual allocators / arena (`std/arena.fl`) | ✔ | explicit, no hidden allocation |
 | `defer` (LIFO, runs on early return) | ✔ | replaces C's `goto cleanup`; deterministic |
 | width-exact integers `i8..u64`, `usize` | ✔ | no integer-promotion footguns |
+| string literals + `str` type | ✔ | `[len][bytes]` heap strings; `print("hi")` / a `str` local / a `str`-returning call print on interpreter AND native (`str_print` writes the bytes; the SSA interpreter honours `write` syscalls) — `tests/faleth_strings.rs` |
 | `ref T` with **escape checking** | ✔ | refs to locals cannot escape (caught at compile time) |
 | `export fn` typed library ABI | ✔ | the family's systems endpoint (`library-abi.md`) |
 | **C preprocessor / macros** | ✘ | unsound, textual; not transplanted |

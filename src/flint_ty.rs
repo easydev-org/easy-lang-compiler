@@ -31,6 +31,8 @@ pub enum Ty {
     Array(alloc::boxed::Box<Ty>, usize),
     /// Dynamic list `[T]` (heap-backed, like every other core language).
     List(alloc::boxed::Box<Ty>),
+    /// A string (UTF-8 byte sequence; a packed ptr<<32|len value at the ABI, like the other langs).
+    Str,
 }
 
 impl Ty {
@@ -84,6 +86,7 @@ impl TyCtx {
             Ty::Ref(_) => 8,
             Ty::Array(elem, n) => self.size_of(elem) * n,
             Ty::List(_) => 8, // a list is a heap handle,
+            Ty::Str => 16, // packed ptr<<32|len (or a 16-byte {ptr,len}); print reads it as a string
             Ty::Struct(n) => {
                 let mut off = 0usize;
                 let mut maxa = 1usize;
@@ -107,6 +110,7 @@ impl TyCtx {
             Ty::Bool => 1,
             Ty::Array(elem, _) => self.align_of(elem),
             Ty::List(_) => 8,
+            Ty::Str => 8,
             Ty::Struct(_) => {
                 let mut maxa = 1usize;
                 if let Ty::Struct(n) = ty {
@@ -159,6 +163,7 @@ pub fn to_shared(ty: &Ty) -> crate::types::Type {
         Ty::Struct(n) => crate::types::Type::Named(n.clone()),
         Ty::Ref(_) => crate::types::Type::U64, // pointer/handle across the ABI
         Ty::Array(elem, _) | Ty::List(elem) => crate::types::Type::List(alloc::boxed::Box::new(to_shared(elem))),
+        Ty::Str => crate::types::Type::Str,
     }
 }
 
@@ -173,6 +178,7 @@ pub fn ty_text(t: &Ty) -> String {
         Ty::Ref(i) => alloc::format!("ref {}", ty_text(i)),
         Ty::Array(e, n) => alloc::format!("[{}; {}]", ty_text(e), n),
         Ty::List(e) => alloc::format!("[{}]", ty_text(e)),
+        Ty::Str => "str".into(),
     }
 }
 
@@ -212,9 +218,7 @@ pub fn parse_ty_text(t: &str) -> Result<Ty, String> {
         return Err(alloc::format!("flint: `{}` is not supported yet (needs a two-register ABI)", t));
     }
     if let Some(it) = int_ty_from_name(t) { return Ok(it); }
-    if t == "str" {
-        return Err("flint: `str` is not a Flint value type yet (strings cross the language boundary via the schema/marshal layer, not as in-language values)".to_string());
-    }
+    if t == "str" || t == "string" || t == "String" { return Ok(Ty::Str); }
     Ok(Ty::Struct(t.to_string()))
 }
 

@@ -109,4 +109,22 @@ fn str_cat(a: i64, b: i64) -> i64 {
   while i < nb { fl_str_put(p, na + i, fl_str_get(b, i)); i = i + 1; }
   return p;
 }
+// Print a heap string: each byte lives in its own 8-byte cell (low byte), so we write exactly
+// 1 byte from each cell's address, then a trailing newline. (bytes are little-endian; the low
+// byte is the character.)
+fn str_print(s: i64) -> i64 {
+  let n = str_len(s);
+  let i = 0;
+  while i < n {
+    // address of byte cell i = s + 8*(i+1); write 1 byte from there to fd 1
+    let addr = s + ((i + 1) * 8);
+    syscall(1, 1, addr, 1, 1, 0, 0);
+    i = i + 1;
+  }
+  // newline: write a single '\n' stored in a scratch string's first byte cell.
+  let nl = fl_str_alloc(1);
+  fl_str_put(nl, 0, 10);
+  syscall(1, 1, nl + 8, 1, 1, 0, 0);
+  return 0;
+}
 "#;

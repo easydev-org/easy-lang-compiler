@@ -127,6 +127,8 @@ pub enum SwitchPat {
 pub enum Expr {
     Int(i64),
     Bool(bool),
+    /// A string literal `"..."` (Faleth string).
+    Str(String),
     Var(String),
     Call { name: String, args: Vec<Expr> },
     Binary { op: BinOp, lhs: alloc::boxed::Box<Expr>, rhs: alloc::boxed::Box<Expr> },
@@ -162,7 +164,7 @@ pub enum BinOp { Add, Sub, Mul, Div, Rem, Eq, Ne, Lt, Gt, Le, Ge }
 enum Tok {
     Fn, Let, If, Else, While, Return, Yield, Async, Await, True, False, Struct, Ref, Export, Defer,
     Switch, Case, Default, For, Break, Continue, As, Import,
-    Ident(String), Int(i64),
+    Ident(String), Int(i64), Str(String),
     LParen, RParen, LBrace, RBrace, LBracket, RBracket, Semi, Comma, Colon, Arrow,
     Plus, Minus, Star, Slash, Percent, Assign, Dot, Amp, Pipe,
     EqEq, Ne, Lt, Gt, Le, Ge,
@@ -205,6 +207,21 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
             b'>' if i + 1 < b.len() && b[i + 1] == b'=' => { out.push(Tok::Ge); i += 2; }
             b'<' => { out.push(Tok::Lt); i += 1; }
             b'>' => { out.push(Tok::Gt); i += 1; }
+            b'"' => {
+                i += 1;
+                let mut buf = alloc::string::String::new();
+                while i < b.len() && b[i] != b'"' {
+                    if b[i] == b'\\' && i + 1 < b.len() {
+                        i += 1;
+                        let esc = match b[i] { b'n' => '\n', b't' => '\t', b'r' => '\r', b'"' => '"', b'\\' => '\\', other => other as char };
+                        buf.push(esc);
+                    } else { buf.push(b[i] as char); }
+                    i += 1;
+                }
+                if i >= b.len() { return Err("flint: unterminated string literal".to_string()); }
+                i += 1;
+                out.push(Tok::Str(buf));
+            }
             b'0'..=b'9' => {
                 let s = i;
                 while i < b.len() && b[i].is_ascii_digit() { i += 1; }
@@ -627,6 +644,7 @@ fn parse_field_chain(p: &mut P, mut base: Expr) -> Expr {
 fn parse_primary_atom(p: &mut P) -> Result<Expr, String> {
     match p.bump() {
         Some(Tok::Int(v)) => Ok(Expr::Int(v)),
+        Some(Tok::Str(v)) => Ok(Expr::Str(v)),
         Some(Tok::True) => Ok(Expr::Bool(true)),
         Some(Tok::False) => Ok(Expr::Bool(false)),
         Some(Tok::LParen) => { let e = parse_expr(p)?; p.eat(&Tok::RParen)?; Ok(e) }

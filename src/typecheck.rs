@@ -107,6 +107,7 @@ impl<'a> Checker<'a> {
             }
             Expr::Int(_) => Ok(Ty::I64),
             Expr::Bool(_) => Ok(Ty::Bool),
+            Expr::Str(_) => Ok(Ty::Str),
             Expr::Var(n) => self
                 .vars
                 .get(n)

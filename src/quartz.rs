@@ -642,6 +642,8 @@ impl<'a> Ck<'a> {
                 // String/collection methods: case/trim/replace return Str; len/find/bytes/index-of Int.
                 match m.as_str() {
                     "reversed" | "reverse" | "sorted" | "enumerate" | "distinct" | "take" | "drop" | "skip" | "zip" | "flatten" | "chunked" | "flatMap" | "windowed" | "zipWith" | "partition" | "keys" | "values" | "split" => Kind::List,
+                    // String-returning methods.
+                    "upper" | "uppercase" | "lower" | "lowercase" | "trim" | "replace" | "join" => Kind::Str,
                     _ => Kind::Int,
                 }
             }

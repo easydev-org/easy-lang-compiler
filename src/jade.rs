@@ -1294,6 +1294,34 @@ impl P {
                 Ok(Expr::When(Box::new(subject), arms))
             }
             Some(T::Id(n)) => {
+                // Explicit type arguments at a call site: `name<Type, ...>(args)`. Types are
+                // erased at runtime (dynamically tagged), so parse and discard them.
+                if self.at_sym("<") {
+                    let save = self.i;
+                    self.bump();
+                    let mut ok = true;
+                    // parse a comma-separated list of types until `>`
+                    loop {
+                        if self.parse_type().is_err() { ok = false; break; }
+                        if self.at_sym(",") { self.bump(); continue; }
+                        break;
+                    }
+                    if ok && self.at_sym(">") {
+                        self.bump();
+                        if self.at_sym("(") {
+                            self.bump();
+                            let mut args = Vec::new();
+                            while !self.at_sym(")") {
+                                args.push(self.parse_call_arg()?);
+                                if self.at_sym(",") { self.bump(); }
+                            }
+                            self.eat_sym(")")?;
+                            return Ok(Expr::Call(n, args));
+                        }
+                    }
+                    // not a type-arg call (e.g. `a < b`); rewind and parse normally.
+                    self.i = save;
+                }
                 if self.at_sym("(") {
                     self.bump();
                     let mut args = Vec::new();

@@ -1,0 +1,50 @@
+// Kael: explicit type arguments at a call site — `id<i64>(9)`, `pair<i64, str>(5, "x")`.
+//
+// `name<Type, ...>(args)` was mis-parsed as the comparison `name < Type > (args)` ("unknown
+// variable id"). Fix: after an identifier, if `<` begins a valid type-argument list followed by
+// `(` , parse and discard the types (erased at runtime) and emit a normal call. If it is NOT a
+// type-arg call (e.g. `a < b`), rewind and parse as a comparison, so `<` / `>` semantics are intact.
+use easy_lang_compiler::{jade, ssa_native};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+fn native(src: &str, tag: &str) -> String {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let p = jade::lower_ssa(src).expect("kael lower");
+    let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
+    let path = format!("/tmp/targ_{}_{}_{}.elf", tag, n, elf.len());
+    std::fs::write(&path, &elf).unwrap();
+    std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
+    let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
+    let _ = std::fs::remove_file(&path);
+    String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.trim() != "deinit").collect::<Vec<_>>().join(",")
+}
+
+#[test]
+fn explicit_type_arg_single() {
+    let src = "fun id<T>(x: T) -> T { return x }\nfun main() { print(id<i64>(9)) }";
+    assert_eq!(jade::run(src).unwrap(), vec!["9"]);
+    assert_eq!(native(src, "one"), "9");
+}
+
+#[test]
+fn explicit_type_arg_two_params() {
+    let src = "fun pair<A, B>(a: A, b: B) -> A { return a }\nfun main() { print(pair<i64, str>(5, \"x\")) }";
+    assert_eq!(jade::run(src).unwrap(), vec!["5"]);
+    assert_eq!(native(src, "two"), "5");
+}
+
+#[test]
+fn comparison_less_than_still_works() {
+    // The type-arg parser must not eat `a < b` (rewinds to comparison).
+    let src = "fun main() { val a = 3\nval b = 7\nprint(a < b)\nprint(b < a) }";
+    assert_eq!(jade::run(src).unwrap(), vec!["true", "false"]);
+    assert_eq!(native(src, "lt"), "1,0");
+}
+
+#[test]
+fn explicit_type_arg_in_expression() {
+    let src = "fun sq<T>(x: T) -> T { return x }\nfun main() { val r = sq<i64>(6) + 1\nprint(r) }";
+    assert_eq!(jade::run(src).unwrap(), vec!["7"]);
+    assert_eq!(native(src, "expr"), "7");
+}

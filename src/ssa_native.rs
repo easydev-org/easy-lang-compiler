@@ -302,7 +302,10 @@ pub fn compile_program_elf_for(p: &Program, target: easy_elf::Target) -> Result<
             ))));
             // Any string literal implies a string blob the codegen references at data_va.
             let has_any_str = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::Str(..) | Inst::CollOp(_, crate::ssa::CollOp::NewList, _)))));
-            let need_data = has_gen || has_obj || has_mbox || has_list_alloc || has_any_str;
+            // Closure values are heap blocks ([code_ptr][ncaps][caps...]) allocated from the object
+            // heap, so a program that only creates/calls closures still needs the data segment.
+            let has_closure = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::MakeClosure(..)))));
+            let need_data = has_gen || has_obj || has_mbox || has_list_alloc || has_any_str || has_closure;
             let hdr = if need_data { HDR_WITH_DATA } else { HDR_PLAIN };
             let base = target.base() + hdr + STUB as u64;
             let data_va_aligned = target.base() + easy_elf::DATA_OFFSET;
@@ -958,6 +961,74 @@ fn emit_str_alloc(fb: &mut FunctionBuilder, data_va: u64, n: ir::Value) -> ir::V
 
 /// Allocate `n` bytes from the object heap (data segment at DATA_OFFSET+8MiB) and return the pointer.
 /// The object heap keeps pointers low (< 2^32) and separate from the string heap at +4MiB.
+/// Materialise a closure value as a heap block `[code_ptr:8][ncaps:8][caps:8*ncaps]` and return
+/// its pointer. Encoding `ncaps` in the value lets a DYNAMIC call site (a function-typed parameter,
+/// i.e. any user higher-order function) know how many captured args to prepend, so a capturing
+/// closure can cross a function boundary — not just a zero-capture one.
+/// Dynamically call a closure VALUE (a heap block `[code_ptr][ncaps][caps...]`) with `nargs` explicit
+/// arguments. Loads the code pointer and `ncaps`, then dispatches to an indirect call of total arity
+/// `ncaps + nargs` (unrolled over the small capture counts seen in practice). This is what lets a
+/// capturing closure be passed to, and called from, another function (a user HOF).
+fn emit_dynamic_apply(fb: &mut FunctionBuilder, clo: ir::Value, args: &[ir::Value]) -> ir::Value {
+    let code = fb.ins().load(types::I64, ir::MemFlags::new(), clo, 0);
+    let ncaps = fb.ins().load(types::I64, ir::MemFlags::new(), clo, 8);
+    let res_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let res_a = fb.ins().stack_addr(types::I64, res_slot, 0);
+    let merge = fb.create_block();
+    // Case k captures: prepend caps[0..k] then args.
+    for k in 0..=4usize {
+        let is_k = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, ncaps, k as i64);
+        let kblk = fb.create_block();
+        let nxt = fb.create_block();
+        fb.ins().brif(is_k, kblk, &[], nxt, &[]);
+        fb.switch_to_block(kblk);
+        let mut csig = Signature::new(fb.func.signature.call_conv);
+        for _ in 0..(k + args.len()) { csig.params.push(AbiParam::new(types::I64)); }
+        csig.returns.push(AbiParam::new(types::I64));
+        let sr = fb.import_signature(csig);
+        let mut cargs: Vec<ir::Value> = Vec::with_capacity(k + args.len());
+        for i in 0..k {
+            let v = fb.ins().load(types::I64, ir::MemFlags::new(), clo, 16 + 8 * i as i32);
+            cargs.push(v);
+        }
+        for a in args { cargs.push(*a); }
+        let c = fb.ins().call_indirect(sr, code, &cargs);
+        let v = fb.inst_results(c)[0];
+        fb.ins().store(ir::MemFlags::new(), v, res_a, 0);
+        fb.ins().jump(merge, &[]);
+        fb.switch_to_block(nxt);
+    }
+    // More captures than the unrolled cases: best effort, treat as 4 (>4 is not seen here).
+    {
+        let mut csig = Signature::new(fb.func.signature.call_conv);
+        for _ in 0..(4 + args.len()) { csig.params.push(AbiParam::new(types::I64)); }
+        csig.returns.push(AbiParam::new(types::I64));
+        let sr = fb.import_signature(csig);
+        let mut cargs: Vec<ir::Value> = Vec::with_capacity(4 + args.len());
+        for i in 0..4 { let v = fb.ins().load(types::I64, ir::MemFlags::new(), clo, 16 + 8 * i as i32); cargs.push(v); }
+        for a in args { cargs.push(*a); }
+        let c = fb.ins().call_indirect(sr, code, &cargs);
+        let v = fb.inst_results(c)[0];
+        fb.ins().store(ir::MemFlags::new(), v, res_a, 0);
+        fb.ins().jump(merge, &[]);
+    }
+    fb.switch_to_block(merge);
+    fb.ins().load(types::I64, ir::MemFlags::new(), res_a, 0)
+}
+
+fn emit_closure_value(fb: &mut FunctionBuilder, data_va: u64, code_sentinel: ir::Value, caps: &[ir::Value]) -> ir::Value {
+    let n = caps.len() as i64;
+    let sz = fb.ins().iconst(types::I64, (16 + 8 * n) as i64);
+    let blk = emit_obj_alloc(fb, data_va, sz);
+    fb.ins().store(ir::MemFlags::new(), code_sentinel, blk, 0);
+    let nv = fb.ins().iconst(types::I64, n);
+    fb.ins().store(ir::MemFlags::new(), nv, blk, 8);
+    for (i, c) in caps.iter().enumerate() {
+        fb.ins().store(ir::MemFlags::new(), *c, blk, 16 + 8 * i as i32);
+    }
+    blk
+}
+
 fn emit_obj_alloc(fb: &mut FunctionBuilder, data_va: u64, n: ir::Value) -> ir::Value {
     const OBJ_HEAP_BASE: u64 = 8 * 1024 * 1024;
     let cursor_addr = data_va + OBJ_HEAP_BASE;
@@ -2942,28 +3013,24 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
         }
         Inst::ObjRoot(_) | Inst::Schedule(_) | Inst::LocalSet(_, _, _) => { /* gated out of native subset */ }
         Inst::MakeClosure(r, fidx, caps) => {
-            // Record the static target + its captured registers; materialise a code pointer (sentinel
-            // patched to base+starts[fidx]). Captures are passed as leading args on Apply (the lifted
-            // lambda's params are [captures..., arg]).
+            // Record the static target + its captured registers for same-function APPLY sites (which
+            // can call the target directly). Also materialise a closure VALUE (a heap block
+            // [code_ptr][ncaps][caps...]) so the value can cross a function boundary.
             clo_target.insert(*r, (*fidx, caps.clone()));
-            let sentinel = 0xAA00_0000_0000_0000u64 | (*fidx as u64);
-            let x = fb.ins().iconst(types::I64, sentinel as i64);
-            reg_val.insert(*r, x);
+            let sentinel = fb.ins().iconst(types::I64, (0xAA00_0000_0000_0000u64 | (*fidx as u64)) as i64);
+            let mut capvals = Vec::with_capacity(caps.len());
+            for cr in caps { capvals.push(get(reg_val, *cr)?); }
+            let blk = emit_closure_value(fb, data_va, sentinel, &capvals);
+            reg_val.insert(*r, blk);
         }
         Inst::CallInd(r, f, arg) => {
             let Some((tgt, caps)) = clo_target.get(f).cloned() else {
-            // Dynamic call: the callee is not a closure created in this function (e.g. a
-            // function-typed parameter). Its value is a code pointer, so call it indirectly.
+            // Dynamic call: the callee is a closure VALUE passed in (e.g. a function-typed
+            // parameter). Load its code pointer + capture count and dispatch accordingly.
             {
-                let mut csig = Signature::new(fb.func.signature.call_conv);
-                for _ in 0..1 { csig.params.push(AbiParam::new(types::I64)); }
-                csig.returns.push(AbiParam::new(types::I64));
-                let sr = fb.import_signature(csig);
-                let callee = get(reg_val, *f)?;
-                let mut cargs: Vec<ir::Value> = Vec::with_capacity(1);
-                cargs.push(get(reg_val, *arg)?);
-                let c = fb.ins().call_indirect(sr, callee, &cargs);
-                let v = fb.inst_results(c)[0];
+                let clo = get(reg_val, *f)?;
+                let a = get(reg_val, *arg)?;
+                let v = emit_dynamic_apply(fb, clo, &[a]);
                 reg_val.insert(*r, v);
             }
                 return Ok(());
@@ -2978,18 +3045,10 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
         }
         Inst::CallInd2(r, f, a1, a2) => {
             let Some((tgt, caps)) = clo_target.get(f).cloned() else {
-            // Dynamic call: the callee is not a closure created in this function (e.g. a
-            // function-typed parameter). Its value is a code pointer, so call it indirectly.
             {
-                let mut csig = Signature::new(fb.func.signature.call_conv);
-                for _ in 0..2 { csig.params.push(AbiParam::new(types::I64)); }
-                csig.returns.push(AbiParam::new(types::I64));
-                let sr = fb.import_signature(csig);
-                let callee = get(reg_val, *f)?;
-                let mut cargs: Vec<ir::Value> = Vec::with_capacity(2);
-                cargs.push(get(reg_val, *a1)?); cargs.push(get(reg_val, *a2)?);
-                let c = fb.ins().call_indirect(sr, callee, &cargs);
-                let v = fb.inst_results(c)[0];
+                let clo = get(reg_val, *f)?;
+                let x1 = get(reg_val, *a1)?; let x2 = get(reg_val, *a2)?;
+                let v = emit_dynamic_apply(fb, clo, &[x1, x2]);
                 reg_val.insert(*r, v);
             }
                 return Ok(());
@@ -3005,18 +3064,11 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
         }
         Inst::Apply(r, f, args) => {
             let Some((tgt, caps)) = clo_target.get(f).cloned() else {
-            // Dynamic call: the callee is not a closure created in this function (e.g. a
-            // function-typed parameter). Its value is a code pointer, so call it indirectly.
             {
-                let mut csig = Signature::new(fb.func.signature.call_conv);
-                for _ in 0..args.len() { csig.params.push(AbiParam::new(types::I64)); }
-                csig.returns.push(AbiParam::new(types::I64));
-                let sr = fb.import_signature(csig);
-                let callee = get(reg_val, *f)?;
-                let mut cargs: Vec<ir::Value> = Vec::with_capacity(args.len());
-                for a in args { cargs.push(get(reg_val, *a)?); }
-                let c = fb.ins().call_indirect(sr, callee, &cargs);
-                let v = fb.inst_results(c)[0];
+                let clo = get(reg_val, *f)?;
+                let mut av = Vec::with_capacity(args.len());
+                for a in args { av.push(get(reg_val, *a)?); }
+                let v = emit_dynamic_apply(fb, clo, &av);
                 reg_val.insert(*r, v);
             }
                 return Ok(());

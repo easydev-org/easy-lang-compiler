@@ -74,3 +74,22 @@ fn if_block_is_not_a_lambda() {
     let src = "fun main() { val xs = [1,2,3]\nif xs.contains(2) { println(99) } }";
     assert_eq!(native(src, "block"), "99");
 }
+
+#[test]
+fn capturing_closure_crosses_a_function_boundary() {
+    // A capturing closure passed to a user HOF: the callee must prepend the captured env. The
+    // closure VALUE is a heap block [code_ptr][ncaps][caps...] so a dynamic call site knows how many
+    // captures to prepend — previously this returned 10 (the arg alone) because the code pointer
+    // carried no capture count. Now 5 + 100 = 105.
+    let src = "fun ap(f: (i64) -> i64, x: i64) -> i64 { return f(x) }\nfun main() { val k = 100\nprintln(ap({ n -> n + k }, 5)) }";
+    assert_eq!(jade::run(src).unwrap(), vec!["105"]);
+    assert_eq!(native(src, "cap1"), "105");
+}
+
+#[test]
+fn capturing_closure_with_two_captures_crosses_boundary() {
+    // Two captured variables -> ncaps = 2 -> 5 + 10 + 20 = 35.
+    let src = "fun ap(f: (i64) -> i64, x: i64) -> i64 { return f(x) }\nfun main() { val a = 10\nval b = 20\nprintln(ap({ n -> n + a + b }, 5)) }";
+    assert_eq!(jade::run(src).unwrap(), vec!["35"]);
+    assert_eq!(native(src, "cap2"), "35");
+}

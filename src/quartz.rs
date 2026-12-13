@@ -1249,6 +1249,37 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
     })
 }
 
+fn field_kind<'a>(cx: &'a QCtx, base_kind: &K, f: &str) -> Option<Kind> {
+    if let K::Class(ix) = base_kind {
+        if let Some(c) = cx.classes.get(*ix) {
+            if let Some((_, k)) = c.fields.iter().find(|(n, _)| n == f) { return Some(*k); }
+        }
+    }
+    None
+}
+
+/// Emit an object field store, with ARC when the field is reference-typed: retain the new value
+/// (unless it is a fresh temporary whose +1 transfers to the field) and release the object the field
+/// previously held. Scalar fields are a plain store. This keeps the SSA backend-neutral: the native
+/// AOT backend cannot tell an object from a scalar at a store site, so the frontend decides.
+fn emit_field_store_obj(b: &mut Sb, obj: Reg, f: &str, val: Reg, fk: &Option<Kind>, release_temp: bool) {
+    let is_obj_field = matches!(fk, Some(Kind::Class(_)));
+    if is_obj_field {
+        // The field will own exactly one strong ref to `val`.
+        // - fresh temp (`P()`): its +1 TRANSFERS to the field -> don't retain, don't release it here.
+        // - existing binding: the field adds its own ref -> retain (the binding keeps its ref).
+        if !release_temp { b.obj_retain(val); }
+        let old = b.obj_get(obj, f);
+        b.obj_set(obj, f, val);
+        b.obj_release(old); // drop the ref the field previously held
+    } else {
+        b.obj_set(obj, f, val);
+        // scalar field: a fresh temporary object stored into a SCALAR field (only possible for a
+        // mis-typed value) is dropped; normally scalars aren't objects, so nothing to do.
+        let _ = release_temp;
+    }
+}
+
 fn q_stmts(b: &mut Sb, stmts: &[Stmt], cx: &QCtx, vars: &mut alloc::collections::BTreeMap<String, (Reg, K)>) -> Result<(), crate::ssa::SsaError> {
     macro_rules! qf { ($e:expr) => { q_expr(b, $e, cx, vars).map_err(crate::ssa::SsaError::Msg)? }; }
     for s in stmts {
@@ -1312,15 +1343,18 @@ fn q_stmts(b: &mut Sb, stmts: &[Stmt], cx: &QCtx, vars: &mut alloc::collections:
                 // for a nested field `a.i` we need the sub-record stored in field `i` of `a`, held in
                 // its own cell so `a.i.v = x` can mutate it independently (value semantics).
                 let ev0 = qf!(e);
+                // A fresh allocation stored directly into a field must transfer its +1 to the field
+                // (the object is a temporary with no binding); obj_set retains, so drop the temp ref.
+                let release_temp = matches!(e, Expr::New(_));
                 match &**rbase {
                     Expr::Field(outer, subfield) => {
-                        // inner-base = outer (must be a struct var/field); get its cell + record
+                        // `outer.subfield.f = e`. inner-base = outer; if outer is a struct the
+                        // sub-record lives in a cell (value semantics); if outer is a class/object,
+                        // `outer.subfield` is a reference, so read it and set `.f` ON THAT OBJECT.
                         let (ov, ok) = qf!(outer);
                         match ok {
                             K::Struct(oix) => {
                                 let orec = b.ref_get(ov);
-                                // A nested struct field is stored as a cell (its own ref cell), so we
-                                // mutate it in place through that cell — true independent sub-object.
                                 let subcell = b.field_get(orec, subfield);
                                 let evr = ev0.0;
                                 let sub_now = b.ref_get(subcell);
@@ -1328,7 +1362,16 @@ fn q_stmts(b: &mut Sb, stmts: &[Stmt], cx: &QCtx, vars: &mut alloc::collections:
                                 b.ref_set(subcell, nr);
                                 let _ = oix;
                             }
-                            _ => { let _ = b.obj_set(ov, subfield, ev0.0); }
+                            _ => {
+                                // Object field: get the object held in `outer.subfield`, then set
+                                // its field `f`. (Previously this wrongly did `outer.subfield = e`.)
+                                let sub_obj = b.obj_get(ov, subfield);
+                                // Determine the target field's type (of the sub-object's class) so we
+                                // can emit object-field ARC for reference-typed fields.
+                                let sub_kind = cx.classes.iter().position(|c| c.fields.iter().any(|(n, _)| n == subfield)).map(K::Class).unwrap_or(K::Int);
+                                let fk = field_kind(cx, &sub_kind, f);
+                                emit_field_store_obj(b, sub_obj, f, ev0.0, &fk, release_temp);
+                            }
                         }
                     }
                     _ => {
@@ -1336,7 +1379,10 @@ fn q_stmts(b: &mut Sb, stmts: &[Stmt], cx: &QCtx, vars: &mut alloc::collections:
                         let ev = ev0.0;
                         match k {
                             K::Struct(_) => { let rec = b.ref_get(rv); let nr = b.field_set(rec, f, ev); b.ref_set(rv, nr); }
-                            _ => b.obj_set(rv, f, ev),
+                            _ => {
+                                let fk = field_kind(cx, &k, f);
+                                emit_field_store_obj(b, rv, f, ev, &fk, release_temp);
+                            }
                         }
                     }
                 }

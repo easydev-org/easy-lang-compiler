@@ -70,3 +70,51 @@ fn three_object_chain_no_cycle_is_freed() {
     assert_eq!(out[0], "7");
     assert_eq!(out[1], "live=0");
 }
+
+#[test]
+fn nested_object_field_read_write_is_correct_and_acyclic_frees() {
+    // q.p = P(); q.p.v = 7 reads back 7 (the nested field-set targets the held object, not q.p),
+    // and the acyclic Q->P graph is fully freed (live=0).
+    let src = "class P { var v: Int; }\nclass Q { var p: P; }\nfunc main() { var q: Q = Q(); q.p = P(); q.p.v = 7; print(q.p.v); }";
+    let out = run(src);
+    assert_eq!(out[0], "7");
+    assert_eq!(out[1], "live=0");
+}
+
+#[test]
+fn three_level_chain_frees_fully() {
+    // R->Q->P chain built with fresh temporaries: correct value, and the whole graph frees (live=0).
+    let src = "class P { var v: Int; }\nclass Q { var p: P; }\nclass R { var q: Q; }\nfunc main() { var r: R = R(); r.q = Q(); r.q.p = P(); r.q.p.v = 5; print(r.q.p.v); }";
+    let out = run(src);
+    assert_eq!(out[0], "5");
+    assert_eq!(out[1], "live=0");
+}
+
+#[test]
+fn actor_field_holding_object_works() {
+    // An actor stores an object in its field via a method; reading through a method sees it.
+    let src = "class P { var v: Int; }\nactor A {\n var p: P;\n func set(x: Int) { p = P(); p.v = x; }\n func get() -> Int { return p.v; }\n}\nfunc main() { let a: A = A(); sync a.set(42); print(a.get()); }";
+    let out = run(src);
+    assert_eq!(out[0], "42");
+    assert_eq!(out[1], "live=0");
+}
+
+#[test]
+fn native_nested_object_field_does_not_free_prematurely() {
+    // Native AOT: q.p=P(); q.p.v=7 must read 7 (no premature free of the temp), exactly one deinit.
+    use easy_lang_compiler::{ssa_native};
+    let src = "class P { var v: Int; }\nclass Q { var p: P; }\nfunc main() { var q: Q = Q(); q.p = P(); q.p.v = 7; print(q.p.v); }";
+    let p = quartz::lower_ssa(src).expect("lower");
+    let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let path = format!("/tmp/sylth_cycle_nested_{}_{}.elf", n, elf.len());
+    std::fs::write(&path, &elf).unwrap();
+    std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
+    let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
+    let _ = std::fs::remove_file(&path);
+    let txt = String::from_utf8_lossy(&out.stdout);
+    // First printed line is the value 7 (deinits may follow).
+    assert!(txt.lines().next().map(|l| l.trim()) == Some("7"), "native printed: {:?}", txt);
+}

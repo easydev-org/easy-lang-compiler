@@ -85,3 +85,34 @@ fn return_inside_loop_unwinds_whole_defer_stack() {
     assert_eq!(interp(src), vec!["99", "99", "1"]);
     assert_eq!(native(src), "99\n99\n1");
 }
+
+#[test]
+fn defer_runs_after_return_value_expression_side_effects() {
+    // The return expression's side effects happen first (1), THEN the deferred call (2).
+    let src = "fn side() -> i64 { print(1); return 7; }\nfn main() -> i64 { defer print(2); return side(); }";
+    assert_eq!(interp(src), vec!["1", "2"]);
+    assert_eq!(native(src), "1\n2");
+}
+
+#[test]
+fn nested_blocks_return_unwinds_all_defers_lifo() {
+    let src = "fn main() -> i64 { defer print(1); { defer print(2); { defer print(3); return 0; } } }";
+    assert_eq!(interp(src), vec!["3", "2", "1"]);
+    assert_eq!(native(src), "3\n2\n1");
+}
+
+#[test]
+fn defer_captures_expression_result_at_defer_time() {
+    // `a * 2` is evaluated when the defer is registered (6), not at exit (a becomes 10 -> 20).
+    let src = "fn main() -> i64 { let a = 3; defer print(a * 2); a = 10; return 0; }";
+    assert_eq!(interp(src), vec!["6"]);
+    assert_eq!(native(src), "6");
+}
+
+#[test]
+fn nested_function_defers_interleave_correctly() {
+    // g's defer (2) runs when g returns, before main's defer (3). Output: 1 (g body), 2 (g defer), 3.
+    let src = "fn g() -> i64 { defer print(2); print(1); return 0; }\nfn main() -> i64 { defer print(3); g(); return 0; }";
+    assert_eq!(interp(src), vec!["1", "2", "3"]);
+    assert_eq!(native(src), "1\n2\n3");
+}

@@ -774,7 +774,15 @@ impl Interp {
         if let SVal::Obj(i) = v {
             if *i < self.obj_rc.len() && self.obj_live.get(*i).copied().unwrap_or(false) {
                 self.obj_rc[*i] -= 1;
-                if self.obj_rc[*i] <= 0 { self.obj_live[*i] = false; }
+                if self.obj_rc[*i] <= 0 {
+                    // Dealloc: cascade-release the object references held through fields, so a
+                    // multi-level acyclic graph (R -> Q -> P) tears down fully. A cycle keeps rc > 0
+                    // (each member is held by a partner) and so never reaches this branch — the leak.
+                    self.obj_live[*i] = false;
+                    let held: alloc::vec::Vec<SVal> = self.objs.get(*i)
+                        .map(|m| m.iter().map(|(_, v)| v.clone()).collect()).unwrap_or_default();
+                    for fv in held { self.release_val(&fv); }
+                }
             }
         }
     }
@@ -1708,37 +1716,22 @@ impl Interp {
                 self.set(regs, *r, out)
             }
             Inst::ObjSet(obj, name, val) => {
+                // Pure field store. Object-field ARC (retain the new value, release the old) is
+                // emitted by the FRONTEND as explicit ObjRetain/ObjRelease around this store, so the
+                // interpreter and the native AOT backend share identical SSA (native cannot tell an
+                // object from a scalar at the store site).
                 let ov = self.get(regs, *obj)?.clone();
                 let v = self.get(regs, *val)?.clone();
                 if let SVal::Obj(i) = ov {
-                    // ARC for stored fields: the object now OWNS a strong ref to the new value, so
-                    // retain it; and RELEASE whatever object reference it previously held in that
-                    // slot. This makes ownership through fields real — and makes a genuine reference
-                    // CYCLE leak (rc never reaches 0), which is exactly what a cycle detector must see.
-                    self.retain_val(&v);
-                    let oldval = self.objs.get(i).and_then(|m| m.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()));
                     if let Some(m) = self.objs.get_mut(i) {
                         match m.iter_mut().find(|(k, _)| k == name) { Some(slot) => slot.1 = v, None => m.push((name.clone(), v)) }
                     }
-                    if let Some(ov2) = oldval { self.release_val(&ov2); }
                 }
                 Ok(())
             }
             Inst::ObjRelease(obj) => {
                 let ov = self.get(regs, *obj)?.clone();
-                if let SVal::Obj(i) = ov {
-                    if i < self.obj_rc.len() && self.obj_live.get(i).copied().unwrap_or(false) {
-                        self.obj_rc[i] -= 1;
-                        if self.obj_rc[i] <= 0 {
-                            // Object is deallocated: cascade-release the object references it owned
-                            // through its fields. A reference CYCLE keeps rc > 0 (each object is held
-                            // by its partner) and so never reaches here — the classic ARC leak.
-                            self.obj_live[i] = false;
-                            let held: alloc::vec::Vec<SVal> = self.objs.get(i).map(|m| m.iter().map(|(_, v)| v.clone()).collect()).unwrap_or_default();
-                            for v in held { self.release_val(&v); }
-                        }
-                    }
-                }
+                self.release_val(&ov);
                 Ok(())
             }
             Inst::ObjRetain(obj) => {

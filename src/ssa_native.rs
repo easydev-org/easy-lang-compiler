@@ -728,6 +728,13 @@ fn emit_new_obj(fb: &mut FunctionBuilder, data_va: u64, nfields: u32) -> ir::Val
 /// the native backend. Uses proper block switching (the current block is terminated by the branch;
 /// the caller's subsequent instructions continue in the join block).
 fn emit_obj_release(fb: &mut FunctionBuilder, funcrefs: &[ir::FuncRef], ptr: ir::Value) {
+    // Null guard: a reference-typed field defaults to 0 before it is ever set; releasing that
+    // "null object" must be a no-op (dereferencing address 0 would fault).
+    let nonnull = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, ptr, 0);
+    let nn_b = fb.create_block();
+    let skip_b = fb.create_block();
+    fb.ins().brif(nonnull, nn_b, &[], skip_b, &[]);
+    fb.switch_to_block(nn_b);
     let rc = fb.ins().load(types::I64, ir::MemFlags::new(), ptr, 0);
     // Guard: a zero-refcount (already dead) release is a no-op, so double-releases stay harmless.
     let live = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThan, rc, 0);
@@ -758,6 +765,8 @@ fn emit_obj_release(fb: &mut FunctionBuilder, funcrefs: &[ir::FuncRef], ptr: ir:
     fb.switch_to_block(after_b);
     fb.ins().jump(done_b, &[]);
     fb.switch_to_block(done_b);
+    fb.ins().jump(skip_b, &[]);
+    fb.switch_to_block(skip_b);
 }
 
 /// Native generator runtime layout (all inside the writable data segment):
@@ -2061,6 +2070,35 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
             } else if matches!(b, crate::ir::B::Values) && args.len()==1 {
                 let base = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_dict_project_native(fb, base, data_va, false));
+            } else if matches!(b, crate::ir::B::OkNew | crate::ir::B::ErrNew) && args.len()==1 {
+                // Result<T,E> as a 2-word heap block: [tag @0 (1=Ok/0=Err)][payload @8].
+                let payload = get(reg_val, args[0])?;
+                let sz = fb.ins().iconst(types::I64, 16);
+                let blk = emit_obj_alloc(fb, data_va, sz);
+                let tag = fb.ins().iconst(types::I64, if matches!(b, crate::ir::B::OkNew) { 1 } else { 0 });
+                fb.ins().store(ir::MemFlags::new(), tag, blk, 0);
+                fb.ins().store(ir::MemFlags::new(), payload, blk, 8);
+                reg_val.insert(*r, blk);
+            } else if matches!(b, crate::ir::B::IsOk | crate::ir::B::IsErr) && args.len()==1 {
+                let blk = get(reg_val, args[0])?;
+                let tag = fb.ins().load(types::I64, ir::MemFlags::new(), blk, 0);
+                let want = fb.ins().iconst(types::I64, if matches!(b, crate::ir::B::IsOk) { 1 } else { 0 });
+                let eq = fb.ins().icmp(ir::condcodes::IntCC::Equal, tag, want);
+                let out = fb.ins().uextend(types::I64, eq);
+                reg_val.insert(*r, out);
+            } else if matches!(b, crate::ir::B::OkVal | crate::ir::B::ErrVal | crate::ir::B::Unwrap) && args.len()==1 {
+                let blk = get(reg_val, args[0])?;
+                let payload = fb.ins().load(types::I64, ir::MemFlags::new(), blk, 8);
+                reg_val.insert(*r, payload);
+            } else if matches!(b, crate::ir::B::UnwrapOr) && args.len()==2 {
+                // dst = if IsOk(r) then payload else default
+                let blk = get(reg_val, args[0])?;
+                let tag = fb.ins().load(types::I64, ir::MemFlags::new(), blk, 0);
+                let payload = fb.ins().load(types::I64, ir::MemFlags::new(), blk, 8);
+                let dflt = get(reg_val, args[1])?;
+                let is_ok = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, tag, 1);
+                let sel = fb.ins().select(is_ok, payload, dflt);
+                reg_val.insert(*r, sel);
             } else {
                 // other builtins not in the native subset — emit 0 (interpreter handles them).
                 let z = fb.ins().iconst(types::I64, 0);

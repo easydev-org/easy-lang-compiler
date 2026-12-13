@@ -1,5 +1,6 @@
 /target
 core
+core.*
 *.elf
 
 # SDK crates have their own build dirs

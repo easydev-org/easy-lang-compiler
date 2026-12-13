@@ -109,3 +109,47 @@ fn question_mark_at_function_top_level_still_allowed() {
                fun main() { print(g(21).okOr(-1)) }";
     assert_eq!(run(src), vec!["42"]);
 }
+
+// ---- Result on the native AOT backend (must MATCH the interpreter, not silently emit 0) ----
+//
+// Before this fix, Kael Result programs compiled and ran but printed 0 for everything: the native
+// backend had no Result<->builtin lowering and fell through to "emit 0". These pin that native
+// produces the same answers as the interpreter.
+fn native_out(src: &str) -> String {
+    use easy_lang_compiler::ssa_native;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let p = jade::lower_ssa(src).expect("kael lower");
+    let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
+    let path = format!("/tmp/kael_native_result_{}_{}.elf", n, elf.len());
+    std::fs::write(&path, &elf).unwrap();
+    std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
+    let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
+    let _ = std::fs::remove_file(&path);
+    String::from_utf8_lossy(&out.stdout).trim().replace('\n', ",")
+}
+
+#[test]
+fn native_question_mark_ok_and_err_match_interpreter() {
+    let ok = "fun f(x: i64) -> Result<i64, str> { return Ok(x) }\n\
+              fun g(x: i64) -> Result<i64, str> { val v = f(x)?\nreturn Ok(v + 1) }\n\
+              fun main() { print(g(41).okOr(-1)) }";
+    assert_eq!(native_out(ok), "42");
+    let err = "fun f(x: i64) -> Result<i64, str> { if x < 0 { return Err(\"neg\") }\nreturn Ok(x) }\n\
+               fun g(x: i64) -> Result<i64, str> { val v = f(x)?\nreturn Ok(v + 1) }\n\
+               fun main() { print(g(-5).okOr(-1)) }";
+    assert_eq!(native_out(err), "-1");
+}
+
+#[test]
+fn native_combinators_match_interpreter() {
+    let src = "fun main() { print(Ok(10).map { x -> x * 2 }.andThen { x -> Ok(x + 1) }.getOrElse(-1)) }";
+    assert_eq!(native_out(src), "21");
+}
+
+#[test]
+fn native_is_ok_and_is_err_match_interpreter() {
+    let src = "fun main() { print(Ok(5).isOk())\nprint(Err(\"e\").isErr()) }";
+    assert_eq!(native_out(src), "1,1");
+}

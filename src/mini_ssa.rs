@@ -1214,17 +1214,26 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                 // SVal::Cell(list), str, ...). Only true fixed-numeric arrays ([T;N], Var::Array) keep
                 // the 1-based ArrOp address path.
                 let is_num_array = matches!(ci.vars.get(&n), Some(Var::Array(_)));
+                let is_dict = matches!(ci.vars.get(&n), Some(Var::Dict));
                 let listoflist = matches!(ci.vars.get(&n), Some(Var::ListOfList));
                 let mut cur = b.load(&n).map_err(|e| alloc::format!("{}", e))?;
                 let mut q = p + 1;
                 let mut cur_is_list = !is_num_array;      // current value is itself a list (can index further)
                 let mut cur_is_strlist = false;
+                let mut cur_is_dict = is_dict;            // first `[k]` on a dict is a DictGet
                 loop {
                     if matches!(ci.peek(q), Some(Tk::Op(o)) if o == "[") {
                         let mut rq = q + 1;
                         let (idx, nq) = bool_expr(b, ci, rq)?; rq = nq;
                         rq = ci.expect(rq, "]")?;
-                        if cur_is_list {
+                        if cur_is_dict {
+                            // `m[k]` on a dict -> DictGet; a dict's value may itself be a list
+                            // (e.g. {Int:[Int]}), which can be indexed further.
+                            cur = b.coll_op(crate::ssa::CollOp::DictGet, &[cur, idx]);
+                            cur_is_dict = false;
+                            cur_is_list = true;   // assume the value is indexable (list); harmless for scalars
+                            cur_is_strlist = false;
+                        } else if cur_is_list {
                             cur = b.coll_op(crate::ssa::CollOp::ListGet, &[cur, idx]);
                             // after one index into a list-of-list, the element is a list again
                             cur_is_strlist = false;

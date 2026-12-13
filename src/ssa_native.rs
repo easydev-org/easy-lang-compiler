@@ -2443,6 +2443,9 @@ fn builtin_list_regs(f: &Func, list_set: &alloc::collections::BTreeSet<u32>) -> 
                         if let Some(dict) = a.first() {
                             let has_list_val = b.insts.iter().any(|i| match i {
                                 crate::ssa::Inst::CollOp(dr, crate::ssa::CollOp::NewDict, da) if dr == dict => da.iter().skip(1).step_by(2).any(|v| out.contains(v) || list_set.contains(v)),
+                                // dict built via NewDict([]) + DictSet(dict, k, listval): the dict is
+                                // DictSet's FIRST operand (its result reg is a fresh value).
+                                crate::ssa::Inst::CollOp(_, crate::ssa::CollOp::DictSet, da) if da.first() == Some(dict) => da.get(2).map(|v| out.contains(v) || list_set.contains(v)).unwrap_or(false),
                                 _ => false,
                             });
                             if has_list_val { out.insert(*r) } else { false }

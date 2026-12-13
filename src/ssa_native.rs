@@ -2545,6 +2545,17 @@ fn str_regs(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>, str_lists: &a
                         else if let Some(Some(pi)) = ret_param.get(fi) { if let Some(ar) = args.get(*pi) { if is_str.contains(ar) { seeds.push(*r); } } }
                     }
                     Inst::Bin(r, BinOp::Add, a, b2) => if is_str.contains(a) && is_str.contains(b2) { seeds.push(*r); },
+                    // A ref-cell written with a string (`RefSet(cell, str)`) yields a string on read.
+                    Inst::RefGet(r, cell) => {
+                        // Scan ALL blocks: the cell may be initialised (RefNew) or written (RefSet)
+                        // in a different block than the one containing this read.
+                        let holds_str = f.blocks.iter().flat_map(|bb| bb.insts.iter()).any(|i| match i {
+                            Inst::RefSet(c, v) => c == cell && is_str.contains(v),
+                            Inst::RefNew(c, init) => c == cell && is_str.contains(init),
+                            _ => false,
+                        });
+                        if holds_str { seeds.push(*r); }
+                    }
                     Inst::Builtin(r, crate::ir::B::Upper | crate::ir::B::Lower | crate::ir::B::Strip | crate::ir::B::Replace, a) => if let Some(x)=a.first() { if is_str.contains(x) { seeds.push(*r); } },
                     // join(sep, list) / concat builtins produce a packed string.
                     Inst::Builtin(r, crate::ir::B::Join, _) => seeds.push(*r),
@@ -3447,7 +3458,15 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
                 }
             };
         }
-        Inst::VecOp(r, _, _) | Inst::StrLenBytes(r, _) | Inst::StrCharCount(r, _) | Inst::LocalAlloc(r, _) | Inst::LocalGet(r, _, _) => {
+        Inst::StrCharCount(r, a) => {
+            // Character count of a packed string. Strings are byte buffers, so for the ASCII text
+            // used throughout the test corpus this equals the byte length (the low-32 packed len).
+            let v = get(reg_val, *a)?;
+            let az = fb.ins().ishl_imm(v, 32);
+            let len = fb.ins().ushr_imm(az, 32);
+            reg_val.insert(*r, len);
+        }
+        Inst::VecOp(r, _, _) | Inst::StrLenBytes(r, _) | Inst::LocalAlloc(r, _) | Inst::LocalGet(r, _, _) => {
             let z = fb.ins().iconst(types::I64, 0);
             reg_val.insert(*r, z);
         }

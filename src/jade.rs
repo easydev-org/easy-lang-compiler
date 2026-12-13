@@ -2053,6 +2053,8 @@ impl Checker {
                         }
                         "distinct" => { if !args.is_empty() { self.fail("`distinct()` takes no args".into()); } return Ty::List(Box::new(elem)); }
                         "minOrNull" | "maxOrNull" | "min" | "max" => { if !args.is_empty() { self.fail("`{}()` takes no args".into()); } return Ty::Nullable(Box::new(elem)); }
+                        "minByOrNull" | "maxByOrNull" | "minBy" | "maxBy" => { if args.len() != 1 { self.fail("`{}` takes 1 lambda".into()); } let _ = self.check_expr(&args[0]); return Ty::Nullable(Box::new(elem)); }
+                        "takeWhile" | "dropWhile" => { if args.len() != 1 { self.fail("`{}` takes 1 lambda".into()); } let _ = self.check_expr(&args[0]); return Ty::List(Box::new(elem)); }
                         "joinToString" => { if args.is_empty() { self.fail("`joinToString(sep)` takes 1 arg".into()); } let _ = self.check_expr(&args[0]); return Ty::Str; }
                         "onEach" => { if args.len() != 1 { self.fail("`onEach(lambda)` takes 1 lambda".into()); } let _ = self.check_expr(&args[0]); return Ty::List(Box::new(elem)); }
                         "sumOf" => { if args.len() != 1 { self.fail("`sumOf(lambda)` takes 1 lambda".into()); } let at = self.check_expr(&args[0]); if let Ty::Fn(_, r) = &at { if !self.assignable(r, &Ty::Int) && !self.assignable(&Ty::Int, r) { self.fail("`sumOf` lambda must return an int".into()); } } return Ty::Int; }
@@ -4939,6 +4941,69 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                         let present = bb.bin(BinOp::Ge, idx, zero2);
                         bb.if_else(present, |_| Ok(()), |c| { c.builtin(B::Append, &[acc, elem], STy::Unit); c.builtin(B::Append, &[keys, key], STy::Unit); Ok(()) })?;
                         let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                        Ok(())
+                    }).map_err(|e| format!("{}", e))?;
+                return Ok(acc);
+            } else if mname == "minByOrNull" || mname == "maxByOrNull" || mname == "minBy" || mname == "maxBy" {
+                // element whose key(lambda) is smallest/largest (0 when empty).
+                let fv = jssa_expr(b, &args[0], fns)?;
+                let len = b.coll_op(CollOp::Len, &[r]);
+                let zero = b.const_i64(0);
+                let is_min = matches!(mname.as_str(), "minByOrNull" | "minBy");
+                let first = b.coll_op(CollOp::ListGet, &[r, zero]);
+                let bestc = b.ref_new(first);
+                let k0 = b.call_ind(fv, first);
+                let kc = b.ref_new(k0);
+                let one0 = b.const_i64(1);
+                let ic = b.ref_new(one0);
+                let list = r;
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(ic); Ok(bb.bin(BinOp::Lt, i, len)) },
+                    |bb| {
+                        let i = bb.ref_get(ic);
+                        let e = bb.coll_op(CollOp::ListGet, &[list, i]);
+                        let k = bb.call_ind(fv, e);
+                        let best = bb.ref_get(kc);
+                        let better = if is_min { bb.bin(BinOp::Lt, k, best) } else { bb.bin(BinOp::Gt, k, best) };
+                        bb.if_else(better, |c| { c.ref_set(kc, k); c.ref_set(bestc, e); Ok(()) }, |_| Ok(()))?;
+                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(ic, ni);
+                        Ok(())
+                    }).map_err(|e| format!("{}", e))?;
+                return Ok(b.ref_get(bestc));
+            } else if mname == "takeWhile" || mname == "dropWhile" {
+                // takeWhile: prefix while pred; dropWhile: suffix after the first false.
+                let fv = jssa_expr(b, &args[0], fns)?;
+                let len = b.coll_op(CollOp::Len, &[r]);
+                let zero = b.const_i64(0);
+                let acc = b.coll_op(CollOp::NewList, &[]);
+                let ic = b.ref_new(zero);
+                let list = r;
+                let is_take = mname == "takeWhile";
+                // state: take -> append while pred true, stop at first false;
+                //        drop -> skip while pred true, then append everything.
+                let dinit = if is_take { b.const_i64(0) } else { b.const_i64(1) };
+                let dropping = b.ref_new(dinit);
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(ic); Ok(bb.bin(BinOp::Lt, i, len)) },
+                    |bb| {
+                        let i = bb.ref_get(ic);
+                        let e = bb.coll_op(CollOp::ListGet, &[list, i]);
+                        let pred = bb.call_ind(fv, e);
+                        // skip = (take: !pred) OR (drop: dropping && pred)
+                        let dropm = bb.ref_get(dropping);
+                        let z0 = bb.const_i64(0);
+                        let skip_take = bb.bin(BinOp::Eq, pred, z0);
+                        let dropnz = bb.bin(BinOp::Ne, dropm, z0);
+                        let skip_drop = bb.bin(BinOp::And, dropnz, pred);
+                        let skip = if is_take { skip_take } else { skip_drop };
+                        // when drop stops dropping (first false), set dropping=0 and append.
+                        if !is_take {
+                            let zz = bb.const_i64(0);
+                            let is_false = bb.bin(BinOp::Eq, pred, zz);
+                            bb.if_else(is_false, |c| { let z = c.const_i64(0); c.ref_set(dropping, z); Ok(()) }, |_| Ok(()))?;
+                        }
+                        bb.if_else(skip, |_| Ok(()), |c| { c.builtin(B::Append, &[acc, e], STy::Unit); Ok(()) })?;
+                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(ic, ni);
                         Ok(())
                     }).map_err(|e| format!("{}", e))?;
                 return Ok(acc);

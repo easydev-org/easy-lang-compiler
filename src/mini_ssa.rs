@@ -808,16 +808,27 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
             let name = match ci.peek(p) { Some(Tk::Id(n)) => n.clone(), _ => unreachable!() };
             // name[idx] = val
             if matches!(ci.peek(p + 1), Some(Tk::Op(o)) if o == "[") {
-                let base = match ci.vars.get(&name) { Some(Var::Array(_)) => b.load(&name).map_err(|e| alloc::format!("{}", e))?, _ => return Err(alloc::format!("index-set on non-array `{}`", name)) };
+                // A list/dict/array variable supports index assignment. Array uses 1-based ArrOp;
+                // list/dict use CollOp::DictSet (native dispatches list vs dict at runtime; the
+                // interpreter's DictSet handles both a Dict and a List cell).
+                let kind = ci.vars.get(&name).cloned();
+                let is_array = matches!(kind, Some(Var::Array(_)));
+                let is_coll = matches!(kind, Some(Var::List) | Some(Var::Dict) | Some(Var::ListOfList) | Some(Var::StrList));
+                if !is_array && !is_coll { return Err(alloc::format!("index-set on non-array/non-collection `{}`", name)); }
+                let base = b.load(&name).map_err(|e| alloc::format!("{}", e))?;
                 let mut q = p + 2;
                 let (idx, nq) = bool_expr(b, ci, q)?; q = nq;
                 q = ci.expect(q, "]")?;
                 q = ci.expect(q, "=")?;
                 let (val, nq2) = bool_expr(b, ci, q)?; q = nq2;
-                // ArrOp is 1-based; golike arrays are 0-based
-                let one = b.const_i64(1);
-                let idx1 = b.bin(BinOp::Add, idx, one);
-                b.arr_set(&[base, idx1, val]);
+                if is_array {
+                    // ArrOp is 1-based; golike arrays are 0-based
+                    let one = b.const_i64(1);
+                    let idx1 = b.bin(BinOp::Add, idx, one);
+                    b.arr_set(&[base, idx1, val]);
+                } else {
+                    b.coll_op(crate::ssa::CollOp::DictSet, &[base, idx, val]);
+                }
                 return Ok(q);
             }
             // field-set: `name . field = val` on a record

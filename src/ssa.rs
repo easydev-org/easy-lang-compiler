@@ -1655,6 +1655,8 @@ impl Interp {
                                 if idx >= 0 { v.get(idx as usize).cloned().unwrap_or(SVal::Unit) } else { SVal::Unit }
                             }
                             SVal::Dict(d) => d.iter().find(|(kk, _)| *kk == kv).map(|(_, v)| v.clone()).unwrap_or(SVal::Unit),
+                            // String receiver: index -> one-character string (matches `.chars()`).
+                            SVal::Str(st) => match kv { SVal::Int(i) if i >= 0 => st.chars().nth(i as usize).map(|c| SVal::Str(c.to_string())).unwrap_or(SVal::Unit), _ => SVal::Unit },
                             _ => SVal::Unit,
                         }
                     }

@@ -2698,7 +2698,8 @@ fn str_regs(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>, str_lists: &a
                                 crate::ssa::Inst::CollOp(_, crate::ssa::CollOp::DictSet, da) if da.first() == Some(x) => da.get(2).map(|vv| is_str.contains(vv)).unwrap_or(false),
                                 _ => false,
                             });
-                            if str_lists.contains(x) || str_valued { seeds.push(*r); }
+                            // A string receiver indexed (`s[i]`) yields a one-character string.
+                            if str_lists.contains(x) || str_valued || is_str.contains(x) { seeds.push(*r); }
                         }
                     },
                     // A string slice (substring) of a string is a string.
@@ -3914,13 +3915,48 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
                     // used as a KEY for a dict and as an element index for a list.
                     let base = get(reg_val, args[0])?;
                     let idx = get(reg_val, args[1])?;
+                    // A packed string (ptr<<32|len) has non-zero high 32 and a small low word
+                    // (byte length < 4096); detect it first so `s[i]` yields a 1-char string.
+                    let bhi = fb.ins().ushr_imm(base, 32);
+                    let blo = fb.ins().band_imm(base, 0xffff_ffff);
+                    let has_ptr = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, bhi, 0);
+                    let small_len = fb.ins().icmp_imm(ir::condcodes::IntCC::UnsignedLessThan, blo, 4096);
+                    let is_str = fb.ins().band(has_ptr, small_len);
                     let bigv = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThanOrEqual, base, 1i64 << 40);
                     let is_dex = fb.create_block();
                     let is_lst = fb.create_block();
+                    let strb = fb.create_block();
                     let join = fb.create_block();
                     let out_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
                     let out_a = fb.ins().stack_addr(types::I64, out_slot, 0);
+                    let ptr_entry = fb.create_block();
+                    fb.ins().brif(is_str, strb, &[], ptr_entry, &[]);
+                    fb.switch_to_block(ptr_entry);
                     fb.ins().brif(bigv, is_dex, &[], is_lst, &[]);
+                    fb.switch_to_block(strb);
+                    {
+                        // 1-char substring at byte idx (clamped): out = alloc(1), copy 1 byte, pack.
+                        let zero = fb.ins().iconst(types::I64, 0);
+                        let one = fb.ins().iconst(types::I64, 1);
+                        let i_neg = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedLessThan, idx, 0);
+                        let i_lo = fb.ins().select(i_neg, zero, idx);
+                        let i_gt = fb.ins().icmp(ir::condcodes::IntCC::SignedGreaterThanOrEqual, i_lo, blo);
+                        let okb = fb.create_block();
+                        let nanb = fb.create_block();
+                        fb.ins().brif(i_gt, nanb, &[], okb, &[]);
+                        fb.switch_to_block(nanb);
+                        let empty = fb.ins().iconst(types::I64, 0);
+                        fb.ins().store(ir::MemFlags::new(), empty, out_a, 0);
+                        fb.ins().jump(join, &[]);
+                        fb.switch_to_block(okb);
+                        let out = emit_str_alloc(fb, data_va, one);
+                        let src = fb.ins().iadd(bhi, i_lo);
+                        emit_memcpy(fb, out, src, one, zero);
+                        let packed = fb.ins().ishl_imm(out, 32);
+                        let res = fb.ins().bor(packed, one);
+                        fb.ins().store(ir::MemFlags::new(), res, out_a, 0);
+                        fb.ins().jump(join, &[]);
+                    }
                     fb.switch_to_block(is_dex);
                     let cap = fb.ins().load(types::I64, ir::MemFlags::new(), base, 8);
                     let is_dict = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, cap, -2);

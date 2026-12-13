@@ -78,3 +78,44 @@ fn move_in_block_persists_after_block() {
     // A move done inside a block still consumes the outer value.
     assert!(errs("fn main() { let a: str = \"hi\"; { let b: str = a; } print(a); }"));
 }
+
+// ---- field-level borrow splitting (`&s.a`) — Rust's per-field borrow, not per-variable ----
+
+#[test]
+fn allows_two_shared_borrows_of_different_fields() {
+    // Shared borrows of sibling fields coexist (splitting).
+    assert!(!errs("struct S { a: str, b: str }\nfn main() { let s: S = S { a: \"x\", b: \"y\" }; let ra: &str = &s.a; let rb: &str = &s.b; print(*ra); print(*rb); }"));
+}
+
+#[test]
+fn allows_shared_and_mut_borrows_of_different_fields() {
+    // &s.a (shared) and &mut s.b (mutable) target different fields -> legal splitting.
+    assert!(!errs("struct S { a: str, b: str }\nfn main() { let mut s: S = S { a: \"x\", b: \"y\" }; let ra: &str = &s.a; let rb: &mut str = &mut s.b; print(*ra); print(*rb); }"));
+}
+
+#[test]
+fn rejects_mut_then_shared_of_same_field() {
+    assert!(errs("struct S { a: str, b: str }\nfn main() { let mut s: S = S { a: \"x\", b: \"y\" }; let ra: &mut str = &mut s.a; let rb: &str = &s.a; print(*rb); }"));
+}
+
+#[test]
+fn rejects_reading_a_field_while_it_is_mutably_borrowed() {
+    assert!(errs("struct S { a: str, b: str }\nfn main() { let mut s: S = S { a: \"x\", b: \"y\" }; let ra: &mut str = &mut s.a; print(s.a); }"));
+}
+
+#[test]
+fn rejects_field_borrow_when_whole_struct_is_borrowed() {
+    // A whole-struct borrow overlaps every field path -> a field mut borrow conflicts.
+    assert!(errs("struct S { a: str, b: str }\nfn main() { let mut s: S = S { a: \"x\", b: \"y\" }; let r: &S = &s; let f: &mut str = &mut s.a; print(*f); }"));
+}
+
+#[test]
+fn allows_two_mutable_borrows_of_different_fields() {
+    // Two &mut on distinct fields coexist (Rust splits borrows per field).
+    assert!(!errs("struct S { a: str, b: str }\nfn main() { let mut s: S = S { a: \"x\", b: \"y\" }; let ra: &mut str = &mut s.a; let rb: &mut str = &mut s.b; print(*ra); print(*rb); }"));
+}
+
+#[test]
+fn allows_borrow_of_nested_field_path() {
+    assert!(!errs("struct Inner { x: str }\nstruct S { inner: Inner, b: str }\nfn main() { let s: S = S { inner: Inner { x: \"q\" }, b: \"y\" }; let r: &str = &s.inner.x; print(*r); }"));
+}

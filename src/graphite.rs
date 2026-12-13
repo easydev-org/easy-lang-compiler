@@ -61,8 +61,8 @@ enum Expr {
     StructLit(String, Vec<(String, Expr)>),
     /// `base.field` — struct field access.
     Field(Box<Expr>, String),
-    Borrow(String),     // &x
-    BorrowMut(String),  // &mut x
+    Borrow(String),     // &x  or  &base.field.path (path stored as "base.a.b")
+    BorrowMut(String),  // &mut x or &mut base.field.path
     Deref(Box<Expr>),   // *r
 }
 
@@ -328,8 +328,14 @@ impl P {
         if self.at("&") {
             self.bump();
             let m = if matches!(self.peek(), Some(T::Kw(k)) if k == "mut") { self.bump(); true } else { false };
-            let n = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("borrow target, got {:?}", o)) };
-            return Ok(if m { Expr::BorrowMut(n) } else { Expr::Borrow(n) });
+            let mut path = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("borrow target, got {:?}", o)) };
+            // Allow a field path: `&s.a.b` (borrow splitting on struct fields).
+            while self.at(".") {
+                self.bump();
+                let f = match self.bump() { Some(T::Id(f)) => f, o => return Err(format!("field after `.` in borrow, got {:?}", o)) };
+                path.push('.'); path.push_str(&f);
+            }
+            return Ok(if m { Expr::BorrowMut(path) } else { Expr::Borrow(path) });
         }
         if self.at("*") { self.bump(); return Ok(Expr::Deref(Box::new(self.parse_postfix()?))); }
         if matches!(self.peek(), Some(T::Kw(k)) if k == "await") { self.bump(); return Ok(Expr::Await(Box::new(self.parse_postfix()?))); }
@@ -423,11 +429,54 @@ impl P {
 
 #[derive(Clone, Copy, PartialEq)]
 enum St { Owned, Moved, Dropped }
-#[derive(Clone, Copy, PartialEq)]
-enum Borrow { None, Shared(u32), Mut }
+
+/// One active borrow: a path within the base variable (`""` = whole var, `"a"` = field `a`, ...)
+/// and whether it is mutable. Field paths enable borrow SPLITTING: `&s.a` and `&mut s.b` coexist.
+#[derive(Clone, PartialEq)]
+struct Loan { path: alloc::string::String, is_mut: bool }
 
 #[derive(Clone)]
-struct VarInfo { ty: Ty, mutable: bool, st: St, borrow: Borrow }
+struct VarInfo { ty: Ty, mutable: bool, st: St, loans: alloc::vec::Vec<Loan> }
+
+impl VarInfo {
+    fn new(ty: Ty, mutable: bool) -> Self { VarInfo { ty, mutable, st: St::Owned, loans: alloc::vec::Vec::new() } }
+    /// Does any active loan conflict with a new access at `path`? A loan at an ancestor/descendant
+    /// path conflicts; disjoint sibling paths (splitting) do not. Shared loans conflict only with
+    /// mutable access; a mutable loan conflicts with everything.
+    fn conflicts(&self, path: &str, want_mut: bool) -> Option<Loan> {
+        for l in &self.loans {
+            if paths_overlap(&l.path, path) && (l.is_mut || want_mut) { return Some(l.clone()); }
+        }
+        None
+    }
+}
+
+/// Two field paths overlap if one is a prefix of the other at a `.` boundary (or either is "").
+fn paths_overlap(a: &str, b: &str) -> bool {
+    if a.is_empty() || b.is_empty() { return true; }
+    if a == b { return true; }
+    let ap = a.starts_with(b) && a.as_bytes().get(b.len()) == Some(&b'.');
+    let bp = b.starts_with(a) && b.as_bytes().get(a.len()) == Some(&b'.');
+    ap || bp
+}
+
+/// Split a borrow path "s.a.b" into (base="s", rest="a.b"). A bare "s" yields ("s", "").
+fn split_path(p: &str) -> (&str, &str) {
+    match p.find('.') { Some(i) => (&p[..i], &p[i + 1..]), None => (p, "") }
+}
+
+/// Resolve the type at `path` (dotted field path within a struct type). `""` = the type itself.
+fn field_ty<'a>(base: &'a Ty, path: &str, structs: &'a alloc::collections::BTreeMap<String, alloc::vec::Vec<(String, Ty)>>) -> Option<&'a Ty> {
+    if path.is_empty() { return Some(base); }
+    let mut cur = base;
+    for seg in path.split('.') {
+        let sn = match cur { Ty::Struct(n) => n, _ => return None };
+        let fields = structs.get(sn)?;
+        let (_, t) = fields.iter().find(|(n, _)| n == seg)?;
+        cur = t;
+    }
+    Some(cur)
+}
 
 #[derive(Clone, Debug)]
 pub struct OwErr(pub String);
@@ -462,8 +511,10 @@ impl Ck {
                     St::Dropped => self.fail(format!("use of dropped value `{}`", n)),
                     St::Owned => {}
                 }
-                // Borrow checker: reading a value while it is MUTABLY borrowed is a conflict.
-                if let Borrow::Mut = v.borrow { self.fail(format!("cannot read `{}` while it is mutably borrowed", n)); }
+                // Reading the whole value conflicts with any mutable loan that overlaps the whole var.
+                if v.conflicts("", false).is_some() && v.loans.iter().any(|l| l.is_mut && paths_overlap(&l.path, "")) {
+                    self.fail(format!("cannot read `{}` while it is mutably borrowed", n));
+                }
                 v.ty
             }
             None => Ty::Int,
@@ -474,10 +525,7 @@ impl Ck {
     /// non-Copy type becomes Moved.
     fn move_out(&mut self, n: &str) {
         if let Some(v) = self.vars.get(n).cloned() {
-            match v.borrow {
-                Borrow::Shared(_) | Borrow::Mut => { self.fail(format!("cannot move `{}` while it is borrowed", n)); }
-                Borrow::None => {}
-            }
+            if !v.loans.is_empty() { self.fail(format!("cannot move `{}` while it is borrowed", n)); }
             match v.st {
                 St::Moved => self.fail(format!("use of moved value `{}`", n)),
                 St::Dropped => self.fail(format!("use of dropped value `{}`", n)),
@@ -501,7 +549,7 @@ impl Ck {
                     let elem_ty = match &recv_ty { Ty::List(e) => (**e).clone(), _ => Ty::Int };
                     if let Expr::Lambda(params, body) = &args[li] {
                         let saved: Vec<(String, Option<VarInfo>)> = params.iter().map(|p| (p.clone(), self.vars.get(p).cloned())).collect();
-                        for p in params { self.vars.insert(p.clone(), VarInfo { ty: elem_ty.clone(), mutable: false, st: St::Owned, borrow: Borrow::None }); }
+                        for p in params { self.vars.insert(p.clone(), VarInfo::new(elem_ty.clone(), false)); }
                         let _ = self.check_expr(body);
                         for (p, old) in saved { match old { Some(v) => { self.vars.insert(p, v); }, None => { self.vars.remove(&p); } } }
                     }
@@ -537,7 +585,7 @@ impl Ck {
             Expr::Lambda(params, body) => {
                 // Bind lambda params as i64 while checking the body (capture-free closures).
                 let saved: alloc::vec::Vec<(String, Option<VarInfo>)> = params.iter().map(|p| (p.clone(), self.vars.get(p).cloned())).collect();
-                for p in params { self.vars.insert(p.clone(), VarInfo { ty: Ty::Int, mutable: false, st: St::Owned, borrow: Borrow::None }); }
+                for p in params { self.vars.insert(p.clone(), VarInfo::new(Ty::Int, false)); }
                 let _ = self.check_expr(body);
                 for (p, old) in saved { match old { Some(v) => { self.vars.insert(p, v); }, None => { self.vars.remove(&p); } } }
                 Ty::Int
@@ -572,6 +620,18 @@ impl Ck {
                 Ty::Struct(name.clone())
             }
             Expr::Field(base, field) => {
+                // Path-aware read: a shared loan on a sibling field must not block reading this
+                // field (borrow splitting). If the base is itself a field path, extend it.
+                if let Expr::Var(vn) = &**base {
+                    if let Some(v) = self.vars.get(vn).cloned() {
+                        match v.st { St::Moved => self.fail(format!("use of moved value `{}`", vn)), St::Dropped => self.fail(format!("use of dropped value `{}`", vn)), St::Owned => {} }
+                        if v.loans.iter().any(|l| l.is_mut && paths_overlap(&l.path, field)) {
+                            self.fail(format!("cannot read `{}.{}` while it is mutably borrowed", vn, field));
+                        }
+                        let ft = field_ty(&v.ty, field, &self.structs).cloned();
+                        return match ft { Some(t) => t, None => Ty::Int };
+                    }
+                }
                 let bt = self.check_expr(base);
                 match &bt {
                     Ty::Struct(sname) => {
@@ -627,28 +687,32 @@ impl Ck {
                 }
                 ret
             }
-            Expr::Borrow(n) => {
-                if let Some(v) = self.vars.get(n).cloned() {
-                    match v.st { St::Moved => self.fail(format!("cannot borrow moved value `{}`", n)), St::Dropped => self.fail(format!("cannot borrow dropped value `{}`", n)), St::Owned => {} }
-                    match v.borrow {
-                        Borrow::Mut => self.fail(format!("cannot shared-borrow `{}`: it is mutably borrowed", n)),
-                        _ => { let cnt = match v.borrow { Borrow::Shared(c) => c + 1, _ => 1 }; if let Some(x) = self.vars.get_mut(n) { x.borrow = Borrow::Shared(cnt); } }
+            Expr::Borrow(path) => {
+                let (base, fpath) = split_path(path);
+                if let Some(v) = self.vars.get(base).cloned() {
+                    match v.st { St::Moved => self.fail(format!("cannot borrow moved value `{}`", base)), St::Dropped => self.fail(format!("cannot borrow dropped value `{}`", base)), St::Owned => {} }
+                    // Field splitting: conflict only with a MUTABLE loan that overlaps this path.
+                    if let Some(l) = v.loans.iter().find(|l| l.is_mut && paths_overlap(&l.path, fpath)) {
+                        self.fail(format!("cannot shared-borrow `{}`: `{}` is mutably borrowed", path, l.path));
                     }
-                    Ty::Ref(Box::new(v.ty))
-                } else { self.fail(format!("unknown variable `{}`", n)); Ty::Int }
+                    if let Some(x) = self.vars.get_mut(base) { x.loans.push(Loan { path: alloc::string::String::from(fpath), is_mut: false }); }
+                    // Reference type: the field's type if a path, else the var's type.
+                    let ft = field_ty(&v.ty, fpath, &self.structs).cloned().unwrap_or(v.ty.clone());
+                    Ty::Ref(Box::new(ft))
+                } else { self.fail(format!("unknown variable `{}`", base)); Ty::Int }
             }
-            Expr::BorrowMut(n) => {
-                if let Some(v) = self.vars.get(n).cloned() {
-                    if !v.mutable { self.fail(format!("cannot mutably borrow immutable `{}`", n)); }
-                    match v.st { St::Moved => self.fail(format!("cannot borrow moved value `{}`", n)), St::Dropped => self.fail(format!("cannot borrow dropped value `{}`", n)), St::Owned => {} }
-                    match v.borrow {
-                        Borrow::None => {}
-                        Borrow::Shared(_) => self.fail(format!("cannot mutably borrow `{}`: it is already borrowed", n)),
-                        Borrow::Mut => self.fail(format!("cannot mutably borrow `{}`: already mutably borrowed", n)),
+            Expr::BorrowMut(path) => {
+                let (base, fpath) = split_path(path);
+                if let Some(v) = self.vars.get(base).cloned() {
+                    if !v.mutable { self.fail(format!("cannot mutably borrow immutable `{}`", base)); }
+                    match v.st { St::Moved => self.fail(format!("cannot borrow moved value `{}`", base)), St::Dropped => self.fail(format!("cannot borrow dropped value `{}`", base)), St::Owned => {} }
+                    if let Some(l) = v.loans.iter().find(|l| paths_overlap(&l.path, fpath)) {
+                        self.fail(format!("cannot mutably borrow `{}`: `{}` is already borrowed", path, l.path));
                     }
-                    if let Some(x) = self.vars.get_mut(n) { x.borrow = Borrow::Mut; }
-                    Ty::RefMut(Box::new(v.ty))
-                } else { self.fail(format!("unknown variable `{}`", n)); Ty::Int }
+                    if let Some(x) = self.vars.get_mut(base) { x.loans.push(Loan { path: alloc::string::String::from(fpath), is_mut: true }); }
+                    let ft = field_ty(&v.ty, fpath, &self.structs).cloned().unwrap_or(v.ty.clone());
+                    Ty::RefMut(Box::new(ft))
+                } else { self.fail(format!("unknown variable `{}`", base)); Ty::Int }
             }
             Expr::Deref(r) => { let t = self.check_expr(r); match t { Ty::Ref(i) | Ty::RefMut(i) => *i, other => { self.fail(format!("cannot deref non-reference `{}`", other.show())); Ty::Int } } }
         }
@@ -667,7 +731,7 @@ impl Ck {
                 if it != *ty && !(ty.is_owned() && it.is_owned()) {
                     self.fail(format!("cannot init `{}` of type `{}` with `{}`", name, ty.show(), it.show()));
                 }
-                self.vars.insert(name.clone(), VarInfo { ty: ty.clone(), mutable: *mutable, st: St::Owned, borrow: Borrow::None });
+                self.vars.insert(name.clone(), VarInfo::new(ty.clone(), *mutable));
                 self.locals.insert(name.clone());
             }
             Stmt::Assign(name, e) => {
@@ -676,7 +740,7 @@ impl Ck {
                 match self.vars.get(name).cloned() {
                     Some(v) => {
                         if !v.mutable { self.fail(format!("cannot assign to immutable `{}`", name)); }
-                        match v.borrow { Borrow::Shared(_) | Borrow::Mut => self.fail(format!("cannot assign to `{}` while borrowed", name)), Borrow::None => {} }
+                        if !v.loans.is_empty() { self.fail(format!("cannot assign to `{}` while borrowed", name)); }
                         if t != v.ty && !(v.ty.is_owned() && t.is_owned()) { self.fail(format!("cannot assign `{}` to `{}`", t.show(), name)); }
                         if let Some(x) = self.vars.get_mut(name) { x.st = St::Owned; }
                     }
@@ -685,7 +749,7 @@ impl Ck {
             }
             Stmt::Drop(name) => {
                 if let Some(v) = self.vars.get(name).cloned() {
-                    match v.borrow { Borrow::None => {}, _ => self.fail(format!("cannot drop `{}` while borrowed", name)) }
+                    if !v.loans.is_empty() { self.fail(format!("cannot drop `{}` while borrowed", name)); }
                     match v.st { St::Moved => self.fail(format!("cannot drop moved value `{}`", name)), St::Dropped => self.fail(format!("double drop of `{}`", name)), St::Owned => {} }
                     if let Some(x) = self.vars.get_mut(name) { x.st = St::Dropped; }
                 } else { self.fail(format!("drop of unknown `{}`", name)); }
@@ -733,14 +797,14 @@ impl Ck {
             Stmt::Yield(e) => { let _ = self.check_expr(e); }
             Stmt::ForIn { var, list, body } => {
                 let _lt = self.check_expr(list);
-                let prev = self.vars.insert(var.clone(), VarInfo { ty: Ty::Int, mutable: false, st: St::Owned, borrow: Borrow::None });
+                let prev = self.vars.insert(var.clone(), VarInfo::new(Ty::Int, false));
                 self.check_stmts(body);
                 match prev { Some(p) => { self.vars.insert(var.clone(), p); }, None => { self.vars.remove(var); } }
             }
             Stmt::ForRange { var, lo, hi, body } => {
                 let lt = self.check_expr(lo); let ht = self.check_expr(hi);
                 if lt != Ty::Int || ht != Ty::Int { self.fail("for-range bounds must be i64".into()); }
-                let prev = self.vars.insert(var.clone(), VarInfo { ty: Ty::Int, mutable: false, st: St::Owned, borrow: Borrow::None });
+                let prev = self.vars.insert(var.clone(), VarInfo::new(Ty::Int, false));
                 self.check_stmts(body);
                 match prev { Some(p) => { self.vars.insert(var.clone(), p); }, None => { self.vars.remove(var); } }
             }
@@ -771,7 +835,7 @@ pub fn check(src: &str) -> Result<(), OwErr> {
     }
     for f in &funcs {
         let mut ck = Ck { vars: BTreeMap::new(), locals: alloc::collections::BTreeSet::new(), sigs: sigs.clone(), structs: p.structs.clone(), cur_ret: f.ret.clone(), err: None };
-        for (n, t) in &f.params { ck.vars.insert(n.clone(), VarInfo { ty: t.clone(), mutable: false, st: St::Owned, borrow: Borrow::None }); }
+        for (n, t) in &f.params { ck.vars.insert(n.clone(), VarInfo::new(t.clone(), false)); }
         ck.check_stmts(&f.body);
         if let Some(e) = ck.err.take() { return Err(OwErr(format!("in fn `{}`: {}", f.name, e))); }
     }
@@ -802,7 +866,7 @@ fn lower_to_flint(src: &str) -> Result<String, String> {
             Expr::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
             Expr::Str(s) => { out.push('"'); out.push_str(s); out.push('"'); }
             Expr::Var(n) => out.push_str(n),
-            Expr::Borrow(n) | Expr::BorrowMut(n) => out.push_str(n), // erased
+            Expr::Borrow(n) | Expr::BorrowMut(n) => { let base = split_path(n).0; out.push_str(base); } // erased (borrow -> base value)
             Expr::Deref(r) => ex(r, out),                            // erased
             Expr::Neg(x) => { out.push_str("(0 - "); ex(x, out); out.push(')'); }
             Expr::Bin(op, a, b) => { out.push('('); ex(a, out); out.push(' '); out.push_str(op); out.push(' '); ex(b, out); out.push(')'); }
@@ -962,8 +1026,15 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
         }
         Expr::Var(n) => b.load(n).or_else(|_| vars.get(n).copied().ok_or_else(|| format!("graphite ssa: undefined `{}`", n)))?,
         Expr::Neg(x) => { let a = g_expr(b, x, fns, vars)?; b.neg(a) }
-        Expr::Borrow(n) => *vars.get(n).ok_or_else(|| format!("borrow undefined `{}`", n))?, // &x = copy
-        Expr::BorrowMut(n) => *vars.get(n).ok_or_else(|| format!("borrow undefined `{}`", n))?,
+        Expr::Borrow(path) | Expr::BorrowMut(path) => {
+            // Borrows are erased to a value copy at codegen (ownership already checked). A field
+            // path `&s.a.b` loads `s` then walks the fields.
+            let mut it = path.split('.');
+            let base = it.next().unwrap_or("");
+            let mut reg = *vars.get(base).ok_or_else(|| format!("borrow undefined `{}`", base))?;
+            for f in it { reg = b.field_get(reg, f); }
+            reg
+        }
         Expr::Deref(r) => g_expr(b, r, fns, vars)?, // *ref = identity (ref is a copy)
         Expr::Bin(op, x, y) => {
             let a = g_expr(b, x, fns, vars)?;

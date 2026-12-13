@@ -399,6 +399,7 @@ fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], ret_str: &alloc::col
     let str_set = str_regs(f, ret_str);
     let dict_set = dict_regs(f, ret_dict);
     let rec_slot = build_rec_slot(f, ret_rec);
+    let lol_set = list_of_list_regs(f, &list_set);
 
     // Emit blocks. Entry gets the function params as its block params.
     for (bi, b) in f.blocks.iter().enumerate() {
@@ -410,7 +411,7 @@ fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], ret_str: &alloc::col
             reg_val.insert(*p, *v);
         }
         for ins in &b.insts {
-            emit_inst(&mut fb, &mut reg_val, &mut slots, &mut clo_target, ins, &funcrefs, field_index, nfields, base, &list_set, &dict_set, strs, data_va, &str_set, &rec_slot)?;
+            emit_inst(&mut fb, &mut reg_val, &mut slots, &mut clo_target, ins, &funcrefs, field_index, nfields, base, &list_set, &dict_set, strs, data_va, &str_set, &rec_slot, &lol_set)?;
         }
         match &b.term {
             Term::Jmp(t, args) => {
@@ -549,7 +550,7 @@ fn emit_write_byte(fb: &mut FunctionBuilder, fr: ir::FuncRef, byte: u8) {
 /// Print a native list `[len @0][_ @8][elem_i @ 16+8*i]` as `[e0, e1, ...]` + newline, matching the
 /// interpreter's rendering. Elements are integers (the native subset); a byte pointer from a Str
 /// element would render as its packed bits, but strings-in-lists are out of the native subset.
-fn emit_print_list(fb: &mut FunctionBuilder, fr: ir::FuncRef, list: ir::Value) {
+fn emit_print_list(fb: &mut FunctionBuilder, fr: ir::FuncRef, list: ir::Value, elem_is_list: bool, newline: bool) {
     emit_write_byte(fb, fr, b'[');
     let len = fb.ins().load(types::I64, ir::MemFlags::new(), list, 0);
     // loop var i on a stack slot, mutated each iteration.
@@ -581,13 +582,13 @@ fn emit_print_list(fb: &mut FunctionBuilder, fr: ir::FuncRef, list: ir::Value) {
     let o16 = fb.ins().iadd_imm(off, 16);
     let addr = fb.ins().iadd(list, o16);
     let elem = fb.ins().load(types::I64, ir::MemFlags::new(), addr, 0);
-    emit_print_int_nonl(fb, fr, elem);
+    if elem_is_list { emit_print_list(fb, fr, elem, false, false); } else { emit_print_int_nonl(fb, fr, elem); }
     let ni = fb.ins().iadd_imm(i, 1);
     fb.ins().store(ir::MemFlags::new(), ni, iaddr, 0);
     fb.ins().jump(hdr, &[]);
     fb.switch_to_block(done);
     emit_write_byte(fb, fr, b']');
-    emit_write_byte(fb, fr, 10); // newline
+    if newline { emit_write_byte(fb, fr, 10); }
 }
 /// Print one dict key/value: if the value is a packed string (high 32 = pointer, low 32 = a small
 /// length), render it as text; otherwise as an integer. This matches the interpreter, where a map
@@ -2103,7 +2104,25 @@ fn emit_print_record(fb: &mut FunctionBuilder, fr: ir::FuncRef, val: ir::Value, 
     emit_write_byte(fb, fr, 10);
 }
 
-fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, slots: &mut BTreeMap<u32, ir::StackSlot>, clo_target: &mut BTreeMap<u32, (u16, Vec<u32>)>, ins: &Inst, funcrefs: &[ir::FuncRef], field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, list_set: &alloc::collections::BTreeSet<u32>, dict_set: &alloc::collections::BTreeSet<u32>, strs: &BTreeMap<String, (u64,u64)>, data_va: u64, str_set: &alloc::collections::BTreeSet<u32>, rec_slot: &alloc::collections::BTreeMap<u32, (alloc::vec::Vec<alloc::string::String>, bool)>) -> Result<(), String> {
+
+/// Registers holding a LIST-OF-LISTS: a `NewList` whose element operands are themselves lists.
+/// Used so `print([[1,2],[3]])` recurses into each inner list instead of printing raw pointers.
+fn list_of_list_regs(f: &Func, list_set: &alloc::collections::BTreeSet<u32>) -> alloc::collections::BTreeSet<u32> {
+    use crate::ssa::Inst;
+    let mut out: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
+    for b in &f.blocks {
+        for ins in &b.insts {
+            if let Inst::CollOp(r, crate::ssa::CollOp::NewList, operands) = ins {
+                if !operands.is_empty() && operands.iter().all(|x| list_set.contains(x)) {
+                    out.insert(*r);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, slots: &mut BTreeMap<u32, ir::StackSlot>, clo_target: &mut BTreeMap<u32, (u16, Vec<u32>)>, ins: &Inst, funcrefs: &[ir::FuncRef], field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, list_set: &alloc::collections::BTreeSet<u32>, dict_set: &alloc::collections::BTreeSet<u32>, strs: &BTreeMap<String, (u64,u64)>, data_va: u64, str_set: &alloc::collections::BTreeSet<u32>, rec_slot: &alloc::collections::BTreeMap<u32, (alloc::vec::Vec<alloc::string::String>, bool)>, lol_set: &alloc::collections::BTreeSet<u32>) -> Result<(), String> {
     match ins {
         Inst::Null(r) => { let z = fb.ins().iconst(types::I64, 0); reg_val.insert(*r, z); }
         Inst::I64(r, v) => {
@@ -2880,8 +2899,9 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
                 // A dict value: render `{k v, k v, ...}` + newline (matching the interpreter's Map).
                 emit_print_dict(fb, fr, v);
             } else if list_set.contains(a) {
-                // A list value: render `[e0, e1, ...]` + newline (matching the interpreter).
-                emit_print_list(fb, fr, v);
+                // A list value: render `[e0, e1, ...]` + newline (matching the interpreter). A
+                // list-of-lists recurses into each inner list.
+                emit_print_list(fb, fr, v, lol_set.contains(a), true);
             } else if str_set.contains(a) {
                 // write(1, ptr, len) then write(1, "\n", 1)
                 let ptr = fb.ins().ushr_imm(v, 32);

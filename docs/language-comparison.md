@@ -243,7 +243,9 @@ The five languages are **not five islands**. The family is built so they compose
   `{k: v, ...}` dict literals (previously the parser hung on them) — `tests/map_print.rs`; a **struct
   prints as `{f: v, ...}`** including a returned struct (interprocedural); a cell-wrapped record
   (Sylth value structs) and a direct record base (Kael data classes) both render, with fields sorted
-  by name and a packed-string `__type` printed as text, matching the interpreter — `tests/struct_print.rs`.
+  by name and a packed-string `__type` printed as text, matching the interpreter — `tests/struct_print.rs`;
+  a **nested list (`[[1,2],[3]]`)** recurses into each inner list (one newline on the outermost only),
+  matching the interpreter, for Sylth/Kael/Gorn — `tests/nested_list_print.rs`.
 - **Five languages ABI-parity:** the same `add(i64,i64)->i64` is byte-identical across Faleth, Kael,
   Ruven, Sylth and Gorn (`tests/abi_cross_language.rs`).
 - **Cross-language in one ELF:** a Ruven/Gorn/Sylth/Kael program calls a Faleth `export fn` by its

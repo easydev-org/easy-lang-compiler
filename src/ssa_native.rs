@@ -402,6 +402,9 @@ fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::col
     let rec_slot = build_rec_slot(f, ret_rec);
     let lol_set = list_of_list_regs(f, &list_set);
     let str_list_set = str_list_regs(f);
+    let builtin_list_set = builtin_list_regs(f);
+    let mut print_list_set = list_set.clone();
+    print_list_set.extend(builtin_list_set.iter().copied());
 
     // Emit blocks. Entry gets the function params as its block params.
     for (bi, b) in f.blocks.iter().enumerate() {
@@ -413,7 +416,7 @@ fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::col
             reg_val.insert(*p, *v);
         }
         for ins in &b.insts {
-            emit_inst(&mut fb, &mut reg_val, &mut slots, &mut clo_target, ins, &funcrefs, field_index, nfields, base, &list_set, &dict_set, strs, data_va, &str_set, &rec_slot, &lol_set, &str_list_set)?;
+            emit_inst(&mut fb, &mut reg_val, &mut slots, &mut clo_target, ins, &funcrefs, field_index, nfields, base, &list_set, &dict_set, strs, data_va, &str_set, &rec_slot, &lol_set, &str_list_set, &print_list_set)?;
         }
         match &b.term {
             Term::Jmp(t, args) => {
@@ -2230,7 +2233,13 @@ fn list_regs(f: &Func, ret_list: &alloc::collections::BTreeSet<u16>, global_list
                 match ins {
                     Inst::CollOp(r, CollOp::NewList, _) | Inst::CollOp(r, CollOp::Concat, _) => seeds.push(*r),
                     Inst::Copy(r, a) => if is_list.contains(a) { seeds.push(*r); },
-                    Inst::CollOp(_, CollOp::ListGet, a) => { if let Some(x) = a.first() { seeds.push(*x); } }
+                    // A ListGet/DictGet yields a list ONLY when the base is itself a list-of-lists.
+                    // (For a flat list the element is a scalar/str; marking it a list made Print
+                    // render the element via the list path -> empty.) The base `*x` is a list-of-lists
+                    // if it was a NewList built from list operands (see lol_set); we approximate that
+                    // here by requiring the base to already be in `is_list` AND a NewList-of-lists,
+                    // which is handled by the separate lol_set analysis. So DO NOT seed the element
+                    // as a list here.
                     Inst::Builtin(r, crate::ir::B::Append, a) => { if let Some(x) = a.first() { seeds.push(*x); } seeds.push(*r); }
                     Inst::Builtin(r, crate::ir::B::Split, _) => seeds.push(*r),
                     Inst::Call(r, fi, _) => { if ret_list.contains(fi) { seeds.push(*r); } }
@@ -2343,7 +2352,35 @@ fn list_of_list_regs(f: &Func, list_set: &alloc::collections::BTreeSet<u32>) -> 
     out
 }
 
-fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, slots: &mut BTreeMap<u32, ir::StackSlot>, clo_target: &mut BTreeMap<u32, (u16, Vec<u32>)>, ins: &Inst, funcrefs: &[ir::FuncRef], field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, list_set: &alloc::collections::BTreeSet<u32>, dict_set: &alloc::collections::BTreeSet<u32>, strs: &BTreeMap<String, (u64,u64)>, data_va: u64, str_set: &alloc::collections::BTreeSet<u32>, rec_slot: &alloc::collections::BTreeMap<u32, (alloc::vec::Vec<alloc::string::String>, bool)>, lol_set: &alloc::collections::BTreeSet<u32>, str_list_set: &alloc::collections::BTreeSet<u32>) -> Result<(), String> {
+
+/// Registers holding a list produced by a list-returning BUILTIN (Sorted/Keys/Values/Reversed/
+/// Enumerate/Split). These carry a real list pointer; using a PRINT-ONLY set (distinct from
+/// list_regs, which drives Bin-Add etc.) lets `print(m.keys())` render without disturbing element
+/// access/other semantics.
+fn builtin_list_regs(f: &Func) -> alloc::collections::BTreeSet<u32> {
+    use crate::ssa::Inst;
+    let mut out: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for b in &f.blocks {
+            for ins in &b.insts {
+                let add = match ins {
+                    Inst::Builtin(r, crate::ir::B::Sorted | crate::ir::B::Reversed | crate::ir::B::Enumerate
+                        | crate::ir::B::Keys | crate::ir::B::Values | crate::ir::B::Split, _) => { if out.insert(*r) { true } else { false } }
+                    Inst::Copy(r, a) => { if out.contains(a) { if out.insert(*r) { true } else { false } } else { false } }
+                    Inst::Call(r, fi, _) => { if out.contains(&(*fi as u32)) { false } else { false } } // (calls handled via ret_list)
+                    _ => false,
+                };
+                let _ = add;
+            }
+        }
+    }
+    out
+}
+
+
+fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, slots: &mut BTreeMap<u32, ir::StackSlot>, clo_target: &mut BTreeMap<u32, (u16, Vec<u32>)>, ins: &Inst, funcrefs: &[ir::FuncRef], field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, list_set: &alloc::collections::BTreeSet<u32>, dict_set: &alloc::collections::BTreeSet<u32>, strs: &BTreeMap<String, (u64,u64)>, data_va: u64, str_set: &alloc::collections::BTreeSet<u32>, rec_slot: &alloc::collections::BTreeMap<u32, (alloc::vec::Vec<alloc::string::String>, bool)>, lol_set: &alloc::collections::BTreeSet<u32>, str_list_set: &alloc::collections::BTreeSet<u32>, print_list_set: &alloc::collections::BTreeSet<u32>) -> Result<(), String> {
     match ins {
         Inst::Null(r) => { let z = fb.ins().iconst(types::I64, 0); reg_val.insert(*r, z); }
         Inst::I64(r, v) => {
@@ -3126,9 +3163,9 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
             } else if dict_set.contains(a) {
                 // A dict value: render `{k v, k v, ...}` + newline (matching the interpreter's Map).
                 emit_print_dict(fb, fr, v);
-            } else if list_set.contains(a) {
-                // A list value: render `[e0, e1, ...]` + newline (matching the interpreter). A
-                // list-of-lists recurses into each inner list.
+            } else if list_set.contains(a) || print_list_set.contains(a) {
+                // A list value (direct, or produced by a list-returning builtin): render
+                // `[e0, e1, ...]` + newline. A list-of-lists recurses into each inner list.
                 emit_print_list(fb, fr, v, lol_set.contains(a), str_list_set.contains(a), true);
             } else if str_set.contains(a) {
                 // write(1, ptr, len) then write(1, "\n", 1)

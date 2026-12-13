@@ -752,7 +752,7 @@ impl<'a> Ck<'a> {
                         return Kind::Int;
                     }
                 }
-                if matches!(m.as_str(), "map" | "filter" | "fold" | "forEach" | "any" | "all" | "zipWith" | "partition" | "associateBy" | "associateWith" | "groupBy") {
+                if matches!(m.as_str(), "map" | "filter" | "fold" | "reduce" | "forEach" | "any" | "all" | "zipWith" | "partition" | "associateBy" | "associateWith" | "groupBy") {
                     if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
                         if let Expr::Lambda(params, body) = &args[li] {
                             let saved: Vec<(String, bool)> = params.iter().map(|p| (p.clone(), self.vars.contains_key(p))).collect();
@@ -779,7 +779,7 @@ impl<'a> Ck<'a> {
                     "values" => Kind::List(0),
                     "containsKey" | "hasKey" => Kind::Bool,
                     // String-returning methods.
-                    "upper" | "uppercase" | "lower" | "lowercase" | "trim" | "replace" | "join" => Kind::Str,
+                    "upper" | "uppercase" | "lower" | "lowercase" | "trim" | "replace" | "join" | "joined" => Kind::Str,
                     _ => Kind::Int,
                 }
             }
@@ -1108,7 +1108,7 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                     return Ok((work, K::List(0)));
                 }
             }
-            let lam_ix = if matches!(m.as_str(), "map" | "filter" | "fold" | "forEach" | "any" | "all") {
+            let lam_ix = if matches!(m.as_str(), "map" | "filter" | "fold" | "reduce" | "forEach" | "any" | "all") {
                 args.iter().position(|a| matches!(a, Expr::Lambda(..)))
             } else { None };
             if let Some(li) = lam_ix {
@@ -1118,7 +1118,7 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                 let icell = b.ref_new(zero);
                 let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
                 let r2 = rv; let r3 = rv;
-                if m == "fold" {
+                if m == "fold" || m == "reduce" {
                     let init_ix = if li == 0 { 1 } else { 0 };
                     let (init, _) = q_expr(b, args.get(init_ix).ok_or("fold needs an initial value")?, cx, vars)?;
                     let accv = b.ref_new(init);
@@ -1444,7 +1444,7 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                 }
                 "sorted" => b.builtin(B::Sorted, &[rv], STy::Unit),
                 "isEmpty" | "is_empty" => { let ln = b.coll_op(crate::ssa::CollOp::Len, &[rv]); let z = b.const_i64(0); b.bin(crate::ssa::BinOp::Eq, ln, z) }
-                "join" => b.builtin(B::Join, &[aregs[0], rv], STy::Str),
+                "join" | "joined" => b.builtin(B::Join, &[aregs[0], rv], STy::Str),
                 "upper" | "uppercase" => b.builtin(B::Upper, &[rv], STy::Str),
                 "lower" | "lowercase" => b.builtin(B::Lower, &[rv], STy::Str),
                 "trim" => b.builtin(B::Strip, &[rv], STy::Str),

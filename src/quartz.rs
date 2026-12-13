@@ -498,6 +498,36 @@ impl P {
                     let mut args = alloc::vec::Vec::new();
                     while !self.at(")") { args.push(self.parse_expr(cl, st)?); if self.at(",") { self.bump(); } }
                     self.eat(")")?;
+                    // Trailing closure: `xs.fold(0) { a, x in .. }` — a `{` right after `)` whose
+                    // contents look like a lambda (params then `in`). Append it as the last argument.
+                    if self.at("{") {
+                        let is_lam = {
+                            let mut j = self.i + 1;
+                            let mut ok = false;
+                            while let Some(t) = self.t.get(j) {
+                                match t {
+                                    T::Id(_) => j += 1,
+                                    T::Sym(x) if x == "," => j += 1,
+                                    T::Kw(k2) if k2 == "in" => { ok = true; break; }
+                                    _ => break,
+                                }
+                            }
+                            ok
+                        };
+                        if is_lam {
+                            self.bump(); // {
+                            let mut params = alloc::vec::Vec::new();
+                            loop {
+                                match self.peek().cloned() { Some(T::Id(n)) => { self.bump(); params.push(n); } _ => break }
+                                if self.at(",") { self.bump(); } else { break; }
+                            }
+                            if !self.atkw("in") { return Err("lambda: expected `in`".into()); }
+                            self.bump();
+                            let body = self.parse_expr(cl, st)?;
+                            self.eat("}")?;
+                            args.push(Expr::Lambda(params, Box::new(body)));
+                        }
+                    }
                     e = Expr::Method(Box::new(e), f, args);
                 } else {
                     e = Expr::Field(Box::new(e), f);
@@ -643,6 +673,14 @@ impl<'a> Ck<'a> {
                         self.fail(format!("cannot access actor field `{}` from outside: actors are isolated (use a method)", f));
                         return Kind::Int;
                     }
+                }
+                // Swift-style collection properties: `xs.count` (Int), `xs.first` / `xs.last`
+                // (element, optional in Swift; here its value, or 0/nil-ish when empty).
+                if matches!(f.as_str(), "count" | "length") {
+                    if matches!(rk, Kind::List(_) | Kind::Str | Kind::Map(_)) { return Kind::Int; }
+                }
+                if matches!(f.as_str(), "first" | "last") {
+                    if let Kind::List(t) = rk { return tag_elem(t); }
                 }
                 match self.field_kind(rk, f) { Some(t) => t, None => { self.fail(format!("no field `{}` on type {:?}", f, rk)); Kind::Int } }
             }
@@ -921,6 +959,22 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
         }
         Expr::Field(r, f) => {
             let (rv, k) = q_expr(b, r, cx, vars)?;
+            if matches!(f.as_str(), "count" | "length") {
+                return Ok((b.coll_op(crate::ssa::CollOp::Len, &[rv]), K::Int));
+            }
+            if f == "first" || f == "last" {
+                if let K::List(_) = k {
+                    let zero = b.const_i64(0);
+                    let idx = if f == "first" { zero } else {
+                        let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                        let one = b.const_i64(1);
+                        b.bin(crate::ssa::BinOp::Sub, len, one)
+                    };
+                    let elem = b.coll_op(crate::ssa::CollOp::DictGet, &[rv, idx]);
+                    let ek = match k { K::List(t) => match tag_elem(t) { Kind::Str => K::Str, Kind::Class(ci) => K::Class(ci), Kind::Struct(si) => K::Struct(si), _ => K::Int }, _ => K::Int };
+                    return Ok((elem, ek));
+                }
+            }
             // The field's declared kind drives how the value is represented and chained: a
             // struct-valued field holds the inner struct's cell (so `o.i.v` does ref_get then
             // field_get), while scalar fields are plain values.

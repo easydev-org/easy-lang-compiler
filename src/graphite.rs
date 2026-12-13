@@ -477,6 +477,21 @@ fn norm_path(p: &str) -> alloc::string::String {
     if let Some(rest) = p.strip_prefix('.') { alloc::string::String::from(rest) } else { alloc::string::String::from(p) }
 }
 
+/// Flatten an lvalue expression into (base variable, dotted field path prefix). `Var(s)` -> ("s","");
+/// `Field(Field(s,a),x)` -> ("s","a.x"). Returns None if the base is not a plain var/field chain.
+fn lvalue_base(e: &Expr) -> Option<(alloc::string::String, alloc::string::String)> {
+    match e {
+        Expr::Var(n) => Some((n.clone(), alloc::string::String::new())),
+        Expr::Field(b, f) => {
+            let (base, mut path) = lvalue_base(b)?;
+            if !path.is_empty() { path.push('.'); }
+            path.push_str(f);
+            Some((base, path))
+        }
+        _ => None,
+    }
+}
+
 fn split_path(p: &str) -> (&str, &str) {
     // Split at the first boundary, keeping the boundary char in the remainder so `field_ty` and
     // `paths_overlap` see the full structure: "s.a" -> ("s", ".a"); "a[0]" -> ("a", "[0]");
@@ -642,19 +657,22 @@ impl Ck {
                 Ty::List(Box::new(elem))
             }
             Expr::Index(coll, idx) => {
-                // Path-aware read: reading `a[k]` conflicts only with a MUTABLE loan whose path
-                // overlaps element `k` (index splitting) — not with a loan on a different element.
+                // Path-aware read: reading `<base>[k]` conflicts only with a MUTABLE loan whose path
+                // overlaps element `k`. The base may be a plain var or a field chain
+                // (`s.a[1]` -> base "s", prefix "a"): the composite path is `a[1]`, so a loan on
+                // `a[0]` does NOT conflict (index splitting inside a struct field).
                 let idxlit = if let Expr::Int(n) = &**idx { Some(*n) } else { None };
-                if let (Expr::Var(vn), Some(k)) = (&**coll, idxlit) {
-                    if let Some(v) = self.vars.get(vn).cloned() {
+                if let (Some((vn, prefix)), Some(k)) = (lvalue_base(coll), idxlit) {
+                    if let Some(v) = self.vars.get(&vn).cloned() {
                         match v.st { St::Moved => self.fail(format!("use of moved value `{}`", vn)), St::Dropped => self.fail(format!("use of dropped value `{}`", vn)), St::Owned => {} }
-                        let elem_path = alloc::format!("[{}]", k);
+                        let elem_path = if prefix.is_empty() { alloc::format!("[{}]", k) } else { alloc::format!("{}[{}]", prefix, k) };
                         if v.loans.iter().any(|l| l.is_mut && paths_overlap(&l.path, &elem_path)) {
-                            self.fail(format!("cannot read `{}[{}]` while it is mutably borrowed", vn, k));
+                            self.fail(format!("cannot read `{}` while it is mutably borrowed", elem_path));
                         }
                         let it = self.check_expr(idx);
-                        let ct = v.ty.clone();
-                        return match ct {
+                        // Type: resolve through the field prefix then index into it.
+                        let ct0 = field_ty(&v.ty, &prefix, &self.structs).cloned().unwrap_or(v.ty.clone());
+                        return match ct0 {
                             Ty::List(e) => { if it != Ty::Int { self.fail(format!("list index must be i64, got `{}`", it.show())); } *e }
                             Ty::Map(kk, vv) => { if it != *kk && !(kk.is_owned() && it.is_owned()) { self.fail("map key mismatch".into()); } *vv }
                             other => { self.fail(format!("index on non-list/map `{}`", other.show())); Ty::Int }
@@ -677,14 +695,16 @@ impl Ck {
             }
             Expr::Field(base, field) => {
                 // Path-aware read: a shared loan on a sibling field must not block reading this
-                // field (borrow splitting). If the base is itself a field path, extend it.
-                if let Expr::Var(vn) = &**base {
-                    if let Some(v) = self.vars.get(vn).cloned() {
+                // field (borrow splitting). Handle arbitrary field chains: `s.a.x` -> base "s",
+                // path "a.x"; the loan on `a.y` does not conflict.
+                if let Some((vn, prefix)) = lvalue_base(base) {
+                    if let Some(v) = self.vars.get(&vn).cloned() {
                         match v.st { St::Moved => self.fail(format!("use of moved value `{}`", vn)), St::Dropped => self.fail(format!("use of dropped value `{}`", vn)), St::Owned => {} }
-                        if v.loans.iter().any(|l| l.is_mut && paths_overlap(&l.path, field)) {
-                            self.fail(format!("cannot read `{}.{}` while it is mutably borrowed", vn, field));
+                        let full = if prefix.is_empty() { field.clone() } else { alloc::format!("{}.{}", prefix, field) };
+                        if v.loans.iter().any(|l| l.is_mut && paths_overlap(&l.path, &full)) {
+                            self.fail(format!("cannot read `{}.{}` while it is mutably borrowed", vn, full));
                         }
-                        let ft = field_ty(&v.ty, field, &self.structs).cloned();
+                        let ft = field_ty(&v.ty, &full, &self.structs).cloned();
                         return match ft { Some(t) => t, None => Ty::Int };
                     }
                 }

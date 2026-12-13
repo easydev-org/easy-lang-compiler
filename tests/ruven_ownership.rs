@@ -142,3 +142,28 @@ fn rejects_reading_an_index_while_it_is_mutably_borrowed() {
 fn index_borrow_runs_and_reads_the_right_element() {
     assert_eq!(graphite::run("fn main() { let a: [i64] = [10, 20, 30]; let r: &i64 = &a[1]; print(*r); }").unwrap(), vec!["20"]);
 }
+
+// ---- nested field × index borrow combinations ----
+
+#[test]
+fn allows_mut_borrow_of_one_index_of_a_struct_array_field_then_read_another() {
+    // &mut s.a[0] then reading s.a[1]: different elements of a struct's array field -> legal split.
+    assert!(!errs("struct S { a: [i64] }\nfn main() { let mut s: S = S { a: [1, 2, 3] }; let r: &mut i64 = &mut s.a[0]; print(s.a[1]); }"));
+}
+
+#[test]
+fn rejects_reading_the_same_index_of_a_struct_array_field_while_mutably_borrowed() {
+    assert!(errs("struct S { a: [i64] }\nfn main() { let mut s: S = S { a: [1, 2, 3] }; let r: &mut i64 = &mut s.a[0]; print(s.a[0]); }"));
+}
+
+#[test]
+fn allows_split_borrows_of_sibling_fields_in_a_nested_struct() {
+    // &s.a.x (shared) and &mut s.a.y (mutable) target sibling fields of a nested struct -> legal.
+    assert!(!errs("struct Inner { x: str, y: str }\nstruct S { a: Inner }\nfn main() { let mut s: S = S { a: Inner { x: \"q\", y: \"r\" } }; let rx: &str = &s.a.x; let ry: &mut str = &mut s.a.y; print(*rx); print(*ry); }"));
+}
+
+#[test]
+fn nested_field_index_split_runs_and_reads_the_right_element() {
+    // The accepted split must also produce correct runtime output (reads element 1 = 2).
+    assert_eq!(graphite::run("struct S { a: [i64] }\nfn main() { let mut s: S = S { a: [1, 2, 3] }; let r: &mut i64 = &mut s.a[0]; print(s.a[1]); }").unwrap(), vec!["2"]);
+}

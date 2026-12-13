@@ -1,0 +1,54 @@
+// Gorn: bitwise operators `& | ^ << >>` on integers (interpreter + native AOT).
+//
+// Gorn had NO bitwise operators: the mini_ssa lexer didn't tokenize `^`/`<<`/`>>` and the basalt
+// (Gorn→Flint) lexer rejected `^` outright ("unexpected byte 0x5e"), so `12 ^ 10` was a parse error.
+// Added the operators in both lexers plus a bitwise precedence level (| < ^ < & < shift) between the
+// additive and comparison levels, lowering to the shared BinOp::* bitwise ops.
+use easy_lang_compiler::{mini_ssa, ssa, ssa_native};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+fn interp(src: &str) -> Vec<String> {
+    let p = mini_ssa::golike_with_std(src).expect("gorn lower");
+    ssa::Interp::run_program(&p).expect("run")
+}
+
+fn native(src: &str, tag: &str) -> String {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let p = mini_ssa::golike_with_std(src).expect("gorn lower");
+    let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
+    let path = format!("/tmp/gorn_bits_{}_{}_{}.elf", tag, n, elf.len());
+    std::fs::write(&path, &elf).unwrap();
+    std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
+    let out = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
+    let _ = std::fs::remove_file(&path);
+    String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.trim() != "deinit").collect::<Vec<_>>().join(",")
+}
+
+#[test]
+fn and_or_xor_shifts() {
+    let src = "func main() { print(12 & 10); print(5 | 2); print(12 ^ 10); print(1 << 3); print(16 >> 2) }";
+    assert_eq!(interp(src), vec!["8", "7", "6", "8", "4"]);
+    assert_eq!(native(src, "all"), "8,7,6,8,4");
+}
+
+#[test]
+fn bitwise_precedence() {
+    // `&` tighter than `|`: 1 | (2 & 0) = 1. `+` tighter than `<<`: (1+2)<<1 = 6.
+    assert_eq!(native("func main() { print(1 | 2 & 0) }", "p1"), "1");
+    assert_eq!(native("func main() { print(1 + 2 << 1) }", "p2"), "6");
+}
+
+#[test]
+fn xor_roundtrip() {
+    let src = "func main() { var x = 100\nvar k = 45\nprint((x ^ k) ^ k) }";
+    assert_eq!(interp(src), vec!["100"]);
+    assert_eq!(native(src, "rt"), "100");
+}
+
+#[test]
+fn logical_operators_unaffected() {
+    // `&&` / `||` still parse as logical (lowered to And/Or), not bitwise.
+    let src = "func main() { print(true && false); print(true || false) }";
+    assert_eq!(native(src, "logic"), "0,0");
+}

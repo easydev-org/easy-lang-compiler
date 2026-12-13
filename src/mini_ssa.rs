@@ -38,7 +38,11 @@ fn lex(src: &str) -> Vec<Tk> {
         if c == b'!' && i + 1 < b.len() && b[i + 1] == b'=' { o.push(Tk::Op("!=".into())); i += 2; continue; }
         if c == b'<' && i + 1 < b.len() && b[i + 1] == b'=' { o.push(Tk::Op("<=".into())); i += 2; continue; }
         if c == b'>' && i + 1 < b.len() && b[i + 1] == b'=' { o.push(Tk::Op(">=".into())); i += 2; continue; }
+        if c == b'<' && i + 1 < b.len() && b[i + 1] == b'<' { o.push(Tk::Op("<<".into())); i += 2; continue; }
+        if c == b'>' && i + 1 < b.len() && b[i + 1] == b'>' { o.push(Tk::Op(">>".into())); i += 2; continue; }
+        if c == b'^' { o.push(Tk::Op("^".into())); i += 1; continue; }
         if c == b'&' && i + 1 < b.len() && b[i + 1] == b'&' { o.push(Tk::Op("and".into())); i += 2; continue; }
+        if c == b'&' { o.push(Tk::Op("&".into())); i += 1; continue; }
         if c == b'|' && i + 1 < b.len() && b[i + 1] == b'|' { o.push(Tk::Op("or".into())); i += 2; continue; }
         if c == b'|' { o.push(Tk::Op("|".into())); i += 1; continue; }
         if c == b'.' && i + 1 < b.len() && b[i + 1] == b'.' { o.push(Tk::Op("..".into())); i += 2; continue; }
@@ -92,6 +96,7 @@ fn binop_of(op: &str) -> Option<BinOp> {
     Some(match op {
         "+" => BinOp::Add, "-" => BinOp::Sub, "*" => BinOp::Mul, "/" => BinOp::Div, "%" => BinOp::Mod,
         "==" => BinOp::Eq, "!=" => BinOp::Ne, "<" => BinOp::Lt, ">" => BinOp::Gt, "<=" => BinOp::Le, ">=" => BinOp::Ge,
+        "&" => BinOp::BitAnd, "|" => BinOp::BitOr, "^" => BinOp::BitXor, "<<" => BinOp::Shl, ">>" => BinOp::Shr,
         _ => return None,
     })
 }
@@ -887,7 +892,37 @@ fn cmp_expr(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), St
     Ok((a, p))
 }
 
-fn expr(b: &mut FnBuilder, ci: &mut Ci, mut p: usize) -> Result<(Reg, usize), String> {
+fn expr(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), String> {
+    // Precedence (loosest to tightest): | < ^ < & < shift < additive < multiplicative.
+    let (mut a, mut p) = bit_or(b, ci, p)?;
+    Ok((a, p))
+}
+
+fn bit_or(b: &mut FnBuilder, ci: &mut Ci, mut p: usize) -> Result<(Reg, usize), String> {
+    let (mut a, mut p) = bit_xor(b, ci, p)?;
+    while matches!(ci.peek(p), Some(Tk::Op(o)) if o == "|") { p += 1; let (c, q) = bit_xor(b, ci, p)?; a = b.bin(BinOp::BitOr, a, c); p = q; }
+    Ok((a, p))
+}
+fn bit_xor(b: &mut FnBuilder, ci: &mut Ci, mut p: usize) -> Result<(Reg, usize), String> {
+    let (mut a, mut p) = bit_and(b, ci, p)?;
+    while matches!(ci.peek(p), Some(Tk::Op(o)) if o == "^") { p += 1; let (c, q) = bit_and(b, ci, p)?; a = b.bin(BinOp::BitXor, a, c); p = q; }
+    Ok((a, p))
+}
+fn bit_and(b: &mut FnBuilder, ci: &mut Ci, mut p: usize) -> Result<(Reg, usize), String> {
+    let (mut a, mut p) = bit_shift(b, ci, p)?;
+    while matches!(ci.peek(p), Some(Tk::Op(o)) if o == "&") { p += 1; let (c, q) = bit_shift(b, ci, p)?; a = b.bin(BinOp::BitAnd, a, c); p = q; }
+    Ok((a, p))
+}
+fn bit_shift(b: &mut FnBuilder, ci: &mut Ci, mut p: usize) -> Result<(Reg, usize), String> {
+    let (mut a, mut p) = add_expr(b, ci, p)?;
+    while let Some(Tk::Op(o)) = ci.peek(p) {
+        let op = match o.as_str() { "<<" => BinOp::Shl, ">>" => BinOp::Shr, _ => break };
+        p += 1; let (c, q) = add_expr(b, ci, p)?; a = b.bin(op, a, c); p = q;
+    }
+    Ok((a, p))
+}
+
+fn add_expr(b: &mut FnBuilder, ci: &mut Ci, mut p: usize) -> Result<(Reg, usize), String> {
     let (mut a, mut np) = term(b, ci, p)?;
     p = np;
     while let Some(Tk::Op(o)) = ci.peek(p) {

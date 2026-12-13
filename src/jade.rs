@@ -1053,8 +1053,18 @@ impl P {
         Ok(l)
     }
     fn parse_or(&mut self) -> Result<Expr, String> {
+        let mut l = self.parse_to()?;
+        while self.at_sym("||") { self.bump(); let r = self.parse_to()?; l = Expr::Bin("||".into(), Box::new(l), Box::new(r)); }
+        Ok(l)
+    }
+    /// Kotlin infix `a to b` -> a Pair (`(a, b)`). Binds tighter than `||`/`&&`, looser than cmp.
+    fn parse_to(&mut self) -> Result<Expr, String> {
         let mut l = self.parse_and()?;
-        while self.at_sym("||") { self.bump(); let r = self.parse_and()?; l = Expr::Bin("||".into(), Box::new(l), Box::new(r)); }
+        while matches!(self.peek(), Some(T::Id(w)) if w == "to") {
+            self.bump();
+            let r = self.parse_and()?;
+            l = Expr::Call("__pair".to_string(), alloc::vec![l, r]);
+        }
         Ok(l)
     }
     fn parse_and(&mut self) -> Result<Expr, String> {
@@ -2087,6 +2097,12 @@ impl Checker {
                             }
                         }
 
+                        "groupingBy" => {
+                            if args.len() != 1 { self.fail("`groupingBy(lambda)` takes 1 lambda".into()); }
+                            let at = self.check_expr(&args[0]);
+                            let r = match &at { Ty::Fn(a, r) => { if **a != elem { self.fail("`groupingBy` lambda arg mismatch".into()); } (**r).clone() } other => { self.fail(format!("`groupingBy` needs a lambda, got `{}`", other.show())); Ty::Int } };
+                            return Ty::Map(Box::new(r), Box::new(Ty::List(Box::new(elem))));
+                        }
                         "groupBy" => {
                             if args.len() != 1 { self.fail("`groupBy` takes 1 lambda".into()); }
                             let at = self.check_expr(&args[0]);
@@ -2277,6 +2293,8 @@ impl Checker {
                             "containsKey" => { if args.len() != 1 { self.fail("`containsKey(k)` takes 1 arg".into()); } let at = self.check_expr(&args[0]); if !self.assignable(&at, k) { self.fail(format!("`containsKey` key `{}` vs `{}`", at.show(), k.show())); } return Ty::Bool; }
                             "getOrDefault" => { if args.len() != 2 { self.fail("`getOrDefault(k, d)` takes 2 args".into()); } let _kt = self.check_expr(&args[0]); let dt = self.check_expr(&args[1]); if !self.assignable(&dt, v) && !self.assignable(v, &dt) { self.fail("`getOrDefault` default type mismatch".into()); } return (**v).clone(); }
                             "getOrNull" => { if args.len() != 1 { self.fail("`getOrNull(k)` takes 1 arg".into()); } self.check_expr(&args[0]); return Ty::Nullable(v.clone()); }
+                            // groupingBy { }.eachCount() : Map<K, List> -> Map<K, Int>.
+                            "eachCount" => { if !args.is_empty() { self.fail("`eachCount()` takes no args".into()); } return Ty::Map(k.clone(), Box::new(Ty::Int)); }
                             _ => {}
                         }
                     }
@@ -4376,6 +4394,26 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                         Ok(())
                     }).map_err(|e| format!("{}", e))?;
                 acc
+            } else if mname == "eachCount" {
+                // Map<K, List> -> Map<K, Int>: rebuild {k: len(list)} over the keys.
+                let ks = b.builtin(B::Keys, &[r], STy::Unit);
+                let len = b.coll_op(CollOp::Len, &[ks]);
+                let zero = b.const_i64(0);
+                let icell = b.ref_new(zero);
+                let out = b.coll_op(CollOp::NewDict, &[]);
+                let map = r;
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                    |bb| {
+                        let i = bb.ref_get(icell);
+                        let k = bb.coll_op(CollOp::ListGet, &[ks, i]);
+                        let grp = bb.coll_op(CollOp::DictGet, &[map, k]);
+                        let gl = bb.coll_op(CollOp::Len, &[grp]);
+                        bb.coll_op(CollOp::DictSet, &[out, k, gl]);
+                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                        Ok(())
+                    }).map_err(|e| format!("{}", e))?;
+                return Ok(out);
             } else if mname == "containsKey" {
                 let key = jssa_expr(b, &args[0], fns)?;
                 let ks = b.builtin(B::Keys, &[r], STy::Unit);
@@ -4658,7 +4696,7 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                         Ok(())
                     }).map_err(|e| format!("{}", e))?;
                 out
-            } else if mname == "groupBy" {
+            } else if mname == "groupBy" || mname == "groupingBy" {
                 let fv = jssa_expr(b, &args[0], fns)?;
                 let len = b.coll_op(CollOp::Len, &[r]);
                 let zero = b.const_i64(0);

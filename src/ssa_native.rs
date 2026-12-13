@@ -431,6 +431,7 @@ fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::col
     let dict_set = dict_regs(f, ret_dict, gdfields);
     let rec_slot = build_rec_slot(f, ret_rec);
     let lol_set = list_of_list_regs(f, &list_set);
+    let lor_set = list_of_rec_regs(f, &rec_slot);
     let builtin_list_set = builtin_list_regs(f, &list_set);
     let mut print_list_set = list_set.clone();
     print_list_set.extend(builtin_list_set.iter().copied());
@@ -445,7 +446,7 @@ fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::col
             reg_val.insert(*p, *v);
         }
         for ins in &b.insts {
-            emit_inst(&mut fb, &mut reg_val, &mut slots, &mut clo_target, ins, &funcrefs, field_index, nfields, base, &list_set, &dict_set, strs, data_va, &str_set, &rec_slot, &lol_set, &str_list_set, &print_list_set)?;
+            emit_inst(&mut fb, &mut reg_val, &mut slots, &mut clo_target, ins, &funcrefs, field_index, nfields, base, &list_set, &dict_set, strs, data_va, &str_set, &rec_slot, &lol_set, &str_list_set, &print_list_set, &lor_set)?;
         }
         match &b.term {
             Term::Jmp(t, args) => {
@@ -579,6 +580,47 @@ fn emit_write_byte(fb: &mut FunctionBuilder, fr: ir::FuncRef, byte: u8) {
     let one = fb.ins().iconst(types::I64, 1);
     let nr = fb.ins().iconst(types::I64, 1); // SYS_write
     let _ = fb.ins().call(fr, &[nr, one, addr, one, one, one, one]);
+}
+
+/// Print a list whose elements are RECORDS: `[{f: v, ..}, ...]` (+ newline), matching the
+/// interpreter. Each element is a record base pointer (records in a list are deep-copied to the
+/// heap at Append time, so they are independent).
+fn emit_print_rec_list(fb: &mut FunctionBuilder, fr: ir::FuncRef, list: ir::Value, field_index: &BTreeMap<String, u32>, names: &[alloc::string::String]) {
+    emit_write_byte(fb, fr, b'[');
+    let len = fb.ins().load(types::I64, ir::MemFlags::new(), list, 0);
+    let islot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let iaddr = fb.ins().stack_addr(types::I64, islot, 0);
+    let zero = fb.ins().iconst(types::I64, 0);
+    fb.ins().store(ir::MemFlags::new(), zero, iaddr, 0);
+    let hdr = fb.create_block();
+    let body = fb.create_block();
+    let done = fb.create_block();
+    fb.ins().jump(hdr, &[]);
+    fb.switch_to_block(hdr);
+    let i = fb.ins().load(types::I64, ir::MemFlags::new(), iaddr, 0);
+    let more = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, i, len);
+    fb.ins().brif(more, body, &[], done, &[]);
+    fb.switch_to_block(body);
+    let sep = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThan, i, 0);
+    let sepb = fb.create_block();
+    let nob = fb.create_block();
+    fb.ins().brif(sep, sepb, &[], nob, &[]);
+    fb.switch_to_block(sepb);
+    emit_write_byte(fb, fr, b',');
+    emit_write_byte(fb, fr, b' ');
+    fb.ins().jump(nob, &[]);
+    fb.switch_to_block(nob);
+    let off = fb.ins().imul_imm(i, 8);
+    let o16 = fb.ins().iadd_imm(off, 16);
+    let addr = fb.ins().iadd(list, o16);
+    let elem = fb.ins().load(types::I64, ir::MemFlags::new(), addr, 0);
+    emit_print_record_d(fb, fr, elem, field_index, names, false, false);
+    let ni = fb.ins().iadd_imm(i, 1);
+    fb.ins().store(ir::MemFlags::new(), ni, iaddr, 0);
+    fb.ins().jump(hdr, &[]);
+    fb.switch_to_block(done);
+    emit_write_byte(fb, fr, b']');
+    emit_write_byte(fb, fr, 10);
 }
 
 /// Print a native list `[len @0][_ @8][elem_i @ 16+8*i]` as `[e0, e1, ...]` + newline, matching the
@@ -2823,6 +2865,9 @@ fn functions_returning_rec(all: &[Func]) -> alloc::collections::BTreeMap<u16, (a
 /// Print a struct value: `reg` is a cell whose slot holds a record base pointer; the record stores
 /// each field at `base + field_index[name]*8`. Renders `{f: v, ...}` + newline in field order.
 fn emit_print_record(fb: &mut FunctionBuilder, fr: ir::FuncRef, val: ir::Value, field_index: &BTreeMap<String, u32>, names: &[alloc::string::String], is_cell: bool) {
+    emit_print_record_d(fb, fr, val, field_index, names, is_cell, true);
+}
+fn emit_print_record_d(fb: &mut FunctionBuilder, fr: ir::FuncRef, val: ir::Value, field_index: &BTreeMap<String, u32>, names: &[alloc::string::String], is_cell: bool, newline: bool) {
     // A cell wraps the record (load once); otherwise `val` is already the record base.
     let rec = if is_cell { fb.ins().load(types::I64, ir::MemFlags::new(), val, 0) } else { val };
     // The interpreter renders a record with fields SORTED by name (`{__type: P, x: 3, y: 4}`);
@@ -2841,7 +2886,7 @@ fn emit_print_record(fb: &mut FunctionBuilder, fr: ir::FuncRef, val: ir::Value, 
         emit_print_dict_scalar(fb, fr, v, 0);
     }
     emit_write_byte(fb, fr, b'}');
-    emit_write_byte(fb, fr, 10);
+    if newline { emit_write_byte(fb, fr, 10); }
 }
 
 
@@ -2935,7 +2980,37 @@ fn builtin_list_regs(f: &Func, list_set: &alloc::collections::BTreeSet<u32>) -> 
 }
 
 
-fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, slots: &mut BTreeMap<u32, ir::StackSlot>, clo_target: &mut BTreeMap<u32, (u16, Vec<u32>)>, ins: &Inst, funcrefs: &[ir::FuncRef], field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, list_set: &alloc::collections::BTreeSet<u32>, dict_set: &alloc::collections::BTreeSet<u32>, strs: &BTreeMap<String, (u64,u64)>, data_va: u64, str_set: &alloc::collections::BTreeSet<u32>, rec_slot: &alloc::collections::BTreeMap<u32, (alloc::vec::Vec<alloc::string::String>, bool)>, lol_set: &alloc::collections::BTreeSet<u32>, str_list_set: &alloc::collections::BTreeSet<u32>, print_list_set: &alloc::collections::BTreeSet<u32>) -> Result<(), String> {
+/// Registers known to hold a LIST OF RECORDS (each element is a record base pointer):
+/// a NewList whose elements are all records, or an empty NewList that only ever has record values
+/// appended to it (the typical `xs.map { Pair(..) }` / `zip` shape).
+fn list_of_rec_regs(f: &Func, rec_slot: &alloc::collections::BTreeMap<u32, (alloc::vec::Vec<alloc::string::String>, bool)>) -> alloc::collections::BTreeSet<u32> {
+    use crate::ssa::Inst;
+    let mut out: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for b in &f.blocks {
+            for ins in &b.insts {
+                match ins {
+                    Inst::CollOp(r, crate::ssa::CollOp::NewList, ba) => {
+                        if !ba.is_empty() && ba.iter().all(|x| rec_slot.contains_key(x)) {
+                            if out.insert(*r) { changed = true; }
+                        }
+                    }
+                    Inst::Builtin(_, crate::ir::B::Append, a) if a.len() == 2 => {
+                        // Appending a RECORD into a list marks that list as a list-of-records.
+                        if rec_slot.contains_key(&a[1]) && out.insert(a[0]) { changed = true; }
+                    }
+                    Inst::Copy(r, a) => { if out.contains(a) && out.insert(*r) { changed = true; } }
+                    _ => {}
+                }
+            }
+        }
+    }
+    out
+}
+
+fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, slots: &mut BTreeMap<u32, ir::StackSlot>, clo_target: &mut BTreeMap<u32, (u16, Vec<u32>)>, ins: &Inst, funcrefs: &[ir::FuncRef], field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, list_set: &alloc::collections::BTreeSet<u32>, dict_set: &alloc::collections::BTreeSet<u32>, strs: &BTreeMap<String, (u64,u64)>, data_va: u64, str_set: &alloc::collections::BTreeSet<u32>, rec_slot: &alloc::collections::BTreeMap<u32, (alloc::vec::Vec<alloc::string::String>, bool)>, lol_set: &alloc::collections::BTreeSet<u32>, str_list_set: &alloc::collections::BTreeSet<u32>, print_list_set: &alloc::collections::BTreeSet<u32>, lor_set: &alloc::collections::BTreeSet<u32>) -> Result<(), String> {
     match ins {
         Inst::Null(r) => { let z = fb.ins().iconst(types::I64, 0); reg_val.insert(*r, z); }
         Inst::I64(r, v) => {
@@ -3973,6 +4048,11 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
             } else if dict_set.contains(a) {
                 // A dict value: render `{k v, k v, ...}` + newline (matching the interpreter's Map).
                 emit_print_dict(fb, fr, v);
+            } else if lor_set.contains(a) {
+                // A list whose elements are records: render `[{f: v, ..}, ...]`.
+                let empty = alloc::vec::Vec::new();
+                let (names, _) = rec_slot.values().next().cloned().unwrap_or((empty, false));
+                emit_print_rec_list(fb, fr, v, field_index, &names);
             } else if list_set.contains(a) || print_list_set.contains(a) {
                 // A list value (direct, or produced by a list-returning builtin): render
                 // `[e0, e1, ...]` + newline. A list-of-lists recurses into each inner list.

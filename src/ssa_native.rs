@@ -200,12 +200,13 @@ pub fn compile_program_at_base_data(p: &Program, base: u64, data_va: u64) -> Res
     let stub = stub_func();
     let ret_str = functions_returning_str(&p.funcs);
     let ret_list = functions_returning_list(&p.funcs);
+    let ret_dict = functions_returning_dict(&p.funcs);
     let mut compiled: Vec<CompiledFn> = Vec::with_capacity(p.funcs.len());
     for (i, f) in p.funcs.iter().enumerate() {
         if reachable.contains(&i) {
-            compiled.push(compile_one(&*isa, f, &p.funcs, &ret_str, &ret_list, &field_index, nfields, base, &str_off, data_va)?);
+            compiled.push(compile_one(&*isa, f, &p.funcs, &ret_str, &ret_list, &ret_dict, &field_index, nfields, base, &str_off, data_va)?);
         } else {
-            compiled.push(compile_one(&*isa, &stub, &p.funcs, &ret_str, &ret_list, &field_index, nfields, base, &str_off, data_va)?);
+            compiled.push(compile_one(&*isa, &stub, &p.funcs, &ret_str, &ret_list, &ret_dict, &field_index, nfields, base, &str_off, data_va)?);
         }
     }
     let mut starts = Vec::with_capacity(compiled.len());
@@ -319,7 +320,7 @@ pub fn compile_program_elf_for(p: &Program, target: easy_elf::Target) -> Result<
     }
 }
 
-fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], ret_str: &alloc::collections::BTreeSet<u16>, ret_list: &alloc::collections::BTreeSet<u16>, field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, strs: &BTreeMap<String, (u64,u64)>, data_va: u64) -> Result<CompiledFn, String> {
+fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], ret_str: &alloc::collections::BTreeSet<u16>, ret_list: &alloc::collections::BTreeSet<u16>, ret_dict: &alloc::collections::BTreeSet<u16>, field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, strs: &BTreeMap<String, (u64,u64)>, data_va: u64) -> Result<CompiledFn, String> {
     let nparams = f.blocks.get(0).map(|b| b.params.len()).unwrap_or(0);
     let mut sig = Signature::new(isa.default_call_conv());
     for _ in 0..nparams {
@@ -395,7 +396,7 @@ fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], ret_str: &alloc::col
     let mut clo_target: BTreeMap<u32, (u16, Vec<u32>)> = BTreeMap::new();
     let list_set = list_regs(f, ret_list);
     let str_set = str_regs(f, ret_str);
-    let dict_set = dict_regs(f);
+    let dict_set = dict_regs(f, ret_dict);
 
     // Emit blocks. Entry gets the function params as its block params.
     for (bi, b) in f.blocks.iter().enumerate() {
@@ -586,6 +587,79 @@ fn emit_print_list(fb: &mut FunctionBuilder, fr: ir::FuncRef, list: ir::Value) {
     emit_write_byte(fb, fr, b']');
     emit_write_byte(fb, fr, 10); // newline
 }
+/// Print one dict key/value: if the value is a packed string (high 32 = pointer, low 32 = a small
+/// length), render it as text; otherwise as an integer. This matches the interpreter, where a map
+/// with string keys prints `{a: 1}`, while int keys print `{1: 10}`.
+fn emit_print_dict_scalar(fb: &mut FunctionBuilder, fr: ir::FuncRef, v: ir::Value) {
+    let hi = fb.ins().ushr_imm(v, 32);
+    let lo = fb.ins().band_imm(v, 0xffff_ffff);
+    let has_ptr = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, hi, 0);
+    let small_len = fb.ins().icmp_imm(ir::condcodes::IntCC::UnsignedLessThan, lo, 4096);
+    let is_str = fb.ins().band(has_ptr, small_len);
+    let strb = fb.create_block();
+    let intb = fb.create_block();
+    let done = fb.create_block();
+    fb.ins().brif(is_str, strb, &[], intb, &[]);
+    fb.switch_to_block(strb);
+    // write(1, hi, lo)
+    let one = fb.ins().iconst(types::I64, 1);
+    let nr = fb.ins().iconst(types::I64, 1);
+    let _ = fb.ins().call(fr, &[nr, one, hi, lo, one, one, one]);
+    fb.ins().jump(done, &[]);
+    fb.switch_to_block(intb);
+    emit_print_int_nonl(fb, fr, v);
+    fb.ins().jump(done, &[]);
+    fb.switch_to_block(done);
+}
+
+/// Print a native dict `[count@0][cap@8][k,v pairs from 16]` as `{k: v, k: v, ...}` + newline,
+/// matching the interpreter's Map rendering. Keys/values are integers (the native subset).
+fn emit_print_dict(fb: &mut FunctionBuilder, fr: ir::FuncRef, dict: ir::Value) {
+    emit_write_byte(fb, fr, b'{');
+    let count = fb.ins().load(types::I64, ir::MemFlags::new(), dict, 0);
+    let islot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let iaddr = fb.ins().stack_addr(types::I64, islot, 0);
+    let zero = fb.ins().iconst(types::I64, 0);
+    fb.ins().store(ir::MemFlags::new(), zero, iaddr, 0);
+    let hdr = fb.create_block();
+    let body = fb.create_block();
+    let done = fb.create_block();
+    fb.ins().jump(hdr, &[]);
+    fb.switch_to_block(hdr);
+    let i = fb.ins().load(types::I64, ir::MemFlags::new(), iaddr, 0);
+    let more = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, i, count);
+    fb.ins().brif(more, body, &[], done, &[]);
+    fb.switch_to_block(body);
+    // separator ", " when i > 0
+    let sep = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThan, i, 0);
+    let sepb = fb.create_block();
+    let nob = fb.create_block();
+    fb.ins().brif(sep, sepb, &[], nob, &[]);
+    fb.switch_to_block(sepb);
+    emit_write_byte(fb, fr, b',');
+    emit_write_byte(fb, fr, b' ');
+    fb.ins().jump(nob, &[]);
+    fb.switch_to_block(nob);
+    // entry base = dict + 16 + i*16 ; k at base, v at base+8
+    let off = fb.ins().imul_imm(i, 16);
+    let o16 = fb.ins().iadd_imm(off, 16);
+    let eaddr = fb.ins().iadd(dict, o16);
+    let kk = fb.ins().load(types::I64, ir::MemFlags::new(), eaddr, 0);
+    let vaddr = fb.ins().iadd_imm(eaddr, 8);
+    let vv = fb.ins().load(types::I64, ir::MemFlags::new(), vaddr, 0);
+    // key : value, printing a packed-string key/value as text when it looks like one.
+    emit_print_dict_scalar(fb, fr, kk);
+    emit_write_byte(fb, fr, b':');
+    emit_write_byte(fb, fr, b' ');
+    emit_print_dict_scalar(fb, fr, vv);
+    let ni = fb.ins().iadd_imm(i, 1);
+    fb.ins().store(ir::MemFlags::new(), ni, iaddr, 0);
+    fb.ins().jump(hdr, &[]);
+    fb.switch_to_block(done);
+    emit_write_byte(fb, fr, b'}');
+    emit_write_byte(fb, fr, 10);
+}
+
 
 
 /// Concatenate two packed strings into a fresh mmap'd buffer; returns packed ptr<<32|len.
@@ -1740,7 +1814,7 @@ fn emit_list_copy(fb: &mut FunctionBuilder, dst: ir::Value, src: ir::Value, dst_
 
 /// Registers holding a DICT value: NewDict defines; Copy/Jmp/Br propagate; first operand of
 /// DictSet/DictGet/DictGetOr is a dict.
-fn dict_regs(f: &Func) -> alloc::collections::BTreeSet<u32> {
+fn dict_regs(f: &Func, ret_dict: &alloc::collections::BTreeSet<u16>) -> alloc::collections::BTreeSet<u32> {
     use crate::ssa::{CollOp, Inst, Term};
     let mut is_dict: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
     loop {
@@ -1752,6 +1826,7 @@ fn dict_regs(f: &Func) -> alloc::collections::BTreeSet<u32> {
                     Inst::CollOp(r, CollOp::NewDict, _) => seeds.push(*r),
                     Inst::Copy(r, a) => if is_dict.contains(a) { seeds.push(*r); },
                     Inst::CollOp(r, CollOp::DictSet, _) => seeds.push(*r),
+                    Inst::Call(r, fi, _) => { if ret_dict.contains(fi) { seeds.push(*r); } }
                     _ => {}
                 }
             }
@@ -1860,6 +1935,20 @@ fn functions_returning_str(all: &[Func]) -> alloc::collections::BTreeSet<u16> {
 
 /// Set of function indices whose `Ret` value is a list (fixpoint; a call result is a list iff its
 /// callee returns a list). Lets `print(f(...))` render a returned list, not its raw handle.
+fn functions_returning_dict(all: &[Func]) -> alloc::collections::BTreeSet<u16> {
+    let mut ret_dict: alloc::collections::BTreeSet<u16> = alloc::collections::BTreeSet::new();
+    loop {
+        let mut changed = false;
+        for (i, f) in all.iter().enumerate() {
+            let ds = dict_regs(f, &ret_dict);
+            let returns_dict = f.blocks.iter().any(|b| if let crate::ssa::Term::Ret(r) = &b.term { ds.contains(r) } else { false });
+            if returns_dict && ret_dict.insert(i as u16) { changed = true; }
+        }
+        if !changed { break; }
+    }
+    ret_dict
+}
+
 fn functions_returning_list(all: &[Func]) -> alloc::collections::BTreeSet<u16> {
     let mut ret_list: alloc::collections::BTreeSet<u16> = alloc::collections::BTreeSet::new();
     loop {
@@ -2718,7 +2807,10 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
             let v = get(reg_val, *a)?;
             let nf = funcrefs.len();
             let fr = funcrefs[nf - 2]; // syscall stub
-            if list_set.contains(a) {
+            if dict_set.contains(a) {
+                // A dict value: render `{k v, k v, ...}` + newline (matching the interpreter's Map).
+                emit_print_dict(fb, fr, v);
+            } else if list_set.contains(a) {
                 // A list value: render `[e0, e1, ...]` + newline (matching the interpreter).
                 emit_print_list(fb, fr, v);
             } else if str_set.contains(a) {

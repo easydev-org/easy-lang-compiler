@@ -452,6 +452,7 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
             let is_vec = { let mut q = p; let mut found = false; while let Some(t) = ci.peek(q) { match t { Tk::Op(o) if o == ";" || o == "}" => break, Tk::Id(id) if id == "vec_new" => { found = true; break; }, _ => {} } q += 1; } found };
             let is_split = { let mut q = p; let mut found = false; while let Some(t) = ci.peek(q) { match t { Tk::Op(o) if o == ";" || o == "}" => break, Tk::Id(id) if id == "split" => { found = true; break; }, _ => {} } q += 1; } found };
             let is_list_lit = matches!(ci.peek(p), Some(Tk::Op(o)) if o == "[");
+            let is_dict_lit = matches!(ci.peek(p), Some(Tk::Op(o)) if o == "{");
             // Producing methods that yield a list (reversed/sorted) also mark the var as a list.
             let is_gen_call = { if let (Some(Tk::Id(fname)), Some(Tk::Op(o))) = (ci.peek(p).cloned(), ci.peek(p + 1).cloned()) { if o == "(" { ci.fns.get(&fname).map(|fi| ci.gens.contains(fi)).unwrap_or(false) } else { false } } else { false } };
             let is_dict = { let mut q = p; let mut found = false; while let Some(t) = ci.peek(q) { match t { Tk::Op(o) if o == ";" || o == "}" => break, Tk::Id(id) if id == "associateBy" || id == "associateWith" || id == "groupBy" => { found = true; break; }, _ => {} } q += 1; } found };
@@ -459,7 +460,7 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
             let is_list_method = { let mut q = p; let mut found = false; while let Some(t) = ci.peek(q) { match t { Tk::Op(o) if o == ";" || o == "}" => break, Tk::Id(id) if id == "reversed" || id == "reverse" || id == "sorted" || id == "map" || id == "filter" || id == "distinct" || id == "take" || id == "drop" || id == "skip" || id == "zip" || id == "enumerate" || id == "flatten" || id == "flatMap" || id == "zipWith" => { found = true; break; }, _ => {} } q += 1; } found };
             let (r, np) = bool_expr(b, ci, p)?;
             b.define(&name, r);
-            ci.vars.insert(name, if is_record_lit { Var::Record } else if is_vec { Var::Vec } else if is_split { Var::StrList } else if is_dict { Var::Dict } else if is_listoflist { Var::ListOfList } else if is_list_lit || is_list_method || is_gen_call { Var::List } else { Var::Scalar });
+            ci.vars.insert(name, if is_record_lit { Var::Record } else if is_vec { Var::Vec } else if is_split { Var::StrList } else if is_dict || is_dict_lit { Var::Dict } else if is_listoflist { Var::ListOfList } else if is_list_lit || is_list_method || is_gen_call { Var::List } else { Var::Scalar });
             Ok(np)
         }
         Some(Tk::Id(w)) if w == "send" => {
@@ -722,6 +723,23 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
             }
             q += 1;
             Ok((b.coll_op(crate::ssa::CollOp::NewList, &elems), q))
+        }
+        // Dict/map literal `{k: v, ...}` -> NewDict then a DictSet per pair. (Previously `{` had no
+        // expression rule, so `let m = {1: 10}` fell through and the statement parser HUNG on the
+        // leftover tokens.)
+        Some(Tk::Op(o)) if o == "{" => {
+            let mut q = p + 1;
+            let map = b.coll_op(crate::ssa::CollOp::NewDict, &[]);
+            while !matches!(ci.peek(q), Some(Tk::Op(o)) if o == "}") {
+                let (kk, nq) = bool_expr(b, ci, q)?; q = nq;
+                q = ci.expect(q, ":")?;
+                let (vv, nq2) = bool_expr(b, ci, q)?; q = nq2;
+                let m = b.coll_op(crate::ssa::CollOp::DictSet, &[map, kk, vv]);
+                b.define(&alloc::format!("__dictset_{}", q), m);
+                if matches!(ci.peek(q), Some(Tk::Op(o)) if o == ",") { q += 1; }
+            }
+            q += 1;
+            Ok((map, q))
         }
         Some(Tk::Id(n)) if n == "await" => {
             // `await f(args)` -> spawn f(args) as a task, then await it.

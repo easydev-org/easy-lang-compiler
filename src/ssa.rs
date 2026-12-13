@@ -2110,6 +2110,14 @@ fn eval_builtin(b: crate::ir::B, args: &[SVal]) -> Result<SVal, SsaError> {
             }
         }
         IndexOf | ListIndexStrict => {
+            // String receiver: substring search -> byte offset or -1 (matches `.find`).
+            if let SVal::Str(hay) = arg(0) {
+                if let SVal::Str(needle) = arg(1) {
+                    let r = hay.find(needle.as_str()).map(|i| i as i64).unwrap_or(-1);
+                    if r < 0 && matches!(b, ListIndexStrict) { return Err(SsaError::Msg("index not found".into())); }
+                    return Ok(SVal::Int(r));
+                }
+            }
             let target = arg(1);
             match as_list(arg(0)).iter().position(|x| cmp_vals(x, target) == core::cmp::Ordering::Equal) {
                 Some(i) => SVal::Int(i as i64),

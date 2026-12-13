@@ -3062,7 +3062,12 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
                 reg_val.insert(*r, v);
             } else if matches!(b, crate::ir::B::IndexOf) && args.len()==2 {
                 let base = get(reg_val, args[0])?; let val = get(reg_val, args[1])?;
-                reg_val.insert(*r, emit_list_indexof_native(fb, base, val));
+                if str_set.contains(&args[0]) && str_set.contains(&args[1]) {
+                    // String receiver: substring search (byte offset or -1).
+                    reg_val.insert(*r, emit_str_find_native(fb, base, val));
+                } else {
+                    reg_val.insert(*r, emit_list_indexof_native(fb, base, val));
+                }
             } else if matches!(b, crate::ir::B::Reversed) && args.len()==1 {
                 let base = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_list_reverse_native(fb, base, data_va));

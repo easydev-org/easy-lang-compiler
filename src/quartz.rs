@@ -115,7 +115,7 @@ fn lex(src: &str) -> Result<Vec<T>, String> {
         }
         let two = if i + 1 < b.len() { &src[i..i + 2] } else { "" };
         if two == ".." { o.push(T::Sym("..".into())); i += 2; continue; }
-        if matches!(two, "->"|"=="|"!="|"<="|">="|"&&"|"||") { o.push(T::Sym(two.to_string())); i += 2; continue; }
+        if matches!(two, "->"|"=="|"!="|"<="|">="|"&&"|"||"|"<<"|">>") { o.push(T::Sym(two.to_string())); i += 2; continue; }
         o.push(T::Sym((c as char).to_string())); i += 1;
     }
     Ok(o)
@@ -439,8 +439,28 @@ impl P {
     }
     fn parse_expr(&mut self, cl: &[String], st: &[String]) -> Result<Expr, String> { self.parse_cmp(cl, st) }
     fn parse_cmp(&mut self, cl: &[String], st: &[String]) -> Result<Expr, String> {
+        let mut l = self.parse_bitor(cl, st)?;
+        loop { let op = match self.peek() { Some(T::Sym(s)) if matches!(s.as_str(), "=="|"!="|"<"|">"|"<="|">=") => s.clone(), _ => break }; self.bump(); let r = self.parse_bitor(cl, st)?; l = Expr::Bin(op, Box::new(l), Box::new(r)); }
+        Ok(l)
+    }
+    fn parse_bitor(&mut self, cl: &[String], st: &[String]) -> Result<Expr, String> {
+        let mut l = self.parse_bitxor(cl, st)?;
+        loop { let op = match self.peek() { Some(T::Sym(s)) if s == "|" => s.clone(), _ => break }; self.bump(); let r = self.parse_bitxor(cl, st)?; l = Expr::Bin(op, Box::new(l), Box::new(r)); }
+        Ok(l)
+    }
+    fn parse_bitxor(&mut self, cl: &[String], st: &[String]) -> Result<Expr, String> {
+        let mut l = self.parse_bitand(cl, st)?;
+        loop { let op = match self.peek() { Some(T::Sym(s)) if s == "^" => s.clone(), _ => break }; self.bump(); let r = self.parse_bitand(cl, st)?; l = Expr::Bin(op, Box::new(l), Box::new(r)); }
+        Ok(l)
+    }
+    fn parse_bitand(&mut self, cl: &[String], st: &[String]) -> Result<Expr, String> {
+        let mut l = self.parse_shift(cl, st)?;
+        loop { let op = match self.peek() { Some(T::Sym(s)) if s == "&" => s.clone(), _ => break }; self.bump(); let r = self.parse_shift(cl, st)?; l = Expr::Bin(op, Box::new(l), Box::new(r)); }
+        Ok(l)
+    }
+    fn parse_shift(&mut self, cl: &[String], st: &[String]) -> Result<Expr, String> {
         let mut l = self.parse_add(cl, st)?;
-        loop { let op = match self.peek() { Some(T::Sym(s)) if matches!(s.as_str(), "=="|"!="|"<"|">"|"<="|">=") => s.clone(), _ => break }; self.bump(); let r = self.parse_add(cl, st)?; l = Expr::Bin(op, Box::new(l), Box::new(r)); }
+        loop { let op = match self.peek() { Some(T::Sym(s)) if s == "<<" || s == ">>" => s.clone(), _ => break }; self.bump(); let r = self.parse_add(cl, st)?; l = Expr::Bin(op, Box::new(l), Box::new(r)); }
         Ok(l)
     }
     fn parse_add(&mut self, cl: &[String], st: &[String]) -> Result<Expr, String> {
@@ -659,7 +679,7 @@ impl<'a> Ck<'a> {
                         if !kcompat(ta, Kind::Str) || !kcompat(tb, Kind::Str) { self.fail(format!("`+` on a Str needs Str operands, got {:?} and {:?}", ta, tb)); }
                         Kind::Str
                     }
-                    "+"|"-"|"*"|"/"|"%" => { if !(kcompat(ta, Kind::Int) && ta != Kind::Str) || !(kcompat(tb, Kind::Int) && tb != Kind::Str) { self.fail(format!("`{}` needs Int operands", op)); } Kind::Int }
+                    "+"|"-"|"*"|"/"|"%"|"&"|"|"|"^"|"<<"|">>" => { if !(kcompat(ta, Kind::Int) && ta != Kind::Str) || !(kcompat(tb, Kind::Int) && tb != Kind::Str) { self.fail(format!("`{}` needs Int operands", op)); } Kind::Int }
                     "=="|"!="|"<"|">"|"<="|">=" => { if ta != tb { self.fail(format!("cannot compare {:?} with {:?}", ta, tb)); } Kind::Bool }
                     _ => Kind::Int,
                 }
@@ -1261,6 +1281,7 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                 "+" => BinOp::Add, "-" => BinOp::Sub, "*" => BinOp::Mul, "/" => BinOp::Div,
                 "%" => BinOp::Mod, "==" => BinOp::Eq, "!=" => BinOp::Ne, "<" => BinOp::Lt,
                 ">" => BinOp::Gt, "<=" => BinOp::Le, ">=" => BinOp::Ge, "&&" => BinOp::And, "||" => BinOp::Or,
+                "&" => BinOp::BitAnd, "|" => BinOp::BitOr, "^" => BinOp::BitXor, "<<" => BinOp::Shl, ">>" => BinOp::Shr,
                 o => return Err(format!("quartz ssa: bad op {}", o)),
             };
             (b.bin(o, a, c), K::Int)

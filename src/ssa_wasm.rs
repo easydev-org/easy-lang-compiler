@@ -1622,6 +1622,11 @@ fn emit_bin(out: &mut Vec<u8>, l: &Layout, r: Reg, op: BinOp, a: Reg, b: Reg) ->
             out.push(if matches!(op, BinOp::DivU) { 0x80 } else { 0x82 }); // i64.div_u / i64.rem_u
             lset(out, lreg(l, r));
         }
+        BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
+            lget(out, lreg(l, a)); lget(out, lreg(l, b));
+            out.push(match op { BinOp::BitAnd => 0x83, BinOp::BitOr => 0x84, BinOp::BitXor => 0x85, BinOp::Shl => 0x86, _ => 0x87 }); // i64.and/or/xor/shl/shr_s
+            lset(out, lreg(l, r));
+        }
         BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
             lget(out, lreg(l, a));
             lget(out, lreg(l, b));

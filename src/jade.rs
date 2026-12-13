@@ -1063,7 +1063,7 @@ impl P {
         Ok(l)
     }
     fn parse_cmp(&mut self) -> Result<Expr, String> {
-        let mut l = self.parse_add()?;
+        let mut l = self.parse_bitwise()?;
         loop {
             if !self.no_is && self.at_kw("is") {
                 self.bump();
@@ -1072,6 +1072,21 @@ impl P {
                 continue;
             }
             let op = match self.peek() { Some(T::Sym(s)) if matches!(s.as_str(), "=="|"!="|"<"|">"|"<="|">=") => s.clone(), _ => break };
+            self.bump();
+            let r = self.parse_bitwise()?;
+            l = Expr::Bin(op, Box::new(l), Box::new(r));
+        }
+        Ok(l)
+    }
+    /// Bitwise infix operators (Kotlin word-form): `a and b`, `a or b`, `a xor b`, `a shl b`, `a shr b`.
+    /// Placed between comparison and additive precedence.
+    fn parse_bitwise(&mut self) -> Result<Expr, String> {
+        let mut l = self.parse_add()?;
+        loop {
+            let op = match self.peek() {
+                Some(T::Id(w)) if w == "and" || w == "or" || w == "xor" || w == "shl" || w == "shr" || w == "ushr" => w.clone(),
+                _ => break,
+            };
             self.bump();
             let r = self.parse_add()?;
             l = Expr::Bin(op, Box::new(l), Box::new(r));
@@ -1601,6 +1616,12 @@ impl Checker {
                     "&&" | "||" => {
                         if ta != Ty::Bool || tb != Ty::Bool { self.fail(format!("`{}` needs bool operands", op)); }
                         Ty::Bool
+                    }
+                    "and" | "or" | "xor" | "shl" | "shr" | "ushr" => {
+                        if !self.assignable(&ta, &Ty::Int) || !self.assignable(&tb, &Ty::Int) {
+                            self.fail(format!("`{}` needs Int operands, got `{}` and `{}`", op, ta.show(), tb.show()));
+                        }
+                        Ty::Int
                     }
                     _ => Ty::Void,
                 }
@@ -3978,6 +3999,8 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                 "+" => BinOp::Add, "-" => BinOp::Sub, "*" => BinOp::Mul, "/" => BinOp::Div,
                 "%" => BinOp::Mod, "==" => BinOp::Eq, "!=" => BinOp::Ne, "<" => BinOp::Lt,
                 ">" => BinOp::Gt, "<=" => BinOp::Le, ">=" => BinOp::Ge,
+                "and" => BinOp::BitAnd, "or" => BinOp::BitOr, "xor" => BinOp::BitXor,
+                "shl" => BinOp::Shl, "shr" => BinOp::Shr, "ushr" => BinOp::Shr,
                 o => return Err(format!("jade ssa: bad op {}", o)),
             };
             b.bin(o, a, c)

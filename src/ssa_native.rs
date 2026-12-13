@@ -3276,6 +3276,11 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
 fn emit_bin(fb: &mut FunctionBuilder, op: BinOp, a: ir::Value, b: ir::Value) -> Result<ir::Value, String> {
     use ir::condcodes::IntCC;
     let v = match op {
+        BinOp::BitAnd => fb.ins().band(a, b),
+        BinOp::BitOr => fb.ins().bor(a, b),
+        BinOp::BitXor => fb.ins().bxor(a, b),
+        BinOp::Shl => fb.ins().ishl(a, b),
+        BinOp::Shr => fb.ins().sshr(a, b),
         BinOp::Add => fb.ins().iadd(a, b),
         BinOp::Sub => fb.ins().isub(a, b),
         BinOp::Mul => fb.ins().imul(a, b),

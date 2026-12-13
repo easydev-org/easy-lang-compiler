@@ -65,6 +65,12 @@ pub enum BinOp {
     GtU,
     LeU,
     GeU,
+    // bitwise integer ops
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
 }
 
 impl BinOp {
@@ -2392,6 +2398,19 @@ fn eval_bin(op: BinOp, a: SVal, b: SVal) -> Result<SVal, SsaError> {
         Or => Ok(SVal::Bool(a.truthy() || b.truthy())),
         DivU => { let x = a.as_int()? as u64; let y = b.as_int()? as u64; if y==0 { return Ok(SVal::Int(0)); } Ok(SVal::Int((x/y) as i64)) }
         ModU => { let x = a.as_int()? as u64; let y = b.as_int()? as u64; if y==0 { return Ok(SVal::Int(0)); } Ok(SVal::Int((x%y) as i64)) }
+        BitAnd | BitOr | BitXor | Shl | Shr => {
+            let x = a.as_int()?;
+            let y = b.as_int()?;
+            let v = match op {
+                BitAnd => x & y,
+                BitOr => x | y,
+                BitXor => x ^ y,
+                Shl => { let sh = (y as u32) & 63; x.wrapping_shl(sh) }
+                Shr => { let sh = (y as u32) & 63; x >> sh }
+                _ => unreachable!(),
+            };
+            Ok(SVal::Int(v))
+        }
         Add | Sub | Mul | Div | Mod => {
             let x = a.as_int()?;
             let y = b.as_int()?;

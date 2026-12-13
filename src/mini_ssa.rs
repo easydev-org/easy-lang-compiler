@@ -1370,10 +1370,17 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                             ).map_err(|e| alloc::format!("{}", e))?;
                             return Ok((acc, close));
                         }
-                        "map" | "filter" | "fold" | "flatMap" => {
-                            // map/filter/fold/flatMap(|x| expr [, init]) — inline the lambda body in a loop.
-                            // Parse the lambda `|params| body` token range.
+                        "map" | "filter" | "fold" | "flatMap" | "any" | "all" | "countIf" => {
+                            // map/filter/flatMap(|x| expr), fold([init,] |a,x| expr), any/all/countIf(|x| pred).
+                            // `fold` accepts the init BEFORE the lambda (Gorn/Kotlin form `fold(0, |a,b| ..)`).
                             let mut lp = q;
+                            let mut fold_init_first: Option<Reg> = None;
+                            if m == "fold" && !matches!(ci.peek(lp), Some(Tk::Op(o)) if o == "|") {
+                                // init expression up to the ',' then the lambda.
+                                let (ir, nlp) = bool_expr(b, ci, lp)?; lp = nlp;
+                                fold_init_first = Some(ir);
+                                lp = ci.expect(lp, ",")?;
+                            }
                             if !matches!(ci.peek(lp), Some(Tk::Op(o)) if o == "|") { return Err(alloc::format!("`{}` needs a lambda |x| ... (got {:?} at {})", m, ci.peek(lp), lp)); }
                             lp += 1;
                             let mut params: Vec<String> = Vec::new();
@@ -1391,14 +1398,44 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                             }
                             let body_end = lp;
                             let body_toks: Vec<Tk> = ci.toks[body_start..body_end].to_vec();
-                            // optional init for fold: after ',' 
-                            let has_init = m == "fold" && matches!(ci.peek(lp), Some(Tk::Op(o)) if o == ",");
-                            let mut init_reg: Option<Reg> = None;
-                            if has_init {
+                            // optional init for fold AFTER the lambda (|a,x| expr, init) — but the
+                            // common Gorn form has the init BEFORE the lambda (handled above).
+                            let mut init_reg: Option<Reg> = fold_init_first;
+                            if m == "fold" && init_reg.is_none() && matches!(ci.peek(lp), Some(Tk::Op(o)) if o == ",") {
                                 lp += 1;
                                 let (ir, nlp) = bool_expr(b, ci, lp)?; lp = nlp; init_reg = Some(ir);
                             }
                             let close = ci.expect(lp, ")")?;
+                            // any/all/countIf(|x| pred): scan with a boolean/count accumulator.
+                            if matches!(m.as_str(), "any" | "all" | "countIf") {
+                                let len = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
+                                let z0 = b.const_i64(0);
+                                let icell = b.ref_new(z0);
+                                let pn = params.first().cloned().unwrap_or_else(|| "__x".into());
+                                let body2 = body_toks.clone();
+                                // any: acc=false, set true when pred; all: acc=true, set false when !pred;
+                                // countIf: acc=0, +=1 when pred.
+                                let is_any = m == "any"; let is_all = m == "all";
+                                let initc = if is_all { b.const_bool(true) } else { b.const_i64(0) };
+                                let accv = b.ref_new(initc);
+                                b.while_loop(
+                                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                                    |bb| {
+                                        let i = bb.ref_get(icell);
+                                        let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[recv, i]);
+                                        bb.define(&pn, elem);
+                                        let mut ci2 = operand_ci(ci, body2.clone());
+                                        ci2.vars.insert(pn.clone(), Var::Scalar);
+                                        let mut bq = 0usize; let mut res = bb.const_i64(0);
+                                        while bq < ci2.toks.len() { let (r, nq) = bool_expr(bb, &mut ci2, bq).map_err(|e| crate::ssa::SsaError::Msg(e))?; res = r; bq = nq; if nq == bq { break; } }
+                                        if is_any { let cur = bb.ref_get(accv); let o = bb.bin(BinOp::Or, cur, res); bb.ref_set(accv, o); }
+                                        else if is_all { let cur = bb.ref_get(accv); let o = bb.bin(BinOp::And, cur, res); bb.ref_set(accv, o); }
+                                        else { let cur = bb.ref_get(accv); let o = bb.bin(BinOp::Add, cur, res); bb.ref_set(accv, o); }
+                                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+                                    },
+                                ).map_err(|e| alloc::format!("{}", e))?;
+                                return Ok((b.ref_get(accv), close));
+                            }
                             // Build the loop over recv (a list).
                             let len = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
                             let zero = b.const_i64(0);

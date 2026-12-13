@@ -536,6 +536,37 @@ impl P {
                         }
                     }
                     e = Expr::Method(Box::new(e), f, args);
+                } else if self.at("{") {
+                    // Trailing closure with NO parentheses: `xs.map { x in .. }`. Only when the
+                    // brace contents look like a lambda (`Id .. in`), not a real block.
+                    let is_lam = {
+                        let mut j = self.i + 1;
+                        let mut ok = false;
+                        while let Some(t) = self.t.get(j) {
+                            match t {
+                                T::Id(_) => j += 1,
+                                T::Sym(x) if x == "," => j += 1,
+                                T::Kw(k2) if k2 == "in" => { ok = true; break; }
+                                _ => break,
+                            }
+                        }
+                        ok
+                    };
+                    if is_lam {
+                        self.bump(); // {
+                        let mut params = alloc::vec::Vec::new();
+                        loop {
+                            match self.peek().cloned() { Some(T::Id(n)) => { self.bump(); params.push(n); } _ => break }
+                            if self.at(",") { self.bump(); } else { break; }
+                        }
+                        if !self.atkw("in") { return Err("lambda: expected `in`".into()); }
+                        self.bump();
+                        let body = self.parse_expr(cl, st)?;
+                        self.eat("}")?;
+                        e = Expr::Method(Box::new(e), f, alloc::vec![Expr::Lambda(params, Box::new(body))]);
+                    } else {
+                        e = Expr::Field(Box::new(e), f);
+                    }
                 } else {
                     e = Expr::Field(Box::new(e), f);
                 }

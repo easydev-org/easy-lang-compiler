@@ -321,7 +321,7 @@ pub fn compile_program_elf_for(p: &Program, target: easy_elf::Target) -> Result<
     }
 }
 
-fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], ret_str: &alloc::collections::BTreeSet<u16>, ret_list: &alloc::collections::BTreeSet<u16>, ret_dict: &alloc::collections::BTreeSet<u16>, ret_rec: &alloc::collections::BTreeMap<u16, alloc::vec::Vec<alloc::string::String>>, field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, strs: &BTreeMap<String, (u64,u64)>, data_va: u64) -> Result<CompiledFn, String> {
+fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], ret_str: &alloc::collections::BTreeSet<u16>, ret_list: &alloc::collections::BTreeSet<u16>, ret_dict: &alloc::collections::BTreeSet<u16>, ret_rec: &alloc::collections::BTreeMap<u16, (alloc::vec::Vec<alloc::string::String>, bool)>, field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, strs: &BTreeMap<String, (u64,u64)>, data_va: u64) -> Result<CompiledFn, String> {
     let nparams = f.blocks.get(0).map(|b| b.params.len()).unwrap_or(0);
     let mut sig = Signature::new(isa.default_call_conv());
     for _ in 0..nparams {
@@ -2042,15 +2042,15 @@ fn list_regs(f: &Func, ret_list: &alloc::collections::BTreeSet<u16>) -> alloc::c
 
 /// Which registers hold a CELL (RefNew) wrapping a record (NewRec), and that record's field names.
 /// Covers the struct-value pattern `NewRec(r1,..); RefNew(r2, r1)` used by value-semantics structs.
-fn build_rec_slot(f: &Func, ret_rec: &alloc::collections::BTreeMap<u16, alloc::vec::Vec<alloc::string::String>>) -> alloc::collections::BTreeMap<u32, alloc::vec::Vec<alloc::string::String>> {
+fn build_rec_slot(f: &Func, ret_rec: &alloc::collections::BTreeMap<u16, (alloc::vec::Vec<alloc::string::String>, bool)>) -> alloc::collections::BTreeMap<u32, (alloc::vec::Vec<alloc::string::String>, bool)> {
     use crate::ssa::Inst;
-    let mut rec_of: alloc::collections::BTreeMap<u32, alloc::vec::Vec<alloc::string::String>> = alloc::collections::BTreeMap::new();
+    let mut rec_of: alloc::collections::BTreeMap<u32, (alloc::vec::Vec<alloc::string::String>, bool)> = alloc::collections::BTreeMap::new();
     for b in &f.blocks {
         for ins in &b.insts {
             match ins {
-                Inst::NewRec(r, fields) => { rec_of.insert(*r, fields.iter().map(|(n, _)| n.clone()).collect()); }
+                Inst::NewRec(r, fields) => { rec_of.insert(*r, (fields.iter().map(|(n, _)| n.clone()).collect(), false)); }
                 Inst::Copy(r, a) => { if let Some(v) = rec_of.get(a).cloned() { rec_of.insert(*r, v); } }
-                Inst::RefNew(r, init) => { if let Some(v) = rec_of.get(init).cloned() { rec_of.insert(*r, v); } }
+                Inst::RefNew(r, init) => { if let Some((names, _)) = rec_of.get(init).cloned() { rec_of.insert(*r, (names, true)); } }
                 Inst::Call(r, fi, _) => { if let Some(v) = ret_rec.get(fi) { rec_of.insert(*r, v.clone()); } }
                 _ => {}
             }
@@ -2060,16 +2060,16 @@ fn build_rec_slot(f: &Func, ret_rec: &alloc::collections::BTreeMap<u16, alloc::v
 }
 
 /// Functions whose `Ret` value is a rec-cell (a struct value), with the record's field names.
-fn functions_returning_rec(all: &[Func]) -> alloc::collections::BTreeMap<u16, alloc::vec::Vec<alloc::string::String>> {
-    let mut ret_rec: alloc::collections::BTreeMap<u16, alloc::vec::Vec<alloc::string::String>> = alloc::collections::BTreeMap::new();
+fn functions_returning_rec(all: &[Func]) -> alloc::collections::BTreeMap<u16, (alloc::vec::Vec<alloc::string::String>, bool)> {
+    let mut ret_rec: alloc::collections::BTreeMap<u16, (alloc::vec::Vec<alloc::string::String>, bool)> = alloc::collections::BTreeMap::new();
     loop {
         let mut changed = false;
         for (i, f) in all.iter().enumerate() {
             let rec_of = build_rec_slot(f, &ret_rec);
             for b in &f.blocks {
                 if let crate::ssa::Term::Ret(r) = &b.term {
-                    if let Some(names) = rec_of.get(r) {
-                        if !ret_rec.contains_key(&(i as u16)) { ret_rec.insert(i as u16, names.clone()); changed = true; }
+                    if let Some(v) = rec_of.get(r) {
+                        if !ret_rec.contains_key(&(i as u16)) { ret_rec.insert(i as u16, v.clone()); changed = true; }
                     }
                 }
             }
@@ -2081,23 +2081,29 @@ fn functions_returning_rec(all: &[Func]) -> alloc::collections::BTreeMap<u16, al
 
 /// Print a struct value: `reg` is a cell whose slot holds a record base pointer; the record stores
 /// each field at `base + field_index[name]*8`. Renders `{f: v, ...}` + newline in field order.
-fn emit_print_record(fb: &mut FunctionBuilder, fr: ir::FuncRef, cell: ir::Value, field_index: &BTreeMap<String, u32>, names: &[alloc::string::String]) {
-    let rec = fb.ins().load(types::I64, ir::MemFlags::new(), cell, 0);
+fn emit_print_record(fb: &mut FunctionBuilder, fr: ir::FuncRef, val: ir::Value, field_index: &BTreeMap<String, u32>, names: &[alloc::string::String], is_cell: bool) {
+    // A cell wraps the record (load once); otherwise `val` is already the record base.
+    let rec = if is_cell { fb.ins().load(types::I64, ir::MemFlags::new(), val, 0) } else { val };
+    // The interpreter renders a record with fields SORTED by name (`{__type: P, x: 3, y: 4}`);
+    // match that so interpreter and native agree.
+    let mut sorted: alloc::vec::Vec<&alloc::string::String> = names.iter().collect();
+    sorted.sort();
     emit_write_byte(fb, fr, b'{');
-    for (i, name) in names.iter().enumerate() {
+    for (i, name) in sorted.iter().enumerate() {
         if i > 0 { emit_write_byte(fb, fr, b','); emit_write_byte(fb, fr, b' '); }
         for ch in name.as_bytes() { emit_write_byte(fb, fr, *ch); }
         emit_write_byte(fb, fr, b':');
         emit_write_byte(fb, fr, b' ');
-        let idx = *field_index.get(name).unwrap_or(&0) as i32;
+        let idx = *field_index.get(*name).unwrap_or(&0) as i32;
         let v = fb.ins().load(types::I64, ir::MemFlags::new(), rec, idx * 8);
-        emit_print_int_nonl(fb, fr, v);
+        // A packed-string field (e.g. a data-class `__type` name) prints as text; else an integer.
+        emit_print_dict_scalar(fb, fr, v);
     }
     emit_write_byte(fb, fr, b'}');
     emit_write_byte(fb, fr, 10);
 }
 
-fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, slots: &mut BTreeMap<u32, ir::StackSlot>, clo_target: &mut BTreeMap<u32, (u16, Vec<u32>)>, ins: &Inst, funcrefs: &[ir::FuncRef], field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, list_set: &alloc::collections::BTreeSet<u32>, dict_set: &alloc::collections::BTreeSet<u32>, strs: &BTreeMap<String, (u64,u64)>, data_va: u64, str_set: &alloc::collections::BTreeSet<u32>, rec_slot: &alloc::collections::BTreeMap<u32, alloc::vec::Vec<alloc::string::String>>) -> Result<(), String> {
+fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, slots: &mut BTreeMap<u32, ir::StackSlot>, clo_target: &mut BTreeMap<u32, (u16, Vec<u32>)>, ins: &Inst, funcrefs: &[ir::FuncRef], field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, list_set: &alloc::collections::BTreeSet<u32>, dict_set: &alloc::collections::BTreeSet<u32>, strs: &BTreeMap<String, (u64,u64)>, data_va: u64, str_set: &alloc::collections::BTreeSet<u32>, rec_slot: &alloc::collections::BTreeMap<u32, (alloc::vec::Vec<alloc::string::String>, bool)>) -> Result<(), String> {
     match ins {
         Inst::Null(r) => { let z = fb.ins().iconst(types::I64, 0); reg_val.insert(*r, z); }
         Inst::I64(r, v) => {
@@ -2867,9 +2873,9 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
             let v = get(reg_val, *a)?;
             let nf = funcrefs.len();
             let fr = funcrefs[nf - 2]; // syscall stub
-            if let Some(names) = rec_slot.get(a) {
-                // A struct value (a cell wrapping a record): render `{f: v, ...}` + newline.
-                emit_print_record(fb, fr, v, field_index, names);
+            if let Some((names, is_cell)) = rec_slot.get(a) {
+                // A struct value: a cell wrapping a record (Sylth) or a record base directly (Kael).
+                emit_print_record(fb, fr, v, field_index, names, *is_cell);
             } else if dict_set.contains(a) {
                 // A dict value: render `{k v, k v, ...}` + newline (matching the interpreter's Map).
                 emit_print_dict(fb, fr, v);

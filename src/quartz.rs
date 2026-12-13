@@ -1437,6 +1437,21 @@ fn rewrite_self_fields_stmt(st: &mut Stmt, fields: &[String]) {
 }
 
 /// Lift each class/actor method to a top-level SSA function `Class_method(self, params..)`.
+
+fn collect_weak_names(stmts: &[Stmt], out: &mut alloc::collections::BTreeSet<String>) {
+    for st in stmts {
+        match st {
+            Stmt::Var { name, weak: true, .. } => { out.insert(name.clone()); }
+            Stmt::If { then, els, .. } => { collect_weak_names(then, out); collect_weak_names(els, out); }
+            Stmt::While { body, .. } => collect_weak_names(body, out),
+            Stmt::ForIn { body, .. } => collect_weak_names(body, out),
+            Stmt::ForRange { body, .. } => collect_weak_names(body, out),
+            Stmt::Scope(b) => collect_weak_names(b, out),
+            _ => {}
+        }
+    }
+}
+
 fn lift_methods(classes: &[ClassDef], funcs: &mut alloc::vec::Vec<Func>) {
     for c in classes {
         let fnames: alloc::vec::Vec<String> = c.fields.iter().map(|(f, _)| f.clone()).collect();
@@ -1505,9 +1520,13 @@ pub fn lower_ssa(src: &str) -> Result<SP, String> {
             }
         }
         q_stmts(&mut b, &f.body, &cx, &mut vars).map_err(|e| format!("{}", e))?;
-        // ARC: release object locals at function exit (reproduces live=0 at main exit)
-        for (_, (r, k)) in vars.iter() {
-            if *k == K::Class { b.obj_release(*r); }
+        // ARC: release object locals at function exit (reproduces live=0 at main exit).
+        // A WEAK reference does not retain, so it must NOT be released (doing so would over-release
+        // the owner's object) — skip weak vars here.
+        let mut weak_names: alloc::collections::BTreeSet<String> = alloc::collections::BTreeSet::new();
+        collect_weak_names(&f.body, &mut weak_names);
+        for (n, (r, k)) in vars.iter() {
+            if *k == K::Class && !weak_names.contains(n) { b.obj_release(*r); }
         }
         pb.add(b.finish());
     }

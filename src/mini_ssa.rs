@@ -955,7 +955,11 @@ fn term(b: &mut FnBuilder, ci: &mut Ci, mut p: usize) -> Result<(Reg, usize), St
 fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), String> {
     match ci.peek(p).cloned() {
         Some(Tk::Int(v)) => Ok((b.const_i64(v), p + 1)),
-        Some(Tk::Str(s)) => Ok((b.const_str(&s), p + 1)),
+        Some(Tk::Str(s)) => {
+            let r = b.const_str(&s);
+            // A string literal can take postfix methods/indexing: `"hi".upper()`, `"a,b".split(",")[0]`.
+            chain_method(b, ci, r, Var::Scalar, p + 1)
+        }
         Some(Tk::Op(o)) if o == "(" => { let (r, q) = bool_expr(b, ci, p + 1)?; let q = ci.expect(q, ")")?; Ok((r, q)) }
         Some(Tk::Op(o)) if o == "-" => { let (r, q) = factor(b, ci, p + 1)?; Ok((b.neg(r), q)) }
         // List literal `[a, b, c]` -> NewList (a real list, so collection builtins apply).
@@ -1115,7 +1119,7 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
                         "trim" => { q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Strip, &[recv], crate::ssa::Ty::Str), q)); }
                         "find" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Find, &[recv, a], crate::ssa::Ty::I64), q)); }
                         "replace" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ",")?; let (c, nq2) = bool_expr(b, ci, q)?; q = nq2; q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Replace, &[recv, a, c], crate::ssa::Ty::Str), q)); }
-                        "split" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Split, &[recv, a], crate::ssa::Ty::Unit), q)); }
+                        "split" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Split, &[recv, a], crate::ssa::Ty::Unit); return chain_method(b, ci, v, Var::List, q); }
                         "get" => { let (i, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; let v = if matches!(ci.vars.get(&n), Some(Var::Dict)) { b.coll_op(crate::ssa::CollOp::DictGet, &[recv, i]) } else if matches!(ci.vars.get(&n), Some(Var::Vec)) { b.vec_op(VecOp::Get, &[recv, i]) } else { b.coll_op(crate::ssa::CollOp::ListGet, &[recv, i]) }; return chain_method(b, ci, v, Var::List, q); }
                         "sum" => { q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::Sum, &[recv], crate::ssa::Ty::I64), q)); }
                         "min" => { q = ci.expect(q, ")")?; return Ok((b.builtin(crate::ir::B::MinList, &[recv], crate::ssa::Ty::I64), q)); }

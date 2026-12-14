@@ -69,6 +69,33 @@ node -e "WebAssembly.instantiate(require('fs').readFileSync('answer.wasm'),
   {env:{print:console.log}}).then(({instance})=>console.log(instance.exports.main()))"
 ```
 
+## Backend capability matrix (measured, pinned by `tests/backend_matrix.rs`)
+
+Frontends emit ~68 distinct `ir::B` builtins. Coverage differs per backend:
+
+| backend | role | coverage |
+|---|---|---|
+| `ssa::Interp` (interpreter) | reference semantics | **full** (all emitted builtins) |
+| `ssa_native` (cranelift → ELF) | primary AOT | **full for the core surface**; a few exotic builtins fall back/err |
+| `ssa_wasm` (portable) | secondary, portability proof | **narrow** (see below) |
+
+**`ssa_wasm` supported:** integers/bools, arithmetic/logic/compare, strings
+(upper/lower/strip/replace/split/find/…), locals, control flow, calls, and the collection
+builtins it implements (`Append`/`Contains`/`Find`/`IndexOf`/`Split`/`Lower`/`Upper`/`Strip`/
+`Replace`). Element access (`xs[i]`), `.len()`, and scalar reducers (`sum`, `fold`, `zip` size)
+work.
+
+**`ssa_wasm` known limits (by design, documented not silent):**
+- **Whole-container printing is NOT supported** — the wasm printer emits only packed strings and
+  integers, so printing a whole LIST/DICT value yields its raw address. (Read elements via `xs[i]`
+  or `.len()` instead; that data is correct.)
+- Builtins it does not implement (`Join`, `Sorted`, `Reversed`, `Sum`, `MinList`, `MaxList`, `Keys`,
+  `Values`, `Enumerate`, `Range`, the `Result`/set builtins, …) are a **clear compile error** — the
+  backend never silently returns 0 (it used to; fixed). See `tests/wasm_unsupported_builtin_errors.rs`.
+
+The rule enforced by `tests/backend_matrix.rs`: **interpreter == native** for the sampled core
+surface, and **wasm is loud about what it cannot do**.
+
 ## Adding a new backend (e.g. aarch64 native, or a second wasm path)
 
 1. Add an `Output` variant if the artifact kind is new.

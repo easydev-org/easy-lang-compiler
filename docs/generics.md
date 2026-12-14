@@ -42,6 +42,79 @@ the cost a systems language avoids. Since Faleth has value semantics and a fully
 static type boundary (family charter §7), monomorphization is the natural fit and
 keeps the family ABI byte-exact per instantiating type.
 
+## Three generics models — one per lineage (design baseline)
+
+The family does **not** unify generics across languages; each language follows the
+model of the language it descends from. This is the charter's "one paradigm, one
+answer" applied to generics: the right implementation is dictated by the runtime the
+language already has.
+
+| Lineage | Language (`langNNNN`) | Model | Runtime distinguishes `Box<i64>`/`Box<str>`? | Why |
+|---|---|---|---|---|
+| Rust/Zig/C++ | Faleth (`lang0000`) | **monomorphization** | yes (distinct types) | zero-cost, static boundary |
+| Kotlin (JVM) | Kael (`lang0001`) | **erasure + reified escape hatch** | no by default; yes via `is T` | dynamic GC runtime |
+| Dart | Dorn (`lang0011`, spec only) | **reified** | yes | Dart's defining choice |
+
+### The industry fact (don't get this wrong)
+
+- **JVM (Java, Kotlin/JVM): type erasure.** OpenJDK calls it "the pragmatic
+  compromise": generics were retrofitted in 2004, and no reified scheme could be
+  source- and binary-compatible, so type args are discarded at runtime. `x is T`
+  and `new T()` are impossible except through `inline fun <reified T>`.
+- **Kotlin/Native:** keeps the *language* contract (classifier-level erasure) but has
+  richer class RTTI and inlines reified parameters more thoroughly. Its spirit —
+  which we follow — is: **a type parameter should be usable in a runtime type test.**
+- **Dart / C# / Swift: reified** — `List<int>` ≠ `List<String>` at runtime.
+- **Go 1.18: GC-shape stenciling + dictionaries** — a *third* path between full
+  monomorphization and erasure, chosen precisely to avoid monomorphization bloat
+  (~71% code-size saving in the proposal's benchmark). So "modern = mono or reified"
+  is incomplete; dictionary passing is a legitimate modern choice too.
+
+Conclusion: erasure is a **JVM historical constraint**, and monomorphization/reification
+are the two "best" models for new languages — but which one a language takes must follow
+its runtime, not a global preference.
+
+### Kael: Kotlin/Native-style reified type parameters
+
+Kael is Kotlin-lineage, so its default is **erasure** (matching Kotlin/JVM: generic
+bodies may only use type parameters in ways their `where T : Bound` allows; `T` is not
+a value type). On top of that we implement Kotlin/Native's headline capability: a type
+parameter may be used in a runtime type test.
+
+```lang0001
+fun describe<T>(x: T) -> bool { return x is T }
+describe(Dog { ... })        // inferred T=Dog  -> true
+describe<Cat>(Dog { ... })   // explicit T=Cat  -> false
+```
+
+Implementation (`reify_is_type` in `src/lang0001.rs`): a generic function that tests a
+type parameter cannot stay erased, so it is **cloned once per concrete binding at each
+call site**, `is T` is substituted with `is <Concrete>`, and the call retargeted. This is
+the dynamic-runtime equivalent of `inline fun <reified T>` (the concrete type is inlined
+at the call site). Functions that never test a type parameter remain fully erased — no
+per-instantiation bloat for ordinary generics.
+
+Two binding sources, both supported: inference from the argument type, and explicit type
+arguments `f<T>(...)` (Kotlin's `filterIsInstance<T>()` style). Primitive parameters fold
+to `true` (a bare `i64` has no `__type` field, but the checker fixed `x : T`). `is` also
+respects the inheritance chain: `dot is Circle` and `circle is Shape` are true
+(subclass IS-A parent), which is a correctness fix over exact-tag comparison.
+
+Status / limits: `is T` is fully reified for records (struct/enum). Container element
+types (`x is List<Int>`) and `T::class` reflection are not reified — matching the fact
+that even Kotlin/Native erases *nested* type arguments. Generic *classes* with type
+parameters that need reification at runtime are future work; today reification is
+function-scoped, exactly like `reified` in Kotlin.
+
+### Dorn (Dart lineage) — reified, not erasure
+
+If/when `lang0011` (Dorn) is implemented it must **not** reuse Kael's erasure. Dart's
+defining generic feature is that type arguments are retained at runtime
+(`x is List<int>` works, `list.runtimeType` reaches `List<int>`). Implementing Dorn with
+erasure would contradict its lineage. This does not conflict with Kael: two languages,
+two runtimes, two correct models.
+
+
 ## Async — the honest status
 
 Zig's historical `async` (removed in 0.11) transformed an `async fn` into a
@@ -76,7 +149,7 @@ rewrites the call. Runs to a fixed point (instances may call other templates) an
 followed by a struct-mono pass (instances may name new generic structs).
 
 Scope/limits: inference needs at least one inferable argument per type parameter;
-**explicit** call-site type args (`pick<i64>(...)`) are not parsed yet (rely on
+**explicit** call-site type args (`pick<i64>(...)`) are not parsed yet on Faleth (rely on
 inference). Generic functions are not `export`ed as templates — an exported fn must
 be monomorphic (boundary closure).
 

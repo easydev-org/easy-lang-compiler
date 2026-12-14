@@ -88,6 +88,10 @@ enum Expr {
     Neg(Box<Expr>),
     Not(Box<Expr>),
     Call(String, Vec<Expr>),
+    /// Explicit type-argument call `name<T1, T2>(args)` (Kotlin/Native reified call site). The
+    /// concrete types bind the callee's type parameters directly, bypassing inference, so
+    /// `x is T` can test the caller-specified type.
+    CallTy(String, alloc::vec::Vec<Ty>, Vec<Expr>),
     /// `await expr` — run a spawned async task to completion, yielding its result.
     Await(Box<Expr>),
     /// `try { expr } catch e { handler }` — Ok(v) -> v, Err(x) -> handler(x) with x bound to e.
@@ -172,6 +176,9 @@ struct Func {
     body: Vec<Stmt>,
     /// Upper bounds for generic params: `T : Number` -> {"T": "Number"}.
     bounds: BTreeMap<String, alloc::vec::Vec<String>>,
+    /// Generic type parameter names in declaration order (`fun f<T>` -> ["T"]). Used to reify
+    /// `x is T` per call site (Kotlin/Native semantics).
+    type_params: alloc::vec::Vec<String>,
     /// True if this function contains a `yield` (a generator / `suspend` function).
     is_gen: bool,
     /// True if declared `async fun` (callable via await; runs as a task).
@@ -348,7 +355,7 @@ impl P {
                 let ret = if self.at_sym("->") { self.bump(); self.parse_type()? } else { Ty::Void };
                 self.eat_sym("{")?;
                 let body = self.parse_block()?;
-                funcs.push(Func { name: alloc::format!("__obj_{}_{}", owner, mname), params, ret, body, bounds: BTreeMap::new(), is_gen: false, is_async: false, defaults, ext_recv: None });
+                funcs.push(Func { name: alloc::format!("__obj_{}_{}", owner, mname), params, ret, body, bounds: BTreeMap::new(), type_params: Vec::new(), is_gen: false, is_async: false, defaults, ext_recv: None });
                 continue;
             }
             if self.at_kw("val") || self.at_kw("var") {
@@ -523,7 +530,7 @@ impl P {
                             let body = self.parse_block()?;
                             self.type_params = saved_tp;
                             self.type_bounds = saved_b;
-                            funcs.push(Func { name: alloc::format!("__obj_{}_{}", name, mname), params, ret, body, bounds: tbounds, is_gen: false, is_async: false, defaults, ext_recv: None });
+                            funcs.push(Func { name: alloc::format!("__obj_{}_{}", name, mname), params, ret, body, bounds: tbounds, type_params: Vec::new(), is_gen: false, is_async: false, defaults, ext_recv: None });
                             continue;
                         }
                         if self.at_kw("val") || self.at_kw("var") {
@@ -631,7 +638,7 @@ impl P {
                             let ret = if self.at_sym("->") { self.bump(); self.parse_type()? } else { Ty::Void };
                             self.eat_sym("{")?;
                             let body = self.parse_block()?;
-                            funcs.push(Func { name: alloc::format!("{}_{}", name, mname), params: mparams, ret, body, bounds: self.type_bounds.clone(), is_gen: false, is_async: false, defaults: Vec::new(), ext_recv: None });
+                            funcs.push(Func { name: alloc::format!("{}_{}", name, mname), params: mparams, ret, body, bounds: self.type_bounds.clone(), type_params: Vec::new(), is_gen: false, is_async: false, defaults: Vec::new(), ext_recv: None });
                             continue;
                         }
                         let fname = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("field name, got {:?}", o)) };
@@ -712,7 +719,7 @@ impl P {
                                 let ret = if self.at_sym("->") { self.bump(); self.parse_type()? } else { Ty::Void };
                                 self.eat_sym("{")?;
                                 let body = self.parse_block()?;
-                                funcs.push(Func { name: alloc::format!("{}_{}", name, mname), params: mparams, ret, body, bounds: self.type_bounds.clone(), is_gen: false, is_async: false, defaults: Vec::new(), ext_recv: None });
+                                funcs.push(Func { name: alloc::format!("{}_{}", name, mname), params: mparams, ret, body, bounds: self.type_bounds.clone(), type_params: Vec::new(), is_gen: false, is_async: false, defaults: Vec::new(), ext_recv: None });
                                 continue;
                             }
                             self.bump();
@@ -773,7 +780,7 @@ impl P {
                             let ret = if self.at_sym("->") { self.bump(); self.parse_type()? } else { Ty::Void };
                             self.eat_sym("{")?;
                             let body = self.parse_block()?;
-                            funcs.push(Func { name: alloc::format!("{}_{}", name, mname), params: mparams, ret, body, bounds: self.type_bounds.clone(), is_gen: false, is_async: false, defaults: Vec::new(), ext_recv: None });
+                            funcs.push(Func { name: alloc::format!("{}_{}", name, mname), params: mparams, ret, body, bounds: self.type_bounds.clone(), type_params: Vec::new(), is_gen: false, is_async: false, defaults: Vec::new(), ext_recv: None });
                             continue;
                         }
                         let fname = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("field name, got {:?}", o)) };
@@ -813,6 +820,7 @@ impl P {
                         name = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("fun name, got {:?}", o)) };
                     }
                     let (tparams, tbounds) = self.parse_type_params()?;
+                    let own_tparams = tparams.clone();
                     let saved = core::mem::replace(&mut self.type_params, tparams);
                     let saved_bounds = core::mem::replace(&mut self.type_bounds, tbounds.clone());
                     self.eat_sym("(")?;
@@ -844,7 +852,7 @@ impl P {
                     let fname = if let Some(rt) = &ext_recv { alloc::format!("__ext_{}_{}", ty_tag(rt), name) } else { name };
                     let is_gen = stmts_have_yield(&body);
                     let is_async = core::mem::replace(&mut self.async_next, false);
-                    funcs.push(Func { name: fname, params, ret, body, bounds: tbounds, is_gen, is_async, defaults, ext_recv });
+                    funcs.push(Func { name: fname, params, ret, body, bounds: tbounds, type_params: own_tparams, is_gen, is_async, defaults, ext_recv });
                 
         Ok(())
     }
@@ -1392,7 +1400,17 @@ impl P {
                         if self.at_sym(",") { self.bump(); continue; }
                         break;
                     }
-                    if ok && self.at_sym(">") {
+                    // Parse the types (keeping them) so an explicit-type-arg call can reify `is T`.
+                    let save2 = self.i;
+                    self.i = save; self.bump();
+                    let mut tys: alloc::vec::Vec<Ty> = Vec::new();
+                    let mut ok2 = true;
+                    loop {
+                        match self.parse_type() { Ok(t) => tys.push(t), Err(_) => { ok2 = false; break; } }
+                        if self.at_sym(",") { self.bump(); continue; }
+                        break;
+                    }
+                    if ok2 && self.at_sym(">") {
                         self.bump();
                         if self.at_sym("(") {
                             self.bump();
@@ -1402,9 +1420,10 @@ impl P {
                                 if self.at_sym(",") { self.bump(); }
                             }
                             self.eat_sym(")")?;
-                            return Ok(Expr::Call(n, args));
+                            return Ok(Expr::CallTy(n, tys, args));
                         }
                     }
+                    let _ = save2;
                     // not a type-arg call (e.g. `a < b`); rewind and parse normally.
                     self.i = save;
                 }
@@ -1601,6 +1620,8 @@ impl Checker {
     fn check_expr(&mut self, e: &Expr) -> Ty {
         match e {
             Expr::NamedArg(_, inner) => self.check_expr(inner),
+            // Explicit type args don't change checking; treat as a normal call.
+            Expr::CallTy(name, _tys, args) => return self.check_expr(&Expr::Call(name.clone(), args.clone())),
             Expr::StmtBlock(st, t) => { self.check_stmts(st); self.check_expr(t) }
             Expr::TryCatch(texpr, evar, handler) => {
                 let tt = self.check_expr(texpr);
@@ -1646,6 +1667,10 @@ impl Checker {
                             self.fail(format!("`is` unknown type `{}`", n));
                         }
                     }
+                    // Kotlin/Native reified test: `x is T` on a generic parameter is legal. The
+                    // concrete type is resolved per call site during lowering (see reify pass),
+                    // so the checker accepts a type parameter appearing here.
+                    Ty::Param(_) => {}
                     other => self.fail(format!("`is` expects a class/struct/enum type, got `{}`", other.show())),
                 }
                 Ty::Bool
@@ -2870,6 +2895,7 @@ fn data_to_string(name: &str, fields: &[(String, Ty)]) -> Func {
         ret: Ty::Str,
         body: alloc::vec![Stmt::Return(Expr::Interp(parts))],
         bounds: BTreeMap::new(),
+        type_params: Vec::new(),
         is_gen: false,
         is_async: false,
         defaults: Vec::new(),
@@ -2891,6 +2917,7 @@ fn data_copy(name: &str, fields: &[(String, Ty)]) -> Func {
         ret: Ty::Struct(name.to_string()),
         body: alloc::vec![Stmt::Return(Expr::StructLit(name.to_string(), lit_fields))],
         bounds: BTreeMap::new(),
+        type_params: Vec::new(),
         is_gen: false,
         is_async: false,
         defaults: Vec::new(),
@@ -4143,6 +4170,8 @@ fn jsty(t: &Ty) -> STy { match t { Ty::Str => STy::Str, Ty::Bool => STy::Bool, _
 fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>) -> Result<Reg, String> {
     Ok(match e {
         Expr::NamedArg(_, inner) => jssa_expr(b, inner, fns)?,
+        // Explicit type args: lower like a normal call (reify pass already retargeted if needed).
+        Expr::CallTy(name, _tys, args) => jssa_expr(b, &Expr::Call(name.clone(), args.clone()), fns)?,
         Expr::StmtBlock(st, t) => { jssa_stmts(b, st, fns).map_err(|e| format!("{}", e))?; jssa_expr(b, t, fns)? }
         Expr::TryCatch(texpr, evar, handler) => {
             let t = jssa_expr(b, texpr, fns)?;
@@ -4775,6 +4804,12 @@ pub fn lower_ssa(src: &str) -> Result<SP, String> {
             rewrite_struct_methods_typed_stmts(&mut f.body, &mut env, &own, &parents, &efields, &gens2);
         }
     }
+    // ---- Reify `x is T` (Kotlin/Native semantics) ----
+    // A generic function testing `x is T` cannot stay type-erased: the concrete `T` differs per
+    // call site. Clone such a template once per distinct inferred binding, substituting
+    // `is T` -> `is <Concrete>`, and retarget the calls. Functions that never test a type param
+    // are untouched (full erasure preserved, no bloat).
+    { let ef = effective_fields(&structs, &parents)?; reify_is_type(&mut funcs, &ef, &parents, &gens2); }
     // Type-aware extension rewrite: route remaining `recv.m(args)` to a prelude/std extension ONLY
     // when the receiver's inferred type matches the extension's receiver type (so a struct's own
     // methods, already lowered above, are never hijacked by e.g. a prelude `[i64].sum`).
@@ -4981,6 +5016,7 @@ fn lift_stmt(st: &mut Stmt, base: u16, env: &mut Vec<String>, lifted: &mut Vec<F
 fn lift_expr(e: &mut Expr, base: u16, env: &mut Vec<String>, lifted: &mut Vec<Func>) {
     match e {
         Expr::NamedArg(_, inner) => lift_expr(inner, base, env, lifted),
+        Expr::CallTy(_, _, args) => for a in args.iter_mut() { lift_expr(a, base, env, lifted); },
         Expr::Lambda(lam_params, body) => {
             let id = base + lifted.len() as u16;
             let lam_params = lam_params.clone();
@@ -4999,7 +5035,7 @@ fn lift_expr(e: &mut Expr, base: u16, env: &mut Vec<String>, lifted: &mut Vec<Fu
             // synthesized params: captures first, then the lambda args (CallInd/2 appends them).
             let mut params: Vec<(String, Ty)> = caps.iter().map(|c| (c.clone(), Ty::Int)).collect();
             for p in &lam_params { params.push((p.clone(), Ty::Int)); }
-            lifted.push(Func { name: alloc::format!("__lambda{}", id), params, ret: Ty::Int, body: alloc::vec![Stmt::Return(body_expr)], bounds: BTreeMap::new(), is_gen: false, is_async: false, defaults: Vec::new(), ext_recv: None });
+            lifted.push(Func { name: alloc::format!("__lambda{}", id), params, ret: Ty::Int, body: alloc::vec![Stmt::Return(body_expr)], bounds: BTreeMap::new(), type_params: Vec::new(), is_gen: false, is_async: false, defaults: Vec::new(), ext_recv: None });
             *e = Expr::ClosureFn(id, caps);
         }
         Expr::Bin(_, a, b) => { lift_expr(a, base, env, lifted); lift_expr(b, base, env, lifted); }
@@ -6668,4 +6704,246 @@ fn kael_eachcount(b: &mut Sb, r: Reg, mname: &str, args: &[Expr], fns: &alloc::c
                 return Ok(out);
     };
     Ok(v)
+}
+
+// ---- Reify `x is T` for generic functions (Kotlin/Native semantics) ----
+//
+// A generic function that runtime-tests a type parameter (`x is T`) cannot remain type-erased:
+// the concrete `T` is only known at each call site. We clone such a template once per distinct
+// inferred type binding, substitute `is T` -> `is <Concrete>` in the clone, and retarget the call.
+// Templates that never test a type parameter are untouched, so ordinary generics keep full
+// erasure (no per-instantiation bloat). This is the dynamic-runtime equivalent of Kotlin's
+// `inline fun <reified T>`: the concrete type is inlined at the call site.
+
+fn reify_is_type(
+    funcs: &mut Vec<Func>,
+    structs: &BTreeMap<String, alloc::vec::Vec<(String, Ty)>>,
+    parents: &BTreeMap<String, String>,
+    gens: &BTreeMap<String, Ty>,
+) {
+    // Templates that actually test a type parameter.
+    let mut reified: BTreeMap<String, Func> = BTreeMap::new();
+    for f in funcs.iter() {
+        if f.type_params.is_empty() { continue; }
+        if block_uses_is_param(&f.body, &f.type_params) { reified.insert(f.name.clone(), f.clone()); }
+    }
+    if reified.is_empty() { return; }
+
+    let mut clones: BTreeMap<String, Func> = BTreeMap::new();
+    let mut idx = 0;
+    while idx < funcs.len() {
+        let mut env: BTreeMap<String, Ty> = funcs[idx].params.iter().cloned().collect();
+        let mut local: alloc::vec::Vec<Func> = alloc::vec::Vec::new();
+        rewrite_reify_stmts(&mut funcs[idx].body, &mut env, structs, parents, gens, &reified, &mut clones, &mut local);
+        for c in local { funcs.push(c); }
+        idx += 1;
+    }
+    // (Clones are appended via `local` during the scan above; `clones` only de-dups them.)
+}
+
+fn block_uses_is_param(stmts: &[Stmt], tps: &[String]) -> bool { stmts.iter().any(|s| stmt_uses_is_param(s, tps)) }
+
+fn stmt_uses_is_param(st: &Stmt, tps: &[String]) -> bool {
+    match st {
+        Stmt::Val { init, .. } => expr_uses_is_param(init, tps),
+        Stmt::Assign(_, e) | Stmt::FieldSet(_, _, e) | Stmt::Return(e) | Stmt::Print(e) | Stmt::ExprStmt(e) | Stmt::Yield(e) => expr_uses_is_param(e, tps),
+        Stmt::IndexSet(_, a, b) => expr_uses_is_param(a, tps) || expr_uses_is_param(b, tps),
+        Stmt::If { cond, then, els } => expr_uses_is_param(cond, tps) || block_uses_is_param(then, tps) || block_uses_is_param(els, tps),
+        Stmt::While { cond, body } => expr_uses_is_param(cond, tps) || block_uses_is_param(body, tps),
+        Stmt::Repeat { count, body } => expr_uses_is_param(count, tps) || block_uses_is_param(body, tps),
+        Stmt::ForIn { list, body, .. } => expr_uses_is_param(list, tps) || block_uses_is_param(body, tps),
+        Stmt::ForRange { lo, hi, step, body, .. } => expr_uses_is_param(lo, tps) || expr_uses_is_param(hi, tps) || step.as_ref().map(|s| expr_uses_is_param(s, tps)).unwrap_or(false) || block_uses_is_param(body, tps),
+        Stmt::Block(b) => block_uses_is_param(b, tps),
+        Stmt::Break | Stmt::Continue => false,
+    }
+}
+
+fn expr_uses_is_param(e: &Expr, tps: &[String]) -> bool {
+    match e {
+        Expr::IsType(x, t) => expr_uses_is_param(x, tps) || matches!(t, Ty::Param(p) if tps.iter().any(|q| q == p)),
+        Expr::Bin(_, a, b) => expr_uses_is_param(a, tps) || expr_uses_is_param(b, tps),
+        Expr::Neg(a) | Expr::Not(a) | Expr::Ok(a) | Expr::Err(a) | Expr::Try(a) | Expr::Await(a) | Expr::Field(a, _) => expr_uses_is_param(a, tps),
+        Expr::Elvis(a, b) => expr_uses_is_param(a, tps) || expr_uses_is_param(b, tps),
+        Expr::Call(_, args) | Expr::ListLit(args) => args.iter().any(|a| expr_uses_is_param(a, tps)),
+        Expr::Index(a, b) => expr_uses_is_param(a, tps) || expr_uses_is_param(b, tps),
+        Expr::If(c, a, b) => expr_uses_is_param(c, tps) || expr_uses_is_param(a, tps) || expr_uses_is_param(b, tps),
+        Expr::When(subj, arms) => expr_uses_is_param(subj, tps) || arms.iter().any(|(c, b)| c.as_ref().map(|c| expr_uses_is_param(c, tps)).unwrap_or(false) || expr_uses_is_param(b, tps)),
+        Expr::WhenCond(arms, els) => arms.iter().any(|(c, b)| expr_uses_is_param(c, tps) || expr_uses_is_param(b, tps)) || expr_uses_is_param(els, tps),
+        Expr::StructLit(_, fields) => fields.iter().any(|(_, v)| expr_uses_is_param(v, tps)),
+        Expr::Method(a, _, args) | Expr::SafeMethod(a, _, args) => expr_uses_is_param(a, tps) || args.iter().any(|x| expr_uses_is_param(x, tps)),
+        Expr::Interp(parts) => parts.iter().any(|p| matches!(p, StrPart::Expr(x) if expr_uses_is_param(x, tps))),
+        Expr::Lambda(_, body) => expr_uses_is_param(body, tps),
+        Expr::StmtBlock(st, t) => block_uses_is_param(st, tps) || expr_uses_is_param(t, tps),
+        Expr::ResultOp(_, a, b) | Expr::TryCatch(a, _, b) => expr_uses_is_param(a, tps) || expr_uses_is_param(b, tps),
+        Expr::Range(a, b) => expr_uses_is_param(a, tps) || expr_uses_is_param(b, tps),
+        Expr::NamedArg(_, a) => expr_uses_is_param(a, tps),
+        _ => false,
+    }
+}
+
+fn rewrite_reify_stmts(stmts: &mut Vec<Stmt>, env: &mut BTreeMap<String, Ty>, structs: &BTreeMap<String, alloc::vec::Vec<(String, Ty)>>, parents: &BTreeMap<String, String>, gens: &BTreeMap<String, Ty>, reified: &BTreeMap<String, Func>, clones: &mut BTreeMap<String, Func>, local: &mut alloc::vec::Vec<Func>) {
+    for st in stmts.iter_mut() { rewrite_reify_stmt(st, env, structs, parents, gens, reified, clones, local); }
+}
+
+fn rewrite_reify_stmt(st: &mut Stmt, env: &mut BTreeMap<String, Ty>, structs: &BTreeMap<String, alloc::vec::Vec<(String, Ty)>>, parents: &BTreeMap<String, String>, gens: &BTreeMap<String, Ty>, reified: &BTreeMap<String, Func>, clones: &mut BTreeMap<String, Func>, local: &mut alloc::vec::Vec<Func>) {
+    match st {
+        Stmt::Val { name, ty, init, .. } => {
+            rewrite_reify_expr(init, env, structs, parents, gens, reified, clones, local);
+            if let Some(t) = ty.clone().or_else(|| infer_recv_ty(init, env, structs, gens)) { env.insert(name.clone(), t); }
+        }
+        Stmt::Assign(_, e) | Stmt::FieldSet(_, _, e) | Stmt::Return(e) | Stmt::Print(e) | Stmt::ExprStmt(e) | Stmt::Yield(e) => rewrite_reify_expr(e, env, structs, parents, gens, reified, clones, local),
+        Stmt::IndexSet(_, a, b) => { rewrite_reify_expr(a, env, structs, parents, gens, reified, clones, local); rewrite_reify_expr(b, env, structs, parents, gens, reified, clones, local); }
+        Stmt::If { cond, then, els } => {
+            rewrite_reify_expr(cond, env, structs, parents, gens, reified, clones, local);
+            let mut e2 = env.clone(); rewrite_reify_stmts(then, &mut e2, structs, parents, gens, reified, clones, local);
+            let mut e3 = env.clone(); rewrite_reify_stmts(els, &mut e3, structs, parents, gens, reified, clones, local);
+        }
+        Stmt::While { cond, body } => { rewrite_reify_expr(cond, env, structs, parents, gens, reified, clones, local); let mut e2 = env.clone(); rewrite_reify_stmts(body, &mut e2, structs, parents, gens, reified, clones, local); }
+        Stmt::Repeat { count, body } => { rewrite_reify_expr(count, env, structs, parents, gens, reified, clones, local); let mut e2 = env.clone(); rewrite_reify_stmts(body, &mut e2, structs, parents, gens, reified, clones, local); }
+        Stmt::ForIn { var, list, body } => {
+            rewrite_reify_expr(list, env, structs, parents, gens, reified, clones, local);
+            let mut e2 = env.clone();
+            if let Some(Ty::List(t)) = infer_recv_ty(list, env, structs, gens) { e2.insert(var.clone(), *t); }
+            rewrite_reify_stmts(body, &mut e2, structs, parents, gens, reified, clones, local);
+        }
+        Stmt::ForRange { lo, hi, step, body, .. } => {
+            rewrite_reify_expr(lo, env, structs, parents, gens, reified, clones, local);
+            rewrite_reify_expr(hi, env, structs, parents, gens, reified, clones, local);
+            if let Some(s) = step { rewrite_reify_expr(s, env, structs, parents, gens, reified, clones, local); }
+            let mut e2 = env.clone(); rewrite_reify_stmts(body, &mut e2, structs, parents, gens, reified, clones, local);
+        }
+        Stmt::Block(b) => rewrite_reify_stmts(b, env, structs, parents, gens, reified, clones, local),
+        Stmt::Break | Stmt::Continue => {}
+    }
+}
+
+fn rewrite_reify_expr(e: &mut Expr, env: &mut BTreeMap<String, Ty>, structs: &BTreeMap<String, alloc::vec::Vec<(String, Ty)>>, parents: &BTreeMap<String, String>, gens: &BTreeMap<String, Ty>, reified: &BTreeMap<String, Func>, clones: &mut BTreeMap<String, Func>, local: &mut alloc::vec::Vec<Func>) {
+    match e {
+        Expr::Bin(_, a, b) => { rewrite_reify_expr(a, env, structs, parents, gens, reified, clones, local); rewrite_reify_expr(b, env, structs, parents, gens, reified, clones, local); }
+        Expr::Neg(a) | Expr::Not(a) | Expr::Ok(a) | Expr::Err(a) | Expr::Try(a) | Expr::Await(a) | Expr::Field(a, _) => rewrite_reify_expr(a, env, structs, parents, gens, reified, clones, local),
+        Expr::IsType(a, _) => rewrite_reify_expr(a, env, structs, parents, gens, reified, clones, local),
+        Expr::Elvis(a, b) => { rewrite_reify_expr(a, env, structs, parents, gens, reified, clones, local); rewrite_reify_expr(b, env, structs, parents, gens, reified, clones, local); }
+        Expr::Call(_, args) | Expr::ListLit(args) => for a in args.iter_mut() { rewrite_reify_expr(a, env, structs, parents, gens, reified, clones, local); },
+        Expr::Index(a, b) => { rewrite_reify_expr(a, env, structs, parents, gens, reified, clones, local); rewrite_reify_expr(b, env, structs, parents, gens, reified, clones, local); }
+        Expr::If(c, a, b) => { rewrite_reify_expr(c, env, structs, parents, gens, reified, clones, local); rewrite_reify_expr(a, env, structs, parents, gens, reified, clones, local); rewrite_reify_expr(b, env, structs, parents, gens, reified, clones, local); }
+        Expr::When(subj, arms) => {
+            rewrite_reify_expr(subj, env, structs, parents, gens, reified, clones, local);
+            for (c, b) in arms.iter_mut() { if let Some(c) = c { rewrite_reify_expr(c, env, structs, parents, gens, reified, clones, local); } rewrite_reify_expr(b, env, structs, parents, gens, reified, clones, local); }
+        }
+        Expr::WhenCond(arms, els) => { for (c, b) in arms.iter_mut() { rewrite_reify_expr(c, env, structs, parents, gens, reified, clones, local); rewrite_reify_expr(b, env, structs, parents, gens, reified, clones, local); } rewrite_reify_expr(els, env, structs, parents, gens, reified, clones, local); }
+        Expr::StructLit(_, fields) => for (_, v) in fields.iter_mut() { rewrite_reify_expr(v, env, structs, parents, gens, reified, clones, local); },
+        Expr::Method(a, _, args) | Expr::SafeMethod(a, _, args) => { rewrite_reify_expr(a, env, structs, parents, gens, reified, clones, local); for x in args.iter_mut() { rewrite_reify_expr(x, env, structs, parents, gens, reified, clones, local); } }
+        Expr::Interp(parts) => for p in parts.iter_mut() { if let StrPart::Expr(x) = p { rewrite_reify_expr(x, env, structs, parents, gens, reified, clones, local); } },
+        Expr::Lambda(_, body) => rewrite_reify_expr(body, env, structs, parents, gens, reified, clones, local),
+        Expr::StmtBlock(st, t) => { rewrite_reify_stmts(st, env, structs, parents, gens, reified, clones, local); rewrite_reify_expr(t, env, structs, parents, gens, reified, clones, local); }
+        Expr::ResultOp(_, a, b) | Expr::TryCatch(a, _, b) => { rewrite_reify_expr(a, env, structs, parents, gens, reified, clones, local); rewrite_reify_expr(b, env, structs, parents, gens, reified, clones, local); }
+        Expr::Range(a, b) => { rewrite_reify_expr(a, env, structs, parents, gens, reified, clones, local); rewrite_reify_expr(b, env, structs, parents, gens, reified, clones, local); }
+        Expr::NamedArg(_, a) => rewrite_reify_expr(a, env, structs, parents, gens, reified, clones, local),
+        _ => {}
+    }
+    // Explicit type args take priority over inference.
+    if let Expr::CallTy(name, tys, args) = e {
+        if let Some(tmpl) = reified.get(name) {
+            let mut bind: BTreeMap<String, Ty> = BTreeMap::new();
+            for (tp, t) in tmpl.type_params.iter().zip(tys.iter()) { bind.insert(tp.clone(), t.clone()); }
+            let mut mang = name.clone();
+            let mut concrete = true;
+            for tp in &tmpl.type_params {
+                match bind.get(tp) {
+                    Some(t) if !matches!(t, Ty::Param(_)) => { mang.push_str("__"); mang.push_str(&ty_tag(t)); }
+                    _ => { concrete = false; break; }
+                }
+            }
+            if concrete {
+                if !clones.contains_key(&mang) {
+                    let mut clone = tmpl.clone();
+                    clone.name = mang.clone();
+                    substitute_is_param_stmts(&mut clone.body, &bind);
+                    clones.insert(mang.clone(), clone.clone());
+                    local.push(clone);
+                }
+                *e = Expr::Call(mang, args.clone());
+            }
+        }
+        return;
+    }
+    if let Expr::Call(name, args) = e {
+        if let Some(tmpl) = reified.get(name) {
+            let mut sub: BTreeMap<String, Ty> = BTreeMap::new();
+            for (i, a) in args.iter().enumerate() {
+                if let Some((_, pty)) = tmpl.params.get(i) {
+                    if let Some(at) = infer_recv_ty(a, env, structs, gens) { unify_param(pty, &at, &mut sub); }
+                }
+            }
+            let mut concrete = true;
+            let mut mang = name.clone();
+            for tp in &tmpl.type_params {
+                match sub.get(tp) {
+                    Some(t) if !matches!(t, Ty::Param(_)) => { mang.push_str("__"); mang.push_str(&ty_tag(t)); }
+                    _ => { concrete = false; break; }
+                }
+            }
+            if concrete {
+                if !clones.contains_key(&mang) {
+                    let mut clone = tmpl.clone();
+                    clone.name = mang.clone();
+                    substitute_is_param_stmts(&mut clone.body, &sub);
+                    clones.insert(mang.clone(), clone.clone());
+                    local.push(clone);
+                }
+                *name = mang;
+            }
+        }
+    }
+}
+
+fn substitute_is_param_stmts(stmts: &mut Vec<Stmt>, bind: &BTreeMap<String, Ty>) { for st in stmts.iter_mut() { substitute_is_param_stmt(st, bind); } }
+fn substitute_is_param_stmt(st: &mut Stmt, bind: &BTreeMap<String, Ty>) {
+    match st {
+        Stmt::Val { init, .. } => substitute_is_param_expr(init, bind),
+        Stmt::Assign(_, e) | Stmt::FieldSet(_, _, e) | Stmt::Return(e) | Stmt::Print(e) | Stmt::ExprStmt(e) | Stmt::Yield(e) => substitute_is_param_expr(e, bind),
+        Stmt::IndexSet(_, a, b) => { substitute_is_param_expr(a, bind); substitute_is_param_expr(b, bind); }
+        Stmt::If { cond, then, els } => { substitute_is_param_expr(cond, bind); substitute_is_param_stmts(then, bind); substitute_is_param_stmts(els, bind); }
+        Stmt::While { cond, body } => { substitute_is_param_expr(cond, bind); substitute_is_param_stmts(body, bind); }
+        Stmt::Repeat { count, body } => { substitute_is_param_expr(count, bind); substitute_is_param_stmts(body, bind); }
+        Stmt::ForIn { list, body, .. } => { substitute_is_param_expr(list, bind); substitute_is_param_stmts(body, bind); }
+        Stmt::ForRange { lo, hi, step, body, .. } => { substitute_is_param_expr(lo, bind); substitute_is_param_expr(hi, bind); if let Some(s) = step { substitute_is_param_expr(s, bind); } substitute_is_param_stmts(body, bind); }
+        Stmt::Block(b) => substitute_is_param_stmts(b, bind),
+        Stmt::Break | Stmt::Continue => {}
+    }
+}
+fn substitute_is_param_expr(e: &mut Expr, bind: &BTreeMap<String, Ty>) {
+    match e {
+        Expr::IsType(x, t) => {
+            if let Ty::Param(p) = t.clone() {
+                if let Some(c) = bind.get(&p) {
+                    // Primitive test: the value has no `__type` field, but the checker fixed x:T,
+                    // so `x is T` holds by typing — fold to a constant true.
+                    if matches!(c, Ty::Int | Ty::Bool | Ty::Str | Ty::Void) {
+                        *e = Expr::Bool(true);
+                        return;
+                    }
+                    *t = c.clone();
+                }
+            }
+            substitute_is_param_expr(x, bind);
+        }
+        Expr::Bin(_, a, b) => { substitute_is_param_expr(a, bind); substitute_is_param_expr(b, bind); }
+        Expr::Neg(a) | Expr::Not(a) | Expr::Ok(a) | Expr::Err(a) | Expr::Try(a) | Expr::Await(a) | Expr::Field(a, _) => substitute_is_param_expr(a, bind),
+        Expr::Elvis(a, b) => { substitute_is_param_expr(a, bind); substitute_is_param_expr(b, bind); }
+        Expr::Call(_, args) | Expr::ListLit(args) => for a in args.iter_mut() { substitute_is_param_expr(a, bind); },
+        Expr::Index(a, b) => { substitute_is_param_expr(a, bind); substitute_is_param_expr(b, bind); }
+        Expr::If(c, a, b) => { substitute_is_param_expr(c, bind); substitute_is_param_expr(a, bind); substitute_is_param_expr(b, bind); }
+        Expr::When(subj, arms) => { substitute_is_param_expr(subj, bind); for (c, b) in arms.iter_mut() { if let Some(c) = c { substitute_is_param_expr(c, bind); } substitute_is_param_expr(b, bind); } }
+        Expr::WhenCond(arms, els) => { for (c, b) in arms.iter_mut() { substitute_is_param_expr(c, bind); substitute_is_param_expr(b, bind); } substitute_is_param_expr(els, bind); }
+        Expr::StructLit(_, fields) => for (_, v) in fields.iter_mut() { substitute_is_param_expr(v, bind); },
+        Expr::Method(a, _, args) | Expr::SafeMethod(a, _, args) => { substitute_is_param_expr(a, bind); for x in args.iter_mut() { substitute_is_param_expr(x, bind); } }
+        Expr::Interp(parts) => for p in parts.iter_mut() { if let StrPart::Expr(x) = p { substitute_is_param_expr(x, bind); } },
+        Expr::Lambda(_, body) => substitute_is_param_expr(body, bind),
+        Expr::StmtBlock(st, t) => { substitute_is_param_stmts(st, bind); substitute_is_param_expr(t, bind); }
+        Expr::ResultOp(_, a, b) | Expr::TryCatch(a, _, b) => { substitute_is_param_expr(a, bind); substitute_is_param_expr(b, bind); }
+        Expr::Range(a, b) => { substitute_is_param_expr(a, bind); substitute_is_param_expr(b, bind); }
+        Expr::NamedArg(_, a) => substitute_is_param_expr(a, bind),
+        _ => {}
+    }
 }

@@ -188,6 +188,11 @@ impl crate::plugin::Language for WasmLangPlugin {
         crate::lang0005::compile_program(&ir_text, &crate::lang0005::Dialect { print_kw: "print" })
             .map_err(|e| crate::plugin::LangError::new(crate::plugin::Phase::Lower, e))
     }
+    fn lower_ssa(&self, src: &str) -> Result<crate::ssa::Program, crate::plugin::LangError> {
+        // Wasm plugins produce the canonical SSA Program (via `lower`, which prefers the
+        // serialized-Program export). `--plugin-run` and the registry use this path.
+        self.lower(src)
+    }
 }
 
 #[cfg(test)]

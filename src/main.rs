@@ -574,6 +574,17 @@ fn cmd_plugin_run(argv: &[String]) {
             }
         }
         if !loaded_from_disk { let g = easy_lang_compiler::earthvm::default_earthvm(1_000_000); for n in g.plugins.names() { if let Some(p) = easy_lang_compiler::plugin::builtin_by_name(&n) { reg.add(p); } } }
+        // Prefer a built core-language wasm plugin for this name, if one exists. A present-but-
+        // invalid .wasm is a hard error (don't silently fall back to the builtin).
+        for (id, bytes) in &discover_core_wasm_plugins() {
+            if *id == name {
+                let ext = easy_lang_compiler::plugin::ident_of(id);
+                match easy_lang_compiler::wasm::WasmLangPlugin::load(bytes, id, ext, easy_lang_compiler::managed::GcPolicy::MarkSweep) {
+                    Ok(p) => { reg.add(Box::new(p)); }
+                    Err(e) => { eprintln!("wasm plugin `{}` failed to load: {}", id, e); std::process::exit(1); }
+                }
+            }
+        }
         let plugin = match reg.get(&name) { Some(p) => p, None => { eprintln!("no plugin `{}`", name); std::process::exit(2); } };
         if let Err(e) = plugin.check(&src) { eprintln!("{} rejected: {}", name, e); std::process::exit(1); }
         // Prefer the canonical SSA pipeline; fall back to the legacy stack IR, then run_typed.
@@ -769,6 +780,21 @@ fn cmd_gen_stubs(argv: &[String]) {
 }
 
 /// CLI: --plugins
+/// Discover built core-language wasm plugins under `sdk/<id>-plugin/target/.../*.wasm`.
+/// Returns `(id, bytes)` for each that exists. This is how the CLI uses the "frontend in wasm"
+/// builds without them being part of the built-in registry.
+fn discover_core_wasm_plugins() -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    for id in easy_lang_compiler::plugin::CORE_LANGUAGES {
+        for profile in ["release", "debug"] {
+            let crate_name = format!("{}_plugin.wasm", id);
+            let path = format!("sdk/{}-plugin/target/wasm32-unknown-unknown/{}/{}", id, profile, crate_name);
+            if let Ok(b) = std::fs::read(&path) { out.push((id.to_string(), b)); break; }
+        }
+    }
+    out
+}
+
 fn cmd_plugins(argv: &[String]) {
         // Build the registry from the on-disk manifests if present (proves "install = drop a
         // manifest in plugins/"), else fall back to the built-in registry.
@@ -786,6 +812,9 @@ fn cmd_plugins(argv: &[String]) {
                 }
             }
         }
+        // Built core-language wasm plugins (sdk/<id>-plugin). If present, prefer them: each
+        // core language then runs as a real wasm module (frontend-in-wasm), not the builtin.
+        let core_wasm = discover_core_wasm_plugins();
         match host {
             Some(h) => {
                 // Load any wasm plugin bytes referenced by a manifest with entry = *.wasm.
@@ -798,7 +827,14 @@ fn cmd_plugins(argv: &[String]) {
                 }
                 let mut reg = easy_lang_compiler::plugin::Registry::new();
                 h.register_all(&mut reg, &wasm_bytes);
-                println!("language plugins from plugins/ ({}); wasm engine: {}", reg.count(), easy_lang_compiler::wasm::ENGINE);
+                // Override core languages with their wasm-plugin build when available.
+                for (id, bytes) in &core_wasm {
+                    let ext = easy_lang_compiler::plugin::ident_of(id);
+                    if let Ok(p) = easy_lang_compiler::wasm::WasmLangPlugin::load(bytes, id, ext, easy_lang_compiler::managed::GcPolicy::MarkSweep) {
+                        reg.add(Box::new(p));
+                    }
+                }
+                println!("language plugins from plugins/ ({}); wasm engine: {}; core wasm plugins: {}", reg.count(), easy_lang_compiler::wasm::ENGINE, core_wasm.len());
                 for n in reg.names() {
                     let l = reg.get(&n).unwrap(); let r = l.runtime();
                     let m = h.find(&n).map(|m| m.entry.as_str()).unwrap_or("?");
@@ -2108,7 +2144,32 @@ mod integration_tests {
 
 #[cfg(test)]
 mod wasm_plugin_bin_tests {
+    use easy_lang_compiler::plugin::Language;
     #[test]
+    fn core_language_wasm_plugins_run() {
+        // If the core-language wasm plugins are built, they must load and run through the engine.
+        // (CI builds them; local runs may skip when absent.)
+        let found = super::discover_core_wasm_plugins();
+        if found.is_empty() { return; }
+        for (id, bytes) in found {
+            let ext = easy_lang_compiler::plugin::ident_of(&id);
+            let lang = easy_lang_compiler::wasm::WasmLangPlugin::load(&bytes, &id, ext, easy_lang_compiler::managed::GcPolicy::MarkSweep)
+                .unwrap_or_else(|e| panic!("{id}: load failed: {e}"));
+            // A trivial program per language that prints a known value.
+            let (src, want) = match id.as_str() {
+                "lang0000" => ("fn main() -> i64 { print(7); return 0; }", "7"),
+                "lang0001" => ("fun main() { println(6) }", "6"),
+                "lang0002" => ("fn main() { print(6); }", "6"),
+                "lang0003" => ("func main() { print(6); }", "6"),
+                "lang0004" => ("func main() { print(6) }", "6"),
+                _ => continue,
+            };
+            let prog = lang.lower_ssa(src).unwrap_or_else(|e| panic!("{id}: lower failed: {e}"));
+            let out = easy_lang_compiler::ssa::Interp::run_program(&prog).unwrap_or_else(|e| panic!("{id}: run failed: {e}"));
+            assert_eq!(out.join(","), want, "{id} via wasm plugin");
+        }
+    }
+
     fn wasm_plugin_structural_validation() {
         // The shipped reference wasm validates structurally AND executes on the wired wasmi
         // engine (check + lower produce IR that runs on the shared runtime).

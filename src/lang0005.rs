@@ -1136,7 +1136,39 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
             let (r, q) = bool_expr(b, ci, np)?;
             Ok((r, q))
         }
-        Some(Tk::Id(n)) => {
+        Some(Tk::Id(n)) => factor_ident(b, ci, n, p),
+        _ => Ok((b.const_i64(0), p + 1)),
+    }
+}
+
+
+/// Compile to a full SSA program with the in-language CORE_STDLIB prepended, and a bare
+/// script body wrapped in `func main`. Mirrors `ir::compile_compile_gorn` but emits SSA.
+pub fn compile_with_std(src: &str, d: &Dialect) -> Result<SsaProgram, String> {
+    let body = ensure_main(src);
+    let mut full = alloc::string::String::from(crate::ir::CORE_STDLIB);
+    full.push_str(&body);
+    compile_program(&full, d)
+}
+
+/// The Gorn frontend entry point (one dialect: `print`). (The former `gorn5`/`kael5`/
+/// `dorn5` dialects are gone; Gorn needs only this.)
+pub fn compile_gorn(src: &str) -> Result<SsaProgram, String> { compile_with_std(src, &Dialect { print_kw: "print" }) }
+
+/// Wrap a bare script (no `func`/`fn`) into `func main { ... }`.
+fn ensure_main(src: &str) -> String {
+    let has_fn = src.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| w == "func" || w == "fn");
+    if has_fn { return String::from(src); }
+    let mut out = String::from("func main() {\n");
+    out.push_str(src);
+    out.push_str("\n}\n");
+    out
+}
+
+/// The `Some(Tk::Id(n))` arm of `factor` — identifier handling: closure calls, Result ctors,
+/// function calls, field reads, struct literals, method chains, indexing, extern calls, variables.
+/// (Split out of the very long `factor` for maintainability; same signature as one match arm.)
+fn factor_ident(b: &mut FnBuilder, ci: &mut Ci, n: String, p: usize) -> Result<(Reg, usize), String> {
             // closure-value call: `f(args)` where f holds a function value.
             if matches!(ci.vars.get(&n), Some(Var::Closure)) && matches!(ci.peek(p + 1), Some(Tk::Op(o)) if o == "(") {
                 let fv = b.load(&n).map_err(|e| alloc::format!("{}", e))?;
@@ -1882,31 +1914,5 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
             // variable
             let r = b.load(&n).unwrap_or_else(|_| b.const_i64(0));
             Ok((r, p + 1))
-        }
-        _ => Ok((b.const_i64(0), p + 1)),
-    }
-}
-
-
-/// Compile to a full SSA program with the in-language CORE_STDLIB prepended, and a bare
-/// script body wrapped in `func main`. Mirrors `ir::compile_compile_gorn` but emits SSA.
-pub fn compile_with_std(src: &str, d: &Dialect) -> Result<SsaProgram, String> {
-    let body = ensure_main(src);
-    let mut full = alloc::string::String::from(crate::ir::CORE_STDLIB);
-    full.push_str(&body);
-    compile_program(&full, d)
-}
-
-/// The Gorn frontend entry point (one dialect: `print`). (The former `gorn5`/`kael5`/
-/// `dorn5` dialects are gone; Gorn needs only this.)
-pub fn compile_gorn(src: &str) -> Result<SsaProgram, String> { compile_with_std(src, &Dialect { print_kw: "print" }) }
-
-/// Wrap a bare script (no `func`/`fn`) into `func main { ... }`.
-fn ensure_main(src: &str) -> String {
-    let has_fn = src.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| w == "func" || w == "fn");
-    if has_fn { return String::from(src); }
-    let mut out = String::from("func main() {\n");
-    out.push_str(src);
-    out.push_str("\n}\n");
-    out
+        
 }

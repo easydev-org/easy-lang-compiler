@@ -536,8 +536,10 @@ fn emit_print_int_nonl(fb: &mut FunctionBuilder, fr: ir::FuncRef, v: ir::Value) 
     let mut rem = absv;
     let mut started = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, rem, 0);
     for _ in 0..20 {
-        let d = fb.ins().srem(rem, ten);
-        let q = fb.ins().sdiv(rem, ten);
+        // absv is non-negative as a bit pattern (i64::MIN's abs wraps to 0x8000.. = 2^63
+        // unsigned), so extract digits with UNSIGNED div/rem — signed would mis-handle MIN.
+        let d = fb.ins().urem(rem, ten);
+        let q = fb.ins().udiv(rem, ten);
         // write digit only if rem != 0 (still digits) — do a conditional store via select trick:
         // store the digit unconditionally one slot left, but only advance cursor when rem != 0 OR it's
         // the last digit. Branchless conditional advance: advance = (rem != 0) | (cur == end) | (d != 0)
@@ -1576,8 +1578,10 @@ fn emit_int_to_str(fb: &mut FunctionBuilder, data_va: u64, v: ir::Value) -> ir::
     let mut cur = end;
     let mut rem = absv;
     for _ in 0..20 {
-        let d = fb.ins().srem(rem, ten);
-        let q = fb.ins().sdiv(rem, ten);
+        // absv is non-negative as a bit pattern (i64::MIN's abs wraps to 0x8000.. = 2^63
+        // unsigned), so extract digits with UNSIGNED div/rem — signed would mis-handle MIN.
+        let d = fb.ins().urem(rem, ten);
+        let q = fb.ins().udiv(rem, ten);
         let remnz = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, rem, 0);
         let cur1 = fb.ins().iadd_imm(cur, -1);
         let ch64 = fb.ins().iadd_imm(d, 48);
@@ -4226,6 +4230,14 @@ fn emit_builtin(
                 let nl = fb.ins().iadd_imm(len, 1);
                 fb.ins().store(ir::MemFlags::new(), nl, base, 0);
                 reg_val.insert(*r, base);
+            } else if matches!(b, crate::ir::B::Str) {
+                // stringify: a string passes through; anything else (int) becomes its decimal text.
+                let v = get(reg_val, args[0])?;
+                if str_set.contains(&args[0]) {
+                    reg_val.insert(*r, v);
+                } else {
+                    reg_val.insert(*r, emit_int_to_str(fb, data_va, v));
+                }
             } else if matches!(b, crate::ir::B::StrToInt) && str_set.contains(&args[0]) {
                 let s = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_str_to_int_native(fb, s));

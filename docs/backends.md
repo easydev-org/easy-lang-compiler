@@ -77,6 +77,16 @@ Frontends emit ~68 distinct `ir::B` builtins. Coverage differs per backend:
 |---|---|---|
 | `ssa::Interp` (interpreter) | reference semantics | **full** (all emitted builtins) |
 | `ssa_native` (cranelift → ELF) | primary AOT | **full for the core surface**; a few exotic builtins fall back/err |
+
+> **Fixed (native i64 printer / `B::Str`):** two real native-AOT defects were found and fixed, each
+> pinned by a regression test:
+> - **`i64::MIN` printed as garbage.** The integer printer took `ineg(v)` to get |v|; for `i64::MIN`
+>   that negation overflows and wraps to itself, so signed digit extraction produced control bytes.
+>   Fixed by extracting digits with **unsigned** div/rem (|MIN| is `2^63` as an unsigned bit pattern).
+>   Test: `tests/native_i64_min_print.rs`.
+> - **`B::Str` (value → string) was unimplemented on native.** `.toString()` / `str(x)` fell through
+>   to the catch-all and produced an empty string (interpreter was correct). Added the native arm
+>   (string passthrough, else `emit_int_to_str`). Test: `tests/native_builtin_str.rs`.
 | `ssa_wasm` (portable) | secondary, portability proof | **narrow** (see below) |
 
 **`ssa_wasm` supported:** integers/bools, arithmetic/logic/compare, strings

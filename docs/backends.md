@@ -104,6 +104,7 @@ Runtime-error behaviour is backend-dependent by design (AOT has no exception mec
 |---|---|---|
 | integer `x / 0`, `x % 0` | raises a runtime trap (`SsaError::DivZero`) | returns **0** (guarded, no SIGFPE) |
 | out-of-range list/dict index | yields `Unit` (null) | reads slot / 0 (bounds-clamped) |
+| printing a `bool` | `true` / `false` | `1` / `0` (native is an untyped i64 machine; a bool value is 0/1 and is indistinguishable from an int at the print site without static bool tracking) |
 
 The interpreter's **trap** is not incidental — it is the signal the EarthVm supervisor uses to
 restart/escalate a failing domain (`tests/earthvm_supervision.rs` deliberately divides by zero to

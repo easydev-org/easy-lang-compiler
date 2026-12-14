@@ -51,6 +51,7 @@ fn lex(src: &str) -> Vec<Tk> {
             b'<' => one(&mut o, "<", &mut i), b'>' => one(&mut o, ">", &mut i),
             b'+' => one(&mut o, "+", &mut i), b'-' => one(&mut o, "-", &mut i),
             b'*' => one(&mut o, "*", &mut i), b'/' => one(&mut o, "/", &mut i),
+            b'!' => one(&mut o, "!", &mut i),
             b'%' => one(&mut o, "%", &mut i), b'(' => one(&mut o, "(", &mut i),
             b')' => one(&mut o, ")", &mut i), b'[' => one(&mut o, "[", &mut i),
             b']' => one(&mut o, "]", &mut i), b'.' => one(&mut o, ".", &mut i),
@@ -163,11 +164,27 @@ pub fn compile_program(src: &str, d: &Dialect) -> Result<SsaProgram, String> {
                     q += 1;
                     while !matches!(toks.get(q), Some(Tk::Op(o)) if o == ")") {
                         if matches!(toks.get(q), Some(Tk::Op(o)) if o == ",") { q += 1; continue; }
-                        if let Some(Tk::Id(pn)) = toks.get(q) { params.push(pn.clone());
+                        if let Some(Tk::Id(pn)) = toks.get(q) {
+                            // Reserved words are never a parameter name.
+                            if matches!(pn.as_str(), "int"|"i64"|"i32"|"f64"|"str"|"string"|"bool"|"ref"|"func"|"fn") { q += 1; continue; }
+                            params.push(pn.clone());
                             let mut t = q + 1; let mut ptype: Option<String> = None;
-                            if matches!(toks.get(t), Some(Tk::Op(o)) if o == ":") { t += 1; if matches!(toks.get(t), Some(Tk::Id(r)) if r == "ref") { t += 1; } if let Some(Tk::Id(tn)) = toks.get(t) { ptype = Some(tn.clone()); t += 1; } }
+                            if matches!(toks.get(t), Some(Tk::Op(o)) if o == ":") {
+                                // Kotlin/Rust-style `name: Type`.
+                                t += 1; if matches!(toks.get(t), Some(Tk::Id(r)) if r == "ref") { t += 1; }
+                                if let Some(Tk::Id(tn)) = toks.get(t) { ptype = Some(tn.clone()); t += 1; }
+                            } else if let Some(Tk::Id(tn)) = toks.get(t).cloned() {
+                                // Go-style `name Type` (no colon), e.g. `func fib(n int)`.
+                                // The token after `name` is a TYPE iff it is followed by a
+                                // delimiter (`,` `)`) — that distinguishes `n int` (int is the
+                                // type) from `a, b int` (a and b are both names).
+                                let ends_param = matches!(toks.get(t + 1), Some(Tk::Op(o)) if o == "," || o == ")");
+                                if ends_param {
+                                    ptype = Some(tn); t += 1;
+                                }
+                            }
                             ptypes.push(ptype);
-                            q = t; // skip past `: [ref] Type`
+                            q = t; // skip past `[:] [ref] Type`
                             continue;
                         }
                         q += 1;
@@ -495,6 +512,15 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
                 }
                 p = q;
             }
+            // `let x: i64 = 5` (or : bool / : str / : someModuleType) — skip a scalar type
+            // annotation so the initializer is honoured. (Structured types `[T]`, records, maps
+            // were already consumed above.) Without this, `let x: i64 = 5` dropped the init and
+            // printed 0.
+            if matches!(ci.peek(p), Some(Tk::Op(o)) if o == ":") {
+                if let Some(Tk::Id(_)) = ci.peek(p + 1) {
+                    p += 2;
+                }
+            }
             if matches!(ci.peek(p), Some(Tk::Op(o)) if o == "=") { p += 1; }
             // `let f = nameOfFunction` -> a first-class closure value (function pointer).
             if let Some(Tk::Id(fname)) = ci.peek(p).cloned() {
@@ -619,7 +645,9 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
                 let (_, q) = factor(b, ci, p)?;
                 return Ok(q);
             }
-            if matches!(ci.peek(p + 1), Some(Tk::Op(o)) if o == "=") {
+            // `x = E` and Go-style short declaration `x := E` (the `:=` token is lexed above;
+            // compile_gorn bypasses lang0004's `:=`->`let` rewrite, so handle it here).
+            if matches!(ci.peek(p + 1), Some(Tk::Op(o)) if o == "=" || o == ":=") {
                 let mut q = p + 2;
                 let (r, nq) = bool_expr(b, ci, q)?; q = nq;
                 b.define(&name, r);
@@ -663,12 +691,23 @@ fn bool_expr(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), S
 /// can be sliced and lowered *inside* the conditional branch.
 fn scan_operand(toks: &[Tk], mut p: usize) -> usize {
     let mut depth = 0i32;
+    // Gorn statements are newline-separated with no `;`. Detect a statement boundary inside a
+    // short-circuit RHS by "two adjacent operands": if a complete operand (Id/Int/Str/`)`/`]`)
+    // is DIRECTLY followed by another operand-start token (Id/Int/Str) with no operator between,
+    // the second starts a new statement — stop so `false && x` does not swallow `println(...)`.
+    let starts_operand = |t: Option<&Tk>| matches!(t, Some(Tk::Int(_)) | Some(Tk::Str(_)) | Some(Tk::Id(_)));
+    let mut prev_ended_operand = false;
     while p < toks.len() {
-        match &toks[p] {
+        let cur = &toks[p];
+        if depth == 0 && prev_ended_operand && starts_operand(Some(cur)) {
+            return p;
+        }
+        match cur {
             Tk::Op(o) => match o.as_str() {
                 "(" | "[" => { depth += 1; p += 1; }
                 ")" | "]" => { if depth == 0 { return p; } depth -= 1; p += 1; }
                 "{" | "}" | "," | ";" | ":" | "]" => { if depth == 0 { return p; } p += 1; }
+                "and" | "or" if depth == 0 => return p,
                 _ => p += 1,
             },
             Tk::Id(w) => {
@@ -679,6 +718,8 @@ fn scan_operand(toks: &[Tk], mut p: usize) -> usize {
             }
             _ => p += 1,
         }
+        prev_ended_operand = matches!(&toks[p - 1], Tk::Int(_) | Tk::Str(_) | Tk::Id(_))
+            || matches!(&toks[p - 1], Tk::Op(o) if o == ")" || o == "]");
     }
     p
 }
@@ -711,7 +752,7 @@ fn chain_method(b: &mut FnBuilder, ci: &mut Ci, value: Reg, kind: Var, q: usize)
 
 fn p_or(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), String> {
     let (mut acc, mut p) = p_and(b, ci, p)?;
-    while matches!(ci.peek(p), Some(Tk::Id(w)) if w == "or") {
+    while matches!(ci.peek(p), Some(Tk::Op(o)) if o == "or") || matches!(ci.peek(p), Some(Tk::Id(w)) if w == "or") {
         p += 1;
         let end = scan_operand(&ci.toks, p);
         let rhs_toks = ci.toks[p..end].to_vec();
@@ -731,7 +772,7 @@ fn p_or(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), String
 
 fn p_and(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), String> {
     let (mut acc, mut p) = p_not(b, ci, p)?;
-    while matches!(ci.peek(p), Some(Tk::Id(w)) if w == "and") {
+    while matches!(ci.peek(p), Some(Tk::Op(o)) if o == "and") || matches!(ci.peek(p), Some(Tk::Id(w)) if w == "and") {
         p += 1;
         let end = scan_operand(&ci.toks, p);
         let rhs_toks = ci.toks[p..end].to_vec();
@@ -750,8 +791,8 @@ fn p_and(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Strin
 }
 
 fn p_not(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), String> {
-    if matches!(ci.peek(p), Some(Tk::Id(w)) if w == "not") {
-        let (r, q) = cmp_expr(b, ci, p + 1)?;
+    if matches!(ci.peek(p), Some(Tk::Id(w)) if w == "not") || matches!(ci.peek(p), Some(Tk::Op(o)) if o == "!") {
+        let (r, q) = p_not(b, ci, p + 1)?;
         Ok((b.not(r), q))
     } else { cmp_expr(b, ci, p) }
 }
@@ -890,6 +931,8 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
             let (r, q) = bool_expr(b, ci, np)?;
             Ok((r, q))
         }
+        Some(Tk::Id(n)) if n == "true" => Ok((b.const_bool(true), p + 1)),
+        Some(Tk::Id(n)) if n == "false" => Ok((b.const_bool(false), p + 1)),
         Some(Tk::Id(n)) => factor_ident(b, ci, n, p),
         _ => Ok((b.const_i64(0), p + 1)),
     }

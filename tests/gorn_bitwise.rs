@@ -48,9 +48,11 @@ fn xor_roundtrip() {
 
 #[test]
 fn logical_operators_unaffected() {
-    // `&&` / `||` still parse as logical (lowered to And/Or), not bitwise.
+    // `&&` / `||` are logical (lowered to And/Or), not bitwise. `true && false` -> false (0),
+    // `true || false` -> true (1). (This previously asserted 0,0, encoding the old bug where
+    // the `true`/`false` literals themselves were mis-parsed as 0.)
     let src = "func main() { print(true && false); print(true || false) }";
-    assert_eq!(native(src, "logic"), "0,0");
+    assert_eq!(native(src, "logic"), "0,1");
 }
 
 

@@ -300,7 +300,9 @@ pub fn compile_program_elf_for(p: &Program, target: easy_elf::Target) -> Result<
                 | Inst::CollOp(_, crate::ssa::CollOp::NewList | crate::ssa::CollOp::Concat, _)
             ))));
             // Any string literal implies a string blob the codegen references at data_va.
-            let has_any_str = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::Str(..) | Inst::CollOp(_, crate::ssa::CollOp::NewList, _)))));
+            // `B::Str` (value -> string) allocates from the string heap at RUNTIME even with no
+            // literal present, so it also needs the data segment (else the heap write faults).
+            let has_any_str = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::Str(..) | Inst::CollOp(_, crate::ssa::CollOp::NewList, _) | Inst::Builtin(_, crate::ir::B::Str, _)))));
             // Closure values are heap blocks ([code_ptr][ncaps][caps...]) allocated from the object
             // heap, so a program that only creates/calls closures still needs the data segment.
             let has_closure = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::MakeClosure(..)))));
@@ -3063,6 +3065,8 @@ fn str_regs(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>, str_lists: &a
                         if holds_str { seeds.push(*r); }
                     }
                     Inst::Builtin(r, crate::ir::B::Upper | crate::ir::B::Lower | crate::ir::B::Strip | crate::ir::B::Replace, a) => if let Some(x)=a.first() { if is_str.contains(x) { seeds.push(*r); } },
+                    // B::Str (value -> string) ALWAYS yields a packed string, regardless of input.
+                    Inst::Builtin(r, crate::ir::B::Str, _) => seeds.push(*r),
                     // join(sep, list) / concat builtins produce a packed string.
                     Inst::Builtin(r, crate::ir::B::Join, _) => seeds.push(*r),
                     Inst::Builtin(r, crate::ir::B::StrToInt, _) => {}

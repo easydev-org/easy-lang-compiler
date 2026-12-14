@@ -1549,6 +1549,8 @@ fn g_method(b: &mut Sb, rv: Reg, m: &str, args: &[Expr], fns: &alloc::collection
             for a in args { if matches!(a, Expr::Lambda(..)) { continue; } aregs.push(g_expr(b, a, fns, vars)?); }
             use crate::ir::B;
             match m {
+                // int/value -> string (Rust `to_string`); shared B::Str builtin.
+                "to_string" | "to_str" | "toString" => b.builtin(B::Str, &[rv], STy::Str),
                 "len" => b.coll_op(crate::ssa::CollOp::Len, &[rv]),
                 "get" => b.coll_op(crate::ssa::CollOp::DictGet, &[rv, aregs[0]]),
                 "insert" | "put" => { b.coll_op(crate::ssa::CollOp::DictSet, &[rv, aregs[0], aregs[1]]); rv }

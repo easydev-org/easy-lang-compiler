@@ -146,4 +146,3 @@ pub fn module_ir_text(name: &str, source: &str, lang: &str) -> Result<String, St
     let prog = frontend::parse(source)?;
     Ok(module::ModuleIr::from_program(name, lang, &prog).render())
 }
-

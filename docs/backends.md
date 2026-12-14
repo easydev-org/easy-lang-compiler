@@ -87,6 +87,11 @@ Frontends emit ~68 distinct `ir::B` builtins. Coverage differs per backend:
 > - **`B::Str` (value → string) was unimplemented on native.** `.toString()` / `str(x)` fell through
 >   to the catch-all and produced an empty string (interpreter was correct). Added the native arm
 >   (string passthrough, else `emit_int_to_str`). Test: `tests/native_builtin_str.rs`.
+> - **Missing data segment for `B::Str`-only programs.** A program whose only string operation is a
+>   runtime int→string conversion (e.g. `42.to_string()`) has no `Inst::Str` literal, so the ELF
+>   `need_data` check omitted the data segment — but `emit_int_to_str` writes to the string heap at
+>   RUNTIME, so the binary **segfaulted**. Fixed by counting `B::Str` as needing the data segment.
+>   Same test file. (Also: Ruven gained a `to_string`/`to_str`/`toString` method mapping to `B::Str`.)
 | `ssa_wasm` (portable) | secondary, portability proof | **narrow** (see below) |
 
 **`ssa_wasm` supported:** integers/bools, arithmetic/logic/compare, strings

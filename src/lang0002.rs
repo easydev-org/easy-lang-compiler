@@ -643,13 +643,32 @@ impl P {
                 } else if self.at("{") && self.structs.contains_key(&n) {
                     self.bump();
                     let mut fields: Vec<(String, Expr)> = Vec::new();
+                    let mut base: Option<String> = None;
                     while !self.at("}") {
+                        // Struct-update `P { ..other }`: fill remaining fields from `other`.
+                        if self.at("..") {
+                            self.bump();
+                            if let Some(T::Id(b)) = self.bump() { base = Some(b); } else { return Err("struct update base expected after `..`".into()); }
+                            if self.at(",") { self.bump(); }
+                            continue;
+                        }
                         let fname = match self.bump() { Some(T::Id(f)) => f, o => return Err(format!("field name, got {:?}", o)) };
                         self.eat(":")?; let v = self.parse_expr()?;
                         fields.push((fname, v));
                         if self.at(",") { self.bump(); }
                     }
                     self.eat("}")?;
+                    if let Some(b) = base {
+                        // Expand `P{ a: .., ..base }` -> `P{ a: .., <other fields> = base.<field> }`.
+                        let decl = self.structs.get(&n).cloned().unwrap_or_default();
+                        let given: alloc::collections::BTreeSet<String> = fields.iter().map(|(f, _)| f.clone()).collect();
+                        for (f, _t) in decl {
+                            if !given.contains(&f) {
+                                let acc = Expr::Field(Box::new(Expr::Var(b.clone())), f.clone());
+                                fields.push((f, acc));
+                            }
+                        }
+                    }
                     Ok(Expr::StructLit(n, fields))
                 } else { Ok(Expr::Var(n)) }
             }

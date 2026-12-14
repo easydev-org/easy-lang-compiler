@@ -32,6 +32,14 @@ fn range_expression_list_methods() {
 }
 
 #[test]
+fn inline_range_properties() {
+    // Direct `.size`/`.sum()` on an inline range (receiver type inferred as [i64]).
+    let src = "fun main() { println((1..5).size); println((1..5).sum()) }";
+    assert_eq!(interp(src), "5,15");
+    assert_eq!(native(src, "inline"), "5,15");
+}
+
+#[test]
 fn for_in_range_still_works() {
     let src = "fun main() { for (i in 1..3) { println(i) } }";
     assert_eq!(interp(src), "1,2,3");

@@ -3314,6 +3314,7 @@ fn infer_recv_ty(e: &Expr, env: &BTreeMap<String, Ty>, structs: &BTreeMap<String
         Expr::Str(_) => Some(Ty::Str),
         Expr::Bool(_) => Some(Ty::Bool),
         Expr::Var(n) => env.get(n).cloned(),
+        Expr::Range(_, _) => Some(Ty::List(Box::new(Ty::Int))),
         Expr::ListLit(items) => {
             let et = items.first().and_then(|x| infer_recv_ty(x, env, structs, gens)).unwrap_or(Ty::Int);
             Some(Ty::List(Box::new(et)))

@@ -1694,45 +1694,7 @@ fn q_method(b: &mut Sb, rv: Reg, rk: K, m: &str, args: &[Expr], cx: &QCtx, vars:
             }
             // map/filter/fold take an inline lambda `{ x in ... }` — lowered as a loop.
             // `sorted(by:)` / `sort(by:)` with a comparator closure: a custom bubble sort.
-            if matches!(m, "sorted" | "sort") {
-                if let Some((params, body)) = args.iter().find_map(|a| if let Expr::Lambda(p, b2) = a { Some((p.clone(), (**b2).clone())) } else { None }) {
-                    let (an, bn) = (params.first().cloned().unwrap_or_else(|| "__a".into()), params.get(1).cloned().unwrap_or_else(|| "__b".into()));
-                    // Copy the list into a mutable working list.
-                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
-                    let work = b.coll_op(crate::ssa::CollOp::NewList, &[]);
-                    let zc = b.const_i64(0); let ccell = b.ref_new(zc);
-                    b.while_loop(|bb| { let i = bb.ref_get(ccell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
-                        |bb| { let i = bb.ref_get(ccell); let e = bb.coll_op(crate::ssa::CollOp::ListGet, &[rv, i]); bb.builtin(crate::ir::B::Append, &[work, e], STy::Unit); let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(ccell, ni); Ok(()) }).map_err(|e| format!("{}", e))?;
-                    // Bubble sort: outer i in 0..len, inner j in 0..len-1-i.
-                    let outerc = b.ref_new(zc);
-                    b.while_loop(|bb| { let i = bb.ref_get(outerc); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
-                        |bb| {
-                            let i = bb.ref_get(outerc);
-                            let one = bb.const_i64(1);
-                            let lim = bb.bin(crate::ssa::BinOp::Sub, len, i);
-                            let lim = bb.bin(crate::ssa::BinOp::Sub, lim, one);
-                            let jc = bb.ref_new(zc);
-                            bb.while_loop(|cc| { let j = cc.ref_get(jc); Ok(cc.bin(crate::ssa::BinOp::Lt, j, lim)) },
-                                |cc| {
-                                    let j = cc.ref_get(jc);
-                                    let a = cc.coll_op(crate::ssa::CollOp::ListGet, &[work, j]);
-                                    let one = cc.const_i64(1);
-                                    let j1 = cc.bin(crate::ssa::BinOp::Add, j, one);
-                                    let bv = cc.coll_op(crate::ssa::CollOp::ListGet, &[work, j1]);
-                                    let mut inner = vars.clone();
-                                    inner.insert(an.clone(), (a, K::Int)); inner.insert(bn.clone(), (bv, K::Int));
-                                    // Swift `by:` is "areInIncreasingOrder": cmp(a,bv)==true means a
-                                    // belongs before bv (already ordered) -> do NOT swap; swap when false.
-                                    let (ordered, _) = q_expr(cc, &body, cx, &inner).map_err(crate::ssa::SsaError::Msg)?;
-                                    let swap = cc.not(ordered);
-                                    cc.if_else(swap, |dd| { dd.coll_op(crate::ssa::CollOp::DictSet, &[work, j, bv]); dd.coll_op(crate::ssa::CollOp::DictSet, &[work, j1, a]); Ok(()) }, |_| Ok(())).map_err(|e| format!("{}", e))?;
-                                    cc.ref_set(jc, j1); Ok(())
-                                }).map_err(|e| format!("{}", e))?;
-                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(outerc, ni); Ok(())
-                        }).map_err(|e| format!("{}", e))?;
-                    return Ok((work, K::List(0)));
-                }
-            }
+            if let Some(v) = q_sorted(b, rv, rk, m, args, cx, vars)? { return Ok(v); }
             let lam_ix = if matches!(m, "map" | "filter" | "fold" | "reduce" | "forEach" | "any" | "all" | "allSatisfy") {
                 args.iter().position(|a| matches!(a, Expr::Lambda(..)))
             } else { None };
@@ -1810,109 +1772,9 @@ fn q_method(b: &mut Sb, rv: Reg, rk: K, m: &str, args: &[Expr], cx: &QCtx, vars:
                 };
                 return Ok((res, K::Int));
             }
-            if m == "associateBy" || m == "associateWith" || m == "groupBy" {
-                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
-                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => return Err("sylth: need a lambda".into()) };
-                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
-                    let zero = b.const_i64(0);
-                    let icell = b.ref_new(zero);
-                    let map = b.coll_op(crate::ssa::CollOp::NewDict, &[]);
-                    let list = rv;
-                    let pn = params.first().cloned().unwrap_or_else(|| "__x".to_string());
-                    let mut inner = vars.clone();
-                    let body2 = body.clone();
-                    let mm = m.clone();
-                    b.while_loop(
-                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
-                        |bb| {
-                            let i = bb.ref_get(icell);
-                            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
-                            bb.define(&pn, elem); inner.insert(pn.clone(), (elem, K::Int));
-                            let (r2, _) = q_expr(bb, &body2, cx, &inner).map_err(crate::ssa::SsaError::Msg)?;
-                            if mm == "groupBy" {
-                                let fresh = bb.coll_op(crate::ssa::CollOp::NewList, &[]);
-                                let grp = bb.coll_op(crate::ssa::CollOp::DictGetOr, &[map, r2, fresh]);
-                                bb.builtin(crate::ir::B::Append, &[grp, elem], STy::Unit);
-                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, r2, grp]);
-                            } else if mm == "associateWith" {
-                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, elem, r2]);
-                            } else {
-                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, r2, elem]);
-                            }
-                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                        },
-                    ).map_err(|e| format!("{}", e))?;
-                    return Ok((map, K::Int));
-                }
-                return Err("sylth: need a lambda".into());
-            }
-            if m == "partition" {
-                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
-                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => return Err("sylth: partition needs a lambda".into()) };
-                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
-                    let zero = b.const_i64(0);
-                    let icell = b.ref_new(zero);
-                    let yes = b.coll_op(crate::ssa::CollOp::NewList, &[]);
-                    let no = b.coll_op(crate::ssa::CollOp::NewList, &[]);
-                    let list = rv;
-                    let pn = params.first().cloned().unwrap_or_else(|| "__x".to_string());
-                    let mut inner = vars.clone();
-                    let body2 = body.clone();
-                    b.while_loop(
-                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
-                        |bb| {
-                            let i = bb.ref_get(icell);
-                            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
-                            bb.define(&pn, elem);
-                            inner.insert(pn.clone(), (elem, K::Int));
-                            let (res, _) = q_expr(bb, &body2, cx, &inner).map_err(crate::ssa::SsaError::Msg)?;
-                            bb.if_else(res,
-                                |c| { c.builtin(crate::ir::B::Append, &[yes, elem], STy::Unit); Ok(()) },
-                                |c| { c.builtin(crate::ir::B::Append, &[no, elem], STy::Unit); Ok(()) })?;
-                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                        },
-                    ).map_err(|e| format!("{}", e))?;
-                    let out = b.coll_op(crate::ssa::CollOp::NewList, &[yes, no]);
-                    return Ok((out, K::Int));
-                }
-                return Err("sylth: partition needs a lambda".into());
-            }
-            if m == "zipWith" {
-                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
-                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => return Err("sylth: zipWith needs a lambda".into()) };
-                    let other_ix = if li == 0 { 1 } else { 0 };
-                    let (other, _) = q_expr(b, args.get(other_ix).ok_or("zipWith needs another list")?, cx, vars)?;
-                    let la = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
-                    let lb = b.coll_op(crate::ssa::CollOp::Len, &[other]);
-                    let lt = b.bin(crate::ssa::BinOp::Lt, la, lb);
-                    let endc = b.ref_new(lb);
-                    b.if_else(lt, |c| { c.ref_set(endc, la); Ok(()) }, |c| { c.ref_set(endc, lb); Ok(()) }).map_err(|e| format!("{}", e))?;
-                    let end = b.ref_get(endc);
-                    let zero = b.const_i64(0);
-                    let icell = b.ref_new(zero);
-                    let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
-                    let a1 = rv; let b1 = other;
-                    let pa = params.first().cloned().unwrap_or_else(|| "__a".to_string());
-                    let pb = params.get(1).cloned().unwrap_or_else(|| "__b".to_string());
-                    let mut inner = vars.clone();
-                    let body2 = body.clone();
-                    b.while_loop(
-                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, end)) },
-                        |bb| {
-                            let i = bb.ref_get(icell);
-                            let ea = bb.coll_op(crate::ssa::CollOp::ListGet, &[a1, i]);
-                            let eb = bb.coll_op(crate::ssa::CollOp::ListGet, &[b1, i]);
-                            bb.define(&pa, ea); bb.define(&pb, eb);
-                            inner.insert(pa.clone(), (ea, K::Int)); inner.insert(pb.clone(), (eb, K::Int));
-                            let (res, _) = q_expr(bb, &body2, cx, &inner).map_err(crate::ssa::SsaError::Msg)?;
-                            bb.builtin(crate::ir::B::Append, &[acc, res], STy::Unit);
-                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                        },
-                    ).map_err(|e| format!("{}", e))?;
-                    return Ok((acc, K::Int));
-                }
-                return Err("sylth: zipWith needs a lambda".into());
-            }
+            if let Some(v) = q_assoc(b, rv, rk, m, args, cx, vars)? { return Ok(v); }
+            if let Some(v) = q_partition(b, rv, rk, m, args, cx, vars)? { return Ok(v); }
+            if let Some(v) = q_zipwith(b, rv, rk, m, args, cx, vars)? { return Ok(v); }
             let mut aregs = alloc::vec::Vec::new();
             for a in args { if matches!(a, Expr::Lambda(..)) { continue; } aregs.push(q_expr(b, a, cx, vars)?.0); }
             // String/collection methods -> shared SSA builtins (same as every language).
@@ -2116,4 +1978,166 @@ fn q_method(b: &mut Sb, rv: Reg, rk: K, m: &str, args: &[Expr], cx: &QCtx, vars:
         
     };
     Ok(v)
+}
+
+/// A q_method branch (split out); returns None if not applicable.
+fn q_sorted(b: &mut Sb, rv: Reg, rk: K, m: &str, args: &[Expr], cx: &QCtx, vars: &alloc::collections::BTreeMap<String, (Reg, K)>) -> Result<Option<(Reg, K)>, String> {
+            if matches!(m, "sorted" | "sort") {
+                if let Some((params, body)) = args.iter().find_map(|a| if let Expr::Lambda(p, b2) = a { Some((p.clone(), (**b2).clone())) } else { None }) {
+                    let (an, bn) = (params.first().cloned().unwrap_or_else(|| "__a".into()), params.get(1).cloned().unwrap_or_else(|| "__b".into()));
+                    // Copy the list into a mutable working list.
+                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let work = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let zc = b.const_i64(0); let ccell = b.ref_new(zc);
+                    b.while_loop(|bb| { let i = bb.ref_get(ccell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
+                        |bb| { let i = bb.ref_get(ccell); let e = bb.coll_op(crate::ssa::CollOp::ListGet, &[rv, i]); bb.builtin(crate::ir::B::Append, &[work, e], STy::Unit); let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(ccell, ni); Ok(()) }).map_err(|e| format!("{}", e))?;
+                    // Bubble sort: outer i in 0..len, inner j in 0..len-1-i.
+                    let outerc = b.ref_new(zc);
+                    b.while_loop(|bb| { let i = bb.ref_get(outerc); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
+                        |bb| {
+                            let i = bb.ref_get(outerc);
+                            let one = bb.const_i64(1);
+                            let lim = bb.bin(crate::ssa::BinOp::Sub, len, i);
+                            let lim = bb.bin(crate::ssa::BinOp::Sub, lim, one);
+                            let jc = bb.ref_new(zc);
+                            bb.while_loop(|cc| { let j = cc.ref_get(jc); Ok(cc.bin(crate::ssa::BinOp::Lt, j, lim)) },
+                                |cc| {
+                                    let j = cc.ref_get(jc);
+                                    let a = cc.coll_op(crate::ssa::CollOp::ListGet, &[work, j]);
+                                    let one = cc.const_i64(1);
+                                    let j1 = cc.bin(crate::ssa::BinOp::Add, j, one);
+                                    let bv = cc.coll_op(crate::ssa::CollOp::ListGet, &[work, j1]);
+                                    let mut inner = vars.clone();
+                                    inner.insert(an.clone(), (a, K::Int)); inner.insert(bn.clone(), (bv, K::Int));
+                                    // Swift `by:` is "areInIncreasingOrder": cmp(a,bv)==true means a
+                                    // belongs before bv (already ordered) -> do NOT swap; swap when false.
+                                    let (ordered, _) = q_expr(cc, &body, cx, &inner).map_err(crate::ssa::SsaError::Msg)?;
+                                    let swap = cc.not(ordered);
+                                    cc.if_else(swap, |dd| { dd.coll_op(crate::ssa::CollOp::DictSet, &[work, j, bv]); dd.coll_op(crate::ssa::CollOp::DictSet, &[work, j1, a]); Ok(()) }, |_| Ok(())).map_err(|e| format!("{}", e))?;
+                                    cc.ref_set(jc, j1); Ok(())
+                                }).map_err(|e| format!("{}", e))?;
+                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(outerc, ni); Ok(())
+                        }).map_err(|e| format!("{}", e))?;
+                    return Ok(Some((work, K::List(0))));
+                }
+            }
+    Ok(None)
+}
+
+/// A q_method branch (split out); returns None if not applicable.
+fn q_assoc(b: &mut Sb, rv: Reg, rk: K, m: &str, args: &[Expr], cx: &QCtx, vars: &alloc::collections::BTreeMap<String, (Reg, K)>) -> Result<Option<(Reg, K)>, String> {
+            if m == "associateBy" || m == "associateWith" || m == "groupBy" {
+                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
+                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => return Err("sylth: need a lambda".into()) };
+                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let map = b.coll_op(crate::ssa::CollOp::NewDict, &[]);
+                    let list = rv;
+                    let pn = params.first().cloned().unwrap_or_else(|| "__x".to_string());
+                    let mut inner = vars.clone();
+                    let body2 = body.clone();
+                    let mm = m.clone();
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
+                            bb.define(&pn, elem); inner.insert(pn.clone(), (elem, K::Int));
+                            let (r2, _) = q_expr(bb, &body2, cx, &inner).map_err(crate::ssa::SsaError::Msg)?;
+                            if mm == "groupBy" {
+                                let fresh = bb.coll_op(crate::ssa::CollOp::NewList, &[]);
+                                let grp = bb.coll_op(crate::ssa::CollOp::DictGetOr, &[map, r2, fresh]);
+                                bb.builtin(crate::ir::B::Append, &[grp, elem], STy::Unit);
+                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, r2, grp]);
+                            } else if mm == "associateWith" {
+                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, elem, r2]);
+                            } else {
+                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, r2, elem]);
+                            }
+                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+                        },
+                    ).map_err(|e| format!("{}", e))?;
+                    return Ok(Some((map, K::Int)));
+                }
+                return Err("sylth: need a lambda".into());
+            }
+    Ok(None)
+}
+
+/// A q_method branch (split out); returns None if not applicable.
+fn q_partition(b: &mut Sb, rv: Reg, rk: K, m: &str, args: &[Expr], cx: &QCtx, vars: &alloc::collections::BTreeMap<String, (Reg, K)>) -> Result<Option<(Reg, K)>, String> {
+            if m == "partition" {
+                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
+                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => return Err("sylth: partition needs a lambda".into()) };
+                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let yes = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let no = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let list = rv;
+                    let pn = params.first().cloned().unwrap_or_else(|| "__x".to_string());
+                    let mut inner = vars.clone();
+                    let body2 = body.clone();
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
+                            bb.define(&pn, elem);
+                            inner.insert(pn.clone(), (elem, K::Int));
+                            let (res, _) = q_expr(bb, &body2, cx, &inner).map_err(crate::ssa::SsaError::Msg)?;
+                            bb.if_else(res,
+                                |c| { c.builtin(crate::ir::B::Append, &[yes, elem], STy::Unit); Ok(()) },
+                                |c| { c.builtin(crate::ir::B::Append, &[no, elem], STy::Unit); Ok(()) })?;
+                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+                        },
+                    ).map_err(|e| format!("{}", e))?;
+                    let out = b.coll_op(crate::ssa::CollOp::NewList, &[yes, no]);
+                    return Ok(Some((out, K::Int)));
+                }
+                return Err("sylth: partition needs a lambda".into());
+            }
+    Ok(None)
+}
+
+/// A q_method branch (split out); returns None if not applicable.
+fn q_zipwith(b: &mut Sb, rv: Reg, rk: K, m: &str, args: &[Expr], cx: &QCtx, vars: &alloc::collections::BTreeMap<String, (Reg, K)>) -> Result<Option<(Reg, K)>, String> {
+            if m == "zipWith" {
+                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
+                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => return Err("sylth: zipWith needs a lambda".into()) };
+                    let other_ix = if li == 0 { 1 } else { 0 };
+                    let (other, _) = q_expr(b, args.get(other_ix).ok_or("zipWith needs another list")?, cx, vars)?;
+                    let la = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let lb = b.coll_op(crate::ssa::CollOp::Len, &[other]);
+                    let lt = b.bin(crate::ssa::BinOp::Lt, la, lb);
+                    let endc = b.ref_new(lb);
+                    b.if_else(lt, |c| { c.ref_set(endc, la); Ok(()) }, |c| { c.ref_set(endc, lb); Ok(()) }).map_err(|e| format!("{}", e))?;
+                    let end = b.ref_get(endc);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let a1 = rv; let b1 = other;
+                    let pa = params.first().cloned().unwrap_or_else(|| "__a".to_string());
+                    let pb = params.get(1).cloned().unwrap_or_else(|| "__b".to_string());
+                    let mut inner = vars.clone();
+                    let body2 = body.clone();
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, end)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let ea = bb.coll_op(crate::ssa::CollOp::ListGet, &[a1, i]);
+                            let eb = bb.coll_op(crate::ssa::CollOp::ListGet, &[b1, i]);
+                            bb.define(&pa, ea); bb.define(&pb, eb);
+                            inner.insert(pa.clone(), (ea, K::Int)); inner.insert(pb.clone(), (eb, K::Int));
+                            let (res, _) = q_expr(bb, &body2, cx, &inner).map_err(crate::ssa::SsaError::Msg)?;
+                            bb.builtin(crate::ir::B::Append, &[acc, res], STy::Unit);
+                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+                        },
+                    ).map_err(|e| format!("{}", e))?;
+                    return Ok(Some((acc, K::Int)));
+                }
+                return Err("sylth: zipWith needs a lambda".into());
+            }
+    Ok(None)
 }

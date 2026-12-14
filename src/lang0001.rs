@@ -2414,44 +2414,7 @@ impl Checker {
                     return Ty::Str;
                 }
                 // Struct method: `S_m(self, ...)`, including inherited methods (walk the chain).
-                if let Ty::Struct(sname) = &rt {
-                    // `p.copy()` — an equal copy; keeps the receiver type.
-                    if mname == "copy" && self.data_classes.contains_key(sname) {
-                        // Named/partial copy: validate each named arg against the field type.
-                        let fields = self.data_classes.get(sname).cloned().unwrap_or_default();
-                        let mut seen_ok = true;
-                        for a in args {
-                            match a {
-                                Expr::NamedArg(n, v) => {
-                                    let ft = fields.iter().find(|(f, _)| f == n).map(|(_, t)| t.clone());
-                                    match ft {
-                                        Some(ft) => { let at = self.check_expr(v); if !self.assignable(&at, &ft) { self.fail(format!("copy `{}`: expected `{}`, got `{}`", n, ft.show(), at.show())); } }
-                                        None => { self.fail(format!("`{}` has no field `{}`", sname, n)); seen_ok = false; }
-                                    }
-                                }
-                                other => { let _ = self.check_expr(other); }
-                            }
-                        }
-                        let _ = seen_ok;
-                        return rt.clone();
-                    }
-                    let mut mangled: Option<String> = None;
-                    for t in struct_chain(sname, &self.parents) {
-                        let cand = alloc::format!("{}_{}", t, mname);
-                        if self.sigs.contains_key(&cand) { mangled = Some(cand); break; }
-                    }
-                    let mangled = mangled.unwrap_or_else(|| alloc::format!("{}_{}", sname, mname));
-                    if let Some((ps, ret)) = self.sigs.get(&mangled).cloned() {
-                        // ps[0] is `self`; the call args map to ps[1..].
-                        let want = ps.len() - 1;
-                        if args.len() != want { self.fail(format!("`.{}` expects {} arg(s)", mname, want)); }
-                        for (i, a) in args.iter().enumerate() {
-                            let at = self.check_expr(a);
-                            if let Some(pt) = ps.get(i + 1) { if !self.assignable(&at, pt) { self.fail(format!("arg {} of `{}`: expected `{}`, got `{}`", i + 1, mname, pt.show(), at.show())); } }
-                        }
-                        return ret;
-                    }
-                }
+                if let Ty::Struct(sname) = &rt { if let Some(t) = self.check_struct_method(&rt, sname, mname, args) { return t; } }
                 // Extension function: `recv.name(args)` where `fun Recv.name(...)` exists.
                 // Extension for a String receiver: allow when the name isn't a builtin str method.
                 if rt == Ty::Str && self.exts.contains_key(mname) && !is_builtin_method(mname) {
@@ -2692,6 +2655,48 @@ impl Checker {
                     },
                     other => { self.fail(format!("field access on non-struct `{}`", other.show())); Ty::Int }
                 }
+    }
+
+    /// Type-check a method on a struct receiver (split from `check_method`). Returns Some(Ty) when
+    /// recognised, None to fall through.
+    fn check_struct_method(&mut self, rt: &Ty, sname: &String, mname: &String, args: &[Expr]) -> Option<Ty> {
+                    // `p.copy()` — an equal copy; keeps the receiver type.
+                    if mname == "copy" && self.data_classes.contains_key(sname) {
+                        // Named/partial copy: validate each named arg against the field type.
+                        let fields = self.data_classes.get(sname).cloned().unwrap_or_default();
+                        let mut seen_ok = true;
+                        for a in args {
+                            match a {
+                                Expr::NamedArg(n, v) => {
+                                    let ft = fields.iter().find(|(f, _)| f == n).map(|(_, t)| t.clone());
+                                    match ft {
+                                        Some(ft) => { let at = self.check_expr(v); if !self.assignable(&at, &ft) { self.fail(format!("copy `{}`: expected `{}`, got `{}`", n, ft.show(), at.show())); } }
+                                        None => { self.fail(format!("`{}` has no field `{}`", sname, n)); seen_ok = false; }
+                                    }
+                                }
+                                other => { let _ = self.check_expr(other); }
+                            }
+                        }
+                        let _ = seen_ok;
+                        return Some(rt.clone());
+                    }
+                    let mut mangled: Option<String> = None;
+                    for t in struct_chain(sname, &self.parents) {
+                        let cand = alloc::format!("{}_{}", t, mname);
+                        if self.sigs.contains_key(&cand) { mangled = Some(cand); break; }
+                    }
+                    let mangled = mangled.unwrap_or_else(|| alloc::format!("{}_{}", sname, mname));
+                    if let Some((ps, ret)) = self.sigs.get(&mangled).cloned() {
+                        // ps[0] is `self`; the call args map to ps[1..].
+                        let want = ps.len() - 1;
+                        if args.len() != want { self.fail(format!("`.{}` expects {} arg(s)", mname, want)); }
+                        for (i, a) in args.iter().enumerate() {
+                            let at = self.check_expr(a);
+                            if let Some(pt) = ps.get(i + 1) { if !self.assignable(&at, pt) { self.fail(format!("arg {} of `{}`: expected `{}`, got `{}`", i + 1, mname, pt.show(), at.show())); } }
+                        }
+                        return Some(ret);
+                    }
+        None
     }
 }
 

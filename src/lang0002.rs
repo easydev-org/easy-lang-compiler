@@ -74,6 +74,9 @@ enum Expr {
     /// `Some(v)` / `None` — build an `Option` (a `Result`-like channel: `Some`=ok, `None`=empty).
     SomeE(Box<Expr>),
     NoneE,
+    /// `expr?` — Rust error propagation: if the operand is `Err`, RETURN it from the enclosing
+    /// function; otherwise yield the `Ok` payload. Requires the function to return a Result.
+    Try(Box<Expr>),
 }
 
 #[derive(Clone, Debug)]
@@ -411,6 +414,9 @@ impl P {
                 let idx = self.parse_expr()?;
                 self.eat("]")?;
                 e = Expr::Index(Box::new(e), Box::new(idx));
+            } else if self.at("?") {
+                self.bump();
+                e = Expr::Try(Box::new(e));
             } else { break; }
         }
         Ok(e)
@@ -809,6 +815,26 @@ impl Ck {
                     _ => { self.fail(format!("field access `.{}` on non-struct", field)); Ty::Int }
                 }
             }
+            Expr::Try(x) => {
+                let t = self.check_expr(x);
+                match &t {
+                    Ty::Result(ok, err) => {
+                        // The enclosing function must itself return a Result whose error type admits
+                        // (is compatible with) this one, else `?` cannot propagate.
+                        match &self.cur_ret {
+                            Ty::Result(_, ret_err) => {
+                                if !ret_err.is_owned() && !err.is_owned() && **ret_err != **err && ret_err.show() != err.show() {
+                                    self.fail(format!("`?` error type `{}` does not match function's `{}`", err.show(), ret_err.show()));
+                                }
+                            }
+                            other => self.fail(format!("cannot use `?` in a function returning `{}` (must return Result)", other.show())),
+                        }
+                        (**ok).clone()
+                    }
+                    Ty::Option(ok) => (**ok).clone(),
+                    other => { self.fail(format!("`?` needs a Result or Option, got `{}`", other.show())); Ty::Int }
+                }
+            }
             Expr::Ok(x) => { let t = self.check_expr(x); Ty::Result(Box::new(t), Box::new(Ty::Str)) }
             Expr::Err(x) => { let t = self.check_expr(x); Ty::Result(Box::new(Ty::Int), Box::new(t)) }
             Expr::SomeE(x) => { let t = self.check_expr(x); Ty::Option(Box::new(t)) }
@@ -1052,6 +1078,7 @@ fn lower_to_flint(src: &str) -> Result<String, String> {
             Expr::Ok(x) => { out.push_str("Ok("); ex(x, out); out.push(')'); }
             Expr::Err(x) => { out.push_str("Err("); ex(x, out); out.push(')'); }
             Expr::SomeE(x) => { out.push_str("Ok("); ex(x, out); out.push(')'); }
+            Expr::Try(x) => { ex(x, out); out.push_str(".unwrap()"); } // legacy text path only
             Expr::NoneE => out.push_str("Err(0)"),
             Expr::Deref(r) => ex(r, out),                            // erased
             Expr::Neg(x) => { out.push_str("(0 - "); ex(x, out); out.push(')'); }
@@ -1300,6 +1327,18 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
         }
         Expr::Ok(x) => { let v = g_expr(b, x, fns, vars)?; b.builtin(crate::ir::B::OkNew, &[v], STy::Unit) }
         Expr::Err(x) => { let v = g_expr(b, x, fns, vars)?; b.builtin(crate::ir::B::ErrNew, &[v], STy::Unit) }
+        Expr::Try(x) => {
+            // `expr?`: if the operand is Err, return it from this fn; else yield the Ok payload.
+            let r = g_expr(b, x, fns, vars)?;
+            let is_err = b.builtin(crate::ir::B::IsErr, &[r], STy::Bool);
+            b.define("__try", r);
+            b.if_else(
+                is_err,
+                |bb| { let rv = bb.load("__try").map_err(|e| crate::ssa::SsaError::Msg(format!("{}", e)))?; bb.ret(rv); Ok(()) },
+                |bb| { let rv = bb.load("__try").map_err(|e| crate::ssa::SsaError::Msg(format!("{}", e)))?; let u = bb.builtin(crate::ir::B::Unwrap, &[rv], STy::I64); bb.define("__try", u); Ok(()) },
+            ).map_err(|e| format!("{}", e))?;
+            b.load("__try").map_err(|e| format!("{}", e))?
+        }
         Expr::SomeE(x) => { let v = g_expr(b, x, fns, vars)?; b.builtin(crate::ir::B::OkNew, &[v], STy::Unit) }
         Expr::NoneE => { let v = b.const_null(); b.builtin(crate::ir::B::ErrNew, &[v], STy::Unit) }
         Expr::Method(r, m, args) => { let rv = g_expr(b, r, fns, vars)?; g_method(b, rv, m, args, fns, vars)? },

@@ -193,16 +193,10 @@ fn effect(ins: &P, hi: i32, pc: usize) -> Result<Vec<(usize, i32)>, String> {
     })
 }
 
-fn convert(code: &[P], nslots: u16, nparams: usize, name: &str) -> Result<Func, String> {
-    if !supported(code) {
-        return Err(String::from("opal-ssa: program outside SSA subset"));
-    }
+/// Fixed-point stack-height dataflow: propagate effect heights until stable, rejecting any
+/// height mismatch (split out of `convert` for readability).
+fn analyze_heights(code: &[P]) -> Result<Vec<i32>, String> {
     let n = code.len();
-    if n == 0 {
-        return Ok(Func { name: String::from(name), blocks: alloc::vec![Block { params: Vec::new(), insts: Vec::new(), term: Term::Halt }], types: Vec::new() });
-    }
-
-    // ---- stack-height dataflow ----
     let mut h = alloc::vec![-1i32; n];
     h[0] = 0;
     let mut changed = true;
@@ -230,6 +224,20 @@ fn convert(code: &[P], nslots: u16, nparams: usize, name: &str) -> Result<Func, 
             }
         }
     }
+    Ok(h)
+}
+
+fn convert(code: &[P], nslots: u16, nparams: usize, name: &str) -> Result<Func, String> {
+    if !supported(code) {
+        return Err(String::from("opal-ssa: program outside SSA subset"));
+    }
+    let n = code.len();
+    if n == 0 {
+        return Ok(Func { name: String::from(name), blocks: alloc::vec![Block { params: Vec::new(), insts: Vec::new(), term: Term::Halt }], types: Vec::new() });
+    }
+
+    // ---- stack-height dataflow ----
+    let h = analyze_heights(code)?;
 
     // ---- leaders ----
     let mut leader = alloc::vec![false; n];

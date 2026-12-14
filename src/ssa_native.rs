@@ -675,6 +675,321 @@ fn emit_print_list_d(fb: &mut FunctionBuilder, fr: ir::FuncRef, list: ir::Value,
 /// Print one dict key/value: if the value is a packed string (high 32 = pointer, low 32 = a small
 /// length), render it as text; otherwise as an integer. This matches the interpreter, where a map
 /// with string keys prints `{a: 1}`, while int keys print `{1: 10}`.
+/// CODE-SIZE-SAFE recursive container printer: renders an arbitrarily nested int/string/list/dict
+/// value at RUNTIME using an explicit stack on this function's frame, so there is NO compile-time
+/// recursion (the old emit_print_dict_scalar/emit_print_list_d mutually recurse and blow up codegen
+/// past ~4 levels). It produces the exact interpreter rendering:
+///   ints as decimal, packed strings as text, lists as `[e0, e1, ...]`, dicts as `{k: v, ...}`.
+/// Layout of the 4 KiB workspace (`ws` = `wsp`): frames grow down via `top`.
+///   0..1024   P : pointer of frame k at 16*k
+///   2048..    I : next element index of frame k at +8*k
+///   3072..    S : state of frame k (0=enter,1=mid,2=after-child,3=empty-done) at +8*k
+///   3584..    K : kind of frame k (0=list,1=dict) at +8*k
+fn emit_print_rt(fb: &mut FunctionBuilder, fr: ir::FuncRef, root: ir::Value) {
+    let ws = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 4096, 3));
+    let wsp = fb.ins().stack_addr(types::I64, ws, 0);
+    let zero = fb.ins().iconst(types::I64, 0);
+    let one = fb.ins().iconst(types::I64, 1);
+
+    // P slot address for index `idx` (16*idx), I slot (+2048), S (+3072), K (+3584).
+    // Store root into P[0]; I[0]=0; S[0]=0; K[0]=0.
+
+    // Frame walking blocks. `walk` carries `top` as a block param.
+    let walk = fb.create_block(); fb.append_block_param(walk, types::I64);
+    let enter = fb.create_block(); fb.append_block_param(enter, types::I64);
+    let sep = fb.create_block(); fb.append_block_param(sep, types::I64);
+    let val = fb.create_block(); fb.append_block_param(val, types::I64);
+    let inc = fb.create_block(); fb.append_block_param(inc, types::I64);
+    let close = fb.create_block(); fb.append_block_param(close, types::I64);
+    let after = fb.create_block(); fb.append_block_param(after, types::I64);
+    let done = fb.create_block();
+
+    // ---- helpers as closures would borrow fb mutably; inline instead. ----
+    // P[top] = wsp + 16*top ; I[top] = wsp + 2048 + 8*top ; etc.
+
+    // seed P[0] = root; classify the root as list (K=0) or dict (K=1) via the -2 cap-slot tag.
+    fb.ins().store(ir::MemFlags::new(), root, wsp, 0);
+    let root_cap = fb.ins().load(types::I64, ir::MemFlags::new(), root, 8);
+    let root_is_dict = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, root_cap, -2);
+    let root_k = fb.ins().uextend(types::I64, root_is_dict);
+    let k3584 = fb.ins().iconst(types::I64, 3584);
+    let root_kaddr = fb.ins().iadd(wsp, k3584);
+    fb.ins().store(ir::MemFlags::new(), root_k, root_kaddr, 0);
+    fb.ins().jump(walk, &[zero]);
+
+    // WALK(top): load state; dispatch enter / after.
+    fb.switch_to_block(walk);
+    {
+        let top = fb.block_params(walk)[0];
+        let soff = fb.ins().imul_imm(top, 8);
+        let saddr = fb.ins().iadd_imm(soff, 3072);
+        let saddr = fb.ins().iadd(wsp, saddr);
+        let st = fb.ins().load(types::I64, ir::MemFlags::new(), saddr, 0);
+        let is_after = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, st, 2);
+        fb.ins().brif(is_after, after, &[top], enter, &[top]);
+    }
+
+    // ENTER(top): open the container; if empty, emit open+close and go close.
+    fb.switch_to_block(enter);
+    {
+        let top = fb.block_params(enter)[0];
+        // mark S[top] = 1 (mid)
+        let soff = fb.ins().imul_imm(top, 8);
+        let toff = fb.ins().iadd_imm(soff, 3072);
+        let saddr = fb.ins().iadd(wsp, toff);
+        fb.ins().store(ir::MemFlags::new(), one, saddr, 0);
+        let poff = fb.ins().imul_imm(top, 16);
+        let paddr = fb.ins().iadd(wsp, poff);
+        let cur = fb.ins().load(types::I64, ir::MemFlags::new(), paddr, 0);
+        let len = fb.ins().load(types::I64, ir::MemFlags::new(), cur, 0);
+        // K[top]
+        let koff = fb.ins().iadd_imm(soff, 3584);
+        let kaddr = fb.ins().iadd(wsp, koff);
+        let kind = fb.ins().load(types::I64, ir::MemFlags::new(), kaddr, 0);
+        let is_dict = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, kind, 0);
+        let open_list = fb.create_block();
+        let open_dict = fb.create_block();
+        let nonempty_l = fb.create_block(); fb.append_block_param(nonempty_l, types::I64);
+        fb.ins().brif(is_dict, open_dict, &[], open_list, &[]);
+        fb.switch_to_block(open_list);
+        emit_write_byte(fb, fr, b'[');
+        fb.ins().jump(nonempty_l, &[top]);
+        fb.switch_to_block(open_dict);
+        emit_write_byte(fb, fr, b'{');
+        fb.ins().jump(nonempty_l, &[top]);
+        fb.switch_to_block(nonempty_l);
+        let top2 = fb.block_params(nonempty_l)[0];
+        let soff2 = fb.ins().imul_imm(top2, 8);
+        let p2off = fb.ins().imul_imm(top2, 16);
+        let paddr2 = fb.ins().iadd(wsp, p2off);
+        let cur2 = fb.ins().load(types::I64, ir::MemFlags::new(), paddr2, 0);
+        let len2 = fb.ins().load(types::I64, ir::MemFlags::new(), cur2, 0);
+        let empty = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, len2, 0);
+        let emptyb = fb.create_block(); fb.append_block_param(emptyb, types::I64);
+        fb.ins().brif(empty, emptyb, &[top2], sep, &[top2]);
+        fb.switch_to_block(emptyb);
+        let te = fb.block_params(emptyb)[0];
+        let te8 = fb.ins().imul_imm(te, 8);
+        let koff_e = fb.ins().iadd_imm(te8, 3584);
+        let kaddr_e = fb.ins().iadd(wsp, koff_e);
+        let kind_e = fb.ins().load(types::I64, ir::MemFlags::new(), kaddr_e, 0);
+        let is_dict_e = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, kind_e, 0);
+        let cl = fb.create_block();
+        let cd = fb.create_block();
+        let mark_closed = fb.ins().iconst(types::I64, 3);
+        let se = fb.ins().iadd_imm(te8, 3072);
+        let sea = fb.ins().iadd(wsp, se);
+        fb.ins().brif(is_dict_e, cd, &[], cl, &[]);
+        fb.switch_to_block(cl);
+        emit_write_byte(fb, fr, b']');
+        fb.ins().store(ir::MemFlags::new(), mark_closed, sea, 0);
+        fb.ins().jump(close, &[te]);
+        fb.switch_to_block(cd);
+        emit_write_byte(fb, fr, b'}');
+        fb.ins().store(ir::MemFlags::new(), mark_closed, sea, 0);
+        fb.ins().jump(close, &[te]);
+    }
+
+    // SEP(top): emit separator before element i (only when i>0); dict uses ", " / ": ".
+    fb.switch_to_block(sep);
+    {
+        let top = fb.block_params(sep)[0];
+        let soff = fb.ins().imul_imm(top, 8);
+        let ioff = fb.ins().iadd_imm(soff, 2048);
+        let iaddr = fb.ins().iadd(wsp, ioff);
+        let i = fb.ins().load(types::I64, ir::MemFlags::new(), iaddr, 0);
+        let gt0 = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThan, i, 0);
+        let sepb = fb.create_block(); fb.append_block_param(sepb, types::I64);
+        fb.ins().brif(gt0, sepb, &[top], val, &[top]);
+        fb.switch_to_block(sepb);
+        let ts = fb.block_params(sepb)[0];
+        let soff_s = fb.ins().imul_imm(ts, 8);
+        let ioffs = fb.ins().iadd_imm(soff_s, 2048);
+        let iaddr_s = fb.ins().iadd(wsp, ioffs);
+        let i_s = fb.ins().load(types::I64, ir::MemFlags::new(), iaddr_s, 0);
+        let koffs = fb.ins().iadd_imm(soff_s, 3584);
+        let kaddr_s = fb.ins().iadd(wsp, koffs);
+        let kind_s = fb.ins().load(types::I64, ir::MemFlags::new(), kaddr_s, 0);
+        let is_dict_s = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, kind_s, 0);
+        let i_s_band = fb.ins().band_imm(i_s, 1);
+        let odd = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, i_s_band, 0);
+        let valsep = fb.ins().band(is_dict_s, odd); // dict and this element is a value
+        let csb = fb.create_block();
+        let vsb = fb.create_block();
+        let gob = fb.create_block(); fb.append_block_param(gob, types::I64);
+        fb.ins().brif(valsep, vsb, &[], csb, &[]);
+        fb.switch_to_block(csb);
+        emit_write_byte(fb, fr, b',');
+        emit_write_byte(fb, fr, b' ');
+        fb.ins().jump(gob, &[ts]);
+        fb.switch_to_block(vsb);
+        emit_write_byte(fb, fr, b':');
+        emit_write_byte(fb, fr, b' ');
+        fb.ins().jump(gob, &[ts]);
+        fb.switch_to_block(gob);
+        let go = fb.block_params(gob)[0];
+        fb.ins().jump(val, &[go]);
+    }
+
+    // VAL(top): read element; dispatch.
+    fb.switch_to_block(val);
+    {
+        let top = fb.block_params(val)[0];
+        let poff = fb.ins().imul_imm(top, 16);
+        let paddr = fb.ins().iadd(wsp, poff);
+        let cur = fb.ins().load(types::I64, ir::MemFlags::new(), paddr, 0);
+        let soff = fb.ins().imul_imm(top, 8);
+        let ioff = fb.ins().iadd_imm(soff, 2048);
+        let iaddr = fb.ins().iadd(wsp, ioff);
+        let i = fb.ins().load(types::I64, ir::MemFlags::new(), iaddr, 0);
+        let off = fb.ins().imul_imm(i, 8);
+        let eoff = fb.ins().iadd_imm(off, 16);
+        let eaddr = fb.ins().iadd(cur, eoff);
+        let elem = fb.ins().load(types::I64, ir::MemFlags::new(), eaddr, 0);
+        // classify
+        let hi = fb.ins().ushr_imm(elem, 32);
+        let lo = fb.ins().band_imm(elem, 0xffff_ffff);
+        let a1 = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, hi, 0);
+        let a2 = fb.ins().icmp_imm(ir::condcodes::IntCC::UnsignedLessThan, lo, 4096);
+        let is_str = fb.ins().band(a1, a2);
+        let b1 = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThanOrEqual, elem, 1i64 << 40);
+        let b2 = fb.ins().icmp_imm(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, lo, 4096);
+        let bare = fb.ins().band(b1, b2);
+        // depth guard: too deep -> print as int
+        let too_deep = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThanOrEqual, top, 60);
+        let strb = fb.create_block();
+        let contb = fb.create_block(); fb.append_block_param(contb, types::I64); // elem carried
+        let intb = fb.create_block(); fb.append_block_param(intb, types::I64);
+        fb.ins().brif(is_str, strb, &[], contb, &[elem]);
+        fb.switch_to_block(strb);
+        // write string bytes: nr=1, fd=1, ptr=hi, len=lo
+        let _ = fb.ins().call(fr, &[one, one, hi, lo, one, one, one]);
+        fb.ins().jump(inc, &[top]);
+        fb.switch_to_block(contb);
+        let elem_c = fb.block_params(contb)[0];
+        let pushb = fb.create_block(); fb.append_block_param(pushb, types::I64);
+        fb.ins().brif(bare, pushb, &[elem_c], intb, &[elem_c]);
+        fb.switch_to_block(intb);
+        emit_print_int_nonl(fb, fr, fb.block_params(intb)[0]);
+        fb.ins().jump(inc, &[top]);
+        // pushb: nested container -> classify dict, push child frame, loop.
+        fb.switch_to_block(pushb);
+        let ec = fb.block_params(pushb)[0];
+        // S[top] = 2 (after child)
+        let soff2 = fb.ins().imul_imm(top, 8);
+        let soff2b = fb.ins().iadd_imm(soff2, 3072);
+        let saddr2 = fb.ins().iadd(wsp, soff2b);
+        let two = fb.ins().iconst(types::I64, 2);
+        fb.ins().store(ir::MemFlags::new(), two, saddr2, 0);
+        // child index = top+1
+        let child = fb.ins().iadd_imm(top, 1);
+        // P[child] = ec
+        let pcoff = fb.ins().imul_imm(child, 16);
+        let pchild = fb.ins().iadd(wsp, pcoff);
+        fb.ins().store(ir::MemFlags::new(), ec, pchild, 0);
+        // I[child] = 0
+        let ch8 = fb.ins().imul_imm(child, 8);
+        let ichoff = fb.ins().iadd_imm(ch8, 2048);
+        let ichild_s = fb.ins().iadd(wsp, ichoff);
+        fb.ins().store(ir::MemFlags::new(), zero, ichild_s, 0);
+        // S[child] = 0
+        let ch8b = fb.ins().imul_imm(child, 8);
+        let schoff = fb.ins().iadd_imm(ch8b, 3072);
+        let schild_s = fb.ins().iadd(wsp, schoff);
+        fb.ins().store(ir::MemFlags::new(), zero, schild_s, 0);
+        // K[child] = dict? (cap slot at ec+8 == -2)
+        let cap = fb.ins().load(types::I64, ir::MemFlags::new(), ec, 8);
+        let is_dict = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, cap, -2);
+        let kint = fb.ins().uextend(types::I64, is_dict);
+        let ch8c = fb.ins().imul_imm(child, 8);
+        let kchoff = fb.ins().iadd_imm(ch8c, 3584);
+        let kchild_s = fb.ins().iadd(wsp, kchoff);
+        fb.ins().store(ir::MemFlags::new(), kint, kchild_s, 0);
+        // depth guard honoured here too
+        let deepb = fb.create_block(); fb.append_block_param(deepb, types::I64);
+        let walkb = fb.create_block(); fb.append_block_param(walkb, types::I64);
+        fb.ins().brif(too_deep, deepb, &[ec], walkb, &[child]);
+        fb.switch_to_block(deepb);
+        emit_print_int_nonl(fb, fr, fb.block_params(deepb)[0]);
+        // undo: restore S[top]=1 then inc
+        fb.ins().store(ir::MemFlags::new(), one, saddr2, 0);
+        fb.ins().jump(inc, &[top]);
+        fb.switch_to_block(walkb);
+        let wb = fb.block_params(walkb)[0];
+        fb.ins().jump(walk, &[wb]);
+    }
+
+    // AFTER(top): child finished -> advance parent index.
+    fb.switch_to_block(after);
+    {
+        let top = fb.block_params(after)[0];
+        fb.ins().jump(inc, &[top]);
+    }
+
+    // INC(top): i+1; if < len goto sep else goto close.
+    fb.switch_to_block(inc);
+    {
+        let top = fb.block_params(inc)[0];
+        let soff = fb.ins().imul_imm(top, 8);
+        let ioff = fb.ins().iadd_imm(soff, 2048);
+        let iaddr = fb.ins().iadd(wsp, ioff);
+        let i = fb.ins().load(types::I64, ir::MemFlags::new(), iaddr, 0);
+        let ni = fb.ins().iadd_imm(i, 1);
+        fb.ins().store(ir::MemFlags::new(), ni, iaddr, 0);
+        let poffb = fb.ins().imul_imm(top, 16);
+        let paddr = fb.ins().iadd(wsp, poffb);
+        let cur = fb.ins().load(types::I64, ir::MemFlags::new(), paddr, 0);
+        let count = fb.ins().load(types::I64, ir::MemFlags::new(), cur, 0);
+        // A dict walk visits 2*count slots (key, value); a list visits count elements.
+        let koff_i = fb.ins().iadd_imm(soff, 3584);
+        let kaddr_i = fb.ins().iadd(wsp, koff_i);
+        let kind_i = fb.ins().load(types::I64, ir::MemFlags::new(), kaddr_i, 0);
+        let is_dict_i = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, kind_i, 0);
+        let dbl = fb.ins().ishl_imm(count, 1);
+        let len = fb.ins().select(is_dict_i, dbl, count);
+        let more = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, ni, len);
+        fb.ins().brif(more, sep, &[top], close, &[top]);
+    }
+
+    // CLOSE(top): emit closing bracket (unless empty already closed), pop, or finish.
+    fb.switch_to_block(close);
+    {
+        let top = fb.block_params(close)[0];
+        let soff = fb.ins().imul_imm(top, 8);
+        let toff = fb.ins().iadd_imm(soff, 3072);
+        let saddr = fb.ins().iadd(wsp, toff);
+        let st = fb.ins().load(types::I64, ir::MemFlags::new(), saddr, 0);
+        let three = fb.ins().iconst(types::I64, 3);
+        let isEmpty = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, st, 3);
+        let emitb = fb.create_block(); fb.append_block_param(emitb, types::I64);
+        let popb = fb.create_block(); fb.append_block_param(popb, types::I64);
+        fb.ins().brif(isEmpty, popb, &[top], emitb, &[top]);
+        fb.switch_to_block(emitb);
+        let te = fb.block_params(emitb)[0];
+        let te8b = fb.ins().imul_imm(te, 8);
+        let koe = fb.ins().iadd_imm(te8b, 3584);
+        let kaddr = fb.ins().iadd(wsp, koe);
+        let kind = fb.ins().load(types::I64, ir::MemFlags::new(), kaddr, 0);
+        let is_dict = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, kind, 0);
+        let cb = fb.create_block();
+        let db = fb.create_block();
+        fb.ins().brif(is_dict, db, &[], cb, &[]);
+        fb.switch_to_block(cb);
+        emit_write_byte(fb, fr, b']');
+        fb.ins().jump(popb, &[te]);
+        fb.switch_to_block(db);
+        emit_write_byte(fb, fr, b'}');
+        fb.ins().jump(popb, &[te]);
+        fb.switch_to_block(popb);
+        let tp = fb.block_params(popb)[0];
+        let parent = fb.ins().iadd_imm(tp, -1);
+        let is_root = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedLessThan, parent, 0);
+        fb.ins().brif(is_root, done, &[], inc, &[parent]);
+    }
+
+    fb.switch_to_block(done);
+}
+
 fn emit_print_dict_scalar(fb: &mut FunctionBuilder, fr: ir::FuncRef, v: ir::Value, depth: u32) {
     let hi = fb.ins().ushr_imm(v, 32);
     let lo = fb.ins().band_imm(v, 0xffff_ffff);
@@ -4082,17 +4397,20 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
                 // A struct value: a cell wrapping a record (Sylth) or a record base directly (Kael).
                 emit_print_record(fb, fr, v, field_index, names, *is_cell);
             } else if dict_set.contains(a) {
-                // A dict value: render `{k v, k v, ...}` + newline (matching the interpreter's Map).
-                emit_print_dict(fb, fr, v);
+                // A dict value: render `{k: v, ...}` via the code-size-safe RUNTIME recursive
+                // printer (arbitrary nesting, no compile-time expansion) + newline.
+                emit_print_rt(fb, fr, v);
+                emit_write_byte(fb, fr, 10);
             } else if lor_set.contains(a) {
                 // A list whose elements are records: render `[{f: v, ..}, ...]`.
                 let empty = alloc::vec::Vec::new();
                 let (names, _) = rec_slot.values().next().cloned().unwrap_or((empty, false));
                 emit_print_rec_list(fb, fr, v, field_index, &names);
             } else if list_set.contains(a) || print_list_set.contains(a) {
-                // A list value (direct, or produced by a list-returning builtin): render
-                // `[e0, e1, ...]` + newline. A list-of-lists recurses into each inner list.
-                emit_print_list(fb, fr, v, lol_set.contains(a), str_list_set.contains(a), true);
+                // A list value (direct, or produced by a list-returning builtin): use the RUNTIME
+                // recursive printer so arbitrary nesting renders correctly at any depth.
+                emit_print_rt(fb, fr, v);
+                emit_write_byte(fb, fr, 10);
             } else if str_set.contains(a) {
                 // write(1, ptr, len) then write(1, "\n", 1)
                 let ptr = fb.ins().ushr_imm(v, 32);

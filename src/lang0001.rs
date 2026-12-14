@@ -599,69 +599,7 @@ impl P {
                     if interfaces.iter().any(|i| i.name == name) { return Err(format!("duplicate interface `{}`", name)); }
                     interfaces.push(InterfaceDef { name, methods });
                 }
-                Some(T::Kw(k)) if k == "data" => {
-                    // `data class X(f1: T1, f2: T2) { ... }`  (also `data struct`). The leading
-                    // `data` was already consumed by the enclosing `match self.bump()`.
-                    let kw2 = match self.bump() { Some(T::Kw(x)) if x == "class" || x == "struct" => x, o => return Err(format!("expected `class` after `data`, got {:?}", o)) };
-                    let _ = kw2;
-                    let name = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("data class name, got {:?}", o)) };
-                    let (tparams, tbounds) = self.parse_type_params()?;
-                    let saved_tp = core::mem::replace(&mut self.type_params, tparams);
-                    let saved_bounds = core::mem::replace(&mut self.type_bounds, tbounds);
-                    // primary constructor params become the data fields: `(x: T, y: U)`
-                    let mut fields: alloc::vec::Vec<(String, Ty)> = alloc::vec::Vec::new();
-                    self.eat_sym("(")?;
-                    while !self.at_sym(")") {
-                        let pn = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("data field name, got {:?}", o)) };
-                        self.eat_sym(":")?;
-                        let pt = self.parse_type()?;
-                        fields.push((pn, pt));
-                        if self.at_sym(",") { self.bump(); }
-                    }
-                    self.eat_sym(")")?;
-                    // optional body with extra methods
-                    let mut implements: Vec<String> = Vec::new();
-                    if self.at_sym(":") { self.bump(); loop { match self.bump() { Some(T::Id(n)) => implements.push(n), o => return Err(format!("interface name, got {:?}", o)) } if self.at_sym(",") { self.bump(); } else { break; } } }
-                    if self.at_sym("{") {
-                        self.bump();
-                        while !self.at_sym("}") {
-                            if self.at_kw("companion") {
-                                self.bump();
-                                let cvals = self.parse_companion(&name, &mut funcs)?;
-                                objects.push(ObjectDef { name: name.clone(), vals: cvals });
-                                continue;
-                            }
-                            if self.at_kw("fun") {
-                                self.bump();
-                                let mname = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("method name, got {:?}", o)) };
-                                self.eat_sym("(")?;
-                                let mut mparams: Vec<(String, Ty)> = alloc::vec![("self".to_string(), Ty::Struct(name.clone()))];
-                                while !self.at_sym(")") {
-                                    let pn = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("param name, got {:?}", o)) };
-                                    self.eat_sym(":")?;
-                                    let pt = self.parse_type()?;
-                                    mparams.push((pn, pt));
-                                    if self.at_sym(",") { self.bump(); }
-                                }
-                                self.eat_sym(")")?;
-                                let ret = if self.at_sym("->") { self.bump(); self.parse_type()? } else { Ty::Void };
-                                self.eat_sym("{")?;
-                                let body = self.parse_block()?;
-                                funcs.push(Func { name: alloc::format!("{}_{}", name, mname), params: mparams, ret, body, bounds: self.type_bounds.clone(), is_gen: false, is_async: false, defaults: Vec::new(), ext_recv: None });
-                                continue;
-                            }
-                            self.bump();
-                        }
-                        self.eat_sym("}")?;
-                    }
-                    if structs.iter().any(|s| s.name == name) { return Err(format!("duplicate struct `{}`", name)); }
-                    // auto-derived methods: toString() and copy(...)
-                    funcs.push(data_to_string(&name, &fields));
-                    funcs.push(data_copy(&name, &fields));
-                    structs.push(StructDef { name, fields, implements, is_data: true, is_sealed: false });
-                    self.type_params = saved_tp;
-                    self.type_bounds = saved_bounds;
-                }
+                Some(T::Kw(k)) if k == "data" => self.parse_data_decl(&mut funcs, &mut structs, &mut objects)?,
                 Some(T::Kw(k)) if k == "sealed" => {
                     // `sealed struct X { ... }` / `sealed class X`
                     let kw2 = match self.bump() { Some(T::Kw(x)) if x == "struct" || x == "class" => x, o => return Err(format!("expected `struct`/`class` after `sealed`, got {:?}", o)) };
@@ -706,7 +644,92 @@ impl P {
                     self.type_params = saved_tp;
                     self.type_bounds = saved_bounds;
                 }
-                Some(T::Kw(k)) if k == "struct" || k == "class" => {
+                Some(T::Kw(k)) if k == "struct" || k == "class" => self.parse_struct_decl(&mut funcs, &mut structs, &mut objects)?,
+                Some(T::Kw(k)) if k == "async" => {
+                    // `async fun name(...)` — the following fun is an async task function.
+                    self.async_next = true;
+                }
+                Some(T::Kw(k)) if k == "fun" => self.parse_fun_decl(&mut funcs)?,
+                Some(T::Kw(k)) if k == "val" || k == "var" => {
+                    // top-level script: wrap into main later (reject for simplicity)
+                    return Err("top-level statements: use `fun main() { ... }`".into());
+                }
+                other => return Err(format!("unexpected at top level: {:?}", other)),
+            }
+        }
+        Ok((enums, interfaces, structs, objects, funcs))
+    }
+
+
+    /// Parse a `data class/struct` declaration (split from `parse_program`).
+    fn parse_data_decl(&mut self, funcs: &mut Vec<Func>, structs: &mut Vec<StructDef>, objects: &mut Vec<ObjectDef>) -> Result<(), String> {
+                    // `data class X(f1: T1, f2: T2) { ... }`  (also `data struct`). The leading
+                    // `data` was already consumed by the enclosing `match self.bump()`.
+                    let kw2 = match self.bump() { Some(T::Kw(x)) if x == "class" || x == "struct" => x, o => return Err(format!("expected `class` after `data`, got {:?}", o)) };
+                    let _ = kw2;
+                    let name = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("data class name, got {:?}", o)) };
+                    let (tparams, tbounds) = self.parse_type_params()?;
+                    let saved_tp = core::mem::replace(&mut self.type_params, tparams);
+                    let saved_bounds = core::mem::replace(&mut self.type_bounds, tbounds);
+                    // primary constructor params become the data fields: `(x: T, y: U)`
+                    let mut fields: alloc::vec::Vec<(String, Ty)> = alloc::vec::Vec::new();
+                    self.eat_sym("(")?;
+                    while !self.at_sym(")") {
+                        let pn = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("data field name, got {:?}", o)) };
+                        self.eat_sym(":")?;
+                        let pt = self.parse_type()?;
+                        fields.push((pn, pt));
+                        if self.at_sym(",") { self.bump(); }
+                    }
+                    self.eat_sym(")")?;
+                    // optional body with extra methods
+                    let mut implements: Vec<String> = Vec::new();
+                    if self.at_sym(":") { self.bump(); loop { match self.bump() { Some(T::Id(n)) => implements.push(n), o => return Err(format!("interface name, got {:?}", o)) } if self.at_sym(",") { self.bump(); } else { break; } } }
+                    if self.at_sym("{") {
+                        self.bump();
+                        while !self.at_sym("}") {
+                            if self.at_kw("companion") {
+                                self.bump();
+                                let cvals = self.parse_companion(&name, funcs)?;
+                                objects.push(ObjectDef { name: name.clone(), vals: cvals });
+                                continue;
+                            }
+                            if self.at_kw("fun") {
+                                self.bump();
+                                let mname = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("method name, got {:?}", o)) };
+                                self.eat_sym("(")?;
+                                let mut mparams: Vec<(String, Ty)> = alloc::vec![("self".to_string(), Ty::Struct(name.clone()))];
+                                while !self.at_sym(")") {
+                                    let pn = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("param name, got {:?}", o)) };
+                                    self.eat_sym(":")?;
+                                    let pt = self.parse_type()?;
+                                    mparams.push((pn, pt));
+                                    if self.at_sym(",") { self.bump(); }
+                                }
+                                self.eat_sym(")")?;
+                                let ret = if self.at_sym("->") { self.bump(); self.parse_type()? } else { Ty::Void };
+                                self.eat_sym("{")?;
+                                let body = self.parse_block()?;
+                                funcs.push(Func { name: alloc::format!("{}_{}", name, mname), params: mparams, ret, body, bounds: self.type_bounds.clone(), is_gen: false, is_async: false, defaults: Vec::new(), ext_recv: None });
+                                continue;
+                            }
+                            self.bump();
+                        }
+                        self.eat_sym("}")?;
+                    }
+                    if structs.iter().any(|s| s.name == name) { return Err(format!("duplicate struct `{}`", name)); }
+                    // auto-derived methods: toString() and copy(...)
+                    funcs.push(data_to_string(&name, &fields));
+                    funcs.push(data_copy(&name, &fields));
+                    structs.push(StructDef { name, fields, implements, is_data: true, is_sealed: false });
+                    self.type_params = saved_tp;
+                    self.type_bounds = saved_bounds;
+                
+        Ok(())
+    }
+
+    /// Parse a plain `struct`/`class` declaration (split from `parse_program`).
+    fn parse_struct_decl(&mut self, funcs: &mut Vec<Func>, structs: &mut Vec<StructDef>, objects: &mut Vec<ObjectDef>) -> Result<(), String> {
                     let is_data = false;
                     let name = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("struct name, got {:?}", o)) };
                     let (tparams, tbounds) = self.parse_type_params()?;
@@ -727,7 +750,7 @@ impl P {
                     while !self.at_sym("}") {
                         if self.at_kw("companion") {
                             self.bump();
-                            let cvals = self.parse_companion(&name, &mut funcs)?;
+                            let cvals = self.parse_companion(&name, funcs)?;
                             objects.push(ObjectDef { name: name.clone(), vals: cvals });
                             continue;
                         }
@@ -762,12 +785,13 @@ impl P {
                     structs.push(StructDef { name, fields, implements, is_data, is_sealed: false });
                     self.type_params = saved_tp;
                     self.type_bounds = saved_bounds;
-                }
-                Some(T::Kw(k)) if k == "async" => {
-                    // `async fun name(...)` — the following fun is an async task function.
-                    self.async_next = true;
-                }
-                Some(T::Kw(k)) if k == "fun" => {
+                
+        Ok(())
+    }
+
+    /// Parse a `fun` (possibly extension `fun Recv.name`) declaration, appending to `funcs`
+    /// (split from `parse_program`).
+    fn parse_fun_decl(&mut self, funcs: &mut Vec<Func>) -> Result<(), String> {
                     // Optional extension receiver: `fun Recv.name(...)`. We detect it by a
                     // `Type .` prefix where the first token is a type keyword/identifier and the
                     // next token is `.`. (`fun name(...)` has an `Id` then `(`.)
@@ -819,15 +843,8 @@ impl P {
                     let is_gen = stmts_have_yield(&body);
                     let is_async = core::mem::replace(&mut self.async_next, false);
                     funcs.push(Func { name: fname, params, ret, body, bounds: tbounds, is_gen, is_async, defaults, ext_recv });
-                }
-                Some(T::Kw(k)) if k == "val" || k == "var" => {
-                    // top-level script: wrap into main later (reject for simplicity)
-                    return Err("top-level statements: use `fun main() { ... }`".into());
-                }
-                other => return Err(format!("unexpected at top level: {:?}", other)),
-            }
-        }
-        Ok((enums, interfaces, structs, objects, funcs))
+                
+        Ok(())
     }
 
     fn parse_block(&mut self) -> Result<Vec<Stmt>, String> {

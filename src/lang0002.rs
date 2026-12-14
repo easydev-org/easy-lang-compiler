@@ -68,7 +68,7 @@ enum Expr {
     BorrowMut(String),  // &mut x or &mut base.field.path
     Deref(Box<Expr>),   // *r
     /// `match subj { pat => body, ... }` — literal/`_` wildcard arms, evaluated as an expression.
-    Match(Box<Expr>, Vec<(Pat, Expr)>),
+    Match(Box<Expr>, Vec<(Pat, Option<Expr>, Expr)>),
     /// `Ok(v)` / `Err(v)` — build a `Result` (the family error channel, `B::OkNew`/`B::ErrNew`).
     Ok(Box<Expr>),
     Err(Box<Expr>),
@@ -92,6 +92,8 @@ enum Pat {
     Lit(Expr), Wild, Ok(String), Err(String), Some(String), NoneE,
     /// `Enum::Variant(bind)` — matches an enum value's `__tag`; binds payload field p0 if present.
     Enum(String, i64, Vec<String>),
+    /// `name` alone binds the whole subject (Rust binding pattern); optional guard refines it.
+    Bind(String),
 }
 
 #[derive(Clone, Debug)]
@@ -405,7 +407,7 @@ impl P {
                 // Represent then/else as expression blocks so the match yields a value.
                 let then_e = Expr::Block(then);
                 let els_e = Expr::Block(els);
-                let arms = alloc::vec![(pat, then_e), (Pat::Wild, els_e)];
+                let arms = alloc::vec![(pat, None, then_e), (Pat::Wild, None, els_e)];
                 Ok(Some(Stmt::Expr(Expr::Match(Box::new(scrut), arms))))
             }
             Some(T::Kw(k)) if k == "if" => {
@@ -559,7 +561,7 @@ impl P {
             Some(T::Kw(k)) if k == "match" => {
                 let subj = self.parse_expr()?;
                 self.eat("{")?;
-                let mut arms: Vec<(Pat, Expr)> = Vec::new();
+                let mut arms: Vec<(Pat, Option<Expr>, Expr)> = Vec::new();
                 while !self.at("}") {
                     let pat = match self.peek().cloned() {
                         Some(T::Id(w)) if w == "_" => { self.bump(); Pat::Wild }
@@ -582,8 +584,14 @@ impl P {
                             if self.at("(") { self.bump(); while !self.at(")") { if let Some(T::Id(bn)) = self.peek().cloned() { self.bump(); binds.push(bn); } if self.at(",") { self.bump(); } } self.eat(")")?; }
                             Pat::Enum(w, ord, binds)
                         }
+                        // Binding pattern `name` (Rust) — an identifier followed by `if` or `=>`.
+                        Some(T::Id(w)) if !self.enums.contains_key(&w) && (matches!(self.t.get(self.i + 1), Some(T::Kw(x)) if x == "if") || matches!(self.t.get(self.i + 1), Some(T::Sym(x)) if x == "=>")) => {
+                            self.bump(); Pat::Bind(w)
+                        }
                         _ => Pat::Lit(self.parse_expr()?),
                     };
+                    // Optional match guard: `PAT if COND =>`.
+                    let guard = if self.atkw("if") { self.bump(); Some(self.parse_expr()?) } else { None };
                     self.eat("=>")?;
                     // An arm body may be a BLOCK (`{ stmts; }`) or an expression.
                     let body = if self.at("{") {
@@ -597,7 +605,7 @@ impl P {
                         self.bump(); let e = self.parse_expr()?; self.eat(";")?;
                         Expr::Block(alloc::vec![Stmt::Return(e)])
                     } else { self.parse_expr()? };
-                    arms.push((pat, body));
+                    arms.push((pat, guard, body));
                     if self.at(",") { self.bump(); }
                 }
                 self.eat("}")?;
@@ -854,20 +862,27 @@ impl Ck {
             Expr::Match(subj, arms) => {
                 let subj_ty = self.check_expr(subj);
                 let mut t = Ty::Int;
-                for (pat, body) in arms {
-                    // Bind payload names for Result/Option patterns while checking the arm body.
+                for (pat, guard, body) in arms {
+                    // Bind payload/binding names FIRST (guards and bodies reference them).
                     let mut bound: alloc::vec::Vec<String> = alloc::vec::Vec::new();
                     match pat {
                         Pat::Lit(pe) => { let _ = self.check_expr(pe); }
                         Pat::Ok(n) | Pat::Some(n) => bound.push(n.clone()),
                         Pat::Err(n) => bound.push(n.clone()),
                         Pat::Enum(_, _, ns) => bound.extend(ns.iter().cloned()),
+                        Pat::Bind(n) => bound.push(n.clone()),
                         Pat::NoneE | Pat::Wild => {}
                     }
+                    let is_bind = matches!(pat, Pat::Bind(_));
                     for n in bound {
-                        let pt = match &subj_ty { Ty::Result(o, _) | Ty::Option(o) => (**o).clone(), _ => Ty::Int };
+                        let pt = match &subj_ty {
+                            Ty::Result(o, _) | Ty::Option(o) => (**o).clone(),
+                            Ty::Struct(_) if is_bind => subj_ty.clone(), // `x if ..` binds the whole value
+                            _ => Ty::Int,                                // enum/result payload -> int
+                        };
                         self.vars.insert(n, VarInfo::new(pt, false));
                     }
+                    if let Some(g) = guard { let gt = self.check_expr(g); if gt != Ty::Bool { self.fail("match guard must be bool".into()); } }
                     t = self.check_expr(body);
                 }
                 t
@@ -1444,18 +1459,43 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
         Expr::Match(subj, arms) => {
             // Subject evaluated once; FIRST matching arm wins (literal equality or `_` wildcard).
             // Nested if/else: arm[i]'s else branch is arm[i+1]'s test. Result through a ref cell.
-            fn build(b: &mut Sb, sv: Reg, out: Reg, arms: &[(Pat, Expr)], i: usize,
+            fn build(b: &mut Sb, sv: Reg, out: Reg, arms: &[(Pat, Option<Expr>, Expr)], i: usize,
                      fns: &alloc::collections::BTreeMap<String, u16>,
                      vars: &alloc::collections::BTreeMap<String, Reg>) -> Result<(), String> {
                 if i >= arms.len() { return Ok(()); }
-                let (pat, body) = &arms[i];
+                let (pat, guard, body) = &arms[i];
                 let body2 = body.clone();
                 let vars2 = vars.clone();
                 match pat {
-                    Pat::Wild => { let v = g_expr(b, &body2, fns, &vars2)?; b.ref_set(out, v); Ok(()) }
+                    Pat::Wild => {
+                        if let Some(g) = guard {
+                            let gv = g_expr(b, g, fns, vars)?;
+                            let later = arms.to_vec();
+                            let fnsc = fns.clone();
+                            b.if_else(gv,
+                                |cb| { let v = g_expr(cb, &body2, fns, &vars2).map_err(crate::ssa::SsaError::Msg)?; cb.ref_set(out, v); Ok(()) },
+                                |cb| { let vc = vars2.clone(); build(cb, sv, out, &later, i + 1, &fnsc, &vc).map_err(crate::ssa::SsaError::Msg) },
+                            ).map_err(|x| format!("{}", x))
+                        } else { let v = g_expr(b, &body2, fns, &vars2)?; b.ref_set(out, v); Ok(()) }
+                    }
+                    Pat::Bind(nm) => {
+                        let nm = nm.clone();
+                        b.define(&nm, sv);
+                        let mut vc = vars2.clone(); vc.insert(nm.clone(), sv);
+                        if let Some(g) = guard {
+                            let gv = g_expr(b, g, fns, &vc)?;
+                            let later = arms.to_vec();
+                            let fnsc = fns.clone();
+                            b.if_else(gv,
+                                |cb| { let v = g_expr(cb, &body2, fns, &vc).map_err(crate::ssa::SsaError::Msg)?; cb.ref_set(out, v); Ok(()) },
+                                |cb| { let vcc = vars2.clone(); build(cb, sv, out, &later, i + 1, &fnsc, &vcc).map_err(crate::ssa::SsaError::Msg) },
+                            ).map_err(|x| format!("{}", x))
+                        } else { let v = g_expr(b, &body2, fns, &vc)?; b.ref_set(out, v); Ok(()) }
+                    }
                     Pat::Lit(pe) => {
                         let pv = g_expr(b, pe, fns, vars)?;
-                        let c = b.bin(BinOp::Eq, sv, pv);
+                        let mut c = b.bin(BinOp::Eq, sv, pv);
+                        if let Some(g) = guard { let gv = g_expr(b, g, fns, vars)?; c = b.bin(BinOp::And, c, gv); }
                         let later = arms.to_vec();
                         let fnsc = fns.clone();
                         b.if_else(c,
@@ -1496,7 +1536,8 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
                         // Match when `sv.__tag == ord`; bind each `sv.p{i}` to binds[i].
                         let tag = b.field_get(sv, "__tag");
                         let ordr = b.const_i64(*ord);
-                        let c = b.bin(BinOp::Eq, tag, ordr);
+                        let mut c = b.bin(BinOp::Eq, tag, ordr);
+                        if let Some(g) = guard { let gv = g_expr(b, g, fns, vars)?; c = b.bin(BinOp::And, c, gv); }
                         let payloads: alloc::vec::Vec<Reg> = binds.iter().enumerate().map(|(i, _)| b.field_get(sv, &alloc::format!("p{}", i))).collect();
                         let bindsc = binds.clone();
                         let later = arms.to_vec();

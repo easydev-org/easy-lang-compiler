@@ -197,7 +197,7 @@ pub fn compile_program_at_base_data(p: &Program, base: u64, data_va: u64) -> Res
         }
     }
     let stub = stub_func();
-    let ret_str = functions_returning_str(&p.funcs);
+    let (ret_str, str_params) = functions_str_ret_and_params(&p.funcs);
     let ret_list = functions_returning_list(&p.funcs);
     let ret_dict = functions_returning_dict(&p.funcs);
     let ret_rec = functions_returning_rec(&p.funcs);
@@ -206,9 +206,10 @@ pub fn compile_program_at_base_data(p: &Program, base: u64, data_va: u64) -> Res
     let mut compiled: Vec<CompiledFn> = Vec::with_capacity(p.funcs.len());
     for (i, f) in p.funcs.iter().enumerate() {
         if reachable.contains(&i) {
-            compiled.push(compile_one(&*isa, f, &p.funcs, &gfields, &gdfields, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va)?);
+            let my_str_params = str_params.get(&(i as u16)).cloned().unwrap_or_default();
+            compiled.push(compile_one(&*isa, f, &p.funcs, &gfields, &gdfields, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va, &my_str_params)?);
         } else {
-            compiled.push(compile_one(&*isa, &stub, &p.funcs, &gfields, &gdfields, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va)?);
+            compiled.push(compile_one(&*isa, &stub, &p.funcs, &gfields, &gdfields, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va, &alloc::collections::BTreeSet::new())?);
         }
     }
     let mut starts = Vec::with_capacity(compiled.len());
@@ -337,7 +338,7 @@ pub fn compile_program_elf_for(p: &Program, target: easy_elf::Target) -> Result<
     }
 }
 
-fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::collections::BTreeSet<alloc::string::String>, gdfields: &alloc::collections::BTreeSet<alloc::string::String>, ret_str: &alloc::collections::BTreeSet<u16>, ret_list: &alloc::collections::BTreeSet<u16>, ret_dict: &alloc::collections::BTreeSet<u16>, ret_rec: &alloc::collections::BTreeMap<u16, (alloc::vec::Vec<alloc::string::String>, bool)>, field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, strs: &BTreeMap<String, (u64,u64)>, data_va: u64) -> Result<CompiledFn, String> {
+fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::collections::BTreeSet<alloc::string::String>, gdfields: &alloc::collections::BTreeSet<alloc::string::String>, ret_str: &alloc::collections::BTreeSet<u16>, ret_list: &alloc::collections::BTreeSet<u16>, ret_dict: &alloc::collections::BTreeSet<u16>, ret_rec: &alloc::collections::BTreeMap<u16, (alloc::vec::Vec<alloc::string::String>, bool)>, field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, strs: &BTreeMap<String, (u64,u64)>, data_va: u64, my_str_params: &alloc::collections::BTreeSet<usize>) -> Result<CompiledFn, String> {
     let nparams = f.blocks.get(0).map(|b| b.params.len()).unwrap_or(0);
     let mut sig = Signature::new(isa.default_call_conv());
     for _ in 0..nparams {
@@ -433,7 +434,7 @@ fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::col
         if let Some(b0) = f.blocks.get(0) { for p in &b0.params { str_list_set.insert(*p); } }
     }
     for _ in 0..64 {
-        let ss = str_regs(f, ret_str, &str_list_set, &ret_param);
+        let ss = str_regs_p(f, ret_str, &str_list_set, &ret_param, my_str_params);
         let sl = str_list_regs(f, &ss);
         let stable = ss == str_set && sl == str_list_set;
         str_set = ss; str_list_set = sl;
@@ -3031,6 +3032,15 @@ fn str_list_regs(f: &Func, str_set: &alloc::collections::BTreeSet<u32>) -> alloc
                         }
                     }
                     Inst::Copy(r, a) => if is_ls.contains(a) { seeds.push(*r); },
+                    // A list appended with a STRING element is a str-list: `NewList([])` + `Append(lst, str)`
+                    // (covers `mutableListOf<str>().add("a")` and `xs.map { it.toString() }`, whose result
+                    // list is built by a loop that Appends each string element). Append args are
+                    // [list, elem]; if elem is a string (in str_set), the list is a str-list.
+                    Inst::Builtin(_, crate::ir::B::Append, a) => {
+                        if a.len() >= 2 && str_set.contains(&a[1]) { seeds.push(a[0]); }
+                    }
+                    // A list cell that is the DESTINATION of an Append whose element is a str-list's
+                    // element (propagate through nested builds) is covered by the rule above via str_set.
                     // Concatenating a str-list with a list of string literals yields a str-list.
                     Inst::Bin(r, BinOp::Add, a, b2) => {
                         let list_ok = |x: &u32| is_ls.contains(x) || b.insts.iter().any(|i| matches!(i,
@@ -3065,18 +3075,61 @@ fn str_list_regs(f: &Func, str_set: &alloc::collections::BTreeSet<u32>) -> alloc
 /// Compute the set of function indices whose `Ret` value is a string, by a program-wide fixpoint
 /// (a call result is a string iff its callee returns a string). Seeds from the static type table and
 /// string literals, then propagates through calls. Used so `print(f("x"))` prints a string.
-fn functions_returning_str(all: &[Func]) -> alloc::collections::BTreeSet<u16> {
+/// Program-wide fixpoint: which (function index, parameter index) pairs receive a STRING argument.
+/// A lifted lambda used as the closure of `map`/`filter`/... on a str-list receives the string
+/// element as its parameter; typing that parameter as a string lets the lambda body treat it as
+/// one (`it.length`, `it + "!"`, `it.upper()`), which the per-function str analysis cannot see.
+/// Joint fixpoint for `(returns-string, string-parameter)` facts: they are mutually dependent — a
+/// lambda returns a string only if its (string-typed) parameter is used in a string op, and a caller
+/// only knows an arg is a string if the callee (e.g. an identity) returns one. Returns the set of
+/// string-returning function indices and the map from function index to string-parameter indices.
+pub fn functions_str_ret_and_params(all: &[Func]) -> (alloc::collections::BTreeSet<u16>, alloc::collections::BTreeMap<u16, alloc::collections::BTreeSet<usize>>) {
     let mut ret_str: alloc::collections::BTreeSet<u16> = alloc::collections::BTreeSet::new();
+    let mut sp: alloc::collections::BTreeMap<u16, alloc::collections::BTreeSet<usize>> = alloc::collections::BTreeMap::new();
     loop {
         let mut changed = false;
-        for (i, f) in all.iter().enumerate() {
-            let ss = str_regs(f, &ret_str, &alloc::collections::BTreeSet::new(), &alloc::collections::BTreeMap::new());
-            let returns_str = f.blocks.iter().any(|b| if let crate::ssa::Term::Ret(r) = &b.term { ss.contains(r) } else { false });
-            if returns_str && ret_str.insert(i as u16) { changed = true; }
+        for (fi_idx, f) in all.iter().enumerate() {
+            // Per-function string registers, given the current param facts.
+            let mut str_list_set: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
+            let mut str_set: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
+            let my_sp = sp.get(&(fi_idx as u16)).cloned().unwrap_or_default();
+            for _ in 0..16 {
+                let ss = str_regs_p(f, &ret_str, &str_list_set, &alloc::collections::BTreeMap::new(), &my_sp);
+                let sl = str_list_regs(f, &ss);
+                let stable = ss == str_set && sl == str_list_set;
+                str_set = ss; str_list_set = sl;
+                if stable { break; }
+            }
+            // Does this function return a string?
+            let returns_str = f.blocks.iter().any(|b| if let crate::ssa::Term::Ret(r) = &b.term { str_set.contains(r) } else { false });
+            if returns_str && ret_str.insert(fi_idx as u16) { changed = true; }
+            // Propagate string-typed arguments into closure parameters.
+            let mut clo_fn: alloc::collections::BTreeMap<u32, u16> = alloc::collections::BTreeMap::new();
+            for b in &f.blocks { for ins in &b.insts { if let crate::ssa::Inst::MakeClosure(r, fi, _) = ins { clo_fn.insert(*r, *fi); } } }
+            for b in &f.blocks {
+                for ins in &b.insts {
+                    let (tgt, args): (Option<u16>, alloc::vec::Vec<u32>) = match ins {
+                        crate::ssa::Inst::CallInd(_, f2, a) => (clo_fn.get(f2).copied(), alloc::vec![*a]),
+                        crate::ssa::Inst::CallInd2(_, f2, a, b2) => (clo_fn.get(f2).copied(), alloc::vec![*a, *b2]),
+                        crate::ssa::Inst::Apply(_, f2, a) => (clo_fn.get(f2).copied(), a.clone()),
+                        _ => continue,
+                    };
+                    if let Some(t) = tgt {
+                        let nparams = all.get(t as usize).and_then(|tf| tf.blocks.get(0)).map(|b| b.params.len()).unwrap_or(0);
+                        let base = nparams.saturating_sub(args.len());
+                        for (k, ar) in args.iter().enumerate() {
+                            if str_set.contains(ar) {
+                                let pi = base + k;
+                                if sp.entry(t).or_default().insert(pi) { changed = true; }
+                            }
+                        }
+                    }
+                }
+            }
         }
         if !changed { break; }
     }
-    ret_str
+    (ret_str, sp)
 }
 
 /// Set of function indices whose `Ret` value is a list (fixpoint; a call result is a list iff its
@@ -3110,11 +3163,29 @@ fn functions_returning_list(all: &[Func]) -> alloc::collections::BTreeSet<u16> {
 }
 
 fn str_regs(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>, str_lists: &alloc::collections::BTreeSet<u32>, ret_param: &alloc::collections::BTreeMap<u16, Option<usize>>) -> alloc::collections::BTreeSet<u32> {
+    str_regs_p(f, ret_str, str_lists, ret_param, &alloc::collections::BTreeSet::new())
+}
+
+/// Like `str_regs`, but also seeds entry parameters at the given indices as strings. Used so a
+/// lifted lambda parameter that receives a string element (e.g. `xs.filter { it.length > 2 }` where
+/// xs is a str-list) is typed as a string inside the lambda body.
+fn str_regs_p(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>, str_lists: &alloc::collections::BTreeSet<u32>, ret_param: &alloc::collections::BTreeMap<u16, Option<usize>>, str_params: &alloc::collections::BTreeSet<usize>) -> alloc::collections::BTreeSet<u32> {
     use crate::ssa::{Inst, Term};
     let mut is_str: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
     // Seed from the static register type table: any reg statically typed Str is a string (covers
     // function parameters and call results, which the provenance-only rules below did not).
     for (i, t) in f.types.iter().enumerate() { if matches!(t, crate::ssa::Ty::Str) { is_str.insert(i as u32); } }
+    // Seed entry parameters known to be strings via call-site propagation.
+    if let Some(b0) = f.blocks.get(0) {
+        for (pi, pr) in b0.params.iter().enumerate() { if str_params.contains(&pi) { is_str.insert(*pr); } }
+    }
+    // Map closure-value registers to their static target function index (from MakeClosure), so an
+    // indirect call's result type can be resolved: `xs.map { it.toString() }` appends the lambda's
+    // return value, produced by a CallInd; if that lambda returns a string, the element is a string.
+    let mut clo_fn: alloc::collections::BTreeMap<u32, u16> = alloc::collections::BTreeMap::new();
+    for b in &f.blocks { for ins in &b.insts {
+        if let Inst::MakeClosure(r, fi, _) = ins { clo_fn.insert(*r, *fi); }
+    }}
     loop {
         let mut changed = false;
         let mut seeds: alloc::vec::Vec<u32> = alloc::vec::Vec::new();
@@ -3122,6 +3193,13 @@ fn str_regs(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>, str_lists: &a
             for ins in &b.insts {
                 match ins {
                     Inst::Str(r, _) => seeds.push(*r),
+                    // Indirect call of a closure whose target returns a string yields a string.
+                    Inst::CallInd(r, f2, _) | Inst::CallInd2(r, f2, _, _) => {
+                        if let Some(fi) = clo_fn.get(f2) { if ret_str.contains(fi) { seeds.push(*r); } }
+                    }
+                    Inst::Apply(r, f2, _) => {
+                        if let Some(fi) = clo_fn.get(f2) { if ret_str.contains(fi) { seeds.push(*r); } }
+                    }
                     Inst::CollOp(r, crate::ssa::CollOp::ListGet, a) | Inst::CollOp(r, crate::ssa::CollOp::DictGet, a) => {
                         if let Some(x)=a.first() {
                             // element of a str-list, OR a value read from a STR-valued dict.
@@ -4168,9 +4246,37 @@ fn emit_collop(
                         let x = fb.ins().band_imm(v, 0xffff_ffff);
                         reg_val.insert(*r, x);
                     } else {
-                        let base = get(reg_val, args[0])?;
-                        let v = fb.ins().load(types::I64, ir::MemFlags::new(), base, 0);
-                        reg_val.insert(*r, v);
+                        // The static type may be unknown (e.g. a lambda parameter bound to a
+                        // string element of a str-list, typed I64 at lift time). Dispatch at
+                        // RUNTIME: a packed string has hi!=0 and lo(<4096)=byte length; a list/
+                        // dict is a bare mmap pointer (hi==0 or lo>=4096) whose length is at +0.
+                        // Without this, `cls.filter { it.length > 2 }` read the string's pointer
+                        // word as a list length and crashed.
+                        let v = get(reg_val, args[0])?;
+                        let lo = fb.ins().band_imm(v, 0xffff_ffff);
+                        let hi = fb.ins().ushr_imm(v, 32);
+                        let has_hi = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, hi, 0);
+                        let small = fb.ins().icmp_imm(ir::condcodes::IntCC::UnsignedLessThan, lo, 4096);
+                        let is_str = fb.ins().band(has_hi, small);
+                        // Guard the list-header load: only load [v] when NOT a packed string (a
+                        // packed string's 64-bit value is not a valid address, so a blanket load
+                        // would segfault). Use a stack slot + branch, not `select`.
+                        let slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+                        let saddr = fb.ins().stack_addr(types::I64, slot, 0);
+                        let strb = fb.create_block();
+                        let lstb = fb.create_block();
+                        let doneb = fb.create_block();
+                        fb.ins().brif(is_str, strb, &[], lstb, &[]);
+                        fb.switch_to_block(strb);
+                        fb.ins().store(ir::MemFlags::new(), lo, saddr, 0);
+                        fb.ins().jump(doneb, &[]);
+                        fb.switch_to_block(lstb);
+                        let list_len = fb.ins().load(types::I64, ir::MemFlags::new(), v, 0);
+                        fb.ins().store(ir::MemFlags::new(), list_len, saddr, 0);
+                        fb.ins().jump(doneb, &[]);
+                        fb.switch_to_block(doneb);
+                        let sel = fb.ins().load(types::I64, ir::MemFlags::new(), saddr, 0);
+                        reg_val.insert(*r, sel);
                     }
                 }
                 CollOp::DictRemove if dict_set.contains(&args[0]) => {

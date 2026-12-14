@@ -918,7 +918,7 @@ pub fn run(src: &str) -> Result<Vec<String>, String> {
 }
 
 // Language plugin (see src/plugin.rs).
-crate::plugin_ssa_lang!(crate::lang0003::lower_ssa, crate::lang0003::check, crate::lang0003::run, QuartzLang, "quartz", "lang0003", "qtz", crate::managed::GcPolicy::RefcountCycle);
+crate::plugin_ssa_lang!(crate::lang0003::lower_ssa, crate::lang0003::check, crate::lang0003::run, QuartzLang, "lang0003", "qtz", crate::managed::GcPolicy::RefcountCycle);
 
 // ---------------- Unified lowering: Quartz -> canonical SSA IR ----------------
 //
@@ -977,7 +977,7 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
             }
             (b.coll_op(crate::ssa::CollOp::NewDict, &regs), K::Map(vt))
         }
-        Expr::Lambda(_, _) => return Err("quartz: a lambda is only valid as a map/filter/fold argument".into()),
+        Expr::Lambda(_, _) => return Err("sylth: a lambda is only valid as a map/filter/fold argument".into()),
         Expr::Closure(fi) => (b.make_closure(*fi, &[]), K::Int),
         Expr::Await(inner) => {
             if let Expr::Call(name, args) = &**inner {
@@ -1196,7 +1196,7 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
             }
             if m == "associateBy" || m == "associateWith" || m == "groupBy" {
                 if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
-                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => return Err("quartz: need a lambda".into()) };
+                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => return Err("sylth: need a lambda".into()) };
                     let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
                     let zero = b.const_i64(0);
                     let icell = b.ref_new(zero);
@@ -1228,11 +1228,11 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                     ).map_err(|e| format!("{}", e))?;
                     return Ok((map, K::Int));
                 }
-                return Err("quartz: need a lambda".into());
+                return Err("sylth: need a lambda".into());
             }
             if m == "partition" {
                 if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
-                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => return Err("quartz: partition needs a lambda".into()) };
+                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => return Err("sylth: partition needs a lambda".into()) };
                     let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
                     let zero = b.const_i64(0);
                     let icell = b.ref_new(zero);
@@ -1259,11 +1259,11 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                     let out = b.coll_op(crate::ssa::CollOp::NewList, &[yes, no]);
                     return Ok((out, K::Int));
                 }
-                return Err("quartz: partition needs a lambda".into());
+                return Err("sylth: partition needs a lambda".into());
             }
             if m == "zipWith" {
                 if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
-                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => return Err("quartz: zipWith needs a lambda".into()) };
+                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => return Err("sylth: zipWith needs a lambda".into()) };
                     let other_ix = if li == 0 { 1 } else { 0 };
                     let (other, _) = q_expr(b, args.get(other_ix).ok_or("zipWith needs another list")?, cx, vars)?;
                     let la = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
@@ -1295,7 +1295,7 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                     ).map_err(|e| format!("{}", e))?;
                     return Ok((acc, K::Int));
                 }
-                return Err("quartz: zipWith needs a lambda".into());
+                return Err("sylth: zipWith needs a lambda".into());
             }
             let mut aregs = alloc::vec::Vec::new();
             for a in args { if matches!(a, Expr::Lambda(..)) { continue; } aregs.push(q_expr(b, a, cx, vars)?.0); }
@@ -1375,7 +1375,7 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                     out
                 }
                 "flatMap" => {
-                    let (params, body) = match &args[0] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => return Err("quartz: flatMap needs a lambda".into()) };
+                    let (params, body) = match &args[0] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => return Err("sylth: flatMap needs a lambda".into()) };
                     let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
                     let zero = b.const_i64(0);
                     let icell = b.ref_new(zero);
@@ -1494,7 +1494,7 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                 "find" => b.builtin(B::Find, &[rv, aregs[0]], STy::I64),
                 "replace" | "replacing" => b.builtin(B::Replace, &[rv, aregs[0], aregs[1]], STy::Str),
                 "split" => b.builtin(B::Split, &[rv, aregs[0]], STy::Unit),
-                other => return Err(format!("quartz: unknown method `{}`", other)),
+                other => return Err(format!("sylth: unknown method `{}`", other)),
             };
             (out, K::Int)
         }
@@ -1506,7 +1506,7 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                 "%" => BinOp::Mod, "==" => BinOp::Eq, "!=" => BinOp::Ne, "<" => BinOp::Lt,
                 ">" => BinOp::Gt, "<=" => BinOp::Le, ">=" => BinOp::Ge, "&&" => BinOp::And, "||" => BinOp::Or,
                 "&" => BinOp::BitAnd, "|" => BinOp::BitOr, "^" => BinOp::BitXor, "<<" => BinOp::Shl, ">>" => BinOp::Shr,
-                o => return Err(format!("quartz ssa: bad op {}", o)),
+                o => return Err(format!("sylth ssa: bad op {}", o)),
             };
             (b.bin(o, a, c), K::Int)
         }

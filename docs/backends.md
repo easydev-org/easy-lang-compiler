@@ -63,7 +63,7 @@ vectors, domains, generators and actors stay on the native/interpreter path for 
 Try it:
 
 ```
-easyc --wasm flint examples/answer.fl -o answer.wasm   # CLI
+easyc --wasm lang0000 examples/answer.fl -o answer.wasm   # CLI
 # or in a real engine (Node):
 node -e "WebAssembly.instantiate(require('fs').readFileSync('answer.wasm'),
   {env:{print:console.log}}).then(({instance})=>console.log(instance.exports.main()))"

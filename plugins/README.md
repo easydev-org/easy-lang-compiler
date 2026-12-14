@@ -11,7 +11,7 @@ Everything else is a plugin here.
 ## `plugin.toml`
 
 ```toml
-name    = jade          # registry name / CLI: easyc --jade
+name    = lang0001      # registry key / CLI: easyc --kael
 ext     = jad           # file extension
 version = "0.1.0"
 abi     = 1             # must equal PLUGIN_ABI (src/plugin.rs); mismatch is rejected
@@ -25,9 +25,9 @@ entry   = builtin       # "builtin" = compiled into easyc; otherwise a .so/.wasm
 * **Core (not plugins, they are the foundation):** Flint (native ABI baseline), the shared
   IR, the backend/ELF writer, `Nodule`/GC/`caps`, and the *type ABI* part of the schema
   system (`types` / `marshal` / `boundary`).
-* **Plugins (independently installed/maintained):** all higher languages here — jade,
-  graphite, quartz, diamond, amber, fluorite, onyx, slate, mica, spinel, obsidian,
-  tourmaline — and, going forward, *schema front-ends* (the DDL/proto parser that produces
+* **Plugins (independently installed/maintained):** all higher languages here — lang0001,
+  lang0002, lang0003, lang0010, lang0011, lang0012, lang0008, lang0009, lang0007, lang0013, lang0014,
+  lang0015 — and, going forward, *schema front-ends* (the DDL/proto parser that produces
   the core `TypeEnv`) and *database/query languages* (read the `TypeEnv`, lower queries to
   the IR / a storage service). Those are pure consumers of the core ABI, so they can ship
   as plugins too.

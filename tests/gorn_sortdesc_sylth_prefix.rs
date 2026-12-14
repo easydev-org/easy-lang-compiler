@@ -25,15 +25,15 @@ fn native_p(p: &easy_lang_compiler::ssa::Program, tag: &str) -> String {
 #[test]
 fn gorn_sorted_descending_ints() {
     let src = "func main() { let xs = [1,3,2]\nprint(xs.sortedDescending()) }";
-    assert_eq!(ssa::Interp::run_program(&lang0005::golike_with_std(src).unwrap()).unwrap(), vec!["[3, 2, 1]"]);
-    assert_eq!(native_p(&lang0005::golike_with_std(src).unwrap(), "ints"), "[3, 2, 1]");
+    assert_eq!(ssa::Interp::run_program(&lang0005::compile_gorn(src).unwrap()).unwrap(), vec!["[3, 2, 1]"]);
+    assert_eq!(native_p(&lang0005::compile_gorn(src).unwrap(), "ints"), "[3, 2, 1]");
 }
 
 #[test]
 fn gorn_sorted_descending_strings() {
     let src = "func main() { let xs = [\"b\",\"a\",\"c\"]\nprint(xs.sortedDescending()) }";
-    assert_eq!(ssa::Interp::run_program(&lang0005::golike_with_std(src).unwrap()).unwrap(), vec!["[c, b, a]"]);
-    assert_eq!(native_p(&lang0005::golike_with_std(src).unwrap(), "strs"), "[c, b, a]");
+    assert_eq!(ssa::Interp::run_program(&lang0005::compile_gorn(src).unwrap()).unwrap(), vec!["[c, b, a]"]);
+    assert_eq!(native_p(&lang0005::compile_gorn(src).unwrap(), "strs"), "[c, b, a]");
 }
 
 #[test]

@@ -1,8 +1,8 @@
 # easy compiler language plugin
-name = jade
-ext = jad
+name = lang0014
+ext = orin
 version = "0.1.0"
 abi = 1
-gc = mark-sweep
+gc = refcount
 kind = typed-eval
 entry = builtin

@@ -37,8 +37,8 @@ fn generic_used_in_collections() {
 #[test]
 fn call_site_inference_concretises_type_params() {
     // T is inferred from the call arguments, so the result is usable as i64/str.
-    let src = "fun firstOf<T>(a: T, b: T) -> T { return a }\nfun main() { print(firstOf(21, 99))\nprint(firstOf(\"jade\", \"x\")) }";
-    assert_eq!(lang0001::run(src).unwrap(), vec!["21", "jade"]);
+    let src = "fun firstOf<T>(a: T, b: T) -> T { return a }\nfun main() { print(firstOf(21, 99))\nprint(firstOf(\"kael\", \"x\")) }";
+    assert_eq!(lang0001::run(src).unwrap(), vec!["21", "kael"]);
     // the inferred result participates in arithmetic / collection ops
     let src2 = "fun id<T>(x: T) -> T { return x }\nfun main() { val xs = [1,2,3]\nval d = xs.map { v -> id(v) * 2 }\nprint(d.sum()) }";
     assert_eq!(lang0001::run(src2).unwrap(), vec!["12"]);

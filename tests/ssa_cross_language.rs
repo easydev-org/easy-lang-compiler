@@ -19,8 +19,8 @@ fn eleven_languages_one_ssa_pipeline() {
     assert_eq!(run(mica), vec!["3".to_string()]);
 
     // Jade (Result): Ok/Err + `?` propagation.
-    let jade = easy_lang_compiler::lang0001::lower_ssa("fun parse(s: i64) -> Result<i64, str> { if s < 0 { return Err(\"neg\") }\nreturn Ok(s) }\nfun run2(s: i64) -> Result<i64, str> { val v: i64 = parse(s)?\nreturn Ok(v + 1) }\nfun main() { print(run2(41)) }").unwrap();
-    assert_eq!(run(jade), vec!["Ok(42)".to_string()]);
+    let kael = easy_lang_compiler::lang0001::lower_ssa("fun parse(s: i64) -> Result<i64, str> { if s < 0 { return Err(\"neg\") }\nreturn Ok(s) }\nfun run2(s: i64) -> Result<i64, str> { val v: i64 = parse(s)?\nreturn Ok(v + 1) }\nfun main() { print(run2(41)) }").unwrap();
+    assert_eq!(run(kael), vec!["Ok(42)".to_string()]);
 
     // Obsidian (HM + modules): module field access.
     let obsidian = easy_lang_compiler::obsidian::lower_ssa("module M = struct let base = 40 end\nlet main u = print_int (M.base + 2)").unwrap();

@@ -1,8 +1,8 @@
 # easy compiler language plugin
-name = onyx
-ext = onyx
+name = lang0003
+ext = sylth
 version = "0.1.0"
 abi = 1
-gc = mark-sweep
+gc = refcount
 kind = typed-eval
 entry = builtin

@@ -1095,7 +1095,7 @@ pub fn compile(src: &str, target: easy_elf::Target) -> Result<Vec<u8>, String> {
     crate::compile_source_for(&flint_src, target)
 }
 
-/// Expose the lowered Flint text (for debugging / `--graphite-flint`).
+/// Expose the lowered Flint text (for debugging / `--ruven-faleth`).
 pub fn to_flint(src: &str) -> Result<String, String> {
     check(src).map_err(|e| format!("{}", e))?;
     lower_to_flint(src)
@@ -1108,7 +1108,6 @@ pub struct GraphiteLang;
 
 impl crate::plugin::Language for GraphiteLang {
     fn id(&self) -> &'static str { "lang0002" }
-    fn name(&self) -> &'static str { "graphite" }
     fn runtime(&self) -> crate::plugin::RuntimeSpec {
         // No GC: ownership is discharged at compile time; native codegen.
         crate::plugin::RuntimeSpec { gc: crate::managed::GcPolicy::MarkSweep, kind: crate::plugin::ExecKind::NativeAot }
@@ -1122,7 +1121,7 @@ impl crate::plugin::Language for GraphiteLang {
     fn lower(&self, src: &str) -> Result<crate::ssa::Program, crate::plugin::LangError> {
         // AOT languages don't run on the shared IR; they go straight to native via compile_aot.
         let _ = src;
-        Err(crate::plugin::LangError::new(crate::plugin::Phase::Lower, "graphite is AOT-only (see compile_aot)"))
+        Err(crate::plugin::LangError::new(crate::plugin::Phase::Lower, "ruven is AOT-only (see compile_aot)"))
     }
     fn compile_aot(&self, src: &str, target: easy_elf::Target) -> Result<alloc::vec::Vec<u8>, crate::plugin::LangError> {
         compile(src, target).map_err(|e| crate::plugin::LangError::new(crate::plugin::Phase::Lower, e))
@@ -1196,7 +1195,7 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
             // DictGet faithfully reads dicts, lists and strings alike in the interpreter/native.
             b.coll_op(crate::ssa::CollOp::DictGet, &[cv, iv])
         }
-        Expr::Var(n) => b.load(n).or_else(|_| vars.get(n).copied().ok_or_else(|| format!("graphite ssa: undefined `{}`", n)))?,
+        Expr::Var(n) => b.load(n).or_else(|_| vars.get(n).copied().ok_or_else(|| format!("ruven ssa: undefined `{}`", n)))?,
         Expr::Neg(x) => { let a = g_expr(b, x, fns, vars)?; b.neg(a) }
         Expr::Borrow(path) | Expr::BorrowMut(path) => {
             // Borrows are erased to a value copy at codegen (ownership already checked). The path
@@ -1222,11 +1221,11 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
                 "+" => BinOp::Add, "-" => BinOp::Sub, "*" => BinOp::Mul, "/" => BinOp::Div,
                 "%" => BinOp::Mod, "==" => BinOp::Eq, "!=" => BinOp::Ne, "<" => BinOp::Lt,
                 ">" => BinOp::Gt, "<=" => BinOp::Le, ">=" => BinOp::Ge, "&&" => BinOp::And, "||" => BinOp::Or,
-                o => return Err(format!("graphite ssa: bad op {}", o)),
+                o => return Err(format!("ruven ssa: bad op {}", o)),
             };
             b.bin(o, a, c)
         }
-        Expr::Lambda(_, _) => return Err("graphite ssa: a lambda is only valid as a map/filter/fold argument".into()),
+        Expr::Lambda(_, _) => return Err("ruven ssa: a lambda is only valid as a map/filter/fold argument".into()),
         Expr::Closure(fi) => b.make_closure(*fi, &[]),
         Expr::StructLit(_name, fields) => {
             // Build an SSA record (name-indexed fields).
@@ -1353,7 +1352,7 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
                     ).map_err(|e| format!("{}", e))?;
                     return Ok(map);
                 }
-                return Err("graphite: associateBy/groupBy/associateWith need a lambda".into());
+                return Err("ruven: associateBy/groupBy/associateWith need a lambda".into());
             }
             if m == "partition" {
                 if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
@@ -1384,7 +1383,7 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
                     let out = b.coll_op(crate::ssa::CollOp::NewList, &[yes, no]);
                     return Ok(out);
                 }
-                return Err("graphite: partition needs a lambda".into());
+                return Err("ruven: partition needs a lambda".into());
             }
             // zipWith(other, |a, b| ..) -> [f(a_i, b_i)] up to the shorter length. Inline lambda.
             if m == "zipWith" {
@@ -1421,7 +1420,7 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
                     ).map_err(|e| format!("{}", e))?;
                     return Ok(acc);
                 }
-                return Err("graphite: zipWith needs a lambda".into());
+                return Err("ruven: zipWith needs a lambda".into());
             }
             let mut aregs = alloc::vec::Vec::new();
             for a in args { if matches!(a, Expr::Lambda(..)) { continue; } aregs.push(g_expr(b, a, fns, vars)?); }
@@ -1544,7 +1543,7 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
                         ).map_err(|e| format!("{}", e))?;
                         return Ok(acc);
                     }
-                    return Err("graphite: flatMap needs a lambda".into());
+                    return Err("ruven: flatMap needs a lambda".into());
                 }
                 "windowed" => {
                     // [[T]]: sliding windows of size n (step 1).
@@ -1608,7 +1607,7 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
                 "contains" => b.builtin(B::Contains, &[rv, aregs[0]], STy::Bool),
                 "replace" => b.builtin(B::Replace, &[rv, aregs[0], aregs[1]], STy::Str),
                 "split" => b.builtin(B::Split, &[rv, aregs[0]], STy::Unit),
-                other => return Err(format!("graphite: unknown method `{}`", other)),
+                other => return Err(format!("ruven: unknown method `{}`", other)),
             }
         }
         Expr::Call(name, args) => {

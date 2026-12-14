@@ -5,11 +5,11 @@
 //  1. Native `Print` had no map branch — a dict value (a `dict_set` register) fell through to the
 //     integer path and printed its heap handle as a decimal (garbage). A dict returned from a
 //     function wasn't recognised as a dict at the call site either.
-//  2. Gorn's mini_ssa parser had no `{k: v, ...}` expression rule, so `let m = {1: 10, 2: 20}`
+//  2. Gorn's lang0005 parser had no `{k: v, ...}` expression rule, so `let m = {1: 10, 2: 20}`
 //     made the statement parser HANG on the leftover tokens (infinite loop).
 // Fixes: native `Print` renders a `[count][cap][k,v...]` dict as `{k: v, ...}` (+ newline), printing
 // a packed-string key/value as text and an integer otherwise; a program-wide fixpoint marks a call
-// result as a dict when its callee returns one; mini_ssa parses `{k: v, ...}` into NewDict + DictSet.
+// result as a dict when its callee returns one; lang0005 parses `{k: v, ...}` into NewDict + DictSet.
 use easy_lang_compiler::{lang0001, lang0005, lang0003, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -49,15 +49,15 @@ fn sylth_returned_map_prints() {
 fn gorn_dict_literal_does_not_hang_and_prints() {
     // Previously the parser looped forever on `{...}` after `=`.
     let src = "func main() { let m = {1: 10, 2: 20}\nprint(m) }";
-    let p = lang0005::golike_with_std(src).expect("gorn lower must terminate");
+    let p = lang0005::compile_gorn(src).expect("gorn lower must terminate");
     assert_eq!(ssa::Interp::run_program(&p).unwrap(), vec!["{1: 10, 2: 20}"]);
-    assert_eq!(native_out(lang0005::golike_with_std(src).unwrap(), "gm"), "{1: 10, 2: 20}");
+    assert_eq!(native_out(lang0005::compile_gorn(src).unwrap(), "gm"), "{1: 10, 2: 20}");
 }
 
 #[test]
 fn gorn_dict_lookup_reads_the_right_value() {
     let src = "func main() { let m = {1: 10, 2: 20}\nprint(m[1]) }";
-    let p = lang0005::golike_with_std(src).unwrap();
+    let p = lang0005::compile_gorn(src).unwrap();
     assert_eq!(ssa::Interp::run_program(&p).unwrap(), vec!["10"]);
 }
 

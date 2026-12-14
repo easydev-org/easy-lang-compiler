@@ -67,13 +67,13 @@ fn kael_returned_list_prints() {
 fn gorn_direct_list_prints() {
     // Gorn's idiomatic untyped list literal (NewList).
     let src = "func main() { let xs = [1, 2, 3]\nprint(xs) }";
-    assert_eq!(native_out(lang0005::golike_with_std(src).unwrap(), "gd"), "[1, 2, 3]");
+    assert_eq!(native_out(lang0005::compile_gorn(src).unwrap(), "gd"), "[1, 2, 3]");
 }
 
 #[test]
 fn gorn_returned_list_prints() {
     let src = "func mk() -> [i64] { return [1, 2, 3] }\nfunc main() { print(mk()) }";
-    assert_eq!(native_out(lang0005::golike_with_std(src).unwrap(), "gr"), "[1, 2, 3]");
+    assert_eq!(native_out(lang0005::compile_gorn(src).unwrap(), "gr"), "[1, 2, 3]");
 }
 
 #[test]

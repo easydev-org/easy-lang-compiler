@@ -1,6 +1,6 @@
 # easy compiler language plugin
-name = mica
-ext = mic
+name = lang0013
+ext = saren
 version = "0.1.0"
 abi = 1
 gc = mark-sweep

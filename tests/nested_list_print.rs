@@ -37,7 +37,7 @@ fn kael_nested_list_prints() {
 #[test]
 fn gorn_nested_list_prints() {
     let src = "func main() { let m = [[1, 2], [3]]\nprint(m) }";
-    assert_eq!(native_out(lang0005::golike_with_std(src).unwrap(), "gn"), "[[1, 2], [3]]");
+    assert_eq!(native_out(lang0005::compile_gorn(src).unwrap(), "gn"), "[[1, 2], [3]]");
 }
 
 #[test]

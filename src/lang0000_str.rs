@@ -39,7 +39,7 @@ pub fn expand(src: &str) -> Result<String, String> {
                     i += 2;
                 } else { bytes.push(b[i]); i += 1; }
             }
-            if i >= b.len() { return Err("flint: unterminated string literal".into()); }
+            if i >= b.len() { return Err("faleth: unterminated string literal".into()); }
             i += 1; // closing quote
             let idx = lits.len();
             lits.push(bytes);

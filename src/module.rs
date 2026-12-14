@@ -22,7 +22,7 @@
 //!
 //! ```text
 //! module vec
-//!   lang flint
+//!   lang lang0000
 //!   struct Pair
 //!     field a i64
 //!     field b i64
@@ -65,7 +65,7 @@ pub struct ModStruct {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModuleIr {
     pub name: String,
-    /// Source language tag ("flint", "java-like", ...). Informational; the IR is
+    /// Source language tag ("faleth", "java-like", ...). Informational; the IR is
     /// identical regardless, which is the whole point.
     pub lang: String,
     pub structs: Vec<ModStruct>,
@@ -226,7 +226,7 @@ mod tests {
     fn roundtrip_render_parse() {
         let m = ModuleIr {
             name: "vec".into(),
-            lang: "flint".into(),
+            lang: "faleth".into(),
             structs: alloc::vec![ModStruct { name: "Pair".into(), fields: alloc::vec![("a".into(), Ty::I64), ("b".into(), Ty::I64)] }],
             funcs: alloc::vec![ModFn {
                 name: "sum".into(),
@@ -242,7 +242,7 @@ mod tests {
     #[test]
     fn resolves_cross_module_fn() {
         let m = ModuleIr {
-            name: "mathx".into(), lang: "flint".into(), structs: alloc::vec![],
+            name: "mathx".into(), lang: "faleth".into(), structs: alloc::vec![],
             funcs: alloc::vec![ModFn { name: "double".into(), params: alloc::vec![("x".into(), Ty::I64)], ret: Ty::I64, body: None }],
         };
         let mut set = ModuleSet::default();

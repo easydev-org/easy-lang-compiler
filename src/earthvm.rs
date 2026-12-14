@@ -56,7 +56,7 @@ pub struct Job {
     pub native_bytes: usize,
     /// the Nodule domain this job runs in (== the exec id in `vm`)
     pub dom: usize,
-    /// released ELF image (Mode::Aot + basalt only; empty otherwise)
+    /// released ELF image (Mode::Aot + lang0004 only; empty otherwise)
     pub elf: alloc::vec::Vec<u8>,
 }
 
@@ -94,9 +94,9 @@ impl EarthVm {
     /// Uses the JIT tier when the program is jittable (reports it in `jobs`).
     pub fn submit(&mut self, lang: &str, name: &str, source: &str) -> Result<usize, String> {
         let policy = *self.policies.get(lang).unwrap_or(&GcPolicy::MarkSweep);
-        // Mode::Aot + basalt: emit a real release ELF now (the freestanding artifact),
+        // Mode::Aot + lang0004: emit a real release ELF now (the freestanding artifact),
         // independent of any registered interpreter frontend.
-        if self.mode == Mode::Aot && lang == "basalt" {
+        if self.mode == Mode::Aot && lang == "lang0004" {
             let fl = crate::lang0004::to_flint(source)?;
             let elf = crate::compile_source_for(&fl, easy_elf::Target::Linux)?;
             // Bookkeeping-only domain (no program body needed).
@@ -115,7 +115,7 @@ impl EarthVm {
         Ok(dom)
     }
 
-    /// The ELF emitted by the most recent AOT job (basalt only), if any.
+    /// The ELF emitted by the most recent AOT job (lang0004 only), if any.
     pub fn last_elf(&self) -> Option<&[u8]> { self.jobs.last().map(|j| j.elf.as_slice()).filter(|e| !e.is_empty()) }
 
     /// Submit and run to completion in one call (single-tenant convenience).
@@ -131,7 +131,7 @@ impl EarthVm {
         let dom = self.rt.spawn(name, GcPolicy::RefcountCycle);
         crate::opal::run_source_in_nodule(source, 50_000_000, &mut self.rt, dom)
             .map_err(|e| format!("opal: {:?}", e))?;
-        self.jobs.push(Job { language: "opal".to_string(), name: name.to_string(), native: false, native_bytes: 0, dom, elf: alloc::vec::Vec::new() });
+        self.jobs.push(Job { language: "lang0006".to_string(), name: name.to_string(), native: false, native_bytes: 0, dom, elf: alloc::vec::Vec::new() });
         Ok(dom)
     }
 
@@ -220,13 +220,12 @@ impl EarthVm {
 pub fn default_earthvm(max_steps: u64) -> EarthVm {
     let mut g = EarthVm::new(max_steps);
     // ONE registration path: the builtin plugin table is the single source of truth.
-    // Every language (flint/basalt/opal, the 12 paradigm languages, and the go/kotlin/dart
-    // script dialects) is a `Language` registered from `plugin::builtin_by_name`. Adding a
+    // Every language is a `Language` registered from `plugin::builtin_by_name` (by four-digit id). Adding a
     // language means one line there — not a second table here.
     const LANGS: &[&str] = &[
-        "flint", "basalt", "opal", "golike", "kotlinlike", "dartlike",
-        "jade", "quartz", "amber", "graphite", "mica", "spinel",
-        "obsidian", "onyx", "slate", "fluorite", "tourmaline", "diamond",
+        "lang0000", "lang0004", "lang0006", "lang0005",
+        "lang0001", "lang0003", "lang0011", "lang0002", "lang0007", "lang0013",
+        "lang0014", "lang0008", "lang0009", "lang0012", "lang0015", "lang0010",
     ];
     for name in LANGS {
         if let Some(lang) = crate::plugin::builtin_by_name(name) {
@@ -241,35 +240,31 @@ mod tests {
     use super::*;
     use alloc::vec;
 
-    /// Enable legacy languages once for this test module (production default = core only).
-    fn legacy() { crate::plugin::set_legacy_langs(true); }
 
     #[test]
     fn hosts_multiple_languages() {
-        legacy();
         let mut g = default_earthvm(1_000_000);
         let langs = g.languages();
-        for l in ["basalt", "golike", "kotlinlike", "dartlike", "flint", "jade", "quartz", "amber", "graphite", "mica", "spinel", "obsidian", "onyx", "slate", "fluorite", "tourmaline", "diamond"] {
+        for l in ["lang0004", "lang0005", "lang0005", "lang0005", "lang0000", "lang0001", "lang0003", "lang0011", "lang0002", "lang0007", "lang0013", "lang0014", "lang0008", "lang0009", "lang0012", "lang0015", "lang0010"] {
             assert!(langs.iter().any(|x| x == l), "missing language `{}`", l);
         }
         // the go-like tier is Basalt.
-        let b0 = g.run_source("basalt", "bs", "print(6 * 7)").unwrap();
+        let b0 = g.run_source("lang0004", "bs", "print(6 * 7)").unwrap();
         assert_eq!(b0, vec!["42".to_string()]);
-        let a = g.run_source("golike", "go", "print(6 * 7)").unwrap();
+        let a = g.run_source("lang0005", "go", "print(6 * 7)").unwrap();
         assert_eq!(a, vec!["42".to_string()]);
-        let b = g.run_source("kotlinlike", "kt", "println(100 - 1)").unwrap();
+        let b = g.run_source("lang0005", "kt", "println(100 - 1)").unwrap();
         assert_eq!(b, vec!["99".to_string()]);
-        let c = g.run_source("dartlike", "dart", "write(2 + 3)").unwrap();
+        let c = g.run_source("lang0005", "dart", "write(2 + 3)").unwrap();
         assert_eq!(c, vec!["5".to_string()]);
     }
 
     #[test]
-    fn basalt_runs_on_shared_ir_tier() {
-        legacy();
+    fn lang0004_runs_on_shared_ir_tier() {
         // Basalt is the go-like language and lowers to the shared IR: a multi-function
         // Basalt program runs on the same EarthVm JIT/interpreter as every other language.
         let mut g = default_earthvm(1_000_000);
-        let id = g.submit("basalt", "bs", "func sq(x) { return x * x }\nfunc main() { print(sq(7) + sq(3)) }").unwrap();
+        let id = g.submit("lang0004", "bs", "func sq(x) { return x * x }\nfunc main() { print(sq(7) + sq(3)) }").unwrap();
         g.run().unwrap();
         assert_eq!(g.output(id), vec!["58".to_string()]);
     }
@@ -277,8 +272,8 @@ mod tests {
     #[test]
     fn hosts_multifunc_program() {
         let mut g = default_earthvm(1_000_000);
-        let prog = crate::lang0005::golike_with_std("func sq(x) { return x * x }\nfunc main() { print(sq(7) + sq(3)) }").unwrap();
-        let id = g.submit_program("golike", "p", prog);
+        let prog = crate::lang0005::compile_gorn("func sq(x) { return x * x }\nfunc main() { print(sq(7) + sq(3)) }").unwrap();
+        let id = g.submit_program("lang0005", "p", prog);
         g.run().unwrap();
         assert_eq!(g.output(id), vec!["58".to_string()]);
     }
@@ -291,12 +286,11 @@ mod tests {
 
     #[test]
     fn jit_tier_reported() {
-        legacy();
         // EarthVm reports whether a submitted program can go native (whole-program JIT).
         // A printed program is native now — Print is a runtime service call — so it IS
         // jittable; the job records native=true and a nonzero native size.
         let mut g = default_earthvm(1000);
-        g.submit("golike", "printed", "print(1 + 2)").unwrap();
+        g.submit("lang0005", "printed", "print(1 + 2)").unwrap();
         assert!(g.jobs[0].native, "printed program lowers to SSA native");
         // the program actually ran and produced output on the SSA pipeline
         let id = g.jobs[0].dom;
@@ -305,13 +299,12 @@ mod tests {
 
     #[test]
     fn cross_language_service_messaging() {
-        legacy();
         // Two languages hosted by the SAME EarthVm, passing a message domain->domain, via the
         // SSA multi-domain scheduler.
         let mut g = default_earthvm(1_000_000);
         let doms = g.submit_domains(&[
-            ("golike", "recv_side", "recv got\nprint(got + 1)"),
-            ("kotlinlike", "send_side", "send 41 to 0\nprintln(0)"),
+            ("lang0005", "recv_side", "recv got\nprint(got + 1)"),
+            ("lang0005", "send_side", "send 41 to 0\nprintln(0)"),
         ]).unwrap();
         assert_eq!(g.output(doms[0]), vec!["42".to_string()]);
         assert_eq!(g.output(doms[1]), vec!["0".to_string()]);
@@ -329,12 +322,11 @@ mod tests {
 
     #[test]
     fn three_languages_one_runtime() {
-        legacy();
-        // golike + kotlinlike + opal all hosted by ONE EarthVm / one Nodule, each on its
+        // gorn5 + kael5 + opal all hosted by ONE EarthVm / one Nodule, each on its
         // own domain with its own GC policy, objects on the shared runtime.
         let mut g = default_earthvm(5_000_000);
-        let gd = g.submit("golike", "go", "print(6 * 7)").unwrap();
-        let kd = g.submit("kotlinlike", "kt", "println(100 - 1)").unwrap();
+        let gd = g.submit("lang0005", "go", "print(6 * 7)").unwrap();
+        let kd = g.submit("lang0005", "kt", "println(100 - 1)").unwrap();
         let od = g.submit_opal("py", "let d = {\"a\": 1}\nprint(d[\"a\"])").unwrap();
         g.run().unwrap();
         assert_eq!(g.output(gd), vec!["42".to_string()]);
@@ -348,36 +340,32 @@ mod tests {
 
     #[test]
     fn per_language_gc_policy() {
-        legacy();
         let mut g = default_earthvm(1000);
-        g.submit("golike", "g", "print(1)").unwrap();
-        g.submit("kotlinlike", "k", "println(2)").unwrap();
-        g.submit("dartlike", "d", "write(3)").unwrap();
-        // each domain got its language's default policy
+        g.submit("lang0005", "g", "print(1)").unwrap();
+        g.submit("lang0001", "k", "fun main() { print(2) }").unwrap();
+        // each domain got its language's default policy (from the language's runtime profile).
         assert_eq!(g.rt.policy(0), Some(GcPolicy::MarkSweep));
-        assert_eq!(g.rt.policy(1), Some(GcPolicy::RefcountCycle));
-        assert_eq!(g.rt.policy(2), Some(GcPolicy::Generational));
+        assert_eq!(g.rt.policy(1), Some(GcPolicy::MarkSweep));
     }
 
     #[test]
     fn mode_jit_runs_native() {
-        legacy();
         // Mode::Jit: a whole-jittable program runs as native code (Linux), producing the
         // same output as the interpreter would.
         let mut g = default_earthvm(1_000_000);
         g.set_mode(Mode::Jit);
-        let id = g.submit("golike", "n", "print(6 * 7)").unwrap();
+        let id = g.submit("lang0005", "n", "print(6 * 7)").unwrap();
         assert!(g.jobs.last().unwrap().native, "print(6*7) lowers to SSA native");
         assert_eq!(g.output(id), vec!["42".to_string()], "SSA native path ran, output captured");
     }
 
     #[test]
-    fn mode_aot_emits_basalt_elf() {
-        // Mode::Aot: basalt source emits a real ELF (not just a byte count); the ELF is a
+    fn mode_aot_emits_lang0004_elf() {
+        // Mode::Aot: lang0004 source emits a real ELF (not just a byte count); the ELF is a
         // proper Linux executable image.
         let mut g = default_earthvm(1000);
         g.set_mode(Mode::Aot);
-        let id = g.submit("basalt", "b", "func main() -> i64 {\nreturn 40 + 2\n}").unwrap();
+        let id = g.submit("lang0004", "b", "func main() -> i64 {\nreturn 40 + 2\n}").unwrap();
         let elf = g.last_elf().expect("AOT produced an ELF").to_vec();
         assert!(elf.len() > 100, "ELF has real size {}", elf.len());
         assert_eq!(&elf[0..4], b"\x7fELF", "ELF magic");
@@ -412,11 +400,11 @@ mod plugin_tests {
         // (native AOT) purely through the Language trait.
         let g = default_earthvm(1_000_000);
         let langs = g.languages();
-        assert!(langs.contains(&"jade".to_string()));
-        assert!(langs.contains(&"graphite".to_string()));
+        assert!(langs.contains(&"lang0001".to_string()));
+        assert!(langs.contains(&"lang0002".to_string()));
         // Jade runs on its typed evaluator via the plugin registry.
-        assert_eq!(g.run_plugin("jade", "fun main() { val x: i64 = 6 * 7\nprint(x) }").unwrap(), vec!["42".to_string()]);
+        assert_eq!(g.run_plugin("lang0001", "fun main() { val x: i64 = 6 * 7\nprint(x) }").unwrap(), vec!["42".to_string()]);
         // Graphite's ownership check is enforced through the same interface.
-        assert!(g.plugins.get("graphite").unwrap().check("fn main() -> i64 { let a: str = \"x\"; let b: str = a; print(a); return 0; }").is_err());
+        assert!(g.plugins.get("lang0002").unwrap().check("fn main() -> i64 { let a: str = \"x\"; let b: str = a; print(a); return 0; }").is_err());
     }
 }

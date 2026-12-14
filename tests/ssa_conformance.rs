@@ -3,7 +3,7 @@
 use easy_lang_compiler::{lang0004, opal, ssa::Interp};
 
 #[test]
-fn basalt_direct_ssa_conforms() {
+fn lang0004_direct_ssa_conforms() {
     let ssa = lang0004::to_ssa("func main() { var s = 0\nvar i = 1\nwhile i <= 5 { s = s + i\ni = i + 1 }\nprint(s) }").unwrap();
     assert_eq!(Interp::run_program(&ssa).unwrap(), vec!["15".to_string()]);
 }

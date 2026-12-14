@@ -98,7 +98,7 @@ of a Faleth syntax change. Surface versions may break source; the ABI/IR may not
 break cross-language compatibility.
 
 ### 4.4 Edition lock (bounded migration state)
-A project pins one edition (`flint.edition = 9`); the compiler accepts only that
+A project pins one edition (`lang0000.edition = 9`); the compiler accepts only that
 edition's rules — old spellings valid in 9, errors in 10. Migration may span at
 most **one** prior edition (N-1) and is explicitly a **temporary** state, not a
 permanent second paradigm. The recommended form is always exactly one (the

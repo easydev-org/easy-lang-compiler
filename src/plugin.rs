@@ -63,8 +63,9 @@ pub trait Language {
     /// language is looked up from `crate::langspec` by this id, so renaming a language is a
     /// one-row edit in the spec table — no other code changes.
     fn id(&self) -> &str;
-    /// canonical name used by the registry / CLI (legacy internal id, e.g. `"jade"`).
-    fn name(&self) -> &str;
+    /// Registry key — the language's four-digit id (`"lang0002"`). The canonical handle; there is
+    /// no separate name string anywhere (display/ident live in `langspec`).
+    fn name(&self) -> &str { self.id() }
     /// Human-facing display name (e.g. `"Ruven"`), from the spec table by `id()` (else `name()`).
     fn display(&self) -> &str { crate::langspec::spec(self.id()).map(|s| s.display).unwrap_or(self.name()) }
     /// Identifier used by CLI flags/config, from the spec table by `id()` (else `name()`).
@@ -138,17 +139,17 @@ mod tests {
         assert!(reg.count() >= 2);
 
         // Jade: typed checks reject ill-typed; valid program runs through run_typed.
-        let jade = reg.get("jade").expect("jade registered");
-        assert_eq!(jade.ext(), "kael"); // from the langspec table (id lang0001)
-        assert!(jade.check("fun main() { val x: i64 = 1 + true\nprint(x) }").is_err(), "jade rejects int+bool");
-        assert_eq!(jade.run_typed("fun main() { val x: i64 = 6 * 7\nprint(x) }").unwrap(), vec!["42".to_string()]);
+        let kael = reg.get("lang0001").expect("lang0001 registered");
+        assert_eq!(kael.ext(), "kael"); // from the langspec table (id lang0001)
+        assert!(kael.check("fun main() { val x: i64 = 1 + true\nprint(x) }").is_err(), "kael rejects int+bool");
+        assert_eq!(kael.run_typed("fun main() { val x: i64 = 6 * 7\nprint(x) }").unwrap(), vec!["42".to_string()]);
 
         // Graphite: ownership checks reject use-after-move; AOT path produces a native ELF.
-        let g = reg.get("graphite").expect("graphite registered");
+        let g = reg.get("lang0002").expect("lang0002 registered");
         assert_eq!(g.runtime().kind, ExecKind::NativeAot);
-        assert!(g.check("fn main() -> i64 { let a: str = \"hi\"; let b: str = a; print(a); return 0; }").is_err(), "graphite rejects use-after-move");
+        assert!(g.check("fn main() -> i64 { let a: str = \"hi\"; let b: str = a; print(a); return 0; }").is_err(), "ruven rejects use-after-move");
         let elf = g.compile_aot("fn main() -> i64 { let x: i64 = 20; let y: i64 = 22; print(x + y); }", easy_elf::Target::Linux).unwrap();
-        assert_eq!(&elf[0..4], b"\x7fELF", "graphite compiles to native ELF via the plugin ABI");
+        assert_eq!(&elf[0..4], b"\x7fELF", "ruven compiles to native ELF via the plugin ABI");
     }
 }
 
@@ -158,11 +159,10 @@ mod tests {
 /// registration while giving the core only the `Language` surface.
 #[macro_export]
 macro_rules! plugin_typed_lang {
-    ($check:path, $run:path, $struct:ident, $name:literal, $id:literal, $ext:literal, $gc:expr) => {
+    ($check:path, $run:path, $struct:ident, $id:literal, $ext:literal, $gc:expr) => {
         pub struct $struct;
         impl $crate::plugin::Language for $struct {
             fn id(&self) -> &'static str { $id }
-            fn name(&self) -> &'static str { $name }
             fn ext(&self) -> &'static str { $ext }
             fn runtime(&self) -> $crate::plugin::RuntimeSpec {
                 $crate::plugin::RuntimeSpec { gc: $gc, kind: $crate::plugin::ExecKind::TypedEvaluator }
@@ -186,11 +186,10 @@ macro_rules! plugin_typed_lang {
 /// `SharedIr`, so `--plugin-run` uses the SSA pipeline.
 #[macro_export]
 macro_rules! plugin_ssa_lang {
-    ($lower_ssa:path, $check:path, $run:path, $struct:ident, $name:literal, $id:literal, $ext:literal, $gc:expr) => {
+    ($lower_ssa:path, $check:path, $run:path, $struct:ident, $id:literal, $ext:literal, $gc:expr) => {
         pub struct $struct;
         impl $crate::plugin::Language for $struct {
             fn id(&self) -> &'static str { $id }
-            fn name(&self) -> &'static str { $name }
             fn ext(&self) -> &'static str { $ext }
             fn runtime(&self) -> $crate::plugin::RuntimeSpec {
                 $crate::plugin::RuntimeSpec { gc: $gc, kind: $crate::plugin::ExecKind::SharedIr }
@@ -309,7 +308,7 @@ impl PluginHost {
 
 /// Map a manifest name to the in-tree plugin factory (the builtin plugin catalogue).
 /// A minimal `Language` backed by one `lower_ssa` closure — used to bring the few
-/// languages that predate the plugin trait (flint / basalt / opal / the go-kotlin-dart
+/// languages that predate the plugin trait (lang0000 / lang0004 / lang0006)
 /// script dialects) into the SAME registry, so there is exactly one language table.
 pub struct FnLang {
     pub name: &'static str,
@@ -320,7 +319,6 @@ pub struct FnLang {
 
 impl Language for FnLang {
     fn id(&self) -> &str { self.name }
-    fn name(&self) -> &str { self.name }
     fn ext(&self) -> &str { self.ext }
     fn runtime(&self) -> RuntimeSpec { RuntimeSpec { gc: self.gc, kind: ExecKind::SharedIr } }
     fn check(&self, _src: &str) -> Result<(), LangError> { Ok(()) }
@@ -347,147 +345,65 @@ impl Language for FnLang {
 ///                       its standard-library facades (string/number maps, Result).
 /// **Display names** — the family is themed as magic ores; every language gets a two-word fantasy
 /// name (a "magic ore"). These names are for humans/docs/CLI; the internal stable identifier
-/// (lowercase, e.g. `flint`) and the file extension / ABI / module name are unchanged, so the ABI
+/// (lowercase, e.g. `faleth`) and the file extension / ABI / module name are unchanged, so the ABI
 /// and existing tooling keep working. The entries under `CORE_LANGUAGES` are the core set.
-/// The prototype language each family language draws from (for the display-name rule). `flint` is
-/// the systems tier and stands for itself.
+/// The prototype language a family language draws from (from the spec table by id).
 pub fn prototype(id: &str) -> &'static str {
-    if let Some(s) = crate::langspec::resolve(id) { return s.prototype; }
-    match id {
-        "flint" => "Flint", "jade" => "Kotlin", "graphite" => "Rust", "quartz" => "Swift",
-        "basalt" => "Go", "opal" => "Python", "mica" => "TypeScript", "onyx" => "Erlang",
-        "slate" => "Clojure", "diamond" => "Haskell", "amber" => "Dart", "fluorite" => "Koka",
-        "spinel" => "Scala", "obsidian" => "OCaml", "tourmaline" => "Julia",
-        "golike" => "Go", "kotlinlike" => "Kotlin", "dartlike" => "Dart",
-        _ => "",
-    }
+    crate::langspec::spec(id).map(|s| s.prototype).unwrap_or("")
 }
 
-/// The **magic-ore display name** — one fused mineral word (invented root + a real ore suffix
-/// `-ite`/`-ine`/`-ium`, as fantasy minerals are coined: pyrite/selenite/kyanite...). Rule (per spec):
-///   * the FIRST LETTER matches the prototype language's initial (Kotlin→K, Rust→R, Swift→S, Go→G…);
-///     `flint` stands for itself (F);
-///   * only that initial is shared — never the full `kot/rust/swift` spelling;
-///   * the root is coined, not a dictionary word (no `Jade`/`Vein`/`Gem`);
-///   * the whole fused word is <= 10 letters.
-/// The internal id / extension / ABI / module name are unchanged (this is display-only).
+/// The human-facing display name for a language id (from the spec table). Nothing else hard-codes it.
 pub fn display_name(id: &str) -> &'static str {
-    // The spec table is the single source of truth (accepts langNNNN, a legacy id, or a display
-    // name). The hardcoded match below remains only as a fallback for ids not in the table.
-    if let Some(s) = crate::langspec::resolve(id) { return s.display; }
-    // Tolkien-style *phonological* family: invented words sharing one "sound" (soft consonants +
-    // open vowels + a soft tail cluster: -eth/-ael/-en/-ylth/-orn/-or/-ar/-il/-on), so they read as
-    // one speech-family WITHOUT a shared meaningful suffix (no all -ite, no dictionary words).
-    // Rule: first letter = prototype initial (flint=F stands for itself); <=10 letters; one word.
-    match id {
-        "flint"      => "Faleth",  // 6   F  (systems tier, no GC, emits ELF)
-        "jade"       => "Kael",    // 4   K=Kotlin
-        "graphite"   => "Ruven",   // 5   R=Rust
-        "quartz"     => "Sylth",   // 5   S=Swift
-        "basalt"     => "Gorn",    // 4   G=Go
-        "opal"       => "Pelor",   // 5   P=Python
-        "mica"       => "Tir",     // 3   T=TypeScript
-        "onyx"       => "Elvar",   // 5   E=Erlang
-        "slate"      => "Corin",   // 5   C=Clojure
-        "diamond"    => "Halen",   // 5   H=Haskell
-        "amber"      => "Dorn",    // 4   D=Dart
-        "fluorite"   => "Kelth",   // 5   K=Koka
-        "spinel"     => "Saren",   // 5   S=Scala
-        "obsidian"   => "Orin",    // 4   O=OCaml
-        "tourmaline" => "Jorath",  // 6   J=Julia
-        "golike"     => "Gald",    // 4   G=Go
-        "kotlinlike" => "Kyrel",   // 5   K=Kotlin
-        "dartlike"   => "Drac",    // 4   D=Dart
-        _ => "Unknown Ore",
-    }
+    crate::langspec::spec(id).map(|s| s.display).unwrap_or("")
 }
 
-/// The two-word magic-ore display name for `id`, matching the internal identifier.
-pub fn ore_name(id: &str) -> &'static str { display_name(id) }
-
-pub const CORE_LANGUAGES: &[&str] = &["flint", "jade", "graphite", "quartz", "basalt"];
-
-/// Resolve a **user-visible language name** to the internal id. Accepts the family name
-/// (case-insensitive, e.g. "Kael"/"kael") and, for backward tooling, the internal id itself. This is
-/// how the CLI (`--ssa`, `--run`, `--wasm`) names languages: by their magic name, not a legacy id.
-pub fn resolve_lang(name: &str) -> Option<&'static str> {
-    const ALL: &[&str] = &["flint","jade","graphite","quartz","basalt","opal","mica","onyx","slate",
-        "diamond","amber","fluorite","spinel","obsidian","tourmaline","golike","kotlinlike","dartlike"];
-    let low = name.to_ascii_lowercase();
-    for id in ALL {
-        if *id == low { return Some(id); }
-        if display_name(id).to_ascii_lowercase() == low { return Some(id); }
-    }
-    None
+/// The identifier (CLI flag / config / default new-file language) for a language id, from the table.
+pub fn ident_of(id: &str) -> &'static str {
+    crate::langspec::spec(id).map(|s| s.ident).unwrap_or("")
 }
 
-/// Map a file extension (lowercase, without the dot) to a language id, using the **family name**
-/// (e.g. "kael" -> jade, "gorn" -> basalt). Legacy extensions (.jad/.gra/.qtz/.bas/.fl) are accepted
-/// as silent aliases so existing files keep working — but the canonical, documented extension is the
-/// family name.
+/// Resolve a user-supplied token (a `langNNNN` id, an ident like `"ruven"`, or a display name) to
+/// the canonical `langNNNN` id. The one entry point for CLI/config name resolution.
+pub fn resolve_lang(token: &str) -> Option<&'static str> {
+    crate::langspec::resolve(token).map(|s| s.id)
+}
+
+/// Map a file extension (without the dot) to a language id, from the spec table.
 pub fn lang_from_ext(ext: &str) -> Option<&'static str> {
-    let e = ext.to_ascii_lowercase();
-    // canonical: family-name extension
-    for id in CORE_LANGUAGES {
-        if display_name(id).to_ascii_lowercase() == e { return Some(id); }
-    }
-    // silent legacy aliases (not shown anywhere)
-    Some(match e.as_str() {
-        "fl" => "flint", "jad" => "jade", "gra" => "graphite", "qtz" => "quartz", "bas" => "basalt",
-        "op" => "opal", "onx" | "onyx" => "onyx", "slt" => "slate", "dia" => "diamond",
-        "amb" => "amber", "flu" => "fluorite", "spn" => "spinel", "obs" => "obsidian", "tou" => "tourmaline",
-        _ => return None,
-    })
+    crate::langspec::by_ext(ext).map(|s| s.id)
 }
 
-/// The user-visible **name** for a language id (the family name). Used in errors/help so no legacy
-/// id is shown.
+/// The display name for an id (thin alias kept for existing error/help call sites).
 pub fn lang_label(id: &str) -> &'static str { display_name(id) }
 
-/// True if `name` is one of the core languages.
-pub fn is_core_language(name: &str) -> bool { CORE_LANGUAGES.iter().any(|n| *n == name) }
+/// The five core language ids (the family the project actively implements). By id — no name strings.
+pub const CORE_LANGUAGES: &[&str] = &["lang0000", "lang0001", "lang0002", "lang0003", "lang0004"];
 
-/// Runtime switch for legacy (non-core) languages. Default OFF: only the core languages are
-/// registered, so the legacy paradigm probes stay frozen (docs-only). Tests/history can opt in with
-/// `set_legacy_langs(true)`. (An atomic keeps this `no_std`-safe and lets integration tests enable it
-/// without changing the shipped default.)
-static LEGACY_ENABLED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// True if `id` is one of the five core language ids.
+pub fn is_core_language(id: &str) -> bool { CORE_LANGUAGES.iter().any(|n| *n == id) }
 
-/// Enable/disable legacy languages at runtime (for tests / historical runs). Product default: off.
-pub fn set_legacy_langs(on: bool) { LEGACY_ENABLED.store(on, core::sync::atomic::Ordering::Relaxed); }
-
-fn legacy_enabled() -> bool {
-    #[cfg(feature = "legacy-langs")]
-    { true }
-    #[cfg(not(feature = "legacy-langs"))]
-    { LEGACY_ENABLED.load(core::sync::atomic::Ordering::Relaxed) }
-}
-
-pub fn builtin_by_name(name: &str) -> Option<alloc::boxed::Box<dyn Language>> {
-    // Core languages are always available; every other (legacy paradigm probe) is frozen and only
-    // resolves when the `legacy-langs` feature is enabled (default off).
-    if !is_core_language(name) && !legacy_enabled() { return None; }
-    Some(match name {
-        // Function-pointer languages wrapped into the same trait.
-        "flint" => alloc::boxed::Box::new(FnLang { name: "flint", ext: "fl", gc: GcPolicy::MarkSweep, lower: crate::lang0000_ssa::lower_ssa }),
-        "basalt" => alloc::boxed::Box::new(FnLang { name: "basalt", ext: "bas", gc: GcPolicy::MarkSweep, lower: crate::lang0004::to_ssa }),
-        "opal" => alloc::boxed::Box::new(FnLang { name: "opal", ext: "op", gc: GcPolicy::RefcountCycle, lower: crate::opal::to_ssa }),
-        "golike" => alloc::boxed::Box::new(FnLang { name: "golike", ext: "go", gc: GcPolicy::MarkSweep, lower: crate::lang0005::golike_with_std }),
-        "kotlinlike" => alloc::boxed::Box::new(FnLang { name: "kotlinlike", ext: "kt", gc: GcPolicy::RefcountCycle, lower: crate::lang0005::kotlinlike_with_std }),
-        "dartlike" => alloc::boxed::Box::new(FnLang { name: "dartlike", ext: "dart", gc: GcPolicy::Generational, lower: crate::lang0005::dartlike_with_std }),
+/// The single source of truth: every builtin language, by **id**, as a `Language`.
+/// Adding a language = one line here + one row in `langspec::SPECS`.
+pub fn builtin_by_name(id: &str) -> Option<alloc::boxed::Box<dyn Language>> {
+    Some(match id {
+        // Function-pointer languages wrapped into the same trait (id from the table).
+        "lang0000" => alloc::boxed::Box::new(FnLang { name: "lang0000", ext: "fl", gc: GcPolicy::MarkSweep, lower: crate::lang0000_ssa::lower_ssa }),
+        "lang0004" => alloc::boxed::Box::new(FnLang { name: "lang0004", ext: "gorn", gc: GcPolicy::MarkSweep, lower: crate::lang0004::to_ssa }),
+        "lang0005" => alloc::boxed::Box::new(FnLang { name: "lang0005", ext: "gorn5", gc: GcPolicy::MarkSweep, lower: crate::lang0005::compile_gorn }),
+        "lang0006" => alloc::boxed::Box::new(FnLang { name: "lang0006", ext: "pelor", gc: GcPolicy::RefcountCycle, lower: crate::opal::to_ssa }),
         // Trait-object languages.
-        "jade" => crate::lang0001::plugin(),
-        "graphite" => crate::lang0002::plugin(),
-        "quartz" => crate::lang0003::plugin(),
-        "diamond" => crate::diamond::plugin(),
-        "amber" => crate::amber::plugin(),
-        "fluorite" => crate::fluorite::plugin(),
-        "onyx" => crate::onyx::plugin(),
-        "slate" => crate::slate::plugin(),
-        "mica" => crate::mica::plugin(),
-        "spinel" => crate::spinel::plugin(),
-        "obsidian" => crate::obsidian::plugin(),
-        "tourmaline" => crate::tourmaline::plugin(),
+        "lang0001" => crate::lang0001::plugin(),
+        "lang0002" => crate::lang0002::plugin(),
+        "lang0003" => crate::lang0003::plugin(),
+        "lang0007" => crate::mica::plugin(),
+        "lang0008" => crate::onyx::plugin(),
+        "lang0009" => crate::slate::plugin(),
+        "lang0010" => crate::diamond::plugin(),
+        "lang0011" => crate::amber::plugin(),
+        "lang0012" => crate::fluorite::plugin(),
+        "lang0013" => crate::spinel::plugin(),
+        "lang0014" => crate::obsidian::plugin(),
+        "lang0015" => crate::tourmaline::plugin(),
         _ => return None,
     })
 }
@@ -501,15 +417,15 @@ mod manifest_tests {
     #[test]
     fn parses_and_loads_plugin_manifests() {
         let files = vec![
-            ("plugins/jade/plugin.toml".to_string(), "name = jade\next = jad\nabi = 1\ngc = mark-sweep\nkind = typed-eval\nentry = builtin".to_string()),
-            ("plugins/graphite/plugin.toml".to_string(), "name = graphite\next = gra\nabi = 1\ngc = mark-sweep\nkind = native-aot\nentry = builtin".to_string()),
+            ("plugins/lang0001/plugin.toml".to_string(), "name = lang0001\next = kael\nabi = 1\ngc = mark-sweep\nkind = typed-eval\nentry = builtin".to_string()),
+            ("plugins/lang0002/plugin.toml".to_string(), "name = lang0002\next = rvn\nabi = 1\ngc = mark-sweep\nkind = native-aot\nentry = builtin".to_string()),
         ];
         let host = PluginHost::from_manifests(&files).unwrap();
         assert_eq!(host.manifests.len(), 2);
-        assert_eq!(host.find("graphite").unwrap().kind, ExecKind::NativeAot);
+        assert_eq!(host.find("lang0002").unwrap().kind, ExecKind::NativeAot);
         let mut reg = Registry::new();
         host.register_builtins(&mut reg);
-        assert!(reg.get("jade").is_some() && reg.get("graphite").is_some());
+        assert!(reg.get("lang0001").is_some() && reg.get("lang0002").is_some());
     }
 
     #[test]
@@ -533,13 +449,12 @@ mod manifest_tests {
         }
         // ids continue from lang0000..
         assert!(spec("lang0000").is_some() && spec("lang0002").is_some());
-        // legacy ids still resolve (migration compat).
-        assert_eq!(resolve("jade").unwrap().id, "lang0001");
-        assert_eq!(resolve("graphite").unwrap().id, "lang0002");
+        // resolve also accepts the ident (renameable) form.
+        assert_eq!(resolve("ruven").unwrap().id, "lang0002");
         // core set is the first five.
-        assert!(is_core_language("flint") && is_core_language("jade"));
-        assert!(!is_core_language("opal"));
-        assert_eq!(display_name("graphite"), spec("lang0002").unwrap().display);
+        assert!(is_core_language("lang0000") && is_core_language("lang0001"));
+        assert!(!is_core_language("lang0006"));
+        assert_eq!(display_name("lang0002"), spec("lang0002").unwrap().display);
     }
 
     #[test]

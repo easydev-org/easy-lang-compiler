@@ -1,8 +1,8 @@
 # easy compiler language plugin
-name = quartz
-ext = qtz
+name = lang0012
+ext = kelth
 version = "0.1.0"
 abi = 1
-gc = refcount
+gc = mark-sweep
 kind = typed-eval
 entry = builtin

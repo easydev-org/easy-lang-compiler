@@ -21,7 +21,7 @@ All still share one Type IR / marshal / module IR / family ABI / cranelift backe
 Each is a **frontend**; the backend and interop machinery are common. The tiers follow the
 family's one-paradigm-per-language rule (`docs/family-charter.md` §1).
 
-## Gorn — Go-like, runtime compiled into the binary (`src/basalt.rs`)
+## Gorn — Go-like, runtime compiled into the binary (`src/lang0004.rs`)
 
 Gorn is a distinct Go-flavored **frontend** that lowers to Faleth + a **runtime
 prelude**, then compiles with the SAME backend and ELF writer. "The runtime is
@@ -29,7 +29,7 @@ compiled into the binary" is literal: the prelude (arena allocator over `mmap`,
 atomic-backed helpers) and the user program become one static image — no
 interpreter, no dynamic runtime to load.
 
-```basalt
+```lang0004
 func add(a: i64, b: i64) -> i64 { return a + b }
 func main() -> i64 {
   var s = 0
@@ -39,8 +39,8 @@ func main() -> i64 {
 ```
 Lowering (token-level): `func`→`fn`, `var x =`→`let x =`, `x := E`→`let x = E`,
 C-style `for init; cond; post {}` → `init; while cond { body post }`. Build:
-`easyc --basalt prog.bas -o prog --target linux`; inspect with
-`easyc --basalt-flint prog.bas`. `examples/sum.bas` → 30.
+`easyc --lang0004 prog.bas -o prog --target linux`; inspect with
+`easyc --lang0004-lang0000 prog.bas`. `examples/sum.bas` → 30.
 
 Why transpile-to-Faleth: it proves the "one shared backend, many frontends" promise.
 Gorn is a real frontend; its codegen is shared. A future Gorn can grow its own
@@ -269,7 +269,7 @@ The family has **four memory tiers**; do not conflate them:
 just linked in (like `dart compile exe`), not loaded from a library. Only **Faleth** is
 the no-GC/manual tier. So there are two container implementations on purpose:
 - `std/vec.fl` — the **Faleth (no-GC)** value Vec: mmap + manual `vec_destroy`.
-- `src/basalt.rs` `MANAGED_RT` — the **Gorn (managed)** Vec: `bs_vec_*` on the GC
+- `src/lang0004.rs` `MANAGED_RT` — the **Gorn (managed)** Vec: `bs_vec_*` on the GC
   heap, with a mark-sweep collector (`bs_collect_roots`) linked into the image.
 Same algorithm, one per tier — "write once per tier", matching each tier's memory model.
 
@@ -573,7 +573,7 @@ Thin Gorn wrappers over the shared Faleth cores ("write once in Faleth, thin-wra
   `[len][data_ptr]` payload directly).
 - `std/basalt_result.fl` — `Result<i64>` facade (`bres_ok/err/is_ok/is_err/unwrap/
   unwrap_err/unwrap_or`) over `std/result.fl` (one-word Result encoding).
-Usage: `easyc --basalt app.bas --import std/strmap.fl --import std/basalt_strmap.fl`
+Usage: `easyc --lang0004 app.bas --import std/strmap.fl --import std/basalt_strmap.fl`
 (resp. result). Examples `examples/basalt_strmap.bas`, `examples/basalt_result.bas`;
 tests `basalt_strmap_and_result_facades`, `basalt_result_facade`.
 

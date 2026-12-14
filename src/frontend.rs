@@ -220,14 +220,14 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
                     } else { buf.push(b[i] as char); }
                     i += 1;
                 }
-                if i >= b.len() { return Err("flint: unterminated string literal".to_string()); }
+                if i >= b.len() { return Err("faleth: unterminated string literal".to_string()); }
                 i += 1;
                 out.push(Tok::Str(buf));
             }
             b'0'..=b'9' => {
                 let s = i;
                 while i < b.len() && b[i].is_ascii_digit() { i += 1; }
-                out.push(Tok::Int(core::str::from_utf8(&b[s..i]).unwrap().parse().map_err(|_| "flint: bad int".to_string())?));
+                out.push(Tok::Int(core::str::from_utf8(&b[s..i]).unwrap().parse().map_err(|_| "faleth: bad int".to_string())?));
             }
             b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
                 let s = i;
@@ -244,7 +244,7 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
                     _ => Tok::Ident(w.to_string()),
                 });
             }
-            _ => return Err(alloc::format!("flint: unexpected byte 0x{:02x}", c)),
+            _ => return Err(alloc::format!("faleth: unexpected byte 0x{:02x}", c)),
         }
     }
     Ok(out)
@@ -256,12 +256,12 @@ impl P {
     fn bump(&mut self) -> Option<Tok> { let t = self.t.get(self.i).cloned(); self.i += 1; t }
     fn eat(&mut self, w: &Tok) -> Result<(), String> {
         if self.peek() == Some(w) { self.i += 1; Ok(()) }
-        else { Err(alloc::format!("flint: expected {:?}, got {:?}", w, self.peek())) }
+        else { Err(alloc::format!("faleth: expected {:?}, got {:?}", w, self.peek())) }
     }
     fn ident(&mut self) -> Result<String, String> {
         match self.bump() {
             Some(Tok::Ident(s)) => Ok(s),
-            o => Err(alloc::format!("flint: expected ident, got {:?}", o)),
+            o => Err(alloc::format!("faleth: expected ident, got {:?}", o)),
         }
     }
 }
@@ -280,7 +280,7 @@ fn parse_type_text(p: &mut P) -> Result<String, String> {
         // `[T]` is a dynamic list; `[T; N]` is a fixed array.
         if let Some(Tok::Semi) = p.peek() {
             p.i += 1;
-            let n = match p.bump() { Some(Tok::Int(v)) => v, o => return Err(alloc::format!("flint: array size, got {:?}", o)) };
+            let n = match p.bump() { Some(Tok::Int(v)) => v, o => return Err(alloc::format!("faleth: array size, got {:?}", o)) };
             p.eat(&Tok::RBracket)?;
             return Ok(alloc::format!("[{}; {}]", elem, n));
         }
@@ -367,7 +367,7 @@ pub fn parse(src: &str) -> Result<Program, String> {
         let is_gen = block_has_yield(&body);
         funcs.push(Func { name, params, ret_ty, type_params, body, is_export, is_gen, is_async });
     }
-    if funcs.is_empty() { return Err("flint: no functions".to_string()); }
+    if funcs.is_empty() { return Err("faleth: no functions".to_string()); }
     Ok(Program { funcs, structs, entry_off: 0 })
 }
 
@@ -409,7 +409,7 @@ fn parse_stmt(p: &mut P) -> Result<Stmt, String> {
             if let Some(Tok::Colon) = p.peek() { p.i += 1; decl_ty = Some(parse_type_text(p)?); }
             // `let x: T;` (no initializer) => declared slot
             if let Some(Tok::Semi) = p.peek() {
-                let ty = decl_ty.ok_or_else(|| "flint: let without initializer needs a type".to_string())?;
+                let ty = decl_ty.ok_or_else(|| "faleth: let without initializer needs a type".to_string())?;
                 p.i += 1;
                 return Ok(Stmt::LetDecl { name, ty });
             }
@@ -454,7 +454,7 @@ fn parse_stmt(p: &mut P) -> Result<Stmt, String> {
             let var = p.ident()?;
             match p.bump() {
                 Some(Tok::Ident(k)) if k == "in" => {}
-                o => return Err(alloc::format!("flint: expected 'in' in for, got {:?}", o)),
+                o => return Err(alloc::format!("faleth: expected 'in' in for, got {:?}", o)),
             }
             let start = parse_expr(p)?;
             match p.peek() {
@@ -489,7 +489,7 @@ fn parse_stmt(p: &mut P) -> Result<Stmt, String> {
                         Some(pat)
                     }
                     Some(Tok::Default) => { p.i += 1; None }
-                    o => return Err(alloc::format!("flint: expected case/default in switch, got {:?}", o)),
+                    o => return Err(alloc::format!("faleth: expected case/default in switch, got {:?}", o)),
                 };
                 let body = parse_block(p)?;
                 arms.push(SwitchArm { pat, body });
@@ -743,7 +743,7 @@ fn parse_primary_atom(p: &mut P) -> Result<Expr, String> {
                 Ok(Expr::Var(name))
             }
         }
-        o => Err(alloc::format!("flint: expected expression, got {:?}", o)),
+        o => Err(alloc::format!("faleth: expected expression, got {:?}", o)),
     }
 }
 

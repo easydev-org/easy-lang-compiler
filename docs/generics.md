@@ -5,7 +5,7 @@
 Faleth takes the **Zig/Rust** approach: a generic type is a *template*, and every
 concrete use is compiled into its own instantiation.
 
-```flint
+```lang0000
 struct Box<T> { v: T }
 struct Pair<T> { a: T, b: T }
 

@@ -1,8 +1,8 @@
 # easy compiler language plugin
-name = obsidian
-ext = obs
+name = lang0011
+ext = dorn
 version = "0.1.0"
 abi = 1
-gc = refcount
+gc = generational
 kind = typed-eval
 entry = builtin

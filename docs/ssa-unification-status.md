@@ -9,12 +9,12 @@ same three engines (interpreter / cranelift-native / wasm). This file is the sco
 |---|---|---|
 | Saren | `spinel::lower_ssa` | scalars (int/bool/str), calls, if/else, while, recursion, given-passing |
 | Tir | `mica::lower_ssa` | records/objects, fields, structural typing |
-| Kael | `jade::lower_ssa` | Result channel (`Ok`/`Err`/`?` propagation), scalars |
+| Kael | `lang0001::lower_ssa` | Result channel (`Ok`/`Err`/`?` propagation), scalars |
 | Orin | `obsidian::lower_ssa` | lambda-lifted closures, modules→records, functors, lambda application |
 | Halen | `diamond::lower_ssa` | lazy `const`, type-class `show`/methods, lambdas, arith |
 | Jorath | `tourmaline::lower_ssa` | n-dim arrays (zeros/index/set/sum), `.op` broadcast, vars-as-cells, if/while/for |
-| Sylth | `quartz::lower_ssa` | identity objects + ARC (`live=`), struct value-copy, fields |
-| Ruven | `graphite::lower_ssa` | ownership-checked; int/bool/str moves, borrow `&x` (copy) + `*r`, drop is static |
+| Sylth | `lang0003::lower_ssa` | identity objects + ARC (`live=`), struct value-copy, fields |
+| Ruven | `lang0002::lower_ssa` | ownership-checked; int/bool/str moves, borrow `&x` (copy) + `*r`, drop is static |
 | Dorn | `amber::lower_ssa` | event loop (microtask queue via Schedule), generational GC (`young=/old=` from minor collection) |
 | Elvar | `onyx::lower_ssa` | actor mailbox (SendMsg/RecvTag/RecvAny, selective receive), supervision restart/escalate logs |
 | Kelth | `fluorite::lower_ssa` | algebraic effects: single-op handler, perform/resume (continue with value) and no-resume (discard continuation) |

@@ -1,4 +1,4 @@
-//! **Direct SSA compiler for the golike / kotlinlike / dartlike dialects** — the same
+//! **Direct SSA compiler for the gorn5 / kael5 / dorn5 dialects** — the same
 //! surface as `ir::mini`, but it emits the canonical [`crate::ssa::Program`] directly (no
 //! intermediate stack IR). This lets the script dialects reach SSA without a stack-IR round trip.
 //!
@@ -837,7 +837,7 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
                 q = ci.expect(q, "=")?;
                 let (val, nq2) = bool_expr(b, ci, q)?; q = nq2;
                 if is_array {
-                    // ArrOp is 1-based; golike arrays are 0-based
+                    // ArrOp is 1-based; gorn5 arrays are 0-based
                     let one = b.const_i64(1);
                     let idx1 = b.bin(BinOp::Add, idx, one);
                     b.arr_set(&[base, idx1, val]);
@@ -1889,7 +1889,7 @@ fn factor(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<(Reg, usize), Stri
 
 
 /// Compile to a full SSA program with the in-language CORE_STDLIB prepended, and a bare
-/// script body wrapped in `func main`. Mirrors `ir::compile_golike_with_std` but emits SSA.
+/// script body wrapped in `func main`. Mirrors `ir::compile_compile_gorn` but emits SSA.
 pub fn compile_with_std(src: &str, d: &Dialect) -> Result<SsaProgram, String> {
     let body = ensure_main(src);
     let mut full = alloc::string::String::from(crate::ir::CORE_STDLIB);
@@ -1897,9 +1897,9 @@ pub fn compile_with_std(src: &str, d: &Dialect) -> Result<SsaProgram, String> {
     compile_program(&full, d)
 }
 
-pub fn golike_with_std(src: &str) -> Result<SsaProgram, String> { compile_with_std(src, &Dialect { print_kw: "print" }) }
-pub fn kotlinlike_with_std(src: &str) -> Result<SsaProgram, String> { compile_with_std(src, &Dialect { print_kw: "println" }) }
-pub fn dartlike_with_std(src: &str) -> Result<SsaProgram, String> { compile_with_std(src, &Dialect { print_kw: "write" }) }
+/// The Gorn frontend entry point (one dialect: `print`). (The former `gorn5`/`kael5`/
+/// `dorn5` dialects are gone; Gorn needs only this.)
+pub fn compile_gorn(src: &str) -> Result<SsaProgram, String> { compile_with_std(src, &Dialect { print_kw: "print" }) }
 
 /// Wrap a bare script (no `func`/`fn`) into `func main { ... }`.
 fn ensure_main(src: &str) -> String {

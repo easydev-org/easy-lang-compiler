@@ -64,7 +64,7 @@ From a network IDL `service`, the server side is two things:
   shared pieces — parse HTTP (`http`), route the stub frame to `serve_one`, wrap the
   reply as HTTP. The server author only supplies a `Handler`. This is the same table
   every family language reuses; it is NOT generated code.
-- **Scaffold generator:** `easyc --gen-handlers <proto> <service> [rust|flint]`
+- **Scaffold generator:** `easyc --gen-handlers <proto> <service> [rust|lang0000]`
   emits a handler skeleton — one arm per RPC, with req/resp types and streaming
   flags — that the developer fills in. It's *source you implement*, which keeps the
   "no per-type codegen" rule (dispatch stays a runtime table).
@@ -141,4 +141,4 @@ schema boundary (for structured RPC) sits on the same transport via `stub`/`mars
 languages' drivers minimal, but the transport is identical.
 
 Gorn gained `--import` and `.` in its token set to reuse `std/net.fl`;
-`easyc --basalt <f>.bas --import std/net.fl` links the network module in-image.
+`easyc --lang0004 <f>.bas --import std/net.fl` links the network module in-image.

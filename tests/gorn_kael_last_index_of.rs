@@ -23,14 +23,14 @@ fn native_p(p: &easy_lang_compiler::ssa::Program, tag: &str) -> String {
 #[test]
 fn gorn_list_last_index() {
     let src = "func main() { let xs = [1,2,3,2]\nprint(xs.lastIndexOf(2)); print(xs.lastIndexOf(9)) }";
-    assert_eq!(ssa::Interp::run_program(&lang0005::golike_with_std(src).unwrap()).unwrap(), vec!["3", "-1"]);
-    assert_eq!(native_p(&lang0005::golike_with_std(src).unwrap(), "glist"), "3,-1");
+    assert_eq!(ssa::Interp::run_program(&lang0005::compile_gorn(src).unwrap()).unwrap(), vec!["3", "-1"]);
+    assert_eq!(native_p(&lang0005::compile_gorn(src).unwrap(), "glist"), "3,-1");
 }
 
 #[test]
 fn gorn_string_last_index_unchanged() {
     let src = "func main() { print(\"aXbXc\".lastIndexOf(\"X\")) }";
-    assert_eq!(native_p(&lang0005::golike_with_std(src).unwrap(), "gstr"), "3");
+    assert_eq!(native_p(&lang0005::compile_gorn(src).unwrap(), "gstr"), "3");
 }
 
 #[test]

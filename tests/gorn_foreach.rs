@@ -1,6 +1,6 @@
 // Gorn (Go-like) for-each loops: `for x in list { }` (alongside C-style `for init; cond; post`).
 // Lowered to a while_loop over list length; the token-lowering passes the for-each through to
-// mini_ssa. Interpreter + native AOT agree.
+// lang0005. Interpreter + native AOT agree.
 use easy_lang_compiler::{lang0004, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> { ssa::Interp::run_program(&lang0004::to_ssa(src).expect("lower")).expect("run") }

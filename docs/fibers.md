@@ -71,7 +71,7 @@ The runtime (in the Gorn prelude, compiled into the binary) keeps a control bloc
 at `0x10000000`: fiber count, current index, done-mask, scheduler SP, and per-fiber
 SPs; stacks are `mmap`'d 64 KB regions. `examples/goroutines.bas`:
 
-```basalt
+```lang0004
 func main() -> i64 {
   rt_init()
   go w0()      // two fibers, each yields twice then finishes
@@ -80,7 +80,7 @@ func main() -> i64 {
   // each ran 3 ticks => 33
 }
 ```
-`easyc --basalt examples/goroutines.bas` → 33. Newlines are statement separators in
+`easyc --lang0004 examples/goroutines.bas` → 33. Newlines are statement separators in
 Gorn (the lowering inserts `;`), which also lets multi-statement function bodies
 be written Go-style.
 

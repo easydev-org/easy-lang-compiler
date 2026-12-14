@@ -40,7 +40,7 @@
 //!
 //! Anything else (closures `MakeClosure/CallInd/Apply`, coroutines `GenNew/Yield/SpawnTask/Await`,
 //! dynamic objects/aggregates, string builtins) currently emits a 0 stub here. Such programs are
-//! meant to run on the shared interpreter (that is what `easyc --jade` uses); the native path is
+//! meant to run on the shared interpreter (that is what `easyc --kael` uses); the native path is
 //! for the scalar/record AOT subset. A future round should either extend this subset (needs a
 //! closure object ABI + relocation handling) or reject unsupported reachable code.
 

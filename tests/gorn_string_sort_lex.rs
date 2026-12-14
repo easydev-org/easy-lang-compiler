@@ -2,7 +2,7 @@
 //
 // Previously `sorted()` lowered to `B::Sorted`, whose native implementation compared elements by
 // their packed 8-byte word — wrong order for strings (and a Cranelift-standalone comparator kept
-// SIGSEGVing). Fix: lower `sorted()` in the frontend (mini_ssa) to an explicit in-place insertion
+// SIGSEGVing). Fix: lower `sorted()` in the frontend (lang0005) to an explicit in-place insertion
 // sort built from plain SSA. `BinOp::Gt` then dispatches to the backend's existing element-type
 // comparison — integer compare for [Int], lexicographic compare for [Str] — so the SAME code sorts
 // both correctly. The inner loop guards `j >= 0` with an `if` (not `And`, which does not
@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = lang0005::golike_with_std(src).expect("gorn lower");
+    let p = lang0005::compile_gorn(src).expect("gorn lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/gorn_strsort_{}_{}_{}.elf", tag, n, std::process::id());
     std::fs::write(&path, &elf).unwrap();
@@ -25,7 +25,7 @@ fn native(src: &str, tag: &str) -> String {
 }
 
 fn interp(src: &str) -> Vec<String> {
-    let p = lang0005::golike_with_std(src).expect("gorn lower");
+    let p = lang0005::compile_gorn(src).expect("gorn lower");
     easy_lang_compiler::ssa::Interp::run_program(&p).expect("run")
 }
 

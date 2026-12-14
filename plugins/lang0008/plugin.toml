@@ -1,8 +1,8 @@
 # easy compiler language plugin
-name = amber
-ext = amb
+name = lang0008
+ext = elvar
 version = "0.1.0"
 abi = 1
-gc = generational
+gc = mark-sweep
 kind = typed-eval
 entry = builtin

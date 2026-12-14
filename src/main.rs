@@ -13,14 +13,14 @@ fn library_abi_for_file(file: &str, src: &str) -> Result<easy_lang_compiler::lib
     use easy_lang_compiler::plugin::{lang_from_ext, display_name};
     let ext = std::path::Path::new(file).extension().and_then(|e| e.to_str()).unwrap_or("");
     let abi = match lang_from_ext(ext) {
-        Some("jade") => easy_lang_compiler::library::library_abi_from_surface(
-            &easy_lang_compiler::lang0001::abi_surface(src).map_err(|e| format!("{}: {}", display_name("jade"), e))?),
-        Some("graphite") => easy_lang_compiler::library::library_abi_from_surface(
-            &easy_lang_compiler::lang0002::abi_surface(src).map_err(|e| format!("{}: {}", display_name("graphite"), e))?),
-        Some("quartz") => easy_lang_compiler::library::library_abi_from_surface(
-            &easy_lang_compiler::lang0003::abi_surface(src).map_err(|e| format!("{}: {}", display_name("quartz"), e))?),
-        Some("basalt") => easy_lang_compiler::library::library_abi_from_surface(
-            &easy_lang_compiler::lang0004::abi_surface(src).map_err(|e| format!("{}: {}", display_name("basalt"), e))?),
+        Some("lang0001") => easy_lang_compiler::library::library_abi_from_surface(
+            &easy_lang_compiler::lang0001::abi_surface(src).map_err(|e| format!("{}: {}", display_name("lang0001"), e))?),
+        Some("lang0002") => easy_lang_compiler::library::library_abi_from_surface(
+            &easy_lang_compiler::lang0002::abi_surface(src).map_err(|e| format!("{}: {}", display_name("lang0002"), e))?),
+        Some("lang0003") => easy_lang_compiler::library::library_abi_from_surface(
+            &easy_lang_compiler::lang0003::abi_surface(src).map_err(|e| format!("{}: {}", display_name("lang0003"), e))?),
+        Some("lang0004") => easy_lang_compiler::library::library_abi_from_surface(
+            &easy_lang_compiler::lang0004::abi_surface(src).map_err(|e| format!("{}: {}", display_name("lang0004"), e))?),
         _ => {
             let prog = easy_lang_compiler::frontend::parse(src)?;
             easy_lang_compiler::library::library_abi(&prog)
@@ -271,7 +271,7 @@ fn main() {
     if argv[0] == "--gen-handlers" {
         let (file, svc) = match (argv.get(1), argv.get(2)) {
             (Some(a), Some(b)) => (a.clone(), b.clone()),
-            _ => { eprintln!("usage: easyc --gen-handlers <proto> <service> [rust|flint]"); std::process::exit(2); }
+            _ => { eprintln!("usage: easyc --gen-handlers <proto> <service> [rust|faleth]"); std::process::exit(2); }
         };
         let lang = argv.get(3).cloned().unwrap_or_else(|| "rust".to_string());
         let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
@@ -305,11 +305,11 @@ fn main() {
         return;
     }
 
-    // --basalt <file.bas> [-o out] [--target linux]: compile Basalt (Go-like) by
+    // --gorn <file.bas> [-o out] [--target linux]: compile Basalt (Go-like) by
     // lowering to Flint + the runtime prelude, then the shared backend. The runtime
     // is compiled INTO the produced binary (no interpreter, no dynamic lib).
-    if argv[0] == "--basalt" {
-        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --basalt <file.bas> [-o out] [--target linux]"); std::process::exit(2); } };
+    if argv[0] == "--gorn" {
+        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --gorn <file.bas> [-o out] [--target linux]"); std::process::exit(2); } };
         let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
         let mut out: Option<String> = None;
         let mut target = easy_elf::Target::Easyos;
@@ -323,10 +323,10 @@ fn main() {
                 other => { eprintln!("unknown arg: {}", other); std::process::exit(2); }
             }
         }
-        let flint_src = match easy_lang_compiler::lang0004::to_flint(&src) { Ok(f) => f, Err(e) => { eprintln!("basalt: {}", e); std::process::exit(1); } };
+        let faleth_src = match easy_lang_compiler::lang0004::to_flint(&src) { Ok(f) => f, Err(e) => { eprintln!("lang0004: {}", e); std::process::exit(1); } };
         let out = out.unwrap_or_else(|| format!("{}.elf", file.strip_suffix(".bas").unwrap_or(file)));
         let result = if imports.is_empty() {
-            easy_lang_compiler::compile_source_for(&flint_src, target)
+            easy_lang_compiler::compile_source_for(&faleth_src, target)
         } else {
             let mut sources = Vec::new();
             for ip in &imports {
@@ -335,7 +335,7 @@ fn main() {
                     Err(e) => { eprintln!("import read ({}): {}", ip, e); std::process::exit(1); }
                 }
             }
-            easy_lang_compiler::compile_source_with_modules(&flint_src, &sources, target)
+            easy_lang_compiler::compile_source_with_modules(&faleth_src, &sources, target)
         };
         match result {
             Ok(elf) => { if let Err(e) = std::fs::write(&out, &elf) { eprintln!("write: {}", e); std::process::exit(1); } println!("compiled {} -> {} ({} bytes, runtime included)", file, out, elf.len()); }
@@ -343,12 +343,12 @@ fn main() {
         }
         return;
     }
-    // --basalt-jit <file.bas>: run the IR-compatible Basalt subset on the SHARED int63
+    // --gorn-jit <file.bas>: run the IR-compatible Basalt subset on the SHARED int63
     // JIT (the same engine the compiled frontends use), instead of the Flint AOT path.
-    if argv[0] == "--basalt-jit" {
-        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --basalt-jit <file.bas>"); std::process::exit(2); } };
+    if argv[0] == "--gorn-jit" {
+        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --gorn-jit <file.bas>"); std::process::exit(2); } };
         let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        // Unified SSA pipeline: Basalt lowers straight to SSA (go-like text -> mini_ssa).
+        // Unified SSA pipeline: Basalt lowers straight to SSA (go-like text -> lang0005).
         let ssa = match easy_lang_compiler::lang0004::to_ssa(&src) {
             Ok(p) => p,
             Err(e) => { eprintln!("compile error: {}", e); std::process::exit(1); }
@@ -358,15 +358,15 @@ fn main() {
             for line in lines { println!("{}", line); }
             std::process::exit(0);
         }
-        eprintln!("--basalt-jit: program is outside the SSA subset");
+        eprintln!("--gorn-jit: program is outside the SSA subset");
         std::process::exit(1);
     }
 
-    // --basalt-flint <file.bas>: print the lowered Flint (inspect the lowering).
-    if argv[0] == "--basalt-flint" {
-        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --basalt-flint <file.bas>"); std::process::exit(2); } };
+    // --gorn-faleth <file.bas>: print the lowered Flint (inspect the lowering).
+    if argv[0] == "--gorn-faleth" {
+        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --gorn-faleth <file.bas>"); std::process::exit(2); } };
         let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        match easy_lang_compiler::lang0004::to_flint(&src) { Ok(f) => print!("{}", f), Err(e) => { eprintln!("basalt: {}", e); std::process::exit(1); } }
+        match easy_lang_compiler::lang0004::to_flint(&src) { Ok(f) => print!("{}", f), Err(e) => { eprintln!("lang0004: {}", e); std::process::exit(1); } }
         return;
     }
 
@@ -431,12 +431,11 @@ fn main() {
     }
     thread_local! { static HOST_CONNS: std::cell::RefCell<Vec<Option<std::net::TcpStream>>> = std::cell::RefCell::new(Vec::new()); }
 
-    // --run <lang> <file>: compile `<file>` in language `<lang>` (golike/kotlinlike/
-    // dartlike) and run it on the shared runtime (interpreter over Nodule services).
+    // --run <lang> <file>: compile `<file>` in language `<lang>` (gorn5/kael5/
+    // dorn5) and run it on the shared runtime (interpreter over Nodule services).
     if argv[0] == "--run" {
-        // --run historically exercises the legacy probes (golike/kotlinlike/dartlike/basalt); enable
+        // --run executes a language on the shared runtime.
         // them for this path (normal compile/ssa of core languages is unaffected).
-        easy_lang_compiler::plugin::set_legacy_langs(true);
         // Accept a family name (case-insensitive) or the legacy short id.
         let raw = argv.get(1).cloned().unwrap_or_default();
         let lang = easy_lang_compiler::plugin::resolve_lang(&raw).unwrap_or_else(|| { eprintln!("--run: unknown language `{}` — core names: Faleth|Kael|Ruven|Sylth|Gorn", raw); std::process::exit(2); }).to_string();
@@ -466,7 +465,6 @@ fn main() {
         let file = match argv.get(2) { Some(f) => f.clone(), None => { eprintln!("usage: easyc --ssa <name> <file>"); std::process::exit(2); } };
         let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
         // Enable legacy probes when a (non-core) probe name/alias is requested.
-        if !easy_lang_compiler::plugin::is_core_language(&lang) { easy_lang_compiler::plugin::set_legacy_langs(true); }
         let prog = match easy_lang_compiler::plugin::builtin_by_name(lang.as_str()) {
             Some(pl) => pl.lower_ssa(&src).map_err(|e| format!("{}", e)),
             None => { eprintln!("--ssa: unknown language `{}`", raw); std::process::exit(2); }
@@ -484,18 +482,18 @@ fn main() {
                 }
             }
         }
-        let ran = if lang == "amber" {
+        let ran = if lang == "lang0011" {
             easy_lang_compiler::ssa::Interp::run_event_loop(&prog)
         } else {
             easy_lang_compiler::ssa::Interp::run_program_full(&prog)
         };
         match ran {
             Ok(it) => {
-                // Show the magic-ore display name alongside the stable id (e.g. "Emberhore Flint (flint)").
+                // Show the magic-ore display name alongside the stable id (e.g. "Emberhore Flint (faleth)").
                 eprintln!("[{}]", easy_lang_compiler::plugin::display_name(lang.as_str()));
                 for l in &it.output { println!("{}", l); }
-                if lang == "quartz" { println!("live={}", it.live_objects()); }
-                if lang == "amber" { println!("young={} old={}", it.young_live(), it.old_live()); }
+                if lang == "lang0003" { println!("live={}", it.live_objects()); }
+                if lang == "lang0011" { println!("young={} old={}", it.young_live(), it.old_live()); }
                 std::process::exit(0);
             }
             Err(e) => { eprintln!("runtime: {}", e); std::process::exit(1); }
@@ -528,15 +526,14 @@ fn main() {
 
     // --earthvm-demo: the EXTERNAL heavy VM hosting multiple language frontends as a
     // service (connect-once, run-many), distinct from the embedded Nodule.
-    // --earthvm-all: ONE heavy VM hosting the compiled languages (golike/kotlinlike/
-    // dartlike) AND the script VM (Opal) on a SINGLE shared runtime (one Nodule,
+    // --earthvm-all: ONE heavy VM hosting the compiled languages (gorn5/kael5/
+    // dorn5) AND the script VM (Opal) on a SINGLE shared runtime (one Nodule,
     // per-domain heaps). Proves "one runtime, many languages" end to end.
     // --gc-stats: run a multi-language workload on one shared runtime and print each
     // domain's GC counters (live/alloc/freed/gc-runs/policy) — unified observability.
     if argv[0] == "--gc-stats" {
-        easy_lang_compiler::plugin::set_legacy_langs(true);
         let mut g = easy_lang_compiler::earthvm::default_earthvm(5_000_000);
-        let gd = g.submit("golike", "go", "print(6 * 7)").unwrap();
+        let gd = g.submit("lang0005", "go", "print(6 * 7)").unwrap();
         let od = g.submit_opal("py", "let xs = [1,2,3,4,5]\nlet i = 0\nwhile i < 50 { let t = [i]\ni = i + 1 }\nprint(len(xs))").unwrap();
         g.run().unwrap();
         let _ = (gd, od);
@@ -652,17 +649,16 @@ fn main() {
     }
 
     if argv[0] == "--earthvm-all" {
-        easy_lang_compiler::plugin::set_legacy_langs(true);
         let mut g = easy_lang_compiler::earthvm::default_earthvm(5_000_000);
         let doms = g.submit_domains(&[
-            ("basalt", "go", "print(6 * 7)"),
-            ("kotlinlike", "kt", "println((1 + 2) * (3 + 4))"),
-            ("dartlike", "dart", "write(2 + 3)"),
+            ("lang0004", "go", "print(6 * 7)"),
+            ("lang0005", "kt", "println((1 + 2) * (3 + 4))"),
+            ("lang0005", "dart", "write(2 + 3)"),
         ]).unwrap();
         let od = g.submit_opal("py", "let xs = [1, 2, 3]\nxs[0] = 10\nprint(len(xs) + xs[0])").unwrap();
         println!("EarthVm: one runtime, {} domains across {} languages", g.rt.count(),
             g.languages().len() + 1);
-        println!("  basalt  6*7      = {:?}", g.output(doms[0]));
+        println!("  lang0004 6*7     = {:?}", g.output(doms[0]));
         println!("  kotlin  (1+2)*(3+4) = {:?}", g.output(doms[1]));
         println!("  dart    2+3      = {:?}", g.output(doms[2]));
         println!("  opal    len+[0]  = {:?} (live objs={})", g.output(od), g.live_objects(od));
@@ -670,18 +666,17 @@ fn main() {
     }
 
     if argv[0] == "--earthvm-demo" {
-        easy_lang_compiler::plugin::set_legacy_langs(true);
         let mut g = easy_lang_compiler::earthvm::default_earthvm(1_000_000);
         println!("EarthVm hosts: {:?}", g.languages());
         // submit ALL jobs, then run once (the VM sees them together; messaging works)
         let doms = g.submit_domains(&[
-            ("golike", "go", "recv got\nprint(got + 1)"),
-            ("kotlinlike", "kt", "send 41 to 0\nprintln(100 - 1)"),
-            ("dartlike", "dart", "write(2 + 3)"),
+            ("lang0005", "go", "recv got\nprint(got + 1)"),
+            ("lang0005", "kt", "send 41 to 0\nprintln(100 - 1)"),
+            ("lang0005", "dart", "write(2 + 3)"),
         ]).unwrap();
-        println!("golike (recv 41 +1): {:?}", g.output(doms[0]));
-        println!("kotlinlike (100-1): {:?}", g.output(doms[1]));
-        println!("dartlike (2+3): {:?}", g.output(doms[2]));
+        println!("gorn5 (recv 41 +1): {:?}", g.output(doms[0]));
+        println!("kael5 (100-1): {:?}", g.output(doms[1]));
+        println!("dorn5 (2+3): {:?}", g.output(doms[2]));
         return;
     }
 
@@ -689,13 +684,12 @@ fn main() {
     // shared runtime services (this is EarthVm's dev-mode execution engine; Nodule
     // itself has no interpreter — only heaps/GC/mailbox).
     if argv[0] == "--interp-demo" {
-        easy_lang_compiler::plugin::set_legacy_langs(true);
         // Three frontends on the SSA multi-domain scheduler (one Nodule), messaging + GC.
         let mut g = easy_lang_compiler::earthvm::default_earthvm(1_000_000);
         let doms = g.submit_domains(&[
-            ("golike", "golike", "recv got\nprint(got + 1)"),
-            ("kotlinlike", "kotlinlike", "send 41 to 0\nprintln(100 + 21)"),
-            ("dartlike", "dartlike", "write(6 * 7)"),
+            ("lang0005", "lang0005", "recv got\nprint(got + 1)"),
+            ("lang0005", "lang0005", "send 41 to 0\nprintln(100 + 21)"),
+            ("lang0005", "lang0005", "write(6 * 7)"),
         ]).unwrap();
         for d in doms {
             let name = g.rt.domains.get(d).map(|x| x.name.clone()).unwrap_or_default();
@@ -748,7 +742,7 @@ fn main() {
     // application/ownership language to a native ELF, linking exported functions from other core
     // languages (their SSA is linked via `Program::link`). These share one code path.
     if matches!(argv[0].as_str(), "--kael" | "--ruven" | "--sylth") {
-        let lang = match argv[0].as_str() { "--ruven" => "graphite", "--sylth" => "quartz", _ => "jade" };
+        let lang = match argv[0].as_str() { "--ruven" => "lang0002", "--sylth" => "lang0003", _ => "lang0001" };
         let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc {} <file> [--import lib] [-o out] [--target linux]", argv[0]); std::process::exit(2); } };
         let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
         let mut out: Option<String> = None;
@@ -764,19 +758,19 @@ fn main() {
             }
         }
         let mut app = match lang {
-            "graphite" => easy_lang_compiler::lang0002::lower_ssa(&src),
-            "quartz" => easy_lang_compiler::lang0003::lower_ssa(&src),
-            "basalt" => easy_lang_compiler::lang0004::to_ssa(&src),
+            "lang0002" => easy_lang_compiler::lang0002::lower_ssa(&src),
+            "lang0003" => easy_lang_compiler::lang0003::lower_ssa(&src),
+            "lang0004" => easy_lang_compiler::lang0004::to_ssa(&src),
             _ => easy_lang_compiler::lang0001::lower_ssa(&src),
         }.unwrap_or_else(|e| { eprintln!("{}: {}", easy_lang_compiler::plugin::display_name(lang), e); std::process::exit(1); });
         for ip in &imports {
             let msrc = std::fs::read_to_string(ip).unwrap_or_else(|e| { eprintln!("import read ({}): {}", ip, e); std::process::exit(1); });
             let mext = std::path::Path::new(ip).extension().and_then(|e| e.to_str()).unwrap_or("");
             let lib = match easy_lang_compiler::plugin::lang_from_ext(mext) {
-                Some("basalt") => easy_lang_compiler::lang0004::to_ssa(&msrc),
-                Some("graphite") => easy_lang_compiler::lang0002::lower_ssa(&msrc),
-                Some("quartz") => easy_lang_compiler::lang0003::lower_ssa(&msrc),
-                Some("jade") => easy_lang_compiler::lang0001::lower_ssa(&msrc),
+                Some("lang0004") => easy_lang_compiler::lang0004::to_ssa(&msrc),
+                Some("lang0002") => easy_lang_compiler::lang0002::lower_ssa(&msrc),
+                Some("lang0003") => easy_lang_compiler::lang0003::lower_ssa(&msrc),
+                Some("lang0001") => easy_lang_compiler::lang0001::lower_ssa(&msrc),
                 _ => easy_lang_compiler::lang0000_ssa::lower_ssa(&msrc),
             }.unwrap_or_else(|e| { eprintln!("import lower ({}): {}", ip, e); std::process::exit(1); });
             app.link("", lib).unwrap_or_else(|e| { eprintln!("link ({}): {}", ip, e); std::process::exit(1); });
@@ -788,48 +782,48 @@ fn main() {
         std::process::exit(0);
     }
 
-    // --jade <file.jad>: run Jade with its real static type checker + Result/? semantics.
-    if argv[0] == "--jade" {
-        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --jade <file.jad>"); std::process::exit(2); } };
+    // --kael <file.jad>: run Jade with its real static type checker + Result/? semantics.
+    if argv[0] == "--kael" {
+        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --kael <file.jad>"); std::process::exit(2); } };
         let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
         match easy_lang_compiler::lang0001::run(&src) {
             Ok(lines) => { for l in lines { println!("{}", l); } std::process::exit(0); }
-            Err(e) => { eprintln!("jade error: {}", e); std::process::exit(1); }
+            Err(e) => { eprintln!("kael error: {}", e); std::process::exit(1); }
         }
     }
-    // --graphite <file.gra>: Graphite is a COMPILED systems language (Rust-like). We run its
+    // --ruven <file.gra>: Graphite is a COMPILED systems language (Rust-like). We run its
     // ownership checker, then lower to the shared backend and emit+run a native ELF.
-    if argv[0] == "--graphite" {
-        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --graphite <file.gra>"); std::process::exit(2); } };
+    if argv[0] == "--ruven" {
+        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --ruven <file.gra>"); std::process::exit(2); } };
         let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
         let elf = match easy_lang_compiler::lang0002::compile(&src, easy_elf::Target::Linux) {
             Ok(b) => b,
-            Err(e) => { eprintln!("graphite error: {}", e); std::process::exit(1); }
+            Err(e) => { eprintln!("ruven error: {}", e); std::process::exit(1); }
         };
         let path = format!("/tmp/easyc_graphite_{}.elf", elf.len());
         std::fs::write(&path, &elf).unwrap();
         std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
-        eprintln!("[aot] {} bytes native (graphite -> Flint backend)", elf.len());
+        eprintln!("[aot] {} bytes native (ruven -> Flint backend)", elf.len());
         let st = std::process::Command::new(&path).status().unwrap();
         let _ = std::fs::remove_file(&path);
         std::process::exit(st.code().unwrap_or(0) & 0xff);
     }
-    // --graphite-flint <file.gra>: show the lowered Flint (ownership-checked) source.
-    if argv[0] == "--graphite-flint" {
-        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --graphite-flint <file.gra>"); std::process::exit(2); } };
+    // --ruven-faleth <file.gra>: show the lowered Flint (ownership-checked) source.
+    if argv[0] == "--ruven-faleth" {
+        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --ruven-faleth <file.gra>"); std::process::exit(2); } };
         let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
         match easy_lang_compiler::lang0002::to_flint(&src) {
             Ok(f) => { print!("{}", f); std::process::exit(0); }
-            Err(e) => { eprintln!("graphite error: {}", e); std::process::exit(1); }
+            Err(e) => { eprintln!("ruven error: {}", e); std::process::exit(1); }
         }
     }
-    // --quartz <file.qtz>: run Quartz with its real ARC (refcount + deinit + value types).
-    if argv[0] == "--quartz" {
-        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --quartz <file.qtz>"); std::process::exit(2); } };
+    // --sylth <file.qtz>: run Quartz with its real ARC (refcount + deinit + value types).
+    if argv[0] == "--sylth" {
+        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --sylth <file.qtz>"); std::process::exit(2); } };
         let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
         match easy_lang_compiler::lang0003::run(&src) {
             Ok(lines) => { for l in lines { println!("{}", l); } std::process::exit(0); }
-            Err(e) => { eprintln!("quartz error: {}", e); std::process::exit(1); }
+            Err(e) => { eprintln!("sylth error: {}", e); std::process::exit(1); }
         }
     }
     // --diamond <file.dia>: run Diamond (type classes + lazy evaluation).
@@ -979,7 +973,7 @@ fn main() {
     if argv[0] == "--module-abi" {
         let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --module-abi <file.fl> [name] [lang]"); std::process::exit(2); } };
         let name = argv.get(2).cloned().unwrap_or_else(|| "module".to_string());
-        let lang = argv.get(3).cloned().unwrap_or_else(|| "flint".to_string());
+        let lang = argv.get(3).cloned().unwrap_or_else(|| "lang0000".to_string());
         let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
         match easy_lang_compiler::module_ir_text(&name, &src, &lang) {
             Ok(t) => print!("{}", t),
@@ -1029,24 +1023,24 @@ fn main() {
     // SSA-based core languages (Kael/Ruven/Sylth): compile directly to SSA, link imported modules by
     // extension, and emit one ELF — so the plain `easyc <file> [--import lib]` form works for them.
     let ssa_lang = match easy_lang_compiler::plugin::lang_from_ext(ext) {
-        Some(l @ ("jade" | "graphite" | "quartz" | "basalt")) => Some(l),
+        Some(l @ ("lang0001" | "lang0002" | "lang0003" | "lang0004")) => Some(l),
         _ => None,
     };
     if let Some(lang) = ssa_lang {
         let mut app = match lang {
-            "graphite" => easy_lang_compiler::lang0002::lower_ssa(&src),
-            "quartz" => easy_lang_compiler::lang0003::lower_ssa(&src),
-            "basalt" => easy_lang_compiler::lang0004::to_ssa(&src),
+            "lang0002" => easy_lang_compiler::lang0002::lower_ssa(&src),
+            "lang0003" => easy_lang_compiler::lang0003::lower_ssa(&src),
+            "lang0004" => easy_lang_compiler::lang0004::to_ssa(&src),
             _ => easy_lang_compiler::lang0001::lower_ssa(&src),
         }.unwrap_or_else(|e| { eprintln!("{}: {}", easy_lang_compiler::plugin::display_name(lang), e); std::process::exit(1); });
         for ip in &imports {
             let msrc = std::fs::read_to_string(ip).unwrap_or_else(|e| { eprintln!("import read ({}): {}", ip, e); std::process::exit(1); });
             let mext = std::path::Path::new(ip).extension().and_then(|e| e.to_str()).unwrap_or("");
             let lib = match easy_lang_compiler::plugin::lang_from_ext(mext) {
-                Some("basalt") => easy_lang_compiler::lang0004::to_ssa(&msrc),
-                Some("graphite") => easy_lang_compiler::lang0002::lower_ssa(&msrc),
-                Some("quartz") => easy_lang_compiler::lang0003::lower_ssa(&msrc),
-                Some("jade") => easy_lang_compiler::lang0001::lower_ssa(&msrc),
+                Some("lang0004") => easy_lang_compiler::lang0004::to_ssa(&msrc),
+                Some("lang0002") => easy_lang_compiler::lang0002::lower_ssa(&msrc),
+                Some("lang0003") => easy_lang_compiler::lang0003::lower_ssa(&msrc),
+                Some("lang0001") => easy_lang_compiler::lang0001::lower_ssa(&msrc),
                 _ => easy_lang_compiler::lang0000_ssa::lower_ssa(&msrc),
             }.unwrap_or_else(|e| { eprintln!("import lower ({}): {}", ip, e); std::process::exit(1); });
             app.link("", lib).unwrap_or_else(|e| { eprintln!("link ({}): {}", ip, e); std::process::exit(1); });
@@ -1060,7 +1054,7 @@ fn main() {
     }
 
     let src = match easy_lang_compiler::plugin::lang_from_ext(ext) {
-        Some("basalt") => match easy_lang_compiler::lang0004::to_flint(&src) { Ok(f) => f, Err(e) => { eprintln!("{}: {}", easy_lang_compiler::plugin::display_name("basalt"), e); std::process::exit(1); } },
+        Some("lang0004") => match easy_lang_compiler::lang0004::to_flint(&src) { Ok(f) => f, Err(e) => { eprintln!("{}: {}", easy_lang_compiler::plugin::display_name("lang0004"), e); std::process::exit(1); } },
         _ => src,
     };
 
@@ -1169,8 +1163,8 @@ mod integration_tests {
 
     fn run_linux(main_src: &str, mods: &[(&str, &str)]) -> i32 {
         let sources: Vec<(String, String)> = mods.iter().map(|(n, s)| ((*n).to_string(), (*s).to_string())).collect();
-        // Unified SSA pipeline: flint_ssa -> ssa_native Linux ELF; fall back to backend.rs
-        // only for programs still outside flint_ssa's coverage (kept honest, not miscompiled).
+        // Unified SSA pipeline: faleth_ssa -> ssa_native Linux ELF; fall back to backend.rs
+        // only for programs still outside faleth_ssa's coverage (kept honest, not miscompiled).
         let elf = match easy_lang_compiler::lang0000_ssa::lower_ssa_with_modules(main_src, &sources) {
             Ok(p) => easy_lang_compiler::ssa_native::compile_program_elf_for(&p, Target::Linux)
                 .unwrap_or_else(|_| compile_source_with_modules(main_src, &sources, Target::Linux).expect("compile ok")),
@@ -1186,9 +1180,9 @@ mod integration_tests {
 
     /// Compile a Basalt program (via its Flint lowering incl. managed runtime) and
     /// run the resulting Linux ELF, returning its exit code.
-    fn run_basalt(src: &str) -> i32 {
-        let flint_src = easy_lang_compiler::lang0004::to_flint(src).expect("basalt lowering");
-        let elf = easy_lang_compiler::compile_source_for(&flint_src, Target::Linux).expect("compile ok");
+    fn run_lang0004(src: &str) -> i32 {
+        let faleth_src = easy_lang_compiler::lang0004::to_flint(src).expect("lang0004 lowering");
+        let elf = easy_lang_compiler::compile_source_for(&faleth_src, Target::Linux).expect("compile ok");
         let path = format!("/tmp/easyc_bas_{}.elf", elf.len());
         std::fs::write(&path, &elf).unwrap();
         std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
@@ -1198,85 +1192,85 @@ mod integration_tests {
     }
 
     #[test]
-    fn basalt_string_literals() {
+    fn gorn_string_literals() {
         // "literal" builds a managed string; concat/len/eq/compare need no manual pushes.
         let src = "func main() -> i64 {\nbs_heap_init()\nlet a = \"hello\"\nbs_root_push(a)\nlet b = \" world\"\nbs_root_push(b)\na.append(b)\nlet ok = 0\nif a.len() == 11 { ok = ok + 1 }\nif a.bytes() == 11 { ok = ok + 2 }\nlet c = \"hello world\"\nbs_root_push(c)\nif a.eq(c) == 1 { ok = ok + 4 }\nreturn ok }";
-        assert_eq!(run_basalt(src), 7, "literal concat + len + eq");
+        assert_eq!(run_lang0004(src), 7, "literal concat + len + eq");
         // compare + a literal as a function argument
         let src2 = "func main() -> i64 {\nbs_heap_init()\nlet a = \"apple\"\nbs_root_push(a)\nlet b = \"banana\"\nbs_root_push(b)\nlet c = \"apple\"\nbs_root_push(c)\nlet ok = 0\nif a.cmp(b) == 0 - 1 { ok = ok + 1 }\nif b.cmp(a) == 1 { ok = ok + 2 }\nif a.cmp(c) == 0 { ok = ok + 4 }\nreturn ok }";
-        assert_eq!(run_basalt(src2), 7, "compare ordering with literals");
+        assert_eq!(run_lang0004(src2), 7, "compare ordering with literals");
     }
 
     #[test]
-    fn basalt_strings() {
+    fn gorn_strings() {
         // Basalt native string (managed): build, concat, compare, len.
         let src = "func main() -> i64 {\nbs_heap_init()\nlet a = str(16)\nbs_root_push(a)\na.push(72)\na.push(105)\nlet b = str(16)\nbs_root_push(b)\nb.push(33)\na.append(b)\nlet ok = 0\nif a.len() == 3 { ok = ok + 1 }\nif a.bytes() == 3 { ok = ok + 2 }\nlet c = str(16)\nbs_root_push(c)\nc.push(72)\nc.push(105)\nc.push(33)\nif a.eq(c) == 1 { ok = ok + 4 }\nreturn ok }";
-        assert_eq!(run_basalt(src), 7, "len, byte-len, and content equality");
+        assert_eq!(run_lang0004(src), 7, "len, byte-len, and content equality");
         // string inequality + char count
         let src2 = "func main() -> i64 {\nbs_heap_init()\nlet a = str(8)\nbs_root_push(a)\na.push(65)\nlet b = str(8)\nbs_root_push(b)\nb.push(66)\nlet ok = 0\nif a.eq(b) == 0 { ok = ok + 1 }\nif a.len() == 1 { ok = ok + 2 }\nif a.bytes() == 1 { ok = ok + 4 }\nreturn ok }";
-        assert_eq!(run_basalt(src2), 7, "inequality, len=1, bytes=1");
+        assert_eq!(run_lang0004(src2), 7, "inequality, len=1, bytes=1");
         // lexicographic compare: -1/0/1
         let src3 = "func main() -> i64 {\nbs_heap_init()\nlet a = str(8)\nbs_root_push(a)\na.push(65)\nlet b = str(8)\nbs_root_push(b)\nb.push(66)\nlet ok = 0\nif a.cmp(b) == 0 - 1 { ok = ok + 1 }\nif b.cmp(a) == 1 { ok = ok + 2 }\nif a.cmp(a) == 0 { ok = ok + 4 }\nreturn ok }";
-        assert_eq!(run_basalt(src3), 7, "cmp: A<B, B>A, A==A");
+        assert_eq!(run_lang0004(src3), 7, "cmp: A<B, B>A, A==A");
     }
 
     #[test]
-    fn basalt_const_enum_switch() {
+    fn gorn_const_enum_switch() {
         // const + enum + switch on an enum value (Type.CASE, auto and explicit values).
         let src = "const LIMIT = 100\nenum Color { RED, GREEN, BLUE = 10, YELLOW }\nfunc main() -> i64 {\nlet c = Color.GREEN\nlet ok = 0\nswitch c { case 0 { ok = 100 } case 1 { ok = 200 } default { ok = 300 } }\nif LIMIT == 100 { ok = ok + 1 }\nif Color.BLUE == 10 { ok = ok + 2 }\nif Color.YELLOW == 11 { ok = ok + 4 }\nreturn ok }";
         // 207 mod 256 = 207 (fits in 0..255)
-        assert_eq!(run_basalt(src), 207, "GREEN->200, +1+2+4");
+        assert_eq!(run_lang0004(src), 207, "GREEN->200, +1+2+4");
         // bare case names + const expression
         let src2 = "enum Dir { NORTH, SOUTH, EAST, WEST }\nconst SIZE = 3 * 4\nfunc main() -> i64 {\nlet d = Dir.EAST\nlet ok = 0\nif d == 2 { ok = ok + 1 }\nif NORTH == 0 { ok = ok + 2 }\nif WEST == 3 { ok = ok + 4 }\nif SIZE == 12 { ok = ok + 8 }\nreturn ok }";
-        assert_eq!(run_basalt(src2), 15);
+        assert_eq!(run_lang0004(src2), 15);
     }
 
     #[test]
-    fn basalt_arrays() {
+    fn gorn_arrays() {
         // Fixed-size array: fill via loop, read back, sum.
         let src = "func main() -> i64 {\nlet a: [i64; 5]\nlet i = 0\nwhile i < 5 { a[i] = i * i; i = i + 1 }\nlet s = 0\ni = 0\nwhile i < 5 { s = s + a[i]; i = i + 1 }\nreturn s }";
-        assert_eq!(run_basalt(src), 30, "sum of i*i for i in 0..5");
+        assert_eq!(run_lang0004(src), 30, "sum of i*i for i in 0..5");
         // Direct index writes + in-place update round-trip (result < 256 for exit code).
         let src2 = "func main() -> i64 {\nlet a: [i64; 3]\na[0] = 10\na[1] = 20\na[2] = 30\na[1] = a[1] + 1\nreturn a[0] + a[1] + a[2] }";
-        assert_eq!(run_basalt(src2), 61, "10 + 21 + 30");
+        assert_eq!(run_lang0004(src2), 61, "10 + 21 + 30");
         // descending writes / reading arbitrary indices
         let src3 = "func main() -> i64 {\nlet a: [i64; 4]\na[3] = 7\na[0] = 1\nreturn a[3] * 10 + a[0] }";
-        assert_eq!(run_basalt(src3), 71, "sparse index writes");
+        assert_eq!(run_lang0004(src3), 71, "sparse index writes");
     }
 
     #[test]
-    fn basalt_structs() {
+    fn gorn_structs() {
         // Basalt user-defined struct: declare, construct, write/read fields.
         let src = "struct Point { x: i64, y: i64 }\nfunc main() -> i64 {\nlet p: Point\np.x = 3\np.y = 4\nreturn p.x * 10 + p.y }";
-        assert_eq!(run_basalt(src), 34, "p.x*10 + p.y = 34");
+        assert_eq!(run_lang0004(src), 34, "p.x*10 + p.y = 34");
         // struct-pointer function param + two structs
         let src2 = "struct Vec2 { x: i64, y: i64 }\nstruct Rect { w: i64, h: i64 }\nfunc area(r: ref Rect) -> i64 { return r.w * r.h }\nfunc main() -> i64 {\nlet v: Vec2\nv.x = 10\nv.y = 20\nlet r: Rect\nr.w = 6\nr.h = 7\nreturn (v.x + v.y) + area(r) }";
-        assert_eq!(run_basalt(src2), 72, "30 + 42 = 72");
+        assert_eq!(run_lang0004(src2), 72, "30 + 42 = 72");
         // overwrite field round-trips
         let src3 = "struct C { n: i64 }\nfunc main() -> i64 {\nlet c: C\nc.n = 5\nc.n = c.n + 37\nreturn c.n }";
-        assert_eq!(run_basalt(src3), 42, "field update round-trips");
+        assert_eq!(run_lang0004(src3), 42, "field update round-trips");
     }
 
     #[test]
-    fn basalt_else_if() {
+    fn gorn_else_if() {
         let src = "func main() -> i64 { let x = 2\nlet ok = 0\nif x == 1 { ok = 10 } else if x == 2 { ok = 20 } else { ok = 30 }\nreturn ok }";
-        assert_eq!(run_basalt(src), 20, "else-if selects the middle branch");
+        assert_eq!(run_lang0004(src), 20, "else-if selects the middle branch");
         let src2 = "func main() -> i64 { let x = 9\nlet ok = 0\nif x == 1 { ok = 10 } else if x == 2 { ok = 20 } else { ok = 30 }\nreturn ok }";
-        assert_eq!(run_basalt(src2), 30, "else branch when no condition matches");
+        assert_eq!(run_lang0004(src2), 30, "else branch when no condition matches");
     }
 
     #[test]
-    fn basalt_for_break_continue_nested() {
+    fn gorn_for_break_continue_nested() {
         // Basalt `for` desugars to while{body;post}; `continue` must still run `post`
         // (else infinite loop), and nested `for` must be lowered recursively.
         let bc = "func main() -> i64 { let i = 0\nlet s = 0\nfor i := 0; i < 10; i = i + 1 {\nif i == 2 { continue }\nif i == 5 { break }\ns = s + i }\nreturn s }";
-        assert_eq!(run_basalt(bc), 8, "continue runs post; break exits (0+1+3+4=8)");
+        assert_eq!(run_lang0004(bc), 8, "continue runs post; break exits (0+1+3+4=8)");
         let nested = "func main() -> i64 { let t = 0\nfor i := 0; i < 3; i = i + 1 {\nfor j := 0; j < 2; j = j + 1 { t = t + 1 } }\nreturn t }";
-        assert_eq!(run_basalt(nested), 6, "nested for: 3*2 iterations");
+        assert_eq!(run_lang0004(nested), 6, "nested for: 3*2 iterations");
     }
 
     #[test]
-    fn basalt_managed_vec_and_gc() {
+    fn gorn_managed_vec_and_gc() {
         // Basalt is embedded-managed: vec() allocates on the GC heap compiled into the
         // binary; a rooted Vec survives a collection, an unrooted one is reclaimed.
         let src = "func main() -> i64 {
@@ -1300,7 +1294,7 @@ mod integration_tests {
           if v.sum() == 100 { ok = ok + 32 }
           return ok
         }";
-        assert_eq!(run_basalt(src), 63, "Basalt managed Vec + GC: 6 checks (bits 0-5 => 63)");
+        assert_eq!(run_lang0004(src), 63, "Basalt managed Vec + GC: 6 checks (bits 0-5 => 63)");
     }
 
     #[test]
@@ -1352,7 +1346,7 @@ mod integration_tests {
           if bs_live() == 0 { ok = ok + 8 }
           return ok
         }";
-        assert_eq!(run_basalt(src), 15,
+        assert_eq!(run_lang0004(src), 15,
             "freestanding MANAGED_RT: alloc=4/live=4, trace keeps chain (live=3), \
              unrooted collect frees all (live=0)");
 
@@ -1373,15 +1367,15 @@ mod integration_tests {
     }
 
     #[test]
-    fn basalt_managed_string_and_autogc() {        // Basalt managed String: str() + .push(bytes)/.append/.len/.bytes, with auto-GC
+    fn gorn_managed_string_and_autogc() {        // Basalt managed String: str() + .push(bytes)/.append/.len/.bytes, with auto-GC
         // (bs_alloc collects against the root stack when the budget is hit).
         let src = "func main() -> i64 {\n          bs_heap_init()\n          let s = str(8)\n bs_root_push(s)\n          s.push(72)\n s.push(105)\n          let t = str(8)\n bs_root_push(t)\n t.push(33)\n\
           s.append(t)\n          let ok = 0\n          if s.bytes() == 3 { ok = ok + 1 }\n          if s.len() == 3 { ok = ok + 2 }\n          if t.len() == 1 { ok = ok + 4 }\n          bs_set_threshold(3)\n          let i = 0\n          while i < 40 { let junk = str(8)\n i = i + 1 }\n          if s.bytes() == 3 { ok = ok + 8 }\n          return ok\n        }";
-        assert_eq!(run_basalt(src), 15, "String ops + survives auto-GC (bits 0-3)");
+        assert_eq!(run_lang0004(src), 15, "String ops + survives auto-GC (bits 0-3)");
     }
 
     #[test]
-    fn flint_growable_hashmap() {
+    fn faleth_growable_hashmap() {
         let m = include_str!("../std/hashmap.fl");
         let main = "fn main() -> i64 { import hashmap; let m: GMap; hashmap.gmap_new(m, 4); \
           let i = 0; while i < 100 { hashmap.gmap_put(m, i, i * 10); i = i + 1; } \
@@ -1394,14 +1388,14 @@ mod integration_tests {
     }
 
     #[test]
-    fn basalt_strmap_and_result_facades() {
+    fn gorn_strmap_and_result_facades() {
         // string-keyed map: put/get/len over managed-string keys
-        let flint = easy_lang_compiler::lang0004::to_flint(
-            "func main() -> i64 {\nbs_heap_init()\nlet m: SMap\nbasalt_strmap.bsmap_new(m)\nlet k1 = \"go\"\nbs_root_push(k1)\nlet k2 = \"rust\"\nbs_root_push(k2)\nbasalt_strmap.bsmap_put(m, k1, 10)\nbasalt_strmap.bsmap_put(m, k2, 20)\nlet ok = 0\nif basalt_strmap.bsmap_get(m, k1) == 10 { ok = ok + 1 }\nif basalt_strmap.bsmap_get(m, k2) == 20 { ok = ok + 2 }\nif basalt_strmap.bsmap_len(m) == 2 { ok = ok + 4 }\nbasalt_strmap.bsmap_free(m)\nreturn ok }").unwrap();
+        let faleth = easy_lang_compiler::lang0004::to_flint(
+            "func main() -> i64 {\nbs_heap_init()\nlet m: SMap\ngorn_strmap.bsmap_new(m)\nlet k1 = \"go\"\nbs_root_push(k1)\nlet k2 = \"rust\"\nbs_root_push(k2)\ngorn_strmap.bsmap_put(m, k1, 10)\ngorn_strmap.bsmap_put(m, k2, 20)\nlet ok = 0\nif gorn_strmap.bsmap_get(m, k1) == 10 { ok = ok + 1 }\nif gorn_strmap.bsmap_get(m, k2) == 20 { ok = ok + 2 }\nif gorn_strmap.bsmap_len(m) == 2 { ok = ok + 4 }\ngorn_strmap.bsmap_free(m)\nreturn ok }").unwrap();
         let strmap = include_str!("../std/strmap.fl");
-        let facade = include_str!("../std/basalt_strmap.fl");
-        let elf = easy_lang_compiler::compile_source_with_modules(&flint,
-            &[("strmap".to_string(), strmap.to_string()), ("basalt_strmap".to_string(), facade.to_string())],
+        let facade = include_str!("../std/gorn_strmap.fl");
+        let elf = easy_lang_compiler::compile_source_with_modules(&faleth,
+            &[("strmap".to_string(), strmap.to_string()), ("gorn_strmap".to_string(), facade.to_string())],
             Target::Linux).expect("compile strmap");
         let path = format!("/tmp/easyc_bsm_{}.elf", elf.len());
         std::fs::write(&path, &elf).unwrap();
@@ -1412,13 +1406,13 @@ mod integration_tests {
     }
 
     #[test]
-    fn basalt_result_facade() {
-        let flint = easy_lang_compiler::lang0004::to_flint(
-            "func main() -> i64 {\nlet ok = 0\nlet r = basalt_result.bres_ok(42)\nif basalt_result.bres_is_ok(r) == 1 { ok = ok + 1 }\nif basalt_result.bres_unwrap(r) == 42 { ok = ok + 2 }\nlet e = basalt_result.bres_err(5)\nif basalt_result.bres_is_err(e) == 1 { ok = ok + 4 }\nif basalt_result.bres_unwrap_or(e, 99) == 99 { ok = ok + 8 }\nif basalt_result.bres_unwrap_err(e) == 5 { ok = ok + 16 }\nreturn ok }").unwrap();
+    fn gorn_result_facade() {
+        let faleth = easy_lang_compiler::lang0004::to_flint(
+            "func main() -> i64 {\nlet ok = 0\nlet r = gorn_result.bres_ok(42)\nif gorn_result.bres_is_ok(r) == 1 { ok = ok + 1 }\nif gorn_result.bres_unwrap(r) == 42 { ok = ok + 2 }\nlet e = gorn_result.bres_err(5)\nif gorn_result.bres_is_err(e) == 1 { ok = ok + 4 }\nif gorn_result.bres_unwrap_or(e, 99) == 99 { ok = ok + 8 }\nif gorn_result.bres_unwrap_err(e) == 5 { ok = ok + 16 }\nreturn ok }").unwrap();
         let result = include_str!("../std/result.fl");
-        let facade = include_str!("../std/basalt_result.fl");
-        let elf = easy_lang_compiler::compile_source_with_modules(&flint,
-            &[("result".to_string(), result.to_string()), ("basalt_result".to_string(), facade.to_string())],
+        let facade = include_str!("../std/gorn_result.fl");
+        let elf = easy_lang_compiler::compile_source_with_modules(&faleth,
+            &[("result".to_string(), result.to_string()), ("gorn_result".to_string(), facade.to_string())],
             Target::Linux).expect("compile result");
         let path = format!("/tmp/easyc_bres_{}.elf", elf.len());
         std::fs::write(&path, &elf).unwrap();
@@ -1429,14 +1423,14 @@ mod integration_tests {
     }
 
     #[test]
-    fn basalt_container_facade() {
+    fn gorn_container_facade() {
         // Basalt uses the shared Flint map core via a thin go-style facade module.
-        let flint = easy_lang_compiler::lang0004::to_flint(
-            "func main() -> i64 { let m: GMap \n             basalt_containers.bmap_new(m) \n             basalt_containers.bmap_put(m, 3, 30) \n             basalt_containers.bmap_put(m, 5, 50) \n             let ok = 0 \n             if basalt_containers.bmap_len(m) == 2 { ok = ok + 1 } \n             if basalt_containers.bmap_get(m, 3) == 30 { ok = ok + 2 } \n             if basalt_containers.bmap_has(m, 5) == 1 { ok = ok + 4 } \n             basalt_containers.bmap_free(m) \n return ok }").unwrap();
+        let faleth = easy_lang_compiler::lang0004::to_flint(
+            "func main() -> i64 { let m: GMap \n             gorn_containers.bmap_new(m) \n             gorn_containers.bmap_put(m, 3, 30) \n             gorn_containers.bmap_put(m, 5, 50) \n             let ok = 0 \n             if gorn_containers.bmap_len(m) == 2 { ok = ok + 1 } \n             if gorn_containers.bmap_get(m, 3) == 30 { ok = ok + 2 } \n             if gorn_containers.bmap_has(m, 5) == 1 { ok = ok + 4 } \n             gorn_containers.bmap_free(m) \n return ok }").unwrap();
         let hm = include_str!("../std/hashmap.fl");
-        let facade = include_str!("../std/basalt_containers.fl");
-        let elf = easy_lang_compiler::compile_source_with_modules(&flint,
-            &[("hashmap".to_string(), hm.to_string()), ("basalt_containers".to_string(), facade.to_string())],
+        let facade = include_str!("../std/gorn_containers.fl");
+        let elf = easy_lang_compiler::compile_source_with_modules(&faleth,
+            &[("hashmap".to_string(), hm.to_string()), ("gorn_containers".to_string(), facade.to_string())],
             Target::Linux).expect("compile");
         let path = format!("/tmp/easyc_bfac_{}.elf", elf.len());
         std::fs::write(&path, &elf).unwrap();
@@ -1447,7 +1441,7 @@ mod integration_tests {
     }
 
     #[test]
-    fn flint_string_map() {
+    fn faleth_string_map() {
         // String->i64 map: 200 distinct 2-byte keys (packed in one i64 cell), growth ok.
         let m = include_str!("../std/strmap.fl");
         let main = "fn main() -> i64 { import strmap; let m: SMap; strmap.sm_new(m, 4); \
@@ -1461,7 +1455,7 @@ mod integration_tests {
     }
 
     #[test]
-    fn flint_vec_string() {
+    fn faleth_vec_string() {
         let m = include_str!("../std/strvec.fl");
         let main = "fn main() -> i64 { import strvec; let v: StrVec; strvec.sv_new(v, 8); \
           let buf = syscall(9,0,4096,3,34,-1,0); let b: ref [i64;512] = buf; \
@@ -1476,12 +1470,12 @@ mod integration_tests {
     }
 
     #[test]
-    fn basalt_result_channel() {
+    fn gorn_result_channel() {
         // Basalt uses the same one-word Result channel (via std/result.fl aliases).
         let m = include_str!("../std/result.fl");
-        let flint = easy_lang_compiler::lang0004::to_flint(
+        let faleth = easy_lang_compiler::lang0004::to_flint(
             "func main() -> i64 { let ok = 0 \n             let r = result.ok(42) \n if result.is_ok(r) == 1 { ok = ok + 1 } \n             if result.unwrap(r) == 42 { ok = ok + 2 } \n             let e = result.err(7) \n if result.is_err(e) == 1 { ok = ok + 4 } \n             if result.unwrap_err(e) == 7 { ok = ok + 8 } \n return ok }").unwrap();
-        let elf = easy_lang_compiler::compile_source_with_modules(&flint, &[("result".to_string(), m.to_string())], Target::Linux).expect("compile");
+        let elf = easy_lang_compiler::compile_source_with_modules(&faleth, &[("result".to_string(), m.to_string())], Target::Linux).expect("compile");
         let path = format!("/tmp/easyc_bres_{}.elf", elf.len());
         std::fs::write(&path, &elf).unwrap();
         std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
@@ -1491,7 +1485,7 @@ mod integration_tests {
     }
 
     #[test]
-    fn flint_result_channel() {
+    fn faleth_result_channel() {
         // Result as a first-class value: Ok/Err encoded in one word, checked not thrown.
         let m = include_str!("../std/result.fl");
         let main = "fn main() -> i64 { import result; \
@@ -1515,7 +1509,7 @@ mod integration_tests {
     }
 
     #[test]
-    fn flint_native_strings() {
+    fn faleth_native_strings() {
         // Flint-native string literals + len/eq/cat/get over the [len][bytes] layout.
         let m = "fn main() -> i64 {\nlet a = \"hello\";\nlet b = \" world\";\nlet c = str_cat(a, b);\nlet ok = 0;\nif str_len(a) == 5 { ok = ok + 1; }\nif str_len(c) == 11 { ok = ok + 2; }\nif str_eq(a, \"hello\") == 1 { ok = ok + 4; }\nif str_eq(a, b) == 0 { ok = ok + 8; }\nif str_get(c, 6) == 119 { ok = ok + 16; }\nreturn ok; }";
         assert_eq!(run_linux(m, &[]), 31, "len=5/11, eq equal/unequal, get('w')");
@@ -1525,7 +1519,7 @@ mod integration_tests {
     }
 
     #[test]
-    fn flint_division_by_zero_safe() {
+    fn faleth_division_by_zero_safe() {
         // The AOT backend (Flint path) must not SIGFPE on div/rem by zero.
         let src = "fn main() -> i64 { let d = 10 / 0; let m = 10 % 0; return d + m; }";
         assert_eq!(run_linux(src, &[]), 0, "Flint AOT: div/mod by zero -> 0, no crash");
@@ -1534,7 +1528,7 @@ mod integration_tests {
     }
 
     #[test]
-    fn flint_value_vec() {
+    fn faleth_value_vec() {
         // Flint-tier value Vec (no-GC, mmap + manual free): sort/sum/contains.
         let m = include_str!("../std/vec.fl");
         let main = "fn main() -> i64 { import vec; let v: Vec; vec.vec_init(v, 2);           vec.vec_push(v, 5); vec.vec_push(v, 3); vec.vec_push(v, 9); vec.vec_push(v, 1);           vec.vec_sort(v); let ok = 0;           if vec.vec_get(v, 0) == 1 { ok = ok + 1; }           if vec.vec_get(v, 3) == 9 { ok = ok + 2; }           if vec.vec_sum(v) == 18 { ok = ok + 4; }           vec.vec_destroy(v); return ok; }";
@@ -1922,7 +1916,7 @@ mod integration_tests {
         let handles: Vec<_> = srcs.into_iter().map(|(code, _expect)| {
             let code = code.to_string();
             std::thread::spawn(move || {
-                let p = lang0005::golike_with_std(&code).unwrap();
+                let p = lang0005::compile_gorn(&code).unwrap();
                 Interp::run_program(&p).unwrap()
             })
         }).collect();
@@ -1938,19 +1932,18 @@ mod integration_tests {
 
     #[test]
     fn earthvm_modes_jit_and_aot() {
-        easy_lang_compiler::plugin::set_legacy_langs(true);
         use easy_lang_compiler::earthvm::{default_earthvm, Mode};
         // Mode::Jit: whole-jittable program runs native, output captured.
         let mut g = default_earthvm(1_000_000);
         g.set_mode(Mode::Jit);
-        let id = g.submit("golike", "n", "print(6 * 7)").unwrap();
+        let id = g.submit("lang0005", "n", "print(6 * 7)").unwrap();
         assert!(g.jobs.last().unwrap().native);
         g.run().unwrap();
         assert_eq!(g.output(id), vec!["42".to_string()], "JIT native ran via EarthVm");
-        // Mode::Aot: basalt emits a real ELF that executes and returns 42.
+        // Mode::Aot: lang0004 emits a real ELF that executes and returns 42.
         let mut g = default_earthvm(1000);
         g.set_mode(Mode::Aot);
-        let _ = g.submit("basalt", "b", "func main() -> i64 {\nreturn 40 + 2\n}").unwrap();
+        let _ = g.submit("lang0004", "b", "func main() -> i64 {\nreturn 40 + 2\n}").unwrap();
         let elf = g.last_elf().expect("AOT ELF").to_vec();
         assert_eq!(&elf[0..4], b"\x7fELF");
         let path = format!("/tmp/easyc_earthvm_aot_{}.elf", elf.len());
@@ -1962,20 +1955,19 @@ mod integration_tests {
     }
 
     #[test]
-    fn basalt_merged_into_earthvm_ir_tier() {
-        easy_lang_compiler::plugin::set_legacy_langs(true);
-        // golike is merged into Basalt: Basalt registers as a EarthVm language and runs on
+    fn gorn_merged_into_earthvm_ir_tier() {
+        // gorn5 is merged into Basalt: Basalt registers as a EarthVm language and runs on
         // the shared IR/JIT tier, AND keeps its AOT-to-ELF path.
         use easy_lang_compiler::earthvm::{default_earthvm, Mode};
         // JIT tier: multi-function Basalt program runs via the shared IR.
         let mut g = default_earthvm(1_000_000);
-        let id = g.submit("basalt", "bs", "func sq(x) { return x * x }\nfunc main() { print(sq(7) + sq(3)) }").unwrap();
+        let id = g.submit("lang0004", "bs", "func sq(x) { return x * x }\nfunc main() { print(sq(7) + sq(3)) }").unwrap();
         g.run().unwrap();
         assert_eq!(g.output(id), vec!["58".to_string()], "Basalt runs on EarthVm's shared IR tier");
         // AOT tier: the same language also emits a standalone ELF.
         let mut g2 = default_earthvm(1000);
         g2.set_mode(Mode::Aot);
-        let _ = g2.submit("basalt", "b", "func main() -> i64 {\nreturn 40 + 2\n}").unwrap();
+        let _ = g2.submit("lang0004", "b", "func main() -> i64 {\nreturn 40 + 2\n}").unwrap();
         let elf = g2.last_elf().expect("Basalt AOT ELF").to_vec();
         assert_eq!(&elf[0..4], b"\x7fELF");
     }
@@ -2006,7 +1998,7 @@ mod integration_tests {
         // the receiver reads its elements from the shared Nodule — all on the SSA pipeline.
         use easy_lang_compiler::{opal, ssa::Interp, managed::GcPolicy, nodule::Nodule};
         let mut nod = Nodule::new();
-        let d0 = nod.spawn("opal", GcPolicy::RefcountCycle);
+        let d0 = nod.spawn("lang0006", GcPolicy::RefcountCycle);
         let d1 = nod.spawn("reader", GcPolicy::MarkSweep);
         let send = opal::to_ssa("let xs = [10, 20, 30]\nsend(xs, 1)\nprint(len(xs))").unwrap();
         let recv = opal::to_ssa("let got = recv()\nprint(got[0] + got[2])\nprint(len(got))").unwrap();
@@ -2015,33 +2007,33 @@ mod integration_tests {
         assert_eq!(nod.output(d1), vec!["40".to_string(), "3".to_string()]);
     }
 
-    fn run_golike_native(src: &str) -> Vec<String> {
-        // Unified SSA pipeline: golike compiles straight to SSA (mini_ssa).
-        let ssa = easy_lang_compiler::lang0005::golike_with_std(src).unwrap();
+    fn run_gorn5_native(src: &str) -> Vec<String> {
+        // Unified SSA pipeline: gorn5 compiles straight to SSA (lang0005).
+        let ssa = easy_lang_compiler::lang0005::compile_gorn(src).unwrap();
         easy_lang_compiler::ssa::Interp::run_program(&ssa).unwrap()
     }
 
     #[test]
     fn aot_short_circuit_ir() {
         // IR and/or short-circuit (Go/Kotlin/Dart semantics): right side not evaluated.
-        let out = run_golike_native("func side() { print(\"EVAL\") return 1 }\nfunc main() { if 1 > 2 and side() == 1 { print(\"no\") }\nif 1 < 2 or side() == 1 { print(\"ok\") } }");
+        let out = run_gorn5_native("func side() { print(\"EVAL\") return 1 }\nfunc main() { if 1 > 2 and side() == 1 { print(\"no\") }\nif 1 < 2 or side() == 1 { print(\"ok\") } }");
         assert_eq!(out, vec!["ok".to_string()], "short-circuit skips side() both times");
         // boolean values
-        let out2 = run_golike_native("func main() { print(1 < 2 and 2 < 3)\nprint(1 > 2 and 2 < 3)\nprint(1 > 2 or 2 < 3)\nprint(1 > 2 or 2 > 3) }");
+        let out2 = run_gorn5_native("func main() { print(1 < 2 and 2 < 3)\nprint(1 > 2 and 2 < 3)\nprint(1 > 2 or 2 < 3)\nprint(1 > 2 or 2 > 3) }");
         assert_eq!(out2, vec!["true".to_string(), "false".to_string(), "true".to_string(), "false".to_string()]);
     }
 
     #[test]
     fn aot_boolean_ops() {
         // and/or/not in the IR frontend, native.
-        let out = run_golike_native("func main() { print(not (1 == 2))\nprint(not (1 == 1))\nif 1 < 2 and 3 < 4 { print(88) }\nif 1 == 2 or 5 == 5 { print(99) } }");
+        let out = run_gorn5_native("func main() { print(not (1 == 2))\nprint(not (1 == 1))\nif 1 < 2 and 3 < 4 { print(88) }\nif 1 == 2 or 5 == 5 { print(99) } }");
         assert_eq!(out, vec!["true".to_string(), "false".to_string(), "88".to_string(), "99".to_string()]);
     }
 
     #[test]
     fn aot_break_continue() {
         // break in while, continue in for, native.
-        let out = run_golike_native("func main() { let i = 0\nwhile i < 10 { if i == 3 { break }\ni = i + 1 }\nprint(i)\nlet s = 0\nfor j := 0; j < 5; j = j + 1 { if j == 2 { continue }\ns = s + j }\nprint(s) }");
+        let out = run_gorn5_native("func main() { let i = 0\nwhile i < 10 { if i == 3 { break }\ni = i + 1 }\nprint(i)\nlet s = 0\nfor j := 0; j < 5; j = j + 1 { if j == 2 { continue }\ns = s + j }\nprint(s) }");
         assert_eq!(out, vec!["3".to_string(), "8".to_string()]);
     }
 
@@ -2074,9 +2066,9 @@ mod integration_tests {
     #[test]
     fn module_ir_is_neutral_across_languages() {
         let src = "struct Point { x: i64, y: i64 } fn manhattan(p: ref Point) -> i64 { return p.x + p.y; }";
-        let a = module_ir_text("geo", src, "flint").unwrap();
-        let b = module_ir_text("geo", src, "kotlin-like").unwrap();
-        assert!(a.contains("lang flint") && b.contains("lang kotlin-like"));
+        let a = module_ir_text("geo", src, "lang0000").unwrap();
+        let b = module_ir_text("geo", src, "lang0001").unwrap();
+        assert!(a.contains("lang lang0000") && b.contains("lang lang0001"));
         let pa = easy_lang_compiler::module::ModuleIr::parse(&a).unwrap();
         let pb = easy_lang_compiler::module::ModuleIr::parse(&b).unwrap();
         assert_eq!(pa.structs, pb.structs);
@@ -2259,7 +2251,7 @@ mod integration_tests {
     }
 
     #[test]
-    fn quartz_arc_semantics() {
+    fn sylth_arc_semantics() {
         // Quartz has REAL ARC: class instances are reference-counted and deinitialized at
         // scope exit (observable via the trailing `live=N` marker); structs have value
         // semantics; `weak` must target a class.
@@ -2277,7 +2269,7 @@ mod integration_tests {
     }
 
     #[test]
-    fn graphite_ownership_semantics() {
+    fn ruven_ownership_semantics() {
         // Graphite has a REAL ownership/borrow checker: memory-unsafe programs are
         // rejected before execution.
         use easy_lang_compiler::lang0002;
@@ -2308,7 +2300,7 @@ mod integration_tests {
     }
 
     #[test]
-    fn jade_typed_semantics() {
+    fn kael_typed_semantics() {
         // Jade has a REAL static type checker: ill-typed programs are rejected before
         // execution, and `Result` + `?` propagation is enforced.
         use easy_lang_compiler::lang0001;
@@ -2325,28 +2317,27 @@ mod integration_tests {
 
     #[test]
     fn all_fifteen_languages_run() {
-        easy_lang_compiler::plugin::set_legacy_langs(true);
-        // The full family: first batch (flint/basalt/opal) + the 12 new languages. Each is
+        // The full family: first batch (lang0000/lang0004/lang0006) + the 12 new languages. Each is
         // a real frontend with its own surface that lowers to the shared IR and runs on
         // EarthVm's shared runtime, producing 42 (or the language's own equivalent).
         use easy_lang_compiler::earthvm::default_earthvm;
         // Each language runs its OWN real source (its genuine syntax + semantics), so this
         // exercises the real frontends registered with EarthVm — not a keyword-reskin shell.
         let cases: &[(&str, &str, &str)] = &[
-            ("flint", "fn main() -> i64 { print(42); return 0; }", "42"),
-            ("basalt", "func main() { print(6*7) }", "42"),
-            ("jade", "fun main() { print(42) }", "42"),
-            ("quartz", "func main() { print(42); }", "42"),
-            ("amber", "func main() { print(42); }", "42"),
-            ("graphite", "fn main() { print(42); }", "42"),
-            ("mica", "function main() { console.log(42) }", "42"),
-            ("spinel", "def main() { println(42) }", "42"),
-            ("obsidian", "let main u = print_int 42", "42"),
-            ("onyx", "def main do\nprint(42)\nend", "42"),
-            ("slate", "(println 42)", "42"),
-            ("fluorite", "fn main() { print(42) }", "42"),
-            ("tourmaline", "function main()\n  println(42)\nend", "42"),
-            ("diamond", "fn main() { print 42 }", "42"),
+            ("lang0000", "fn main() -> i64 { print(42); return 0; }", "42"),
+            ("lang0004", "func main() { print(6*7) }", "42"),
+            ("lang0001", "fun main() { print(42) }", "42"),
+            ("lang0003", "func main() { print(42); }", "42"),
+            ("lang0011", "func main() { print(42); }", "42"),
+            ("lang0002", "fn main() { print(42); }", "42"),
+            ("lang0007", "function main() { console.log(42) }", "42"),
+            ("lang0013", "def main() { println(42) }", "42"),
+            ("lang0014", "let main u = print_int 42", "42"),
+            ("lang0008", "def main do\nprint(42)\nend", "42"),
+            ("lang0009", "(println 42)", "42"),
+            ("lang0012", "fn main() { print(42) }", "42"),
+            ("lang0015", "function main()\n  println(42)\nend", "42"),
+            ("lang0010", "fn main() { print 42 }", "42"),
         ];
         for (lang, src, want) in cases {
             let mut g = default_earthvm(1_000_000);
@@ -2360,7 +2351,7 @@ mod integration_tests {
     }
 
     #[test]
-    fn flint_semantics() {
+    fn faleth_semantics() {
         // Flint (first batch): a systems language — compiled to a native ELF and run.
         // i64 exit code: sum 1..=10 = 55; then add(s,5)+1-1 = 60.
         let src = "fn sq(x: i64) -> i64 { return x * x; } \
@@ -2375,7 +2366,7 @@ mod integration_tests {
     }
 
     #[test]
-    fn basalt_semantics() {
+    fn gorn_semantics() {
         // Basalt (first batch): Go-like, managed GC compiled into the binary.
         // Exercise managed string concat/len + a GC-tracked Vec surviving collection.
         let src = "func main() -> i64 {\n\
@@ -2389,7 +2380,7 @@ mod integration_tests {
           let roots = bs_alloc(0, 1)\n bs_set(roots, 0, v)\n bs_collect_roots(roots, 1)\n\
           if v.sum() == 42 { ok = ok + 2 }\n\
           return ok }";
-        assert_eq!(run_basalt(src), 3, "Basalt: managed string + Vec survives GC after collect");
+        assert_eq!(run_lang0004(src), 3, "Basalt: managed string + Vec survives GC after collect");
     }
 
     #[test]

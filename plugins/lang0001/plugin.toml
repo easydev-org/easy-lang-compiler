@@ -1,6 +1,6 @@
 # easy compiler language plugin
-name = diamond
-ext = dia
+name = lang0001
+ext = kael
 version = "0.1.0"
 abi = 1
 gc = mark-sweep

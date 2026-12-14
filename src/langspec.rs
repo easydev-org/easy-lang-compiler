@@ -32,7 +32,7 @@ pub const SPECS: &[LangSpec] = &[
     LangSpec { id: "lang0002", display: "Ruven",  ident: "ruven",  ext: "rvn",    prototype: "Rust" },
     LangSpec { id: "lang0003", display: "Sylth",  ident: "sylth",  ext: "sylth",  prototype: "Swift" },
     LangSpec { id: "lang0004", display: "Gorn",   ident: "gorn",   ext: "gorn",   prototype: "Go" },
-    // Go frontend used by lang0004 (the former `mini_ssa` module): same family, its own slot.
+    // Go frontend used by lang0004 (the former `lang0005` module): same family, its own slot.
     LangSpec { id: "lang0005", display: "Gorn5",  ident: "gorn5", ext: "gorn5", prototype: "Go" },
     // Other in-tree languages (legacy/paradigm probes). Same id-driven scheme.
     LangSpec { id: "lang0006", display: "Pelor",  ident: "pelor",  ext: "pelor",  prototype: "Python" },
@@ -65,25 +65,10 @@ pub fn by_display(name: &str) -> Option<&'static LangSpec> {
     SPECS.iter().find(|s| s.display.eq_ignore_ascii_case(name))
 }
 
-/// Backward-compat: map a legacy internal id (as still used by the registry today, e.g. `"jade"`)
-/// to its four-digit `langNNNN`. This lets old call sites keep working while the tree migrates to
-/// id-only identifiers. New code should use `langNNNN` directly.
-pub fn id_from_legacy(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "flint" => "lang0000", "jade" => "lang0001", "graphite" => "lang0002",
-        "quartz" => "lang0003", "basalt" => "lang0004", "golike" => "lang0005",
-        "opal" => "lang0006", "mica" => "lang0007", "onyx" => "lang0008",
-        "slate" => "lang0009", "diamond" => "lang0010", "amber" => "lang0011",
-        "fluorite" => "lang0012", "spinel" => "lang0013", "obsidian" => "lang0014",
-        "tourmaline" => "lang0015", "kotlinlike" => "lang0001", "dartlike" => "lang0011",
-        _ => return None,
-    })
-}
-
-/// Resolve *any* identifier (a `langNNNN` id, a legacy id like `"lang0001"`, or a display name like
-/// `"Ruven"`) to the canonical `langNNNN` spec. The single entry point for name→id resolution.
-pub fn resolve(any: &str) -> Option<&'static LangSpec> {
-    if let Some(s) = spec(any) { return Some(s); }
-    if let Some(id) = id_from_legacy(any) { return spec(id); }
-    by_display(any)
+/// Resolve a user-supplied token (a `langNNNN` id, an ident like `ruven`, or a display name like
+/// `Ruven`) to its spec. The single entry point for token→spec resolution. There is no legacy alias.
+pub fn resolve(token: &str) -> Option<&'static LangSpec> {
+    if let Some(s) = spec(token) { return Some(s); }
+    if let Some(s) = by_ident(token) { return Some(s); }
+    by_display(token)
 }

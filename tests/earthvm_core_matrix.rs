@@ -22,7 +22,7 @@ const RUVEN_TX: &str = "fn main() -> i64 { let r: i64 = send(0, 41); return 99; 
 
 #[test]
 fn kael_and_gorn_cross_domain() {
-    let (rx, tx) = run_pair("jade", KAEL_RX, "basalt", GORN_TX);
+    let (rx, tx) = run_pair("lang0001", KAEL_RX, "lang0004", GORN_TX);
     assert_eq!(rx, vec!["42".to_string()]);
     assert_eq!(tx, vec!["99".to_string()]);
 }
@@ -31,14 +31,14 @@ fn kael_and_gorn_cross_domain() {
 fn sylth_and_ruven_cross_domain() {
     // Sylth (ARC) receiver, Ruven (ownership) sender. We assert the RECEIVER saw the value (the
     // message crossed the language boundary); Ruven's `print` lowers to a return value, not stdout.
-    let (rx, _tx) = run_pair("quartz", SYLTH_RX, "graphite", RUVEN_TX);
+    let (rx, _tx) = run_pair("lang0003", SYLTH_RX, "lang0002", RUVEN_TX);
     assert_eq!(rx, vec!["42".to_string()], "Sylth received a Ruven-sent value");
 }
 
 #[test]
 fn gorn_receiver_kael_sender_and_kotlin_tx() {
     // Gorn receiver fed by a Sylth sender across the language boundary.
-    let (rx, _tx) = run_pair("basalt", GORN_RX, "quartz", SYLTH_TX);
+    let (rx, _tx) = run_pair("lang0004", GORN_RX, "lang0003", SYLTH_TX);
     assert_eq!(rx, vec!["42".to_string()], "Gorn received a value sent from a Sylth domain");
 }
 
@@ -49,10 +49,10 @@ const FALETH_TX: &str = "fn main() -> i64 { send(0, 41); return 99; }";
 #[test]
 fn faleth_joins_cross_domain_messaging() {
     // Faleth receiver fed by a Kael sender.
-    let (rx, tx) = run_pair("flint", FALETH_RX, "jade", KAEL_TX);
+    let (rx, tx) = run_pair("lang0000", FALETH_RX, "lang0001", KAEL_TX);
     assert_eq!(rx, vec!["42".to_string()], "Faleth received a Kael-sent value");
     assert_eq!(tx, vec!["99".to_string()]);
     // Kael receiver fed by a Faleth sender.
-    let (rx2, _) = run_pair("jade", KAEL_RX, "flint", FALETH_TX);
+    let (rx2, _) = run_pair("lang0001", KAEL_RX, "lang0000", FALETH_TX);
     assert_eq!(rx2, vec!["42".to_string()], "Kael received a Faleth-sent value");
 }

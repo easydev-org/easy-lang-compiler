@@ -8,9 +8,9 @@ use easy_lang_compiler::managed::GcPolicy;
 fn three_core_languages_concurrent_distinct_output() {
     let mut g = default_earthvm(2_000_000);
     let ds = g.submit_domains(&[
-        ("flint", "faleth", "fn main() -> i64 { print(11); return 0; }"),
-        ("jade", "kael", "fun main() { print(22) }"),
-        ("basalt", "gorn", "func main() { print(33) }"),
+        ("lang0000", "faleth", "fn main() -> i64 { print(11); return 0; }"),
+        ("lang0001", "kael", "fun main() { print(22) }"),
+        ("lang0004", "gorn", "func main() { print(33) }"),
     ]).expect("three core domains");
     assert_eq!(g.output(ds[0]), vec!["11".to_string()]);
     assert_eq!(g.output(ds[1]), vec!["22".to_string()]);
@@ -23,9 +23,9 @@ fn three_core_languages_concurrent_distinct_output() {
 fn per_domain_gc_policy_is_per_language() {
     let mut g = default_earthvm(5_000_000);
     let ds = g.submit_domains(&[
-        ("jade", "kael", "fun main() { print(1) }"),
-        ("quartz", "sylth", "func main() { print(2); }"),
-        ("basalt", "gorn", "func main() { print(3) }"),
+        ("lang0001", "kael", "fun main() { print(1) }"),
+        ("lang0003", "sylth", "func main() { print(2); }"),
+        ("lang0004", "gorn", "func main() { print(3) }"),
     ]).expect("mixed-policy domains");
     // Each language's declared policy is applied to its own domain — one runtime, many memory models.
     assert_eq!(g.rt.policy(ds[0]), Some(GcPolicy::MarkSweep));      // Kael
@@ -38,8 +38,8 @@ fn concurrency_with_cross_domain_messages_and_stats() {
     // Two domains run concurrently and exchange a message; per-domain GC stats are observable.
     let mut g = default_earthvm(2_000_000);
     let ds = g.submit_domains(&[
-        ("flint", "rx", "fn main() -> i64 { let got: i64 = recv(); print(got + 1); return 0; }"),
-        ("jade", "tx", "fun main() { val r = send(0, 41)\nprint(99) }"),
+        ("lang0000", "rx", "fn main() -> i64 { let got: i64 = recv(); print(got + 1); return 0; }"),
+        ("lang0001", "tx", "fun main() { val r = send(0, 41)\nprint(99) }"),
     ]).expect("messaging domains");
     assert_eq!(g.output(ds[0]), vec!["42".to_string()]);
     assert_eq!(g.output(ds[1]), vec!["99".to_string()]);

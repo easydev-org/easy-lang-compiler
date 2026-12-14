@@ -207,7 +207,7 @@ pub fn parse_ty_text(t: &str) -> Result<Ty, String> {
         let inner = &t[1..t.len() - 1];
         if let Some(pos) = inner.rfind(';') {
             let elem = parse_ty_text(inner[..pos].trim())?;
-            let n: usize = inner[pos + 1..].trim().parse().map_err(|_| "flint: bad array size".to_string())?;
+            let n: usize = inner[pos + 1..].trim().parse().map_err(|_| "faleth: bad array size".to_string())?;
             return Ok(Ty::Array(alloc::boxed::Box::new(elem), n));
         }
         // `[T]` — a dynamic list.
@@ -215,7 +215,7 @@ pub fn parse_ty_text(t: &str) -> Result<Ty, String> {
     }
     if t == "bool" { return Ok(Ty::Bool); }
     if t == "i128" || t == "u128" {
-        return Err(alloc::format!("flint: `{}` is not supported yet (needs a two-register ABI)", t));
+        return Err(alloc::format!("faleth: `{}` is not supported yet (needs a two-register ABI)", t));
     }
     if let Some(it) = int_ty_from_name(t) { return Ok(it); }
     if t == "str" || t == "string" || t == "String" { return Ok(Ty::Str); }

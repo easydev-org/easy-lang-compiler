@@ -130,9 +130,9 @@ the heavy JIT tier reuses the same Domain/IR and is future work):
 
 Verified (`easyc --Nodule-demo`):
 ```
-golike: 42          # received 41 from kotlinlike, added 1
-kotlinlike: 121     # 100 + 21
-dartlike: 42        # 6 * 7
+lang0005: 42          # received 41 from lang0005, added 1
+lang0005: 121     # 100 + 21
+lang0005: 42        # 6 * 7
 ```
 Tests: one-program run; three languages on one VM; cross-domain message passing
 (go domain computes 42 from a Kotlin-like domain's message); per-domain GC isolation
@@ -178,9 +178,9 @@ The naming now maps to deployment:
 
 EarthVm v0 API:
 ```
-let mut g = default_earthvm(max_steps);   // registers golike/kotlinlike/dartlike
-g.languages();                            // ["dartlike","golike","kotlinlike"]
-let id = g.submit("golike", "job", src)?; // compile + spawn a domain; records a Job
+let mut g = default_earthvm(max_steps);   // registers lang0005/lang0005/lang0005
+g.languages();                            // ["lang0005","lang0005","lang0005"]
+let id = g.submit("lang0005", "job", src)?; // compile + spawn a domain; records a Job
 g.run()?;                                 // run all hosted domains (messaging works)
 g.vm.domains[id].out                      // per-domain output
 ```
@@ -254,7 +254,7 @@ So the full picture:
 The JIT/AOT path now compiles actual frontend output, not just hand-written numeric
 IR: `jit::compile_services` supports `Stash`/`Load`/`Pop` via a machine-stack locals
 array (per-slot addressing), alongside `Alloc/Collect/HeapCount/Send/Print` service
-calls and inline numerics. So a real `golike` program like
+calls and inline numerics. So a real `lang0005` program like
 `let x = 5; print(x * 2)` lowers to IR → native code → runs against Nodule and
 captures "10" (`main.rs::aot_runs_real_frontend_program`).
 
@@ -301,8 +301,8 @@ is a further step.)
 Compile and run a source file in a registered language on the shared runtime:
 
 ```
-easyc --run golike      examples/fact.golike      # recursion -> 720
-easyc --run kotlinlike  examples/math.kotlinlike  # sq(3)+sq(4) -> 25
+easyc --run lang0005      examples/fact.lang0005      # recursion -> 720
+easyc --run lang0005  examples/math.lang0005  # sq(3)+sq(4) -> 25
 ```
 
 It compiles functions/loops/calls to the shared IR and runs them on the interpreter
@@ -372,7 +372,7 @@ Design (per the general principle): a stdlib has layers with different homes.
 Implemented: `ir::CORE_STDLIB` is a real core stdlib **written in the easyvm source
 language** — `abs, min, max, gcd, pow, fib, clamp` — using only `func`/`while`/`if`/
 `return`/arithmetic. Users call them as normal functions; `compile_golike_with_std`
-prepends it. `easyc --run golike prog` → e.g. `fib(10)=55, gcd(48,36)=12, pow(3,4)=81,
+prepends it. `easyc --run lang0005 prog` → e.g. `fib(10)=55, gcd(48,36)=12, pow(3,4)=81,
 clamp(200,0,99)=99`, and these run through the whole-program **JIT** (native code).
 So the stdlib is genuinely language-written and AOT-compiled — no builtins, no runtime
 magic beyond the primitive layer.
@@ -412,7 +412,7 @@ With arrays available, real algorithmic stdlib is written in-language and lives 
 - `sum_squares(n)` — fill `a[i]=i*i`, sum → e.g. 30 for n=5
 - `sort_demo()` — selection sort of 8 elements in-language → returns checksum 109
 
-`easyc --run golike` compiles `sum_squares(5)`/`sort_demo()` through the JIT:
+`easyc --run lang0005` compiles `sum_squares(5)`/`sort_demo()` through the JIT:
 `[aot] 2982 bytes native → 30, 109`. This closes the loop: the language expresses
 its own containers/loops, and the stdlib that uses them is plain language code.
 
@@ -531,7 +531,7 @@ its own private `Nodule`. Now Pelor executes as a **domain on EarthVm's shared r
   script — because they share one runtime.
 
 `easyc --earthvm-all` demonstrates it: ONE EarthVm / one `Nodule` hosting four domains —
-golike (`6*7=42`), kotlinlike (`(1+2)*(3+4)=21`), dartlike (`2+3=5`), and Pelor
+lang0005 (`6*7=42`), lang0005 (`(1+2)*(3+4)=21`), lang0005 (`2+3=5`), and Pelor
 (`len([1,2,3])+[0]=13`, with its list living on the shared heap). Each domain keeps its
 own `GcPolicy` (MarkSweep / RefcountCycle / Generational). So the family's claim "one
 runtime, many languages, one collector per heap" is exercised end to end: AOT-compiled
@@ -584,11 +584,11 @@ Three more steps toward tier maturity:
    Pelor list `[10,20,30]` sent from domain A to domain B; B prints `len=3`, `[1]=20`,
    and the copy lives on B's heap independent of A.
 
-3. **Gorn on the shared int63 JIT** — `basalt::to_ir_src` lowers the **IR-compatible
+3. **Gorn on the shared int63 JIT** — `lang0004::to_ir_src` lowers the **IR-compatible
    subset** of Gorn (func/let/var/for/while/if/return/arithmetic/calls/print) to the
-   `mini` IR language; `easyc --basalt-jit prog.bas` then runs it on the SAME int63
+   `mini` IR language; `easyc --lang0004-jit prog.bas` then runs it on the SAME int63
    tagged-value JIT as the compiled frontends (native code), not the Faleth AOT backend.
-   Programs that need structs/refs/arrays still use the Faleth backend (`--basalt`).
+   Programs that need structs/refs/arrays still use the Faleth backend (`--lang0004`).
    Verified: a summing loop reports `[aot] ... 45`.
 
 So Gorn has two honest paths — the Faleth AOT backend for its full surface (structs,
@@ -657,9 +657,9 @@ Three more reductions of duplication and gaps:
 ## GC stats on all run paths, shared-arena strings, Gorn container façade
 
 1. **GC stats now cover every run path** — `--opal` gained `opal::run_with_host_nodule`
-   (returns the Nodule it used), and both `--opal` and `--basalt-jit` call
+   (returns the Nodule it used), and both `--opal` and `--lang0004-jit` call
    `maybe_print_gc_stats`, so `EASYC_GC_STATS=1` prints `[gc] ...` for `--run` (AOT+interp),
-   `--opal`, `--opal-on-runtime`, and `--basalt-jit` alike.
+   `--opal`, `--opal-on-runtime`, and `--lang0004-jit` alike.
 2. **Shared-arena string containers** — `std/strvec.fl` was refactored to build its byte
    storage off the common arena discipline (bump-allocated, cell-addressed) rather than a
    bespoke layout, keeping `sv_new/sv_push/sv_len/sv_byte/sv_count/sv_destroy` unchanged;
@@ -675,23 +675,23 @@ Three more reductions of duplication and gaps:
 EarthVm's `Frontend` was `fn(&str) -> (nlocals, Instr)` — single-function, so hosted
 languages silently had no `abs/min/max/gcd/pow/fib/...`. It's now
 `fn(&str) -> Program`, and `default_earthvm` registers the `*_with_std` variants
-(golike/kotlinlike/dartlike). `submit` uses `spawn_program` + whole-program JIT, so a
+(lang0005/lang0005/lang0005). `submit` uses `spawn_program` + whole-program JIT, so a
 hosted program has the full core stdlib and is native when reachable funcs are
 jittable. `ensure_main` wraps bare script bodies (source with no `func`) into
 `func main { ... }` so script-style submissions (`print(1+2)`) get the stdlib entry
-too. Verified: `--earthvm-all` → golike 42, kotlinlike 21, dartlike 5, opal 13, all on
+too. Verified: `--earthvm-all` → lang0005 42, lang0005 21, lang0005 5, opal 13, all on
 one runtime; `--earthvm-demo` (cross-language send/recv) unchanged.
 
 ## C-style `for` in the IR frontends
 
-golike/kotlinlike/dartlike now accept `for init; cond; post { body }` (init may use `:=`
+lang0005/lang0005/lang0005 now accept `for init; cond; post { body }` (init may use `:=`
 or `=`), desugared in the shared IR frontend to `init; head: cond; Jz(end); body; post;
 Jmp(head)`. The lexer gains `:=`. Verified: `for j := 1; j <= 5; j = j + 1 { s += j }`
-sums to 15, native via the int63 JIT; kotlinlike for-loop too.
+sums to 15, native via the int63 JIT; lang0005 for-loop too.
 
 ## IR frontends: and/or/not + break/continue
 
-The golike/kotlinlike/dartlike frontends gain:
+The lang0005/lang0005/lang0005 frontends gain:
 - **`and` / `or` / `not`** (tokens + a boolean grammar level `or < and < not < cmp`),
   compiled to eager `Instr::And/Or/Not` over truthiness. In the int63 JIT these use a
   `truthy(v)` helper (int payload vs bool-ref handle) so they stay native.
@@ -702,7 +702,7 @@ Plus C-style `for init; cond; post { }` (previous increment). All run `[aot]`.
 
 ## IR frontends: short-circuit and/or (Go/Kotlin/Dart semantics)
 
-`and`/`or` in golike/kotlinlike/dartlike now short-circuit (previously eager bools). `a
+`and`/`or` in lang0005/lang0005/lang0005 now short-circuit (previously eager bools). `a
 or b` evaluates `a`; if truthy the result is `true` (b skipped), else evaluates `b`. `a
 and b` evaluates `a`; if falsey the result is `false` (b skipped), else `b`. Lowered with
 Jz/Jmp/PushBool (results are Bools, matching those languages). The whole-program JIT now
@@ -756,22 +756,22 @@ callable_view}` and `opal::tests::opal_list_crosses_domain_zero_copy_via_caps` (
 list crosses a domain boundary as a `Ref` and is read via `as_seq` with zero allocations on
 the reader heap).
 
-## golike merged into Gorn (one go-like frontend)
+## lang0005 merged into Gorn (one go-like frontend)
 
 There is exactly **one** go-like language: **Gorn** (`.bas`). It is no longer a separate
 duplicate frontend:
 
-* `basalt::to_ir_program` lowers Gorn source → shared `ir::Program` (stripping the `-> T`
+* `lang0004::to_ir_program` lowers Gorn source → shared `ir::Program` (stripping the `-> T`
   return annotations the untyped IR lacks, and wrapping bare statement scripts in
   `func main { ... }`), so Gorn runs on the **same** EarthVm JIT/interpreter as every other
   family language.
-* EarthVm registers `basalt` as a first-class language (`default_earthvm`) with `GcPolicy::MarkSweep`.
-  `--run basalt <file>` runs it AOT-first on the shared runtime; `Mode::Aot` + `--basalt`
+* EarthVm registers `lang0004` as a first-class language (`default_earthvm`) with `GcPolicy::MarkSweep`.
+  `--run lang0004 <file>` runs it AOT-first on the shared runtime; `Mode::Aot` + `--lang0004`
   additionally emits a standalone ELF.
-* The legacy `golike` frontend (`ir::compile_golike_with_std`) remains only as a thin
+* The legacy `lang0005` frontend (`ir::compile_golike_with_std`) remains only as a thin
   IR-level dialect/fixture producer; the go-like *language* a user writes is Gorn.
 * Constructs Gorn's IR tier can't express (structs/refs/arrays/`vec`/`str`) are routed to
-  the Faleth backend (`--basalt`), matching the "frontend → shared tiers" story.
+  the Faleth backend (`--lang0004`), matching the "frontend → shared tiers" story.
 
 Tests: `earthvm::tests::{hosts_multiple_languages, basalt_runs_on_shared_ir_tier}` and
 `main.rs::basalt_merged_into_earthvm_ir_tier` (Gorn runs on the shared IR/JIT tier AND emits

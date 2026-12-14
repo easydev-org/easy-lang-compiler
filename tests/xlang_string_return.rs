@@ -29,7 +29,7 @@ fn native_out(p: easy_lang_compiler::ssa::Program, tag: &str) -> String {
 }
 
 fn kael(src: &str) -> String { native_out(lang0001::lower_ssa(src).expect("kael lower"), "k") }
-fn gorn(src: &str) -> String { native_out(lang0005::golike_with_std(src).expect("gorn lower"), "g") }
+fn gorn(src: &str) -> String { native_out(lang0005::compile_gorn(src).expect("gorn lower"), "g") }
 
 #[test]
 fn kael_returned_string_prints_on_native() {
@@ -83,7 +83,7 @@ fn gorn_int_return_still_integer() {
 fn interpreter_agrees_for_both() {
     assert_eq!(lang0001::run("fun id(x: str) -> str { return x }\nfun main() { println(id(\"hi\")) }").unwrap(), vec!["hi"]);
     // Gorn's interpreter is the shared SSA interpreter.
-    let p = lang0005::golike_with_std("func id(x: str) -> str { return x }\nfunc main() { print(id(\"hi\")) }").unwrap();
+    let p = lang0005::compile_gorn("func id(x: str) -> str { return x }\nfunc main() { print(id(\"hi\")) }").unwrap();
     assert_eq!(easy_lang_compiler::ssa::Interp::run_program(&p).unwrap(), vec!["hi"]);
 }
 

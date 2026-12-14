@@ -7,7 +7,7 @@ fn run_native_out(src: &str) -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = lang0003::lower_ssa(src).expect("quartz lower_ssa");
+    let p = lang0003::lower_ssa(src).expect("sylth lower_ssa");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/quartz_aot_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

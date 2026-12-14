@@ -3,7 +3,7 @@
 // IMPORTANT: this is the Flint-tier container. Flint is manual, no-GC: the Vec owns
 // an mmap'd region and the caller releases it with `vec_destroy` (or a `defer`).
 // It is NOT the Basalt container — Basalt is embedded-managed and uses its own
-// GC-backed Vec in src/basalt.rs's runtime prelude (bs_vec_*). Same idea ("write the
+// GC-backed Vec in src/lang0004.rs's runtime prelude (bs_vec_*). Same idea ("write the
 // algorithm once per tier"), different memory model per tier.
 //
 // Usage (Flint):

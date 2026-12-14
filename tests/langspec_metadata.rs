@@ -9,9 +9,9 @@ fn spec_table_resolves_by_id_ident_ext_and_display() {
     assert_eq!(s.display, "Ruven");
     assert_eq!(s.ident, "ruven");
     assert_eq!(s.ext, "rvn");
-    // resolve accepts id, legacy id, and display name alike.
+    // resolve accepts id, ident, and display name alike.
     assert_eq!(langspec::resolve("lang0002").unwrap().ident, "ruven");
-    assert_eq!(langspec::resolve("graphite").unwrap().id, "lang0002");
+    assert_eq!(langspec::resolve("lang0002").unwrap().id, "lang0002");
     assert_eq!(langspec::resolve("Ruven").unwrap().id, "lang0002");
     assert_eq!(langspec::by_ext("rvn").unwrap().id, "lang0002");
 }

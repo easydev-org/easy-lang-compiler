@@ -427,7 +427,6 @@ pub fn lower_ssa(src: &str) -> Result<SsaProgram, String> {
 pub struct SpinelLang;
 impl crate::plugin::Language for SpinelLang {
     fn id(&self) -> &'static str { "lang0013" }
-    fn name(&self) -> &'static str { "spinel" }
     fn runtime(&self) -> crate::plugin::RuntimeSpec {
         crate::plugin::RuntimeSpec { gc: crate::managed::GcPolicy::MarkSweep, kind: crate::plugin::ExecKind::SharedIr }
     }

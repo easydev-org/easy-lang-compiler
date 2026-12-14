@@ -112,7 +112,7 @@ pub fn compile_source_with_modules(
     let mut set = module::ModuleSet::default();
     for (name, src) in sources {
         let prog = frontend::parse(src)?;
-        set.insert(module::ModuleIr::from_program(name, "flint", &prog));
+        set.insert(module::ModuleIr::from_program(name, "faleth", &prog));
     }
     mono::monomorphize(&mut program)?;
     typecheck::check_with_modules(&program, Some(&set))?;

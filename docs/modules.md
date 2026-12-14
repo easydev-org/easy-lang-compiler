@@ -38,7 +38,7 @@ transport (see `docs/multi-runtime.md`).
 
 ```text
 module vec
-  lang flint
+  lang lang0000
   struct Pair
     field a i64
     field b i64

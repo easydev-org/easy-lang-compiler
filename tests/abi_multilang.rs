@@ -3,7 +3,7 @@
 // any family frontend maps its types to the shared `types::Type` and gets version + @size + by-value/
 // by-ptr + ownership for free.
 fn jade_surface_abi(src: &str) -> easy_lang_compiler::library::LibraryAbi {
-    let surface = easy_lang_compiler::lang0001::abi_surface(src).expect("jade surface");
+    let surface = easy_lang_compiler::lang0001::abi_surface(src).expect("kael surface");
     easy_lang_compiler::library::library_abi_from_surface(&surface)
 }
 

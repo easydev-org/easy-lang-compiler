@@ -71,7 +71,7 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
         Expr::Int(i) => b.const_i64(*i),
         Expr::Bool(v) => b.const_bool(*v),
         Expr::Str(s) => b.const_str(s),
-        Expr::Lambda(_, _) => return Err("flint ssa: a lambda is only valid as a map/filter/fold argument".into()),
+        Expr::Lambda(_, _) => return Err("faleth ssa: a lambda is only valid as a map/filter/fold argument".into()),
         Expr::Closure(fi) => b.make_closure(*fi, &[]),
         Expr::Await(inner) => {
             if let Expr::Call { name, args } = &**inner {
@@ -127,7 +127,7 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                     ).map_err(|e| format!("{}", e))?;
                     return Ok(map);
                 }
-                return Err("flint ssa: associateBy/groupBy need a lambda".into());
+                return Err("faleth ssa: associateBy/groupBy need a lambda".into());
             }
             if name == "partition" {
                 if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
@@ -157,7 +157,7 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                     ).map_err(|e| format!("{}", e))?;
                     return Ok(b.coll_op(crate::ssa::CollOp::NewList, &[yes, no]));
                 }
-                return Err("flint ssa: partition needs a lambda".into());
+                return Err("faleth ssa: partition needs a lambda".into());
             }
             // zipWith(other, |a, b| ..) -> [f(a_i, b_i)] up to the shorter length.
             if name == "zipWith" {
@@ -194,7 +194,7 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                     ).map_err(|e| format!("{}", e))?;
                     return Ok(acc);
                 }
-                return Err("flint ssa: zipWith needs a lambda".into());
+                return Err("faleth ssa: zipWith needs a lambda".into());
             }
             // map/filter/fold take an inline lambda — expand as a loop (no closure runtime).
             let lam_ix = if matches!(name.as_str(), "map" | "filter" | "fold" | "flatMap") {
@@ -343,7 +343,7 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                 "lower" | "lowercase" => b.builtin(B::Lower, &[rv], STy::Str),
                 "trim" => b.builtin(B::Strip, &[rv], STy::Str),
                 "find" => b.builtin(B::Find, &[rv, aregs[0]], STy::I64),
-                other => return Err(format!("flint ssa: unknown method `{}`", other)),
+                other => return Err(format!("faleth ssa: unknown method `{}`", other)),
             }
         }
         // `[a, b, c]` -> a heap list (shared CollOp::NewList, like every core language).
@@ -356,7 +356,7 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
             if let Some((r, _, _)) = cx.aggs.kinds.get(n) {
                 *r
             } else {
-                b.load(n).map_err(|x| format!("flint ssa: {}", x))?
+                b.load(n).map_err(|x| format!("faleth ssa: {}", x))?
             }
         }
         Expr::Unary { neg, e } => { let a = lower_expr(b, e, cx)?; if *neg { b.neg(a) } else { a } }
@@ -382,22 +382,22 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
             Expr::Field { base, field } => match &**base {
                 Expr::Var(n) => {
                     let (r, k, fl) = cx.aggs.kinds.get(n).cloned().ok_or_else(|| format!("&field on unknown `{}`", n))?;
-                    if k != Kind::Struct { return Err("flint ssa: &field on non-struct".into()); }
+                    if k != Kind::Struct { return Err("faleth ssa: &field on non-struct".into()); }
                     field_addr(b, r, &fl, field).ok_or_else(|| format!("no field `{}`", field))?
                 }
-                _ => return Err("flint ssa: &nested-field not in subset".into()),
+                _ => return Err("faleth ssa: &nested-field not in subset".into()),
             },
             // `&arr[i]` -> the ELEMENT ADDRESS (base + idx*8), not the loaded value.
             Expr::Index { base, idx } => match &**base {
                 Expr::Var(n) => {
                     let (r, k, _fl) = cx.aggs.kinds.get(n).cloned().ok_or_else(|| format!("&index on unknown `{}`", n))?;
-                    if k != Kind::RawArr { return Err("flint ssa: &index on non-ref-array".into()); }
+                    if k != Kind::RawArr { return Err("faleth ssa: &index on non-ref-array".into()); }
                     let ir = lower_expr(b, idx, cx)?;
                     let eight = b.const_i64(8);
                     let off = b.bin(SBin::Mul, ir, eight);
                     b.bin(SBin::Add, r, off)
                 }
-                _ => return Err("flint ssa: &nested-index not in subset".into()),
+                _ => return Err("faleth ssa: &nested-index not in subset".into()),
             },
             _ => lower_expr(b, inner, cx)?,
         },
@@ -432,7 +432,7 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                         let lr = b.const_i64(len);
                         b.arr_index_bounded(r, ir1, lr)
                     }
-                    _ => return Err("flint ssa: index on non-array".into()),
+                    _ => return Err("faleth ssa: index on non-array".into()),
                 }
             }
             // m.field[i] : a fixed-array struct field, indexed (0-based) -> MemLoad
@@ -499,7 +499,7 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                     "atomic_sub" => AtomicOp::Sub,
                     "atomic_xchg" => AtomicOp::Xchg,
                     "atomic_cas" => AtomicOp::Cas,
-                    other => return Err(format!("flint ssa: unsupported atomic `{}`", other)),
+                    other => return Err(format!("faleth ssa: unsupported atomic `{}`", other)),
                 };
                 b.atomic(op, &regs)
             } else if name == "send" {
@@ -518,7 +518,7 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                 match regs.len() {
                     1 => b.call_ind(fv, regs[0]),
                     2 => b.call_ind2(fv, regs[0], regs[1]),
-                    _ => return Err("flint ssa: closure call supports 1 or 2 args".into()),
+                    _ => return Err("faleth ssa: closure call supports 1 or 2 args".into()),
                 }
             } else if let Some(fi) = cx.fns.get(name) {
                 let fi = *fi;
@@ -541,7 +541,7 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                     b.call(fi, &regs, STy::I64)
                 }
             } else {
-                return Err(format!("flint ssa: unknown function `{}`", name));
+                return Err(format!("faleth ssa: unknown function `{}`", name));
             }
         }
         Expr::PathCall { module, func, args } => {
@@ -555,7 +555,7 @@ fn lower_expr(b: &mut Sb, e: &Expr, cx: &mut Cx) -> Result<Reg, String> {
                 let recv = Expr::Method { recv: alloc::boxed::Box::new(Expr::Var(module.clone())), name: func.clone(), args: args.clone() };
                 lower_expr(b, &recv, cx)?
             } else {
-                return Err(format!("flint ssa: unknown module function `{}`", key));
+                return Err(format!("faleth ssa: unknown module function `{}`", key));
             }
         }
     })
@@ -747,7 +747,7 @@ fn lower_stmt(b: &mut Sb, s: &Stmt, cx: &mut Cx) -> Result<(), String> {
                 b.mem_store(addr, v);
                 return Ok(());
             }
-            let n = match base { Expr::Var(n) => n.clone(), _ => return Err("flint ssa: indexset base not a var".into()) };
+            let n = match base { Expr::Var(n) => n.clone(), _ => return Err("faleth ssa: indexset base not a var".into()) };
             let (r, k, _fl) = cx.aggs.kinds.get(&n).cloned().ok_or_else(|| format!("indexset on unknown `{}`", n))?;
             let ir = lower_expr(b, idx, cx)?;
             let v = lower_expr(b, value, cx)?;
@@ -769,7 +769,7 @@ fn lower_stmt(b: &mut Sb, s: &Stmt, cx: &mut Cx) -> Result<(), String> {
                 _ => {
                     // m.field[i] = v : fixed-array struct field indexed -> MemStore
                     // handled below via a re-check (base must be Field)
-                    return Err("flint ssa: indexset on non-array var".into());
+                    return Err("faleth ssa: indexset on non-array var".into());
                 }
             }
         }
@@ -971,7 +971,7 @@ pub fn lower_ssa(src: &str) -> Result<SP, String> {
     // and generic monomorphisation, so the SSA path accepts the same source.
     let expanded = crate::lang0000_str::expand(src)?;
     let mut prog: Program = crate::frontend::parse(&expanded)?;
-    crate::mono::monomorphize(&mut prog).map_err(|e| format!("flint ssa: mono: {}", e))?;
+    crate::mono::monomorphize(&mut prog).map_err(|e| format!("faleth ssa: mono: {}", e))?;
     lift_closures(&mut prog);
     lower_program(&prog)
 }
@@ -1005,7 +1005,7 @@ pub fn lower_ssa_with_modules(src: &str, modules: &[(String, String)]) -> Result
         merged.structs.extend(mp.structs);
     }
     merged.funcs.extend(aliases);
-    crate::mono::monomorphize(&mut merged).map_err(|e| format!("flint ssa: mono: {}", e))?;
+    crate::mono::monomorphize(&mut merged).map_err(|e| format!("faleth ssa: mono: {}", e))?;
     prog = merged;
     lower_program(&prog)
 }
@@ -1072,7 +1072,7 @@ pub fn lower_program(prog: &Program) -> Result<SP, String> {
     if let Some(pos) = order.iter().position(|f| f.name == "main") { order.swap(0, pos); }
     let mut idx: BTreeMap<String, u16> = BTreeMap::new();
     for (i, f) in order.iter().enumerate() {
-        if !f.type_params.is_empty() { return Err("flint ssa: generics not in subset".into()); }
+        if !f.type_params.is_empty() { return Err("faleth ssa: generics not in subset".into()); }
         idx.insert(f.name.clone(), i as u16);
     }
     let gens: alloc::collections::BTreeSet<u16> = order.iter().enumerate().filter(|(_, f)| f.is_gen).map(|(i, _)| i as u16).collect();

@@ -1,7 +1,7 @@
 // Gorn: list `join(sep)` and `contains(x)`.
 //
 // `xs.join(\"-\")` / `xs.contains(x)` were unsupported (\"unknown method `join`\"). Fix: added the
-// methods to mini_ssa's dispatch (lowering to the shared Join / Contains builtins, `join` taking the
+// methods to lang0005's dispatch (lowering to the shared Join / Contains builtins, `join` taking the
 // separator first). On the native AOT backend `join` of an INT list previously produced an empty
 // string (the join helper only handled string elements) — the helper now renders each non-string
 // element to a packed string first. `join` results are also typed as strings so they print as text.
@@ -9,14 +9,14 @@ use easy_lang_compiler::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {
-    let p = lang0005::golike_with_std(src).expect("gorn lower");
+    let p = lang0005::compile_gorn(src).expect("gorn lower");
     ssa::Interp::run_program(&p).expect("run")
 }
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = lang0005::golike_with_std(src).expect("gorn lower");
+    let p = lang0005::compile_gorn(src).expect("gorn lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/gorn_join_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

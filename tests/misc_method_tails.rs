@@ -39,10 +39,10 @@ fn kael_as_reversed() {
 #[test]
 fn gorn_first_last_or_null_and_is_empty() {
     let f = "func main() { let xs = [9,8,7]\nprint(xs.firstOrNull()); print(xs.lastOrNull()) }";
-    assert_eq!(ssa::Interp::run_program(&lang0005::golike_with_std(f).unwrap()).unwrap(), vec!["9", "7"]);
-    assert_eq!(native_p(&lang0005::golike_with_std(f).unwrap(), "fl"), "9,7");
+    assert_eq!(ssa::Interp::run_program(&lang0005::compile_gorn(f).unwrap()).unwrap(), vec!["9", "7"]);
+    assert_eq!(native_p(&lang0005::compile_gorn(f).unwrap(), "fl"), "9,7");
     let e = "func main() { let xs: [Int] = []\nprint(xs.isEmpty()) }";
-    assert_eq!(native_p(&lang0005::golike_with_std(e).unwrap(), "e"), "1");
+    assert_eq!(native_p(&lang0005::compile_gorn(e).unwrap(), "e"), "1");
     let ne = "func main() { let xs = [1]\nprint(xs.isEmpty()) }";
-    assert_eq!(native_p(&lang0005::golike_with_std(ne).unwrap(), "ne"), "0");
+    assert_eq!(native_p(&lang0005::compile_gorn(ne).unwrap(), "ne"), "0");
 }

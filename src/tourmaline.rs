@@ -259,7 +259,6 @@ pub fn run(src: &str) -> Result<Vec<String>, String> {
 pub struct TourmalineLang;
 impl crate::plugin::Language for TourmalineLang {
     fn id(&self) -> &'static str { "lang0015" }
-    fn name(&self) -> &'static str { "tourmaline" }
     fn runtime(&self) -> crate::plugin::RuntimeSpec {
         crate::plugin::RuntimeSpec { gc: crate::managed::GcPolicy::MarkSweep, kind: crate::plugin::ExecKind::SharedIr }
     }

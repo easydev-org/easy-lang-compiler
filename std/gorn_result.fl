@@ -1,5 +1,5 @@
-// std/basalt_result.fl — Basalt Result facade over std/result.fl (one-word Result<i64>).
-//   easyc --basalt app.bas --import std/result.fl --import std/basalt_result.fl
+// std/flint_result.fl — Gorn Result facade over std/result.fl (one-word Result<i64>).
+//   easyc --gorn app.bas --import std/result.fl --import std/flint_result.fl
 fn bres_ok(v: i64) -> i64 { import result; return result.result_ok(v); }
 fn bres_err(code: i64) -> i64 { import result; return result.result_err(code); }
 fn bres_is_ok(r: i64) -> i64 { import result; return result.result_is_ok(r); }

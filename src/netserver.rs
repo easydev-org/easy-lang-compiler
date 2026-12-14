@@ -143,7 +143,7 @@ mod tests {
         assert!(s.contains("impl Handler for RepoServer"));
         assert!(s.contains("// get"));
         assert!(s.contains("// watch  // * streaming"));
-        let s2 = scaffold(&m.services[0], "flint");
+        let s2 = scaffold(&m.services[0], "faleth");
         assert!(s2.contains("method 0: get"));
         assert!(s2.contains("method 1: watch"));
     }

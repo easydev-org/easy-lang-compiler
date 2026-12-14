@@ -1,7 +1,7 @@
 # Faleth control flow — switch, for, break, continue
 
 ## `switch`
-```flint
+```lang0000
 switch x {
   case 0      { ... }        // equality
   case 1..=3  { ... }        // inclusive range
@@ -14,7 +14,7 @@ the switch (no fall-through, no implicit break needed). A `return` inside an arm
 returns from the function. Ranges lower to two `icmp` + `band`.
 
 ## `for`
-```flint
+```lang0000
 for i in 0..10  { ... }   // exclusive: i = 0..9
 for i in 1..=10 { ... }   // inclusive: i = 1..10
 ```

@@ -6,7 +6,7 @@ Atomic operations are **neutral machine primitives**, like pointer loads/stores 
 not a paradigm — so they live in the **shared backend** (`src/backend.rs`) and are
 reused by every family language. Faleth exposes them as intrinsics:
 
-```flint
+```lang0000
 atomic_load(p)            // p: &i64  -> i64 (current value)
 atomic_store(p, x)        // store x
 atomic_add(p, x)          // returns OLD value   (atomic_sub / and / or / xor too)

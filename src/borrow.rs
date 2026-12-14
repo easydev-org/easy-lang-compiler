@@ -111,7 +111,7 @@ impl<'a> Checker<'a> {
         if dest == Origin::Caller {
             if self.origin_of(value, env) == Some(Origin::Local) {
                 return Err(format!(
-                    "flint: in `{}`: storing a reference to a local into caller-owned memory \
+                    "faleth: in `{}`: storing a reference to a local into caller-owned memory \
                      (`{}`) would outlive the frame and dangle",
                     self.func, describe(base)
                 ));
@@ -158,7 +158,7 @@ impl<'a> Checker<'a> {
             Stmt::Return(Some(e)) => {
                 if self.origin_of(e, env) == Some(Origin::Local) {
                     return Err(format!(
-                        "flint: in `{}`: returning a reference to a local (`{}`) — it is freed \
+                        "faleth: in `{}`: returning a reference to a local (`{}`) — it is freed \
                          when the function returns and would dangle",
                         self.func, describe(e)
                     ));

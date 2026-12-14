@@ -146,7 +146,6 @@ impl WasmLangPlugin {
 
 impl crate::plugin::Language for WasmLangPlugin {
     fn id(&self) -> &str { self.wasm.name.as_str() }
-    fn name(&self) -> &str { self.wasm.name.as_str() }
     fn ext(&self) -> &str { self.wasm.ext.as_str() }
     fn runtime(&self) -> crate::plugin::RuntimeSpec {
         crate::plugin::RuntimeSpec { gc: self.policy, kind: crate::plugin::ExecKind::SharedIr }

@@ -1,7 +1,7 @@
 // Gorn (Go-like) string split now yields a real list of strings: the result of `s.split(sep)` can be
 // indexed (`parts[i]`), measured (`parts.len()`), and chained with string methods
 // (`parts[i].len()`, `parts[i].upper()`), on both the interpreter and native AOT. Before this,
-// split produced a list whose elements could not be read back as strings (mini_ssa had no
+// split produced a list whose elements could not be read back as strings (lang0005 had no
 // list-of-str var kind).
 use easy_lang_compiler::{lang0004, ssa, ssa_native};
 

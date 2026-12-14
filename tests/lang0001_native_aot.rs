@@ -5,7 +5,7 @@
 use easy_lang_compiler::{lang0001, ssa_native};
 
 fn run_native(src: &str) -> i32 {
-    let p = lang0001::lower_ssa(src).expect("jade lower");
+    let p = lang0001::lower_ssa(src).expect("kael lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/jade_aot_{}.elf_", uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
@@ -17,7 +17,7 @@ fn run_native(src: &str) -> i32 {
 }
 
 fn run_native_out(src: &str) -> (i32, String) {
-    let p = lang0001::lower_ssa(src).expect("jade lower");
+    let p = lang0001::lower_ssa(src).expect("kael lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/jade_aot_out_{}.elf_", uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
@@ -80,7 +80,7 @@ fn struct_field_set_native() {
 }
 
 fn compile_native(src: &str) -> Result<Vec<u8>, String> {
-    let p = lang0001::lower_ssa(src).expect("jade lower");
+    let p = lang0001::lower_ssa(src).expect("kael lower");
     ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux)
 }
 

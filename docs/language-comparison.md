@@ -286,7 +286,7 @@ The five languages are **not five islands**. The family is built so they compose
   (`SVal::Rec`) crosses a mailbox intact** (encoded as a heap container with a `b'R'` marker; the
   receiver rebuilds a real record, so its fields are readable and it prints correctly), as do lists
   and dicts — `tests/cross_domain_payloads.rs`.
-- **Typed list literals** `let xs: [i64] = [a, b, c]` retain their elements (the mini_ssa lowering
+- **Typed list literals** `let xs: [i64] = [a, b, c]` retain their elements (the lang0005 lowering
   zero-allocated BOTH `[T]` and `[T; N]`, dropping the `[a,b,c]` initializer; only `[T; N]` is
   zero-allocated now, `[T]` parses its literal) — `tests/gorn_typed_lists.rs`.
 - **Strings + collections** are present in all five (see the matrix below), with `map/filter/fold` in

@@ -5,7 +5,7 @@
 //    DictGet of a str-list as Str); the WHOLE-list print did not — `emit_print_list` printed every
 //    element via the integer path. Fix: pass str-list membership to `emit_print_list` and, for a
 //    str-list, write each element's bytes.
-// 2. Gorn's mini_ssa detected `sorted` in its list-method scan but had no dispatch arm ("unknown
+// 2. Gorn's lang0005 detected `sorted` in its list-method scan but had no dispatch arm ("unknown
 //    method `sorted`"). Added `sorted`/`sort` -> Builtin(B::Sorted) -> List.
 use easy_lang_compiler::{lang0001, lang0005, lang0003, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -52,15 +52,15 @@ fn str_list_element_access_still_text() {
 #[test]
 fn gorn_sorted_works_interp_and_native() {
     let src = "func main() { let xs = [3, 1, 2]\nlet s = xs.sorted()\nprint(s[0]); print(s[1]); print(s[2]) }";
-    let p = lang0005::golike_with_std(src).expect("gorn lower");
+    let p = lang0005::compile_gorn(src).expect("gorn lower");
     assert_eq!(ssa::Interp::run_program(&p).unwrap(), vec!["1", "2", "3"]);
-    assert_eq!(native_out(lang0005::golike_with_std(src).unwrap(), "g"), "1,2,3");
+    assert_eq!(native_out(lang0005::compile_gorn(src).unwrap(), "g"), "1,2,3");
 }
 
 #[test]
 fn gorn_sort_alias_and_reverse_still_work() {
     let rev = "func main() { let xs = [1, 2, 3]\nlet r = xs.reversed()\nprint(r[0]); print(r[2]) }";
-    assert_eq!(native_out(lang0005::golike_with_std(rev).unwrap(), "gr"), "3,1");
+    assert_eq!(native_out(lang0005::compile_gorn(rev).unwrap(), "gr"), "3,1");
 }
 
 

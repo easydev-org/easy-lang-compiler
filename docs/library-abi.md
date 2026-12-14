@@ -45,7 +45,7 @@ universal discipline, so no GC crosses and the library is safe with any runtime.
 The descriptor is derived from a language-independent `AbiSurface` (`src/library.rs`): any frontend
 maps its own types to the shared `types::Type` and calls `library_abi_from_surface`, getting the same
 `abi_version` + per-value `@size_of` + by-value/by-ptr + ownership checks. Faleth builds it from
-`export fn`; **Kael (a GC language) builds it from `fun export_*`** (`jade::abi_surface`) — so the
+`export fn`; **Kael (a GC language) builds it from `fun export_*`** (`lang0001::abi_surface`) — so the
 canonical ABI is shared by systems AND managed languages (`tests/abi_multilang.rs`). GC objects cross
 as opaque `Handle` ids (or `Result`); the ABI never sees a GC heap.
 

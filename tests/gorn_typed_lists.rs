@@ -1,6 +1,6 @@
 // Gorn: a TYPED list declaration `let xs: [i64] = [a, b, c]` must keep its elements.
 //
-// The mini_ssa lowering treated ANY `let name: [ ... ]` as a FIXED array declaration and allocated
+// The lang0005 lowering treated ANY `let name: [ ... ]` as a FIXED array declaration and allocated
 // zeros eagerly, then returned — dropping the `= [a, b, c]` initializer. For the dynamic-list type
 // `[T]` (no `; N`) this produced a zero-length array, so `let xs: [i64] = [1,2,3]` became `[]`
 // (interpreter) / garbage (native). Only `[T; N]` (with a size) should be zero-allocated; `[T]`

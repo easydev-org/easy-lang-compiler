@@ -29,28 +29,28 @@ fn native_p(p: &easy_lang_compiler::ssa::Program, tag: &str) -> String {
 #[test]
 fn gorn_take_while() {
     let src = "func main() { let xs = [1,2,3,4]\nprint(xs.takeWhile(|x| x < 3)) }";
-    assert_eq!(ssa::Interp::run_program(&lang0005::golike_with_std(src).unwrap()).unwrap(), vec!["[1, 2]"]);
-    assert_eq!(native_p(&lang0005::golike_with_std(src).unwrap(), "tw"), "[1, 2]");
+    assert_eq!(ssa::Interp::run_program(&lang0005::compile_gorn(src).unwrap()).unwrap(), vec!["[1, 2]"]);
+    assert_eq!(native_p(&lang0005::compile_gorn(src).unwrap(), "tw"), "[1, 2]");
     let none = "func main() { let xs = [1,2,3]\nprint(xs.takeWhile(|x| x > 9)) }";
-    assert_eq!(native_p(&lang0005::golike_with_std(none).unwrap(), "twn"), "[]");
+    assert_eq!(native_p(&lang0005::compile_gorn(none).unwrap(), "twn"), "[]");
 }
 
 #[test]
 fn gorn_drop_while() {
     let src = "func main() { let xs = [1,2,3,4]\nprint(xs.dropWhile(|x| x < 3)) }";
-    assert_eq!(ssa::Interp::run_program(&lang0005::golike_with_std(src).unwrap()).unwrap(), vec!["[3, 4]"]);
-    assert_eq!(native_p(&lang0005::golike_with_std(src).unwrap(), "dw"), "[3, 4]");
+    assert_eq!(ssa::Interp::run_program(&lang0005::compile_gorn(src).unwrap()).unwrap(), vec!["[3, 4]"]);
+    assert_eq!(native_p(&lang0005::compile_gorn(src).unwrap(), "dw"), "[3, 4]");
     let all = "func main() { let xs = [1,2,3]\nprint(xs.dropWhile(|x| x < 9)) }";
-    assert_eq!(native_p(&lang0005::golike_with_std(all).unwrap(), "dwa"), "[]");
+    assert_eq!(native_p(&lang0005::compile_gorn(all).unwrap(), "dwa"), "[]");
 }
 
 #[test]
 fn gorn_first_where() {
     let src = "func main() { let xs = [1,2,3,4]\nprint(xs.firstWhere(|x| x > 2)) }";
-    assert_eq!(ssa::Interp::run_program(&lang0005::golike_with_std(src).unwrap()).unwrap(), vec!["3"]);
-    assert_eq!(native_p(&lang0005::golike_with_std(src).unwrap(), "fw"), "3");
+    assert_eq!(ssa::Interp::run_program(&lang0005::compile_gorn(src).unwrap()).unwrap(), vec!["3"]);
+    assert_eq!(native_p(&lang0005::compile_gorn(src).unwrap(), "fw"), "3");
     let miss = "func main() { let xs = [1,2]\nprint(xs.firstWhere(|x| x > 9)) }";
-    assert_eq!(native_p(&lang0005::golike_with_std(miss).unwrap(), "fwm"), "0");
+    assert_eq!(native_p(&lang0005::compile_gorn(miss).unwrap(), "fwm"), "0");
 }
 
 #[test]

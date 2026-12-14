@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = lang0005::golike_with_std(src).expect("gorn lower");
+    let p = lang0005::compile_gorn(src).expect("gorn lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/gorn_idxset_{}_{}_{}.elf", tag, n, std::process::id());
     std::fs::write(&path, &elf).unwrap();
@@ -23,14 +23,14 @@ fn native(src: &str, tag: &str) -> String {
 #[test]
 fn list_index_assignment() {
     let src = "func main() { var xs = [1,2,3]\nxs[1] = 20\nprint(xs) }";
-    assert_eq!(ssa::Interp::run_program(&lang0005::golike_with_std(src).unwrap()).unwrap(), vec!["[1, 20, 3]"]);
+    assert_eq!(ssa::Interp::run_program(&lang0005::compile_gorn(src).unwrap()).unwrap(), vec!["[1, 20, 3]"]);
     assert_eq!(native(src, "list"), "[1, 20, 3]");
 }
 
 #[test]
 fn dict_index_assignment_new_and_update() {
     let new = "func main() { var m = {1: 10}\nm[2] = 20\nprint(m[2]) }";
-    assert_eq!(ssa::Interp::run_program(&lang0005::golike_with_std(new).unwrap()).unwrap(), vec!["20"]);
+    assert_eq!(ssa::Interp::run_program(&lang0005::compile_gorn(new).unwrap()).unwrap(), vec!["20"]);
     assert_eq!(native(new, "new"), "20");
     let upd = "func main() { var m = {1: 10}\nm[1] = 99\nprint(m[1]) }";
     assert_eq!(native(upd, "upd"), "99");

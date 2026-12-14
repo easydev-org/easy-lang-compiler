@@ -1,6 +1,6 @@
 # easy compiler language plugin
-name = fluorite
-ext = flu
+name = lang0010
+ext = halen
 version = "0.1.0"
 abi = 1
 gc = mark-sweep

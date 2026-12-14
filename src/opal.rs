@@ -1738,7 +1738,7 @@ mod tests {
         use crate::nodule::{Ref, V};
         let mut nod = Nodule::new();
         let d0 = nod.spawn("opal", GcPolicy::RefcountCycle);
-        let d1 = nod.spawn("basalt-reader", GcPolicy::MarkSweep);
+        let d1 = nod.spawn("lang0004-reader", GcPolicy::MarkSweep);
         // Opal builds [10, 20, 30] on d0 and sends it to domain 1.
         let _ = run_source_in_nodule("let xs = [10, 20, 30]\nsend(xs, 1)", 1_000_000, &mut nod, d0).unwrap();
         let before = nod.stats(d1).total_alloc;

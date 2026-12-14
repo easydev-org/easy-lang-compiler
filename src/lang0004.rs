@@ -6,7 +6,7 @@
 //! dynamic runtime library to load.
 //!
 //! v0 surface (Go-flavored):
-//! ```basalt
+//! ```text
 //! func add(a: i64, b: i64) -> i64 { return a + b }
 //! func main() -> i64 {
 //!   var sum = 0
@@ -387,7 +387,7 @@ fn tokenize(src: &str) -> Result<Vec<Tk>, String> {
         if c == b'/' && i + 1 < b.len() && b[i + 1] == b'/' { while i < b.len() && b[i] != b'\n' { i += 1; } continue; }
         if c.is_ascii_digit() {
             let s = i; while i < b.len() && b[i].is_ascii_digit() { i += 1; }
-            out.push(Tk::Int(core::str::from_utf8(&b[s..i]).unwrap().parse().map_err(|_| "basalt: bad int".to_string())?));
+            out.push(Tk::Int(core::str::from_utf8(&b[s..i]).unwrap().parse().map_err(|_| "lang0004: bad int".to_string())?));
             continue;
         }
         if c.is_ascii_alphabetic() || c == b'_' {
@@ -405,7 +405,7 @@ fn tokenize(src: &str) -> Result<Vec<Tk>, String> {
         let mut matched = None;
         for op in OPS { if b[i..].starts_with(op.as_bytes()) { matched = Some(*op); break; } }
         if let Some(op) = matched { out.push(Tk::Op(op.to_string())); i += op.len(); continue; }
-        return Err(alloc::format!("basalt: unexpected byte 0x{:02x}", c));
+        return Err(alloc::format!("lang0004: unexpected byte 0x{:02x}", c));
     }
     Ok(out)
 }
@@ -438,7 +438,7 @@ fn render(toks: &[Tk]) -> String {
 
 /// Lower Basalt tokens to Flint tokens.
 fn lower(toks: &[Tk]) -> Result<Vec<Tk>, String> { lower_mode(toks, false) }
-/// `ssa_mode`: keep `recv.method(args)` intact so the shared SSA frontend (mini_ssa) can lower
+/// `ssa_mode`: keep `recv.method(args)` intact so the shared SSA frontend (lang0005) can lower
 /// method calls itself (it knows string/list methods). Otherwise rewrite to tag-dispatched runtime
 /// helpers (bs_len/bs_vec_get/...) for the Flint backend.
 fn lower_mode(toks: &[Tk], ssa_mode: bool) -> Result<Vec<Tk>, String> {
@@ -500,7 +500,7 @@ fn lower_mode(toks: &[Tk], ssa_mode: bool) -> Result<Vec<Tk>, String> {
             }
         }
         // method-call lowering: `recv . name ( args )` -> `name(recv, args)` (Flint backend only;
-        // in SSA mode mini_ssa lowers methods directly so lists/strings keep their element type).
+        // in SSA mode lang0005 lowers methods directly so lists/strings keep their element type).
         if !ssa_mode {
         // handles Vec/String methods on the managed heap: push/len/get/set/sum.
         if let Tk::Word(m) = &toks[i] {
@@ -570,7 +570,7 @@ fn lower_for(toks: &[Tk], for_idx: usize, out: &mut Vec<Tk>, ssa_mode: bool) -> 
         if let Tk::Op(o) = &toks[i] { if o == "(" || o == "[" { depth += 1; } if o == ")" || o == "]" { depth -= 1; } }
         i += 1;
     }
-    // `for x in list { .. }` (for-each): pass the whole construct through for mini_ssa to lower.
+    // `for x in list { .. }` (for-each): pass the whole construct through for lang0005 to lower.
     if segs.len() == 1 {
         let is_foreach = matches!(segs[0].get(0), Some(Tk::Word(_))) && matches!(segs[0].get(1), Some(Tk::Word(w)) if w == "in");
         if is_foreach {
@@ -588,7 +588,7 @@ fn lower_for(toks: &[Tk], for_idx: usize, out: &mut Vec<Tk>, ssa_mode: bool) -> 
             return Ok(j);
         }
     }
-    if segs.len() != 3 { return Err("basalt: for-header must be `init; cond; post`".into()); }
+    if segs.len() != 3 { return Err("lang0004: for-header must be `init; cond; post`".into()); }
     // body tokens: from i (after '{') to matching '}'
     let body_start = i;
     let mut d = 1i32;
@@ -922,7 +922,7 @@ pub fn to_ir_src(src: &str) -> Result<String, String> {
     // which the IR tier cannot resolve). These go through the Flint backend instead.
     for t in &toks {
         if let Tk::Word(w) = t {
-            if w == "vec" || w == "str" { return Err(alloc::format!("basalt->ir: `{}` needs the Flint backend (--basalt)", w)); }
+            if w == "vec" || w == "str" { return Err(alloc::format!("lang0004->ir: `{}` needs the Faleth backend (--faleth)", w)); }
         }
     }
     let lowered = normalize_semis(clean_semis(lower_mode(&toks, true)?));
@@ -932,7 +932,7 @@ pub fn to_ir_src(src: &str) -> Result<String, String> {
         if let Tk::Word(w) = t {
             if w == "import" || w == "export" || w == "defer"
                || w == "vec" || w == "str" {
-                return Err(alloc::format!("basalt->ir: `{}` not supported on the IR tier (use the Flint backend: --lang0004)", w));
+                return Err(alloc::format!("lang0004->ir: `{}` not supported on the IR tier (use the Flint backend: --lang0004)", w));
             }
         }
     }
@@ -944,14 +944,14 @@ pub fn to_ir_src(src: &str) -> Result<String, String> {
 /// IR has no notion of) and compiles it straight to the canonical SSA `ssa::Program` — so a Basalt program
 /// runs on the SAME EarthVm JIT/interpreter as every other family language. Constructs the
 /// IR can't yet express (structs/refs/arrays/vec/str) are routed to the Flint backend
-/// (`--basalt`) by the caller when this returns `Err`.
+/// (`--gorn`) by the caller when this returns `Err`.
 /// Build the language-independent ABI surface for **Gorn** (the Go-like core language). Gorn lowers
 /// to Flint source, so we parse that and reuse the shared surface builder — giving Gorn the same ABI
 /// descriptor (version / @size / by-value / ownership) as the other core languages. A function named
 /// `export_*` is exported (the prefix is stripped in the ABI name, e.g. `export_add` -> `add`).
 pub fn abi_surface(src: &str) -> Result<crate::library::AbiSurface, String> {
-    let flint = to_flint(src)?;
-    let prog = crate::frontend::parse(&flint)?;
+    let faleth = to_flint(src)?;
+    let prog = crate::frontend::parse(&faleth)?;
     // Start from any `export fn`s that survived lowering, then add the `export_*` convention.
     let mut surface = crate::library::surface_from_flint(&prog);
     for f in &prog.funcs {
@@ -1015,7 +1015,7 @@ mod tests {
     fn ir_subset_runs_on_shared_jit() {
         // A Basalt program in the IR subset lowers to the mini IR language and runs on
         // the shared int63 JIT/interpreter (not the Flint AOT path).
-        // Basalt lowers straight to SSA (go-like text -> mini_ssa); no stack IR.
+        // lang0004 lowers straight to SSA (go-like text -> lang0005); no stack IR.
         let ssa = to_ssa("func main() -> i64 { var s = 0 for i := 0; i < 5; i = i + 1 { s = s + i } print(s) return s }").unwrap();
         assert_eq!(crate::ssa::Interp::run_program(&ssa).unwrap(), alloc::vec!["10".to_string()]);
     }

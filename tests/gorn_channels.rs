@@ -14,14 +14,12 @@
 // would double-deliver or lose state, so each assertion below would fail on that implementation.
 use easy_lang_compiler::earthvm::default_earthvm;
 
-fn legacy() { easy_lang_compiler::plugin::set_legacy_langs(true); }
 
 fn run_two(recv_src: &str, send_src: &str) -> Result<Vec<String>, String> {
-    legacy();
     let mut g = default_earthvm(10_000_000);
     let ds = g.submit_domains(&[
-        ("golike", "receiver", recv_src),
-        ("kotlinlike", "sender", send_src),
+        ("lang0005", "receiver", recv_src),
+        ("lang0005", "sender", send_src),
     ])?;
     Ok(g.output(ds[0]))
 }
@@ -76,13 +74,12 @@ fn receive_counts_only_what_arrived_before_completion() {
 
 #[test]
 fn all_blocked_on_empty_mailboxes_is_reported_as_deadlock() {
-    legacy();
     let mut g = default_earthvm(1_000_000);
     // Receiver waits but the "sender" never sends -> both finish/block with nothing to deliver.
     let err = g
         .submit_domains(&[
-            ("golike", "r", "recv a\nprint(a)"),
-            ("kotlinlike", "s", "println(0)"),
+            ("lang0005", "r", "recv a\nprint(a)"),
+            ("lang0005", "s", "println(0)"),
         ])
         .expect_err("should deadlock, not hang");
     assert!(err.contains("deadlock"), "expected deadlock error, got: {err}");

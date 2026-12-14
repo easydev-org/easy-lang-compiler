@@ -5,19 +5,19 @@
 use easy_lang_compiler::library::{library_abi, library_abi_from_surface, AbiFn, LibraryAbi};
 
 fn flint_abi(src: &str) -> LibraryAbi {
-    library_abi(&easy_lang_compiler::frontend::parse(src).expect("flint parse"))
+    library_abi(&easy_lang_compiler::frontend::parse(src).expect("faleth parse"))
 }
 fn jade_abi(src: &str) -> LibraryAbi {
-    library_abi_from_surface(&easy_lang_compiler::lang0001::abi_surface(src).expect("jade surface"))
+    library_abi_from_surface(&easy_lang_compiler::lang0001::abi_surface(src).expect("kael surface"))
 }
 fn graphite_abi(src: &str) -> LibraryAbi {
-    library_abi_from_surface(&easy_lang_compiler::lang0002::abi_surface(src).expect("graphite surface"))
+    library_abi_from_surface(&easy_lang_compiler::lang0002::abi_surface(src).expect("ruven surface"))
 }
 fn gorn_abi(src: &str) -> LibraryAbi {
     library_abi_from_surface(&easy_lang_compiler::lang0004::abi_surface(src).expect("gorn surface"))
 }
 fn quartz_abi(src: &str) -> LibraryAbi {
-    library_abi_from_surface(&easy_lang_compiler::lang0003::abi_surface(src).expect("quartz surface"))
+    library_abi_from_surface(&easy_lang_compiler::lang0003::abi_surface(src).expect("sylth surface"))
 }
 
 fn find<'a>(abi: &'a LibraryAbi, name: &str) -> &'a AbiFn {
@@ -30,16 +30,16 @@ fn same_signature_identical_across_four_languages() {
     // Jade:   fun export_add(a: i64, b: i64) -> i64
     // Graphite: fn export_add(a: i64, b: i64) -> i64
     // Quartz: func export_add(a: Int, b: Int) -> Int
-    let flint = flint_abi("export fn add(a: i64, b: i64) -> i64 { return a + b; }\nfn main() -> i64 { return 0; }");
-    let jade = jade_abi("fun export_add(a: i64, b: i64) -> i64 { return a + b }\nfun main() { print(1) }");
-    let graphite = graphite_abi("fn export_add(a: i64, b: i64) -> i64 { return a + b; }\nfn main() -> i64 { return 0; }");
-    let quartz = quartz_abi("func export_add(a: Int, b: Int) -> Int { return a + b; }\nfunc main() { print(1); }");
+    let faleth = flint_abi("export fn add(a: i64, b: i64) -> i64 { return a + b; }\nfn main() -> i64 { return 0; }");
+    let kael = jade_abi("fun export_add(a: i64, b: i64) -> i64 { return a + b }\nfun main() { print(1) }");
+    let ruven = graphite_abi("fn export_add(a: i64, b: i64) -> i64 { return a + b; }\nfn main() -> i64 { return 0; }");
+    let sylth = quartz_abi("func export_add(a: Int, b: Int) -> Int { return a + b; }\nfunc main() { print(1); }");
     let gorn = gorn_abi("func export_add(a: i64, b: i64) -> i64 { return a + b }\nfunc main() -> i64 { return 0 }");
 
-    let f = find(&flint, "add");
-    for (lang, abi) in [("jade", &jade), ("graphite", &graphite), ("quartz", &quartz), ("gorn", &gorn)] {
+    let f = find(&faleth, "add");
+    for (lang, abi) in [("lang0001", &kael), ("lang0002", &ruven), ("lang0003", &sylth), ("gorn", &gorn)] {
         let g = find(abi, "add");
-        assert_eq!(g, f, "{} `add` ABI must be byte-identical to Flint's:\n  flint={:?}\n  {}={:?}", lang, f, lang, g);
+        assert_eq!(g, f, "{} `add` ABI must be byte-identical to Flint's:\n  faleth={:?}\n  {}={:?}", lang, f, lang, g);
     }
     // and concretely: two i64 by value in, i64 out, all 8 bytes.
     assert_eq!(f.params, vec![("a".to_string(), easy_lang_compiler::library::AbiTy::I64),

@@ -1,8 +1,8 @@
 # easy compiler language plugin
-name = tourmaline
-ext = tou
+name = lang0002
+ext = rvn
 version = "0.1.0"
 abi = 1
 gc = mark-sweep
-kind = typed-eval
+kind = native-aot
 entry = builtin

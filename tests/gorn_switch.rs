@@ -1,6 +1,6 @@
 // Gorn: `switch v { case C: ..; default: .. }` runs exactly ONE matching arm (no fallthrough).
 //
-// Previously the mini_ssa lowering did not understand `switch`/`case`/`default` at all — it dropped those
+// Previously the lang0005 lowering did not understand `switch`/`case`/`default` at all — it dropped those
 // keywords and executed every arm body linearly, so `switch 2 { case 1: print(10) case 2: print(20)
 // default: print(0) }` printed `10,20,0`. Fix: `switch` is lowered as an if/else chain comparing the
 // scrutinee (evaluated once) for equality against each case; `default` becomes the final else; each body
@@ -9,14 +9,14 @@ use easy_lang_compiler::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {
-    let p = lang0005::golike_with_std(src).expect("gorn lower");
+    let p = lang0005::compile_gorn(src).expect("gorn lower");
     ssa::Interp::run_program(&p).expect("run")
 }
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = lang0005::golike_with_std(src).expect("gorn lower");
+    let p = lang0005::compile_gorn(src).expect("gorn lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/gorn_switch_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

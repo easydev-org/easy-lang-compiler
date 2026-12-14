@@ -7,7 +7,7 @@ fn run_native(src: &str) -> i32 {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = lang0002::lower_ssa(src).expect("graphite lower_ssa");
+    let p = lang0002::lower_ssa(src).expect("ruven lower_ssa");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/graphite_aot_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

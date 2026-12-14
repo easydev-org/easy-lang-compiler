@@ -20,7 +20,7 @@ deterministic, GC-free, OS-backed.
 A raw address (e.g. the `i64` returned by `mmap`) becomes indexable memory with an
 explicitly-typed local:
 
-```flint
+```lang0000
 let p: ref [i64; 512] = addr;   // addr is the mmap result
 p[i] = 42;                       // store through the mapping
 let x = p[i];                    // load

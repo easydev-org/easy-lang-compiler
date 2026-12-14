@@ -1,9 +1,9 @@
-// The script dialects (golike/kotlinlike/dartlike) compile DIRECTLY to SSA (mini_ssa), with
+// The script dialects (gorn5/kael5/dorn5) compile DIRECTLY to SSA (lang0005), with
 // no intermediate stack IR. This proves the stdlib surface runs correctly on the SSA path.
 use easy_lang_compiler::{lang0005, ssa::Interp};
 
 fn run(src: &str) -> Vec<String> {
-    Interp::run_program(&lang0005::golike_with_std(src).unwrap()).unwrap()
+    Interp::run_program(&lang0005::compile_gorn(src).unwrap()).unwrap()
 }
 
 #[test]

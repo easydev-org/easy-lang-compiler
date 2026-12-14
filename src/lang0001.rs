@@ -4058,7 +4058,6 @@ pub struct JadeLang;
 
 impl crate::plugin::Language for JadeLang {
     fn id(&self) -> &'static str { "lang0001" }
-    fn name(&self) -> &'static str { "jade" }
     fn runtime(&self) -> crate::plugin::RuntimeSpec {
         crate::plugin::RuntimeSpec { gc: crate::managed::GcPolicy::MarkSweep, kind: crate::plugin::ExecKind::TypedEvaluator }
     }
@@ -4071,7 +4070,7 @@ impl crate::plugin::Language for JadeLang {
     fn lower(&self, _src: &str) -> Result<crate::ssa::Program, crate::plugin::LangError> {
         // Jade's full semantics (T?, Result/?, null narrowing) live in the typed evaluator;
         // the shared-IR lowering covers a subset. For now the plugin reports it via run_typed.
-        Err(crate::plugin::LangError::new(crate::plugin::Phase::Lower, "jade runs on its typed evaluator (see run_typed)"))
+        Err(crate::plugin::LangError::new(crate::plugin::Phase::Lower, "kael runs on its typed evaluator (see run_typed)"))
     }
     fn run_typed(&self, src: &str) -> Result<alloc::vec::Vec<alloc::string::String>, crate::plugin::LangError> {
         run(src).map_err(|e| crate::plugin::LangError::new(crate::plugin::Phase::Runtime, e))
@@ -4163,7 +4162,7 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
             // Fallback: a lambda that reached lowering un-lifted is lowered inline as a
             // no-capture closure is impossible without a lift pass; error clearly.
             let _ = (param, body);
-            return Err("jade ssa: lambda not lifted (internal)".into());
+            return Err("kael ssa: lambda not lifted (internal)".into());
         }
         Expr::Ok(x) => { let a = jssa_expr(b, x, fns)?; b.builtin(B::OkNew, &[a], STy::Unit) }
         Expr::Err(x) => { let a = jssa_expr(b, x, fns)?; b.builtin(B::ErrNew, &[a], STy::Unit) }
@@ -4222,7 +4221,7 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                 ">" => BinOp::Gt, "<=" => BinOp::Le, ">=" => BinOp::Ge,
                 "and" => BinOp::BitAnd, "or" => BinOp::BitOr, "xor" => BinOp::BitXor,
                 "shl" => BinOp::Shl, "shr" => BinOp::Shr, "ushr" => BinOp::Shr,
-                o => return Err(format!("jade ssa: bad op {}", o)),
+                o => return Err(format!("kael ssa: bad op {}", o)),
             };
             b.bin(o, a, c)
         }
@@ -5478,7 +5477,7 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                     b.bin(BinOp::Ge, idx, zero)
                 }
                 "substring" => { let a = jssa_expr(b, &args[0], fns)?; let c = jssa_expr(b, &args[1], fns)?; b.coll_op(CollOp::Slice, &[r, a, c]) }
-                other => return Err(format!("jade ssa: unknown method {}", other)),
+                other => return Err(format!("kael ssa: unknown method {}", other)),
             }
             }
         }
@@ -5998,7 +5997,7 @@ fn jssa_method(b: &mut Sb, r: Reg, mname: &str, args: &[Expr], fns: &alloc::coll
         "ends_with" => { let a = jssa_expr(b, &args[0], fns)?; b.builtin(B::EndsWith, &[r, a], STy::Bool) }
         "contains" => { let a = jssa_expr(b, &args[0], fns)?; let idx = b.builtin(B::Find, &[r, a], STy::I64); let zero = b.const_i64(0); b.bin(BinOp::Ge, idx, zero) }
         "substring" => { let a = jssa_expr(b, &args[0], fns)?; let c = jssa_expr(b, &args[1], fns)?; b.coll_op(CollOp::Slice, &[r, a, c]) }
-        other => return Err(format!("jade ssa: unknown method {}", other)),
+        other => return Err(format!("kael ssa: unknown method {}", other)),
     })
 }
 

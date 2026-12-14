@@ -1,6 +1,6 @@
 # easy compiler language plugin
-name = slate
-ext = slt
+name = lang0007
+ext = tir
 version = "0.1.0"
 abi = 1
 gc = mark-sweep

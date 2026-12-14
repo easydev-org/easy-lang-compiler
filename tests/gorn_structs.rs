@@ -55,7 +55,7 @@ fn struct_ref_param_function() {
 #[test]
 fn full_struct_example() {
     // the shipped example: structs + a ref-param function, both if-checks must pass -> ok == 3
-    let src = std::fs::read_to_string("examples/basalt_structs.bas").unwrap()
+    let src = std::fs::read_to_string("examples/gorn_structs.bas").unwrap()
         .replace("return ok", "print(ok)\n  return ok");
     assert_eq!(interp(&src), vec!["3"]);
     assert_eq!(native(&src), "3");

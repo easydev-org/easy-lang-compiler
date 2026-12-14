@@ -1371,107 +1371,33 @@ fn go_method(b: &mut FnBuilder, ci: &mut Ci, n: &str, p: usize) -> Result<Option
                         "trim" | "trimSpace" | "strip" => { q = ci.expect(q, ")")?; return Ok(Some((b.builtin(crate::ir::B::Strip, &[recv], crate::ssa::Ty::Str), q))); }
                         "find" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; return Ok(Some((b.builtin(crate::ir::B::Find, &[recv, a], crate::ssa::Ty::I64), q))); }
                         "lastIndexOf" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; return Ok(Some((b.builtin(crate::ir::B::LastIndex, &[recv, a], crate::ssa::Ty::I64), q))); }
-                        "capitalize" => {
-                            // Upper-case the first byte, keep the rest.
-                            q = ci.expect(q, ")")?;
-                            let one = b.const_i64(1);
-                            let zero0 = b.const_i64(0);
-                            let head = b.coll_op(crate::ssa::CollOp::Slice, &[recv, zero0, one]);
-                            let tl = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
-                            let ln = tl;
-                            let tail = b.coll_op(crate::ssa::CollOp::Slice, &[recv, one, ln]);
-                            let hu = b.builtin(crate::ir::B::Upper, &[head], crate::ssa::Ty::Str);
-                            return Ok(Some((b.bin(BinOp::Add, hu, tail), q)));
-                        }
-                        "padStart" | "padEnd" => {
-                            // padStart(n, c): repeat c until len == n, then prepend (start) / append (end).
-                            let (nreg, nq) = bool_expr(b, ci, q)?; q = nq;
-                            q = ci.expect(q, ",")?;
-                            let (creg, nq2) = bool_expr(b, ci, q)?; q = nq2;
-                            q = ci.expect(q, ")")?;
-                            let clen = b.coll_op(crate::ssa::CollOp::Len, &[creg]);
-                            // need = n - len(recv); pad = c repeated ceil(need/clen) times
-                            let rlen = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
-                            let need = b.bin(BinOp::Sub, nreg, rlen);
-                            let empty0 = b.const_str("");
-                            let outc = b.ref_new(empty0);
-                            let zero1 = b.const_i64(0);
-                            let kc = b.ref_new(zero1);
-                            let one = b.const_i64(1);
-                            let z = b.const_i64(0);
-                            b.while_loop(
-                                |bb| { let cur = bb.ref_get(outc); let curlen = bb.coll_op(crate::ssa::CollOp::Len, &[cur]); Ok(bb.bin(BinOp::Lt, curlen, need)) },
-                                |bb| { let cur = bb.ref_get(outc); let nv = bb.bin(BinOp::Add, cur, creg); bb.ref_set(outc, nv); let _ = (kc, one, z); Ok(()) },
-                            ).map_err(|e| alloc::format!("{}", e))?;
-                            let padding = b.ref_get(outc);
-                            // truncate padding to exactly `need` bytes
-                            let pad_trunc = b.coll_op(crate::ssa::CollOp::Slice, &[padding, z, need]);
-                            let res = if m == "padStart" { b.bin(BinOp::Add, pad_trunc, recv) } else { b.bin(BinOp::Add, recv, pad_trunc) };
-                            return Ok(Some((res, q)));
-                        }
+                        "capitalize" => { return go_capitalize(b, ci, &n, &m, recv, q); }
+                        "padStart" | "padEnd" => { return go_pad(b, ci, &n, &m, recv, q); }
                         "capitalize_placeholder" => {}
-                        "substring" => {
-                            let (a, nq) = bool_expr(b, ci, q)?; q = nq;
-                            q = ci.expect(q, ",")?;
-                            let (c, nq2) = bool_expr(b, ci, q)?; q = nq2;
-                            q = ci.expect(q, ")")?;
-                            return Ok(Some((b.coll_op(crate::ssa::CollOp::Slice, &[recv, a, c]), q)));
-                        }
+                        "substring" => { return go_substr(b, ci, &n, &m, recv, q); }
                         "replace" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ",")?; let (c, nq2) = bool_expr(b, ci, q)?; q = nq2; q = ci.expect(q, ")")?; return Ok(Some((b.builtin(crate::ir::B::Replace, &[recv, a, c], crate::ssa::Ty::Str), q))); }
                         "split" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Split, &[recv, a], crate::ssa::Ty::Unit); return Ok(Some(chain_method(b, ci, v, Var::List, q)?)); }
                         "get" => { let (i, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; let v = if matches!(ci.vars.get(&n), Some(Var::Dict)) { b.coll_op(crate::ssa::CollOp::DictGet, &[recv, i]) } else if matches!(ci.vars.get(&n), Some(Var::Vec)) { b.vec_op(VecOp::Get, &[recv, i]) } else { b.coll_op(crate::ssa::CollOp::ListGet, &[recv, i]) }; return Ok(Some(chain_method(b, ci, v, Var::List, q)?)); }
                         "sum" => { q = ci.expect(q, ")")?; return Ok(Some((b.builtin(crate::ir::B::Sum, &[recv], crate::ssa::Ty::I64), q))); }
                         "min" => { q = ci.expect(q, ")")?; return Ok(Some((b.builtin(crate::ir::B::MinList, &[recv], crate::ssa::Ty::I64), q))); }
                         "max" => { q = ci.expect(q, ")")?; return Ok(Some((b.builtin(crate::ir::B::MaxList, &[recv], crate::ssa::Ty::I64), q))); }
-                        "repeat" => {
-                            let (cnt, nq) = bool_expr(b, ci, q)?; q = nq;
-                            q = ci.expect(q, ")")?;
-                            // out = ""; for k in 0..n { out = out + recv }
-                            let empty = b.const_str("");
-                            let oc = b.ref_new(empty);
-                            let zero = b.const_i64(0);
-                            let kc = b.ref_new(zero);
-                            let one = b.const_i64(1);
-                            let src = recv;
-                            b.while_loop(
-                                |bb| { let k = bb.ref_get(kc); Ok(bb.bin(BinOp::Lt, k, cnt)) },
-                                |bb| { let cur = bb.ref_get(oc); let nv = bb.bin(BinOp::Add, cur, src); bb.ref_set(oc, nv); let k = bb.ref_get(kc); let nk = bb.bin(BinOp::Add, k, one); bb.ref_set(kc, nk); Ok(()) },
-                            ).map_err(|e| alloc::format!("{}", e))?;
-                            return Ok(Some((b.ref_get(oc), q)));
-                        }
+                        "repeat" => { return go_repeat(b, ci, &n, &m, recv, q); }
                         "hasPrefix" | "hasSuffix" | "startsWith" | "endsWith" => {
                             let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?;
                             let op = if matches!(m.as_str(), "hasPrefix" | "startsWith") { crate::ir::B::StartsWith } else { crate::ir::B::EndsWith };
                             return Ok(Some((b.builtin(op, &[recv, a], crate::ssa::Ty::Bool), q)));
                         }
-                        "avg" => {
-                            // mean of an int list (integer division).
-                            q = ci.expect(q, ")")?;
-                            let sm = b.builtin(crate::ir::B::Sum, &[recv], crate::ssa::Ty::I64);
-                            let ln = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
-                            return Ok(Some((b.bin(BinOp::Div, sm, ln), q)));
-                        }
+                        "avg" => { return go_avg(b, ci, &n, &m, recv, q); }
                         "contains" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; return Ok(Some((b.builtin(crate::ir::B::Contains, &[recv, a], crate::ssa::Ty::Bool), q))); }
                         "indexOf" | "index_of" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; return Ok(Some((b.builtin(crate::ir::B::IndexOf, &[recv, a], crate::ssa::Ty::I64), q))); }
                         "containsKey" | "hasKey" => { let (k, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; let ks = b.builtin(crate::ir::B::Keys, &[recv], crate::ssa::Ty::Unit); return Ok(Some((b.builtin(crate::ir::B::Contains, &[ks, k], crate::ssa::Ty::Bool), q))); }
-                        "remove" => {
-                            // `m.remove(k)` — remove the key in place, returning its value (or 0 if absent).
-                            let (k, nq) = bool_expr(b, ci, q)?; q = nq;
-                            q = ci.expect(q, ")")?;
-                            let got = b.coll_op(crate::ssa::CollOp::DictGet, &[recv, k]);
-                            b.coll_op(crate::ssa::CollOp::DictRemove, &[recv, k]);
-                            return Ok(Some((got, q)));
-                        }
+                        "remove" => { return go_remove(b, ci, &n, &m, recv, q); }
                         "containsValue" => { let (v, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; let vs = b.builtin(crate::ir::B::Values, &[recv], crate::ssa::Ty::Unit); return Ok(Some((b.builtin(crate::ir::B::Contains, &[vs, v], crate::ssa::Ty::Bool), q))); }
                         "entries" => { q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Keys, &[recv], crate::ssa::Ty::Unit); return Ok(Some(chain_method(b, ci, v, Var::List, q)?)); }
                         "keys" => { q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Keys, &[recv], crate::ssa::Ty::Unit); return Ok(Some(chain_method(b, ci, v, Var::List, q)?)); }
                         "values" => { q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Values, &[recv], crate::ssa::Ty::Unit); return Ok(Some(chain_method(b, ci, v, Var::List, q)?)); }
                         "reversed" | "reverse" => { q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Reversed, &[recv], crate::ssa::Ty::Unit); return Ok(Some(chain_method(b, ci, v, Var::List, q)?)); }
-                        "sorted" | "sort" => {
-                            q = ci.expect(q, ")")?;
-                            gen_sort_inplace(b, recv);
-                            return Ok(Some(chain_method(b, ci, recv, Var::List, q)?));
-                        }
+                        "sorted" | "sort" => { return go_sorted(b, ci, &n, &m, recv, q); }
                         "sortedDescending" => {
                             q = ci.expect(q, ")")?;
                             gen_sort_inplace(b, recv);
@@ -1480,413 +1406,17 @@ fn go_method(b: &mut FnBuilder, ci: &mut Ci, n: &str, p: usize) -> Result<Option
                         }
                         "enumerate" => { q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Enumerate, &[recv], crate::ssa::Ty::Unit); return Ok(Some(chain_method(b, ci, v, Var::ListOfList, q)?)); }
                         "zip" => { let (a, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?; let v = b.builtin(crate::ir::B::Zip, &[recv, a], crate::ssa::Ty::Unit); return Ok(Some(chain_method(b, ci, v, Var::ListOfList, q)?)); }
-                        "distinct" => {
-                            q = ci.expect(q, ")")?;
-                            let len = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
-                            let zero = b.const_i64(0);
-                            let icell = b.ref_new(zero);
-                            let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
-                            let list = recv;
-                            b.while_loop(
-                                |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
-                                |bb| {
-                                    let i = bb.ref_get(icell);
-                                    let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
-                                    let idx = bb.builtin(crate::ir::B::IndexOf, &[acc, elem], crate::ssa::Ty::I64);
-                                    let z = bb.const_i64(0);
-                                    let present = bb.bin(BinOp::Ge, idx, z);
-                                    bb.if_else(present, |_| Ok(()), |c| { c.builtin(crate::ir::B::Append, &[acc, elem], crate::ssa::Ty::Unit); Ok(()) })?;
-                                    let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                                },
-                            ).map_err(|e| alloc::format!("{}", e))?;
-                            return Ok(Some(chain_method(b, ci, acc, Var::List, q)?));
-                        }
-                        "flatten" => {
-                            q = ci.expect(q, ")")?;
-                            let len = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
-                            let zero = b.const_i64(0);
-                            let icell = b.ref_new(zero);
-                            let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
-                            let list = recv;
-                            b.while_loop(
-                                |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
-                                |bb| {
-                                    let i = bb.ref_get(icell);
-                                    let sub = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
-                                    let slen = bb.coll_op(crate::ssa::CollOp::Len, &[sub]);
-                                    let jc = bb.ref_new(zero);
-                                    bb.while_loop(
-                                        |c| { let j = c.ref_get(jc); Ok(c.bin(BinOp::Lt, j, slen)) },
-                                        |c| { let j = c.ref_get(jc); let e2 = c.coll_op(crate::ssa::CollOp::ListGet, &[sub, j]); c.builtin(crate::ir::B::Append, &[acc, e2], crate::ssa::Ty::Unit); let one = c.const_i64(1); let nj = c.bin(BinOp::Add, j, one); c.ref_set(jc, nj); Ok(()) },
-                                    ).map_err(|e| alloc::format!("{}", e))?;
-                                    let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                                },
-                            ).map_err(|e| alloc::format!("{}", e))?;
-                            return Ok(Some((acc, q)));
-                        }
-                        "chunked" => {
-                            let (n, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?;
-                            let len = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
-                            let zero = b.const_i64(0);
-                            let icell = b.ref_new(zero);
-                            let out = b.coll_op(crate::ssa::CollOp::NewList, &[]);
-                            let list = recv;
-                            b.while_loop(
-                                |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
-                                |bb| {
-                                    let i = bb.ref_get(icell);
-                                    let grp = bb.coll_op(crate::ssa::CollOp::NewList, &[]);
-                                    let jcell = bb.ref_new(zero);
-                                    bb.while_loop(
-                                        |c| { let j = c.ref_get(jcell); let inrange = c.bin(BinOp::Lt, j, n); let idx = c.bin(BinOp::Add, i, j); let inb = c.bin(BinOp::Lt, idx, len); Ok(c.bin(BinOp::And, inrange, inb)) },
-                                        |c| { let j = c.ref_get(jcell); let idx = c.bin(BinOp::Add, i, j); let elem = c.coll_op(crate::ssa::CollOp::ListGet, &[list, idx]); c.builtin(crate::ir::B::Append, &[grp, elem], crate::ssa::Ty::Unit); let one = c.const_i64(1); let nj = c.bin(BinOp::Add, j, one); c.ref_set(jcell, nj); Ok(()) })?;
-                                    bb.builtin(crate::ir::B::Append, &[out, grp], crate::ssa::Ty::Unit);
-                                    let ni = bb.bin(BinOp::Add, i, n); bb.ref_set(icell, ni); Ok(())
-                                }).map_err(|e| alloc::format!("{}", e))?;
-                            return Ok(Some((out, q)));
-                        }
-                        "windowed" => {
-                            let (n, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?;
-                            let len = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
-                            let zero = b.const_i64(0);
-                            let icell = b.ref_new(zero);
-                            let out = b.coll_op(crate::ssa::CollOp::NewList, &[]);
-                            let list = recv;
-                            let one0 = b.const_i64(1);
-                            let last = b.bin(BinOp::Sub, len, n);
-                            let count = b.bin(BinOp::Add, last, one0);
-                            b.while_loop(
-                                |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, count)) },
-                                |bb| {
-                                    let i = bb.ref_get(icell);
-                                    let grp = bb.coll_op(crate::ssa::CollOp::NewList, &[]);
-                                    let jcell = bb.ref_new(zero);
-                                    bb.while_loop(
-                                        |c| { let j = c.ref_get(jcell); Ok(c.bin(BinOp::Lt, j, n)) },
-                                        |c| { let j = c.ref_get(jcell); let idx = c.bin(BinOp::Add, i, j); let elem = c.coll_op(crate::ssa::CollOp::ListGet, &[list, idx]); c.builtin(crate::ir::B::Append, &[grp, elem], crate::ssa::Ty::Unit); let one = c.const_i64(1); let nj = c.bin(BinOp::Add, j, one); c.ref_set(jcell, nj); Ok(()) })?;
-                                    bb.builtin(crate::ir::B::Append, &[out, grp], crate::ssa::Ty::Unit);
-                                    let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                                }).map_err(|e| alloc::format!("{}", e))?;
-                            return Ok(Some((out, q)));
-                        }
-                        "take" | "drop" | "skip" => {
-                            let (n, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?;
-                            let len = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
-                            let is_take = m == "take";
-                            let zero = b.const_i64(0);
-                            let start = if is_take { zero } else { n };
-                            let list = recv;
-                            let end_cell = b.ref_new(len);
-                            if is_take { let lt = b.bin(BinOp::Lt, n, len); b.if_else(lt, |c| { c.ref_set(end_cell, n); Ok(()) }, |c| { c.ref_set(end_cell, len); Ok(()) }).map_err(|e| alloc::format!("{}", e))?; }
-                            let end = b.ref_get(end_cell);
-                            let icell = b.ref_new(start);
-                            let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
-                            b.while_loop(
-                                |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, end)) },
-                                |bb| {
-                                    let i = bb.ref_get(icell);
-                                    let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
-                                    bb.builtin(crate::ir::B::Append, &[acc, elem], crate::ssa::Ty::Unit);
-                                    let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                                },
-                            ).map_err(|e| alloc::format!("{}", e))?;
-                            return Ok(Some(chain_method(b, ci, acc, Var::List, q)?));
-                        }
-                        "associateBy" | "associateWith" | "groupBy" => {
-                            // associateBy(|x| key) / associateWith(|x| v) / groupBy(|x| key) -> dict
-                            let mut lp = q;
-                            if !matches!(ci.peek(lp), Some(Tk::Op(o)) if o == "|") { return Err(alloc::format!("`{}` needs a lambda", m)); }
-                            lp += 1;
-                            let mut params: Vec<String> = Vec::new();
-                            while !matches!(ci.peek(lp), Some(Tk::Op(o)) if o == "|") { if let Some(Tk::Id(id)) = ci.peek(lp).cloned() { params.push(id); } lp += 1; }
-                            lp += 1;
-                            let body_start = lp;
-                            let mut depth = 0i32;
-                            while let Some(t) = ci.peek(lp) { match t { Tk::Op(o) if o == "(" || o == "[" || o == "{" => depth += 1, Tk::Op(o) if o == ")" || o == "]" || o == "}" => { if depth == 0 { break; } depth -= 1; }, _ => {} } lp += 1; }
-                            let body_toks: Vec<Tk> = ci.toks[body_start..lp].to_vec();
-                            let close = ci.expect(lp, ")")?;
-                            let len = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
-                            let zero = b.const_i64(0);
-                            let icell = b.ref_new(zero);
-                            let map = b.coll_op(crate::ssa::CollOp::NewDict, &[]);
-                            let list = recv;
-                            let pn = params.first().cloned().unwrap_or_else(|| "__x".into());
-                            let body2 = body_toks.clone();
-                            let mm = m.clone();
-                            b.while_loop(
-                                |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
-                                |bb| {
-                                    let i = bb.ref_get(icell);
-                                    let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
-                                    bb.define(&pn, elem);
-                                    let mut ci2 = operand_ci(ci, body2.clone());
-                                    ci2.vars.insert(pn.clone(), Var::Scalar);
-                                    let mut bq = 0usize; let mut r2 = bb.const_i64(0);
-                                    while bq < ci2.toks.len() { let (r, nq) = bool_expr(bb, &mut ci2, bq).map_err(|e| crate::ssa::SsaError::Msg(e))?; r2 = r; bq = nq; if nq == bq { break; } }
-                                    if mm == "groupBy" {
-                                        let fresh = bb.coll_op(crate::ssa::CollOp::NewList, &[]);
-                                        let grp = bb.coll_op(crate::ssa::CollOp::DictGetOr, &[map, r2, fresh]);
-                                        bb.builtin(crate::ir::B::Append, &[grp, elem], crate::ssa::Ty::Unit);
-                                        bb.coll_op(crate::ssa::CollOp::DictSet, &[map, r2, grp]);
-                                    } else if mm == "associateWith" {
-                                        bb.coll_op(crate::ssa::CollOp::DictSet, &[map, elem, r2]);
-                                    } else {
-                                        bb.coll_op(crate::ssa::CollOp::DictSet, &[map, r2, elem]);
-                                    }
-                                    let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                                },
-                            ).map_err(|e| alloc::format!("{}", e))?;
-                            return Ok(Some(chain_method(b, ci, map, Var::Dict, close)?));
-                        }
-                        "partition" => {
-                            // partition(|x| pred) -> [matches, nonMatches]
-                            let mut lp = q;
-                            if !matches!(ci.peek(lp), Some(Tk::Op(o)) if o == "|") { return Err("partition needs a lambda |x| ...".into()); }
-                            lp += 1;
-                            let mut params: Vec<String> = Vec::new();
-                            while !matches!(ci.peek(lp), Some(Tk::Op(o)) if o == "|") { if let Some(Tk::Id(id)) = ci.peek(lp).cloned() { params.push(id); } lp += 1; }
-                            lp += 1;
-                            let body_start = lp;
-                            let mut depth = 0i32;
-                            while let Some(t) = ci.peek(lp) { match t { Tk::Op(o) if o == "(" || o == "[" || o == "{" => depth += 1, Tk::Op(o) if o == ")" || o == "]" || o == "}" => { if depth == 0 { break; } depth -= 1; }, _ => {} } lp += 1; }
-                            let body_toks: Vec<Tk> = ci.toks[body_start..lp].to_vec();
-                            let close = ci.expect(lp, ")")?;
-                            let len = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
-                            let zero = b.const_i64(0);
-                            let icell = b.ref_new(zero);
-                            let yes = b.coll_op(crate::ssa::CollOp::NewList, &[]);
-                            let no = b.coll_op(crate::ssa::CollOp::NewList, &[]);
-                            let list = recv;
-                            let pn = params.first().cloned().unwrap_or_else(|| "__x".into());
-                            let body2 = body_toks.clone();
-                            b.while_loop(
-                                |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
-                                |bb| {
-                                    let i = bb.ref_get(icell);
-                                    let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
-                                    bb.define(&pn, elem);
-                                    let mut ci2 = operand_ci(ci, body2.clone());
-                                    ci2.vars.insert(pn.clone(), Var::Scalar);
-                                    let mut bq = 0usize; let mut res = bb.const_i64(0);
-                                    while bq < ci2.toks.len() { let (r, nq) = bool_expr(bb, &mut ci2, bq).map_err(|e| crate::ssa::SsaError::Msg(e))?; res = r; bq = nq; if nq == bq { break; } }
-                                    bb.if_else(res, |c| { c.builtin(crate::ir::B::Append, &[yes, elem], crate::ssa::Ty::Unit); Ok(()) }, |c| { c.builtin(crate::ir::B::Append, &[no, elem], crate::ssa::Ty::Unit); Ok(()) })?;
-                                    let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                                },
-                            ).map_err(|e| alloc::format!("{}", e))?;
-                            let out = b.coll_op(crate::ssa::CollOp::NewList, &[yes, no]);
-                            return Ok(Some((out, close)));
-                        }
-                        "zipWith" => {
-                            // zipWith(other, |a, b| expr) — pair elements up to the shorter length.
-                            // Parse: first arg = other list expression, then a `|a, b| body` lambda.
-                            let (other, nq) = bool_expr(b, ci, q)?; let mut lp = nq;
-                            lp = ci.expect(lp, ",")?;
-                            if !matches!(ci.peek(lp), Some(Tk::Op(o)) if o == "|") { return Err("zipWith needs a lambda |a, b| ...".into()); }
-                            lp += 1;
-                            let mut params: Vec<String> = Vec::new();
-                            while !matches!(ci.peek(lp), Some(Tk::Op(o)) if o == "|") { if let Some(Tk::Id(id)) = ci.peek(lp).cloned() { params.push(id); } lp += 1; }
-                            lp += 1;
-                            let body_start = lp;
-                            let mut depth = 0i32;
-                            while let Some(t) = ci.peek(lp) { match t { Tk::Op(o) if o == "(" || o == "[" || o == "{" => depth += 1, Tk::Op(o) if o == ")" || o == "]" || o == "}" => { if depth == 0 { break; } depth -= 1; }, _ => {} } lp += 1; }
-                            let body_toks: Vec<Tk> = ci.toks[body_start..lp].to_vec();
-                            let close = ci.expect(lp, ")")?;
-                            let la = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
-                            let lb = b.coll_op(crate::ssa::CollOp::Len, &[other]);
-                            let lt = b.bin(BinOp::Lt, la, lb);
-                            let endc = b.ref_new(lb);
-                            b.if_else(lt, |c| { c.ref_set(endc, la); Ok(()) }, |c| { c.ref_set(endc, lb); Ok(()) }).map_err(|e| alloc::format!("{}", e))?;
-                            let end = b.ref_get(endc);
-                            let zero = b.const_i64(0);
-                            let icell = b.ref_new(zero);
-                            let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
-                            let a1 = recv; let b1 = other;
-                            let pa = params.first().cloned().unwrap_or_else(|| "__a".into());
-                            let pb = params.get(1).cloned().unwrap_or_else(|| "__b".into());
-                            let body2 = body_toks.clone();
-                            b.while_loop(
-                                |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, end)) },
-                                |bb| {
-                                    let i = bb.ref_get(icell);
-                                    let ea = bb.coll_op(crate::ssa::CollOp::ListGet, &[a1, i]);
-                                    let eb = bb.coll_op(crate::ssa::CollOp::ListGet, &[b1, i]);
-                                    bb.define(&pa, ea); bb.define(&pb, eb);
-                                    let mut ci2 = operand_ci(ci, body2.clone());
-                                    ci2.vars.insert(pa.clone(), Var::Scalar); ci2.vars.insert(pb.clone(), Var::Scalar);
-                                    let mut bq = 0usize; let mut res = bb.const_i64(0);
-                                    while bq < ci2.toks.len() { let (r, nq) = bool_expr(bb, &mut ci2, bq).map_err(|e| crate::ssa::SsaError::Msg(e))?; res = r; bq = nq; if nq == bq { break; } }
-                                    bb.builtin(crate::ir::B::Append, &[acc, res], crate::ssa::Ty::Unit);
-                                    let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                                },
-                            ).map_err(|e| alloc::format!("{}", e))?;
-                            return Ok(Some((acc, close)));
-                        }
+                        "distinct" => { return go_distinct(b, ci, &n, &m, recv, q); }
+                        "flatten" => { return go_flatten(b, ci, &n, &m, recv, q); }
+                        "chunked" => { return go_chunked(b, ci, &n, &m, recv, q); }
+                        "windowed" => { return go_windowed(b, ci, &n, &m, recv, q); }
+                        "take" | "drop" | "skip" => { return go_takedrop(b, ci, &n, &m, recv, q); }
+                        "associateBy" | "associateWith" | "groupBy" => { return go_assoc(b, ci, &n, &m, recv, q); }
+                        "partition" => { return go_partition(b, ci, &n, &m, recv, q); }
+                        "zipWith" => { return go_zipwith(b, ci, &n, &m, recv, q); }
                         "map" | "filter" | "fold" | "flatMap" | "any" | "all" | "countIf"
                         | "takeWhile" | "dropWhile" | "firstWhere" => {
-                            // map/filter/flatMap(|x| expr), fold([init,] |a,x| expr), any/all/countIf(|x| pred).
-                            // `fold` accepts the init BEFORE the lambda (Gorn/Kotlin form `fold(0, |a,b| ..)`).
-                            let mut lp = q;
-                            let mut fold_init_first: Option<Reg> = None;
-                            if m == "fold" && !matches!(ci.peek(lp), Some(Tk::Op(o)) if o == "|") {
-                                // init expression up to the ',' then the lambda.
-                                let (ir, nlp) = bool_expr(b, ci, lp)?; lp = nlp;
-                                fold_init_first = Some(ir);
-                                lp = ci.expect(lp, ",")?;
-                            }
-                            if !matches!(ci.peek(lp), Some(Tk::Op(o)) if o == "|") { return Err(alloc::format!("`{}` needs a lambda |x| ... (got {:?} at {})", m, ci.peek(lp), lp)); }
-                            lp += 1;
-                            let mut params: Vec<String> = Vec::new();
-                            while !matches!(ci.peek(lp), Some(Tk::Op(o)) if o == "|") {
-                                match ci.peek(lp).cloned() { Some(Tk::Id(id)) => params.push(id), _ => {} }
-                                lp += 1;
-                            }
-                            lp += 1; // consume closing '|'
-                            let body_start = lp;
-                            // body runs until the ',' (for fold's init) or ')' at depth 0.
-                            let mut depth = 0i32;
-                            while let Some(t) = ci.peek(lp) {
-                                match t { Tk::Op(o) if o == "(" || o == "[" || o == "{" => depth += 1, Tk::Op(o) if o == ")" || o == "]" || o == "}" => { if depth == 0 { break; } depth -= 1; }, Tk::Op(o) if o == "," && depth == 0 => break, _ => {} }
-                                lp += 1;
-                            }
-                            let body_end = lp;
-                            let body_toks: Vec<Tk> = ci.toks[body_start..body_end].to_vec();
-                            // optional init for fold AFTER the lambda (|a,x| expr, init) — but the
-                            // common Gorn form has the init BEFORE the lambda (handled above).
-                            let mut init_reg: Option<Reg> = fold_init_first;
-                            if m == "fold" && init_reg.is_none() && matches!(ci.peek(lp), Some(Tk::Op(o)) if o == ",") {
-                                lp += 1;
-                                let (ir, nlp) = bool_expr(b, ci, lp)?; lp = nlp; init_reg = Some(ir);
-                            }
-                            let close = ci.expect(lp, ")")?;
-                            // any/all/countIf(|x| pred): scan with a boolean/count accumulator.
-                            if matches!(m.as_str(), "any" | "all" | "countIf") {
-                                let len = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
-                                let z0 = b.const_i64(0);
-                                let icell = b.ref_new(z0);
-                                let pn = params.first().cloned().unwrap_or_else(|| "__x".into());
-                                let body2 = body_toks.clone();
-                                // any: acc=false, set true when pred; all: acc=true, set false when !pred;
-                                // countIf: acc=0, +=1 when pred.
-                                let is_any = m == "any"; let is_all = m == "all";
-                                let initc = if is_all { b.const_bool(true) } else { b.const_i64(0) };
-                                let accv = b.ref_new(initc);
-                                b.while_loop(
-                                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
-                                    |bb| {
-                                        let i = bb.ref_get(icell);
-                                        let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[recv, i]);
-                                        bb.define(&pn, elem);
-                                        let mut ci2 = operand_ci(ci, body2.clone());
-                                        ci2.vars.insert(pn.clone(), Var::Scalar);
-                                        let mut bq = 0usize; let mut res = bb.const_i64(0);
-                                        while bq < ci2.toks.len() { let (r, nq) = bool_expr(bb, &mut ci2, bq).map_err(|e| crate::ssa::SsaError::Msg(e))?; res = r; bq = nq; if nq == bq { break; } }
-                                        if is_any { let cur = bb.ref_get(accv); let o = bb.bin(BinOp::Or, cur, res); bb.ref_set(accv, o); }
-                                        else if is_all { let cur = bb.ref_get(accv); let o = bb.bin(BinOp::And, cur, res); bb.ref_set(accv, o); }
-                                        else { let cur = bb.ref_get(accv); let o = bb.bin(BinOp::Add, cur, res); bb.ref_set(accv, o); }
-                                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                                    },
-                                ).map_err(|e| alloc::format!("{}", e))?;
-                                return Ok(Some((b.ref_get(accv), close)));
-                            }
-                            // Build the loop over recv (a list).
-                            let len = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
-                            let zero = b.const_i64(0);
-                            let icell = b.ref_new(zero);
-                            let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
-                            let recv2 = recv; let recv3 = recv;
-                            if m == "takeWhile" || m == "dropWhile" || m == "firstWhere" {
-                                // These need a "decided" flag: takeWhile stops appending after the
-                                // first false; dropWhile starts appending after the first false;
-                                // firstWhere records the first matching element and stops.
-                                let pn0 = params.first().cloned().unwrap_or_else(|| "__x".into());
-                                let body0 = body_toks.clone();
-                                // decided: 0 = still deciding, 1 = done deciding
-                                let z0 = b.const_i64(0);
-                                let done0 = b.ref_new(z0);
-                                let found0 = b.ref_new(z0);
-                                let src0 = recv;
-                                b.while_loop(
-                                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
-                                    |bb| {
-                                        let i = bb.ref_get(icell);
-                                        let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[src0, i]);
-                                        bb.define(&pn0, elem);
-                                        let mut ci2 = operand_ci(ci, body0.clone());
-                                        ci2.vars.insert(pn0.clone(), Var::Scalar);
-                                        let mut bq = 0usize; let mut pred = bb.const_i64(0);
-                                        while bq < ci2.toks.len() { let (r, nq) = bool_expr(bb, &mut ci2, bq).map_err(|e| crate::ssa::SsaError::Msg(e))?; pred = r; bq = nq; if nq == bq { break; } }
-                                        let decided = bb.ref_get(done0);
-                                        let not_done = { let z = bb.const_i64(0); bb.bin(BinOp::Eq, decided, z) };
-                                        if m == "takeWhile" {
-                                            // append while pred; once pred false, stop & mark decided
-                                            let do_it = bb.bin(BinOp::And, not_done, pred);
-                                            bb.if_else(do_it, |c| { c.builtin(crate::ir::B::Append, &[acc, elem], crate::ssa::Ty::Unit); Ok(()) }, |_| Ok(()))?;
-                                            bb.if_else(pred, |_| Ok(()), |c| { let one = c.const_i64(1); c.ref_set(done0, one); Ok(()) })?;
-                                        } else if m == "dropWhile" {
-                                            // skip while pred (still deciding); on first false mark decided and append
-                                            bb.if_else(pred, |_| Ok(()), |c| { let one = c.const_i64(1); c.ref_set(done0, one); Ok(()) })?;
-                                            let now_decided = { let z = bb.const_i64(0); let d = bb.ref_get(done0); bb.bin(BinOp::Ne, d, z) };
-                                            bb.if_else(now_decided, |c| { c.builtin(crate::ir::B::Append, &[acc, elem], crate::ssa::Ty::Unit); Ok(()) }, |_| Ok(()))?;
-                                        } else {
-                                            // firstWhere: record the first matching element, then stop
-                                            let hit = bb.bin(BinOp::And, not_done, pred);
-                                            bb.if_else(hit, |c| { c.ref_set(found0, elem); let one = c.const_i64(1); c.ref_set(done0, one); Ok(()) }, |_| Ok(()))?;
-                                        }
-                                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                                    },
-                                ).map_err(|e| alloc::format!("{}", e))?;
-                                if m == "firstWhere" { return Ok(Some((b.ref_get(found0), close))); }
-                                return Ok(Some((acc, close)));
-                            }
-                            if m == "fold" {
-                                let init = init_reg.unwrap_or_else(|| b.const_i64(0));
-                                let accv = b.ref_new(init);
-                                let an = params.first().cloned().unwrap_or_else(|| "__a".into());
-                                let xn = params.get(1).cloned().unwrap_or_else(|| "__x".into());
-                                let body2 = body_toks.clone();
-                                b.while_loop(
-                                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
-                                    |bb| {
-                                        let i = bb.ref_get(icell);
-                                        let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[recv2, i]);
-                                        let cur = bb.ref_get(accv);
-                                        bb.define(&an, cur); bb.define(&xn, elem);
-                                        let mut ci2 = operand_ci(ci, body2.clone());
-                                        ci2.vars.insert(an.clone(), Var::Scalar); ci2.vars.insert(xn.clone(), Var::Scalar);
-                                        let mut bq = 0usize; let mut lr = bb.const_i64(0);
-                                        while bq < ci2.toks.len() { let (r, nq) = bool_expr(bb, &mut ci2, bq).map_err(|e| crate::ssa::SsaError::Msg(e))?; lr = r; bq = nq; if nq == bq { break; } }
-                                        bb.ref_set(accv, lr);
-                                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                                    },
-                                ).map_err(|e| alloc::format!("{}", e))?;
-                                return Ok(Some((b.ref_get(accv), close)));
-                            }
-                            let pn = params.first().cloned().unwrap_or_else(|| "__x".into());
-                            let body2 = body_toks.clone();
-                            let mm = m.clone();
-                            b.while_loop(
-                                |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
-                                |bb| {
-                                    let i = bb.ref_get(icell);
-                                    let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[recv3, i]);
-                                    bb.define(&pn, elem);
-                                    let mut ci2 = operand_ci(ci, body2.clone());
-                                    ci2.vars.insert(pn.clone(), Var::Scalar);
-                                    let mut bq = 0usize; let mut res = bb.const_i64(0);
-                                    while bq < ci2.toks.len() { let (r, nq) = bool_expr(bb, &mut ci2, bq).map_err(|e| crate::ssa::SsaError::Msg(e))?; res = r; bq = nq; if nq == bq { break; } }
-                                    if mm == "map" { bb.builtin(crate::ir::B::Append, &[acc, res], crate::ssa::Ty::Unit); }
-                                    else if mm == "flatMap" {
-                                        let rlen = bb.coll_op(crate::ssa::CollOp::Len, &[res]);
-                                        let jc = bb.ref_new(zero);
-                                        bb.while_loop(
-                                            |cc| { let j = cc.ref_get(jc); Ok(cc.bin(BinOp::Lt, j, rlen)) },
-                                            |cc| { let j = cc.ref_get(jc); let e2 = cc.coll_op(crate::ssa::CollOp::ListGet, &[res, j]); cc.builtin(crate::ir::B::Append, &[acc, e2], crate::ssa::Ty::Unit); let one = cc.const_i64(1); let nj = cc.bin(BinOp::Add, j, one); cc.ref_set(jc, nj); Ok(()) })?;
-                                    }
-                                    else { bb.if_else(res, |c| { c.builtin(crate::ir::B::Append, &[acc, elem], crate::ssa::Ty::Unit); Ok(()) }, |_| Ok(()))?; }
-                                    let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                                },
-                            ).map_err(|e| alloc::format!("{}", e))?;
-                            return Ok(Some(chain_method(b, ci, acc, Var::List, close)?));
+                            return go_method_lambda(b, ci, &n, &m, recv, q);
                         }
                         "first" => { q = ci.expect(q, ")")?; let z = b.const_i64(0); let v = b.coll_op(crate::ssa::CollOp::ListGet, &[recv, z]); return Ok(Some(chain_method(b, ci, v, Var::List, q)?)); }
                         "firstOrNull" | "lastOrNull" => {
@@ -1923,4 +1453,541 @@ fn go_method(b: &mut FnBuilder, ci: &mut Ci, n: &str, p: usize) -> Result<Option
                 }
             }
     Ok(None)
+}
+
+/// Lambda-taking list methods (`map`/`filter`/`fold`/`flatMap`/`any`/`all`/...) for Gorn, split
+/// out of `go_method`. `q` points just past `(`.
+#[allow(clippy::too_many_arguments)]
+fn go_method_lambda(b: &mut FnBuilder, ci: &mut Ci, n: &str, m: &str, recv: Reg, q: usize) -> Result<Option<(Reg, usize)>, String> {
+    // map/filter/flatMap(|x| expr), fold([init,] |a,x| expr), any/all/countIf(|x| pred).
+    // `fold` accepts the init BEFORE the lambda (Gorn/Kotlin form `fold(0, |a,b| ..)`).
+    let mut lp = q;
+    let mut fold_init_first: Option<Reg> = None;
+    if m == "fold" && !matches!(ci.peek(lp), Some(Tk::Op(o)) if o == "|") {
+        // init expression up to the ',' then the lambda.
+        let (ir, nlp) = bool_expr(b, ci, lp)?; lp = nlp;
+        fold_init_first = Some(ir);
+        lp = ci.expect(lp, ",")?;
+    }
+    if !matches!(ci.peek(lp), Some(Tk::Op(o)) if o == "|") { return Err(alloc::format!("`{}` needs a lambda |x| ... (got {:?} at {})", m, ci.peek(lp), lp)); }
+    lp += 1;
+    let mut params: Vec<String> = Vec::new();
+    while !matches!(ci.peek(lp), Some(Tk::Op(o)) if o == "|") {
+        match ci.peek(lp).cloned() { Some(Tk::Id(id)) => params.push(id), _ => {} }
+        lp += 1;
+    }
+    lp += 1; // consume closing '|'
+    let body_start = lp;
+    // body runs until the ',' (for fold's init) or ')' at depth 0.
+    let mut depth = 0i32;
+    while let Some(t) = ci.peek(lp) {
+        match t { Tk::Op(o) if o == "(" || o == "[" || o == "{" => depth += 1, Tk::Op(o) if o == ")" || o == "]" || o == "}" => { if depth == 0 { break; } depth -= 1; }, Tk::Op(o) if o == "," && depth == 0 => break, _ => {} }
+        lp += 1;
+    }
+    let body_end = lp;
+    let body_toks: Vec<Tk> = ci.toks[body_start..body_end].to_vec();
+    // optional init for fold AFTER the lambda (|a,x| expr, init) — but the
+    // common Gorn form has the init BEFORE the lambda (handled above).
+    let mut init_reg: Option<Reg> = fold_init_first;
+    if m == "fold" && init_reg.is_none() && matches!(ci.peek(lp), Some(Tk::Op(o)) if o == ",") {
+        lp += 1;
+        let (ir, nlp) = bool_expr(b, ci, lp)?; lp = nlp; init_reg = Some(ir);
+    }
+    let close = ci.expect(lp, ")")?;
+    // any/all/countIf(|x| pred): scan with a boolean/count accumulator.
+    if matches!(m, "any" | "all" | "countIf") {
+        let len = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
+        let z0 = b.const_i64(0);
+        let icell = b.ref_new(z0);
+        let pn = params.first().cloned().unwrap_or_else(|| "__x".into());
+        let body2 = body_toks.clone();
+        // any: acc=false, set true when pred; all: acc=true, set false when !pred;
+        // countIf: acc=0, +=1 when pred.
+        let is_any = m == "any"; let is_all = m == "all";
+        let initc = if is_all { b.const_bool(true) } else { b.const_i64(0) };
+        let accv = b.ref_new(initc);
+        b.while_loop(
+            |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+            |bb| {
+                let i = bb.ref_get(icell);
+                let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[recv, i]);
+                bb.define(&pn, elem);
+                let mut ci2 = operand_ci(ci, body2.clone());
+                ci2.vars.insert(pn.clone(), Var::Scalar);
+                let mut bq = 0usize; let mut res = bb.const_i64(0);
+                while bq < ci2.toks.len() { let (r, nq) = bool_expr(bb, &mut ci2, bq).map_err(|e| crate::ssa::SsaError::Msg(e))?; res = r; bq = nq; if nq == bq { break; } }
+                if is_any { let cur = bb.ref_get(accv); let o = bb.bin(BinOp::Or, cur, res); bb.ref_set(accv, o); }
+                else if is_all { let cur = bb.ref_get(accv); let o = bb.bin(BinOp::And, cur, res); bb.ref_set(accv, o); }
+                else { let cur = bb.ref_get(accv); let o = bb.bin(BinOp::Add, cur, res); bb.ref_set(accv, o); }
+                let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+            },
+        ).map_err(|e| alloc::format!("{}", e))?;
+        return Ok(Some((b.ref_get(accv), close)));
+    }
+    // Build the loop over recv (a list).
+    let len = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
+    let zero = b.const_i64(0);
+    let icell = b.ref_new(zero);
+    let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+    let recv2 = recv; let recv3 = recv;
+    if m == "takeWhile" || m == "dropWhile" || m == "firstWhere" {
+        // These need a "decided" flag: takeWhile stops appending after the
+        // first false; dropWhile starts appending after the first false;
+        // firstWhere records the first matching element and stops.
+        let pn0 = params.first().cloned().unwrap_or_else(|| "__x".into());
+        let body0 = body_toks.clone();
+        // decided: 0 = still deciding, 1 = done deciding
+        let z0 = b.const_i64(0);
+        let done0 = b.ref_new(z0);
+        let found0 = b.ref_new(z0);
+        let src0 = recv;
+        b.while_loop(
+            |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+            |bb| {
+                let i = bb.ref_get(icell);
+                let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[src0, i]);
+                bb.define(&pn0, elem);
+                let mut ci2 = operand_ci(ci, body0.clone());
+                ci2.vars.insert(pn0.clone(), Var::Scalar);
+                let mut bq = 0usize; let mut pred = bb.const_i64(0);
+                while bq < ci2.toks.len() { let (r, nq) = bool_expr(bb, &mut ci2, bq).map_err(|e| crate::ssa::SsaError::Msg(e))?; pred = r; bq = nq; if nq == bq { break; } }
+                let decided = bb.ref_get(done0);
+                let not_done = { let z = bb.const_i64(0); bb.bin(BinOp::Eq, decided, z) };
+                if m == "takeWhile" {
+                    // append while pred; once pred false, stop & mark decided
+                    let do_it = bb.bin(BinOp::And, not_done, pred);
+                    bb.if_else(do_it, |c| { c.builtin(crate::ir::B::Append, &[acc, elem], crate::ssa::Ty::Unit); Ok(()) }, |_| Ok(()))?;
+                    bb.if_else(pred, |_| Ok(()), |c| { let one = c.const_i64(1); c.ref_set(done0, one); Ok(()) })?;
+                } else if m == "dropWhile" {
+                    // skip while pred (still deciding); on first false mark decided and append
+                    bb.if_else(pred, |_| Ok(()), |c| { let one = c.const_i64(1); c.ref_set(done0, one); Ok(()) })?;
+                    let now_decided = { let z = bb.const_i64(0); let d = bb.ref_get(done0); bb.bin(BinOp::Ne, d, z) };
+                    bb.if_else(now_decided, |c| { c.builtin(crate::ir::B::Append, &[acc, elem], crate::ssa::Ty::Unit); Ok(()) }, |_| Ok(()))?;
+                } else {
+                    // firstWhere: record the first matching element, then stop
+                    let hit = bb.bin(BinOp::And, not_done, pred);
+                    bb.if_else(hit, |c| { c.ref_set(found0, elem); let one = c.const_i64(1); c.ref_set(done0, one); Ok(()) }, |_| Ok(()))?;
+                }
+                let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+            },
+        ).map_err(|e| alloc::format!("{}", e))?;
+        if m == "firstWhere" { return Ok(Some((b.ref_get(found0), close))); }
+        return Ok(Some((acc, close)));
+    }
+    if m == "fold" {
+        let init = init_reg.unwrap_or_else(|| b.const_i64(0));
+        let accv = b.ref_new(init);
+        let an = params.first().cloned().unwrap_or_else(|| "__a".into());
+        let xn = params.get(1).cloned().unwrap_or_else(|| "__x".into());
+        let body2 = body_toks.clone();
+        b.while_loop(
+            |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+            |bb| {
+                let i = bb.ref_get(icell);
+                let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[recv2, i]);
+                let cur = bb.ref_get(accv);
+                bb.define(&an, cur); bb.define(&xn, elem);
+                let mut ci2 = operand_ci(ci, body2.clone());
+                ci2.vars.insert(an.clone(), Var::Scalar); ci2.vars.insert(xn.clone(), Var::Scalar);
+                let mut bq = 0usize; let mut lr = bb.const_i64(0);
+                while bq < ci2.toks.len() { let (r, nq) = bool_expr(bb, &mut ci2, bq).map_err(|e| crate::ssa::SsaError::Msg(e))?; lr = r; bq = nq; if nq == bq { break; } }
+                bb.ref_set(accv, lr);
+                let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+            },
+        ).map_err(|e| alloc::format!("{}", e))?;
+        return Ok(Some((b.ref_get(accv), close)));
+    }
+    let pn = params.first().cloned().unwrap_or_else(|| "__x".into());
+    let body2 = body_toks.clone();
+    let mm = m.clone();
+    b.while_loop(
+        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+        |bb| {
+            let i = bb.ref_get(icell);
+            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[recv3, i]);
+            bb.define(&pn, elem);
+            let mut ci2 = operand_ci(ci, body2.clone());
+            ci2.vars.insert(pn.clone(), Var::Scalar);
+            let mut bq = 0usize; let mut res = bb.const_i64(0);
+            while bq < ci2.toks.len() { let (r, nq) = bool_expr(bb, &mut ci2, bq).map_err(|e| crate::ssa::SsaError::Msg(e))?; res = r; bq = nq; if nq == bq { break; } }
+            if mm == "map" { bb.builtin(crate::ir::B::Append, &[acc, res], crate::ssa::Ty::Unit); }
+            else if mm == "flatMap" {
+                let rlen = bb.coll_op(crate::ssa::CollOp::Len, &[res]);
+                let jc = bb.ref_new(zero);
+                bb.while_loop(
+                    |cc| { let j = cc.ref_get(jc); Ok(cc.bin(BinOp::Lt, j, rlen)) },
+                    |cc| { let j = cc.ref_get(jc); let e2 = cc.coll_op(crate::ssa::CollOp::ListGet, &[res, j]); cc.builtin(crate::ir::B::Append, &[acc, e2], crate::ssa::Ty::Unit); let one = cc.const_i64(1); let nj = cc.bin(BinOp::Add, j, one); cc.ref_set(jc, nj); Ok(()) })?;
+            }
+            else { bb.if_else(res, |c| { c.builtin(crate::ir::B::Append, &[acc, elem], crate::ssa::Ty::Unit); Ok(()) }, |_| Ok(()))?; }
+            let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+        },
+    ).map_err(|e| alloc::format!("{}", e))?;
+    return Ok(Some(chain_method(b, ci, acc, Var::List, close)?));
+}
+
+/// A Gorn method family ("associateBy"), split out of `go_method`. `q` points just past `(`.
+#[allow(clippy::too_many_arguments)]
+fn go_assoc(b: &mut FnBuilder, ci: &mut Ci, n: &str, m: &str, recv: Reg, mut q: usize) -> Result<Option<(Reg, usize)>, String> {
+    // associateBy(|x| key) / associateWith(|x| v) / groupBy(|x| key) -> dict
+    let mut lp = q;
+    if !matches!(ci.peek(lp), Some(Tk::Op(o)) if o == "|") { return Err(alloc::format!("`{}` needs a lambda", m)); }
+    lp += 1;
+    let mut params: Vec<String> = Vec::new();
+    while !matches!(ci.peek(lp), Some(Tk::Op(o)) if o == "|") { if let Some(Tk::Id(id)) = ci.peek(lp).cloned() { params.push(id); } lp += 1; }
+    lp += 1;
+    let body_start = lp;
+    let mut depth = 0i32;
+    while let Some(t) = ci.peek(lp) { match t { Tk::Op(o) if o == "(" || o == "[" || o == "{" => depth += 1, Tk::Op(o) if o == ")" || o == "]" || o == "}" => { if depth == 0 { break; } depth -= 1; }, _ => {} } lp += 1; }
+    let body_toks: Vec<Tk> = ci.toks[body_start..lp].to_vec();
+    let close = ci.expect(lp, ")")?;
+    let len = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
+    let zero = b.const_i64(0);
+    let icell = b.ref_new(zero);
+    let map = b.coll_op(crate::ssa::CollOp::NewDict, &[]);
+    let list = recv;
+    let pn = params.first().cloned().unwrap_or_else(|| "__x".into());
+    let body2 = body_toks.clone();
+    let mm = m.clone();
+    b.while_loop(
+        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+        |bb| {
+            let i = bb.ref_get(icell);
+            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
+            bb.define(&pn, elem);
+            let mut ci2 = operand_ci(ci, body2.clone());
+            ci2.vars.insert(pn.clone(), Var::Scalar);
+            let mut bq = 0usize; let mut r2 = bb.const_i64(0);
+            while bq < ci2.toks.len() { let (r, nq) = bool_expr(bb, &mut ci2, bq).map_err(|e| crate::ssa::SsaError::Msg(e))?; r2 = r; bq = nq; if nq == bq { break; } }
+            if mm == "groupBy" {
+                let fresh = bb.coll_op(crate::ssa::CollOp::NewList, &[]);
+                let grp = bb.coll_op(crate::ssa::CollOp::DictGetOr, &[map, r2, fresh]);
+                bb.builtin(crate::ir::B::Append, &[grp, elem], crate::ssa::Ty::Unit);
+                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, r2, grp]);
+            } else if mm == "associateWith" {
+                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, elem, r2]);
+            } else {
+                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, r2, elem]);
+            }
+            let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+        },
+    ).map_err(|e| alloc::format!("{}", e))?;
+    return Ok(Some(chain_method(b, ci, map, Var::Dict, close)?));
+}
+
+/// A Gorn method family ("zipWith"), split out of `go_method`. `q` points just past `(`.
+#[allow(clippy::too_many_arguments)]
+fn go_zipwith(b: &mut FnBuilder, ci: &mut Ci, n: &str, m: &str, recv: Reg, mut q: usize) -> Result<Option<(Reg, usize)>, String> {
+    // zipWith(other, |a, b| expr) — pair elements up to the shorter length.
+    // Parse: first arg = other list expression, then a `|a, b| body` lambda.
+    let (other, nq) = bool_expr(b, ci, q)?; let mut lp = nq;
+    lp = ci.expect(lp, ",")?;
+    if !matches!(ci.peek(lp), Some(Tk::Op(o)) if o == "|") { return Err("zipWith needs a lambda |a, b| ...".into()); }
+    lp += 1;
+    let mut params: Vec<String> = Vec::new();
+    while !matches!(ci.peek(lp), Some(Tk::Op(o)) if o == "|") { if let Some(Tk::Id(id)) = ci.peek(lp).cloned() { params.push(id); } lp += 1; }
+    lp += 1;
+    let body_start = lp;
+    let mut depth = 0i32;
+    while let Some(t) = ci.peek(lp) { match t { Tk::Op(o) if o == "(" || o == "[" || o == "{" => depth += 1, Tk::Op(o) if o == ")" || o == "]" || o == "}" => { if depth == 0 { break; } depth -= 1; }, _ => {} } lp += 1; }
+    let body_toks: Vec<Tk> = ci.toks[body_start..lp].to_vec();
+    let close = ci.expect(lp, ")")?;
+    let la = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
+    let lb = b.coll_op(crate::ssa::CollOp::Len, &[other]);
+    let lt = b.bin(BinOp::Lt, la, lb);
+    let endc = b.ref_new(lb);
+    b.if_else(lt, |c| { c.ref_set(endc, la); Ok(()) }, |c| { c.ref_set(endc, lb); Ok(()) }).map_err(|e| alloc::format!("{}", e))?;
+    let end = b.ref_get(endc);
+    let zero = b.const_i64(0);
+    let icell = b.ref_new(zero);
+    let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+    let a1 = recv; let b1 = other;
+    let pa = params.first().cloned().unwrap_or_else(|| "__a".into());
+    let pb = params.get(1).cloned().unwrap_or_else(|| "__b".into());
+    let body2 = body_toks.clone();
+    b.while_loop(
+        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, end)) },
+        |bb| {
+            let i = bb.ref_get(icell);
+            let ea = bb.coll_op(crate::ssa::CollOp::ListGet, &[a1, i]);
+            let eb = bb.coll_op(crate::ssa::CollOp::ListGet, &[b1, i]);
+            bb.define(&pa, ea); bb.define(&pb, eb);
+            let mut ci2 = operand_ci(ci, body2.clone());
+            ci2.vars.insert(pa.clone(), Var::Scalar); ci2.vars.insert(pb.clone(), Var::Scalar);
+            let mut bq = 0usize; let mut res = bb.const_i64(0);
+            while bq < ci2.toks.len() { let (r, nq) = bool_expr(bb, &mut ci2, bq).map_err(|e| crate::ssa::SsaError::Msg(e))?; res = r; bq = nq; if nq == bq { break; } }
+            bb.builtin(crate::ir::B::Append, &[acc, res], crate::ssa::Ty::Unit);
+            let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+        },
+    ).map_err(|e| alloc::format!("{}", e))?;
+    return Ok(Some((acc, close)));
+}
+
+/// A Gorn method family ("partition"), split out of `go_method`. `q` points just past `(`.
+#[allow(clippy::too_many_arguments)]
+fn go_partition(b: &mut FnBuilder, ci: &mut Ci, n: &str, m: &str, recv: Reg, mut q: usize) -> Result<Option<(Reg, usize)>, String> {
+    // partition(|x| pred) -> [matches, nonMatches]
+    let mut lp = q;
+    if !matches!(ci.peek(lp), Some(Tk::Op(o)) if o == "|") { return Err("partition needs a lambda |x| ...".into()); }
+    lp += 1;
+    let mut params: Vec<String> = Vec::new();
+    while !matches!(ci.peek(lp), Some(Tk::Op(o)) if o == "|") { if let Some(Tk::Id(id)) = ci.peek(lp).cloned() { params.push(id); } lp += 1; }
+    lp += 1;
+    let body_start = lp;
+    let mut depth = 0i32;
+    while let Some(t) = ci.peek(lp) { match t { Tk::Op(o) if o == "(" || o == "[" || o == "{" => depth += 1, Tk::Op(o) if o == ")" || o == "]" || o == "}" => { if depth == 0 { break; } depth -= 1; }, _ => {} } lp += 1; }
+    let body_toks: Vec<Tk> = ci.toks[body_start..lp].to_vec();
+    let close = ci.expect(lp, ")")?;
+    let len = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
+    let zero = b.const_i64(0);
+    let icell = b.ref_new(zero);
+    let yes = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+    let no = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+    let list = recv;
+    let pn = params.first().cloned().unwrap_or_else(|| "__x".into());
+    let body2 = body_toks.clone();
+    b.while_loop(
+        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+        |bb| {
+            let i = bb.ref_get(icell);
+            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
+            bb.define(&pn, elem);
+            let mut ci2 = operand_ci(ci, body2.clone());
+            ci2.vars.insert(pn.clone(), Var::Scalar);
+            let mut bq = 0usize; let mut res = bb.const_i64(0);
+            while bq < ci2.toks.len() { let (r, nq) = bool_expr(bb, &mut ci2, bq).map_err(|e| crate::ssa::SsaError::Msg(e))?; res = r; bq = nq; if nq == bq { break; } }
+            bb.if_else(res, |c| { c.builtin(crate::ir::B::Append, &[yes, elem], crate::ssa::Ty::Unit); Ok(()) }, |c| { c.builtin(crate::ir::B::Append, &[no, elem], crate::ssa::Ty::Unit); Ok(()) })?;
+            let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+        },
+    ).map_err(|e| alloc::format!("{}", e))?;
+    let out = b.coll_op(crate::ssa::CollOp::NewList, &[yes, no]);
+    return Ok(Some((out, close)));
+}
+
+/// A Gorn method family ("distinct"), split out of `go_method`. `q` points just past `(`.
+#[allow(clippy::too_many_arguments)]
+fn go_distinct(b: &mut FnBuilder, ci: &mut Ci, n: &str, m: &str, recv: Reg, mut q: usize) -> Result<Option<(Reg, usize)>, String> {
+    q = ci.expect(q, ")")?;
+    let len = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
+    let zero = b.const_i64(0);
+    let icell = b.ref_new(zero);
+    let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+    let list = recv;
+    b.while_loop(
+        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+        |bb| {
+            let i = bb.ref_get(icell);
+            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
+            let idx = bb.builtin(crate::ir::B::IndexOf, &[acc, elem], crate::ssa::Ty::I64);
+            let z = bb.const_i64(0);
+            let present = bb.bin(BinOp::Ge, idx, z);
+            bb.if_else(present, |_| Ok(()), |c| { c.builtin(crate::ir::B::Append, &[acc, elem], crate::ssa::Ty::Unit); Ok(()) })?;
+            let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+        },
+    ).map_err(|e| alloc::format!("{}", e))?;
+    return Ok(Some(chain_method(b, ci, acc, Var::List, q)?));
+}
+
+/// A Gorn method family ("flatten"), split out of `go_method`. `q` points just past `(`.
+#[allow(clippy::too_many_arguments)]
+fn go_flatten(b: &mut FnBuilder, ci: &mut Ci, n: &str, m: &str, recv: Reg, mut q: usize) -> Result<Option<(Reg, usize)>, String> {
+    q = ci.expect(q, ")")?;
+    let len = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
+    let zero = b.const_i64(0);
+    let icell = b.ref_new(zero);
+    let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+    let list = recv;
+    b.while_loop(
+        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+        |bb| {
+            let i = bb.ref_get(icell);
+            let sub = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
+            let slen = bb.coll_op(crate::ssa::CollOp::Len, &[sub]);
+            let jc = bb.ref_new(zero);
+            bb.while_loop(
+                |c| { let j = c.ref_get(jc); Ok(c.bin(BinOp::Lt, j, slen)) },
+                |c| { let j = c.ref_get(jc); let e2 = c.coll_op(crate::ssa::CollOp::ListGet, &[sub, j]); c.builtin(crate::ir::B::Append, &[acc, e2], crate::ssa::Ty::Unit); let one = c.const_i64(1); let nj = c.bin(BinOp::Add, j, one); c.ref_set(jc, nj); Ok(()) },
+            ).map_err(|e| alloc::format!("{}", e))?;
+            let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+        },
+    ).map_err(|e| alloc::format!("{}", e))?;
+    return Ok(Some((acc, q)));
+}
+
+/// A Gorn method family ("chunked"), split out of `go_method`. `q` points just past `(`.
+#[allow(clippy::too_many_arguments)]
+fn go_chunked(b: &mut FnBuilder, ci: &mut Ci, n: &str, m: &str, recv: Reg, mut q: usize) -> Result<Option<(Reg, usize)>, String> {
+    let (n, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?;
+    let len = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
+    let zero = b.const_i64(0);
+    let icell = b.ref_new(zero);
+    let out = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+    let list = recv;
+    b.while_loop(
+        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+        |bb| {
+            let i = bb.ref_get(icell);
+            let grp = bb.coll_op(crate::ssa::CollOp::NewList, &[]);
+            let jcell = bb.ref_new(zero);
+            bb.while_loop(
+                |c| { let j = c.ref_get(jcell); let inrange = c.bin(BinOp::Lt, j, n); let idx = c.bin(BinOp::Add, i, j); let inb = c.bin(BinOp::Lt, idx, len); Ok(c.bin(BinOp::And, inrange, inb)) },
+                |c| { let j = c.ref_get(jcell); let idx = c.bin(BinOp::Add, i, j); let elem = c.coll_op(crate::ssa::CollOp::ListGet, &[list, idx]); c.builtin(crate::ir::B::Append, &[grp, elem], crate::ssa::Ty::Unit); let one = c.const_i64(1); let nj = c.bin(BinOp::Add, j, one); c.ref_set(jcell, nj); Ok(()) })?;
+            bb.builtin(crate::ir::B::Append, &[out, grp], crate::ssa::Ty::Unit);
+            let ni = bb.bin(BinOp::Add, i, n); bb.ref_set(icell, ni); Ok(())
+        }).map_err(|e| alloc::format!("{}", e))?;
+    return Ok(Some((out, q)));
+}
+
+/// A Gorn method family ("windowed"), split out of `go_method`. `q` points just past `(`.
+#[allow(clippy::too_many_arguments)]
+fn go_windowed(b: &mut FnBuilder, ci: &mut Ci, n: &str, m: &str, recv: Reg, mut q: usize) -> Result<Option<(Reg, usize)>, String> {
+    let (n, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?;
+    let len = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
+    let zero = b.const_i64(0);
+    let icell = b.ref_new(zero);
+    let out = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+    let list = recv;
+    let one0 = b.const_i64(1);
+    let last = b.bin(BinOp::Sub, len, n);
+    let count = b.bin(BinOp::Add, last, one0);
+    b.while_loop(
+        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, count)) },
+        |bb| {
+            let i = bb.ref_get(icell);
+            let grp = bb.coll_op(crate::ssa::CollOp::NewList, &[]);
+            let jcell = bb.ref_new(zero);
+            bb.while_loop(
+                |c| { let j = c.ref_get(jcell); Ok(c.bin(BinOp::Lt, j, n)) },
+                |c| { let j = c.ref_get(jcell); let idx = c.bin(BinOp::Add, i, j); let elem = c.coll_op(crate::ssa::CollOp::ListGet, &[list, idx]); c.builtin(crate::ir::B::Append, &[grp, elem], crate::ssa::Ty::Unit); let one = c.const_i64(1); let nj = c.bin(BinOp::Add, j, one); c.ref_set(jcell, nj); Ok(()) })?;
+            bb.builtin(crate::ir::B::Append, &[out, grp], crate::ssa::Ty::Unit);
+            let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+        }).map_err(|e| alloc::format!("{}", e))?;
+    return Ok(Some((out, q)));
+}
+
+/// A Gorn method family ("take"), split out of `go_method`. `q` points just past `(`.
+#[allow(clippy::too_many_arguments)]
+fn go_takedrop(b: &mut FnBuilder, ci: &mut Ci, n: &str, m: &str, recv: Reg, mut q: usize) -> Result<Option<(Reg, usize)>, String> {
+    let (n, nq) = bool_expr(b, ci, q)?; q = nq; q = ci.expect(q, ")")?;
+    let len = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
+    let is_take = m == "take";
+    let zero = b.const_i64(0);
+    let start = if is_take { zero } else { n };
+    let list = recv;
+    let end_cell = b.ref_new(len);
+    if is_take { let lt = b.bin(BinOp::Lt, n, len); b.if_else(lt, |c| { c.ref_set(end_cell, n); Ok(()) }, |c| { c.ref_set(end_cell, len); Ok(()) }).map_err(|e| alloc::format!("{}", e))?; }
+    let end = b.ref_get(end_cell);
+    let icell = b.ref_new(start);
+    let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+    b.while_loop(
+        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, end)) },
+        |bb| {
+            let i = bb.ref_get(icell);
+            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
+            bb.builtin(crate::ir::B::Append, &[acc, elem], crate::ssa::Ty::Unit);
+            let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+        },
+    ).map_err(|e| alloc::format!("{}", e))?;
+    return Ok(Some(chain_method(b, ci, acc, Var::List, q)?));
+}
+
+/// A Gorn method family ("substring"), split out of `go_method`. `q` points just past `(`.
+#[allow(clippy::too_many_arguments)]
+fn go_substr(b: &mut FnBuilder, ci: &mut Ci, n: &str, m: &str, recv: Reg, mut q: usize) -> Result<Option<(Reg, usize)>, String> {
+    let (a, nq) = bool_expr(b, ci, q)?; q = nq;
+    q = ci.expect(q, ",")?;
+    let (c, nq2) = bool_expr(b, ci, q)?; q = nq2;
+    q = ci.expect(q, ")")?;
+    return Ok(Some((b.coll_op(crate::ssa::CollOp::Slice, &[recv, a, c]), q)));
+}
+
+/// A Gorn method family ("repeat"), split out of `go_method`. `q` points just past `(`.
+#[allow(clippy::too_many_arguments)]
+fn go_repeat(b: &mut FnBuilder, ci: &mut Ci, n: &str, m: &str, recv: Reg, mut q: usize) -> Result<Option<(Reg, usize)>, String> {
+    let (cnt, nq) = bool_expr(b, ci, q)?; q = nq;
+    q = ci.expect(q, ")")?;
+    // out = ""; for k in 0..n { out = out + recv }
+    let empty = b.const_str("");
+    let oc = b.ref_new(empty);
+    let zero = b.const_i64(0);
+    let kc = b.ref_new(zero);
+    let one = b.const_i64(1);
+    let src = recv;
+    b.while_loop(
+        |bb| { let k = bb.ref_get(kc); Ok(bb.bin(BinOp::Lt, k, cnt)) },
+        |bb| { let cur = bb.ref_get(oc); let nv = bb.bin(BinOp::Add, cur, src); bb.ref_set(oc, nv); let k = bb.ref_get(kc); let nk = bb.bin(BinOp::Add, k, one); bb.ref_set(kc, nk); Ok(()) },
+    ).map_err(|e| alloc::format!("{}", e))?;
+    return Ok(Some((b.ref_get(oc), q)));
+}
+
+/// A Gorn method family ("capitalize"), split out of `go_method`. `q` points just past `(`.
+#[allow(clippy::too_many_arguments)]
+fn go_capitalize(b: &mut FnBuilder, ci: &mut Ci, n: &str, m: &str, recv: Reg, mut q: usize) -> Result<Option<(Reg, usize)>, String> {
+    // Upper-case the first byte, keep the rest.
+    q = ci.expect(q, ")")?;
+    let one = b.const_i64(1);
+    let zero0 = b.const_i64(0);
+    let head = b.coll_op(crate::ssa::CollOp::Slice, &[recv, zero0, one]);
+    let tl = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
+    let ln = tl;
+    let tail = b.coll_op(crate::ssa::CollOp::Slice, &[recv, one, ln]);
+    let hu = b.builtin(crate::ir::B::Upper, &[head], crate::ssa::Ty::Str);
+    return Ok(Some((b.bin(BinOp::Add, hu, tail), q)));
+}
+
+/// A Gorn method family ("padStart"), split out of `go_method`. `q` points just past `(`.
+#[allow(clippy::too_many_arguments)]
+fn go_pad(b: &mut FnBuilder, ci: &mut Ci, n: &str, m: &str, recv: Reg, mut q: usize) -> Result<Option<(Reg, usize)>, String> {
+    // padStart(n, c): repeat c until len == n, then prepend (start) / append (end).
+    let (nreg, nq) = bool_expr(b, ci, q)?; q = nq;
+    q = ci.expect(q, ",")?;
+    let (creg, nq2) = bool_expr(b, ci, q)?; q = nq2;
+    q = ci.expect(q, ")")?;
+    let clen = b.coll_op(crate::ssa::CollOp::Len, &[creg]);
+    // need = n - len(recv); pad = c repeated ceil(need/clen) times
+    let rlen = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
+    let need = b.bin(BinOp::Sub, nreg, rlen);
+    let empty0 = b.const_str("");
+    let outc = b.ref_new(empty0);
+    let zero1 = b.const_i64(0);
+    let kc = b.ref_new(zero1);
+    let one = b.const_i64(1);
+    let z = b.const_i64(0);
+    b.while_loop(
+        |bb| { let cur = bb.ref_get(outc); let curlen = bb.coll_op(crate::ssa::CollOp::Len, &[cur]); Ok(bb.bin(BinOp::Lt, curlen, need)) },
+        |bb| { let cur = bb.ref_get(outc); let nv = bb.bin(BinOp::Add, cur, creg); bb.ref_set(outc, nv); let _ = (kc, one, z); Ok(()) },
+    ).map_err(|e| alloc::format!("{}", e))?;
+    let padding = b.ref_get(outc);
+    // truncate padding to exactly `need` bytes
+    let pad_trunc = b.coll_op(crate::ssa::CollOp::Slice, &[padding, z, need]);
+    let res = if m == "padStart" { b.bin(BinOp::Add, pad_trunc, recv) } else { b.bin(BinOp::Add, recv, pad_trunc) };
+    return Ok(Some((res, q)));
+}
+
+/// A Gorn method family ("avg"), split out of `go_method`. `q` points just past `(`.
+#[allow(clippy::too_many_arguments)]
+fn go_avg(b: &mut FnBuilder, ci: &mut Ci, n: &str, m: &str, recv: Reg, mut q: usize) -> Result<Option<(Reg, usize)>, String> {
+    // mean of an int list (integer division).
+    q = ci.expect(q, ")")?;
+    let sm = b.builtin(crate::ir::B::Sum, &[recv], crate::ssa::Ty::I64);
+    let ln = b.coll_op(crate::ssa::CollOp::Len, &[recv]);
+    return Ok(Some((b.bin(BinOp::Div, sm, ln), q)));
+}
+
+/// A Gorn method family ("remove"), split out of `go_method`. `q` points just past `(`.
+#[allow(clippy::too_many_arguments)]
+fn go_remove(b: &mut FnBuilder, ci: &mut Ci, n: &str, m: &str, recv: Reg, mut q: usize) -> Result<Option<(Reg, usize)>, String> {
+    // `m.remove(k)` — remove the key in place, returning its value (or 0 if absent).
+    let (k, nq) = bool_expr(b, ci, q)?; q = nq;
+    q = ci.expect(q, ")")?;
+    let got = b.coll_op(crate::ssa::CollOp::DictGet, &[recv, k]);
+    b.coll_op(crate::ssa::CollOp::DictRemove, &[recv, k]);
+    return Ok(Some((got, q)));
+}
+
+/// A Gorn method family ("sorted"), split out of `go_method`. `q` points just past `(`.
+#[allow(clippy::too_many_arguments)]
+fn go_sorted(b: &mut FnBuilder, ci: &mut Ci, n: &str, m: &str, recv: Reg, mut q: usize) -> Result<Option<(Reg, usize)>, String> {
+    q = ci.expect(q, ")")?;
+    gen_sort_inplace(b, recv);
+    return Ok(Some(chain_method(b, ci, recv, Var::List, q)?));
 }

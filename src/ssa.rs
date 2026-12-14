@@ -1123,127 +1123,7 @@ impl Interp {
                 let out = eval_bin(*op, av, bv)?;
                 self.set(regs, *r, out)
             }
-            Inst::Builtin(r, b, args) => {
-                // In-place list mutations operate on the cell-backed container directly.
-                match b {
-                    crate::ir::B::Append => {
-                        let cv = self.get(regs, args[0])?.clone();
-                        let item = self.get(regs, args[1])?.clone();
-                        if let SVal::Cell(i) = &cv {
-                            if let Some(SVal::List(v)) = self.cells.get_mut(*i) { v.push(item); }
-                        }
-                        return self.set(regs, *r, cv);
-                    }
-                    crate::ir::B::Pop => {
-                        let cv = self.get(regs, args[0])?.clone();
-                        if let SVal::Cell(i) = &cv {
-                            if let Some(SVal::List(v)) = self.cells.get_mut(*i) { let x = v.pop().unwrap_or(SVal::Unit); return self.set(regs, *r, x); }
-                        }
-                        return self.set(regs, *r, SVal::Unit);
-                    }
-                    // DictPop: mutate the dict cell (remove key), return value or default.
-                    crate::ir::B::DictPop => {
-                        let cv = self.get(regs, args[0])?.clone();
-                        let key = self.get(regs, args[1])?.clone();
-                        let dflt = if args.len() > 2 { Some(self.get(regs, args[2])?.clone()) } else { None };
-                        let mut found: Option<SVal> = None;
-                        if let SVal::Cell(i) = &cv {
-                            if let Some(SVal::Dict(d)) = self.cells.get_mut(*i) {
-                                if let Some(pos) = d.iter().position(|(k, _)| cmp_vals(k, &key) == core::cmp::Ordering::Equal) { found = Some(d.remove(pos).1); }
-                            }
-                        }
-                        if found.is_none() && dflt.is_none() { return Err(SsaError::Msg("pop key missing".into())); }
-                        return self.set(regs, *r, found.or(dflt).unwrap_or(SVal::Unit));
-                    }
-                    // SetAdd: mutate the list cell (dedup by value).
-                    crate::ir::B::SetAdd => {
-                        let cv = self.get(regs, args[0])?.clone();
-                        let item = self.get(regs, args[1])?.clone();
-                        if let SVal::Cell(i) = &cv {
-                            if let Some(SVal::List(v)) = self.cells.get_mut(*i) {
-                                if !v.iter().any(|x| cmp_vals(x, &item) == core::cmp::Ordering::Equal) { v.push(item.clone()); }
-                            }
-                        }
-                        return self.set(regs, *r, cv);
-                    }
-                    // SetNew: a cell-backed deduped list (so .add mutates in place).
-                    crate::ir::B::SetNew => {
-                        let cv = self.deep_resolve(self.get(regs, args[0])?);
-                        let items = match cv { SVal::List(l) | SVal::Tuple(l) => dedup(l), SVal::Dict(d) => d.into_iter().map(|(k, _)| k).collect(), other => alloc::vec![other] };
-                        self.cells.push(SVal::List(items));
-                        return self.set(regs, *r, SVal::Cell(self.cells.len() - 1));
-                    }
-                    // Network builtins route to the host (Opal net_*).
-                    crate::ir::B::NetConnect => {
-                        let p = self.get(regs, args[0])?.as_int()?;
-                        let res = match self.host.as_mut() { Some(h) => h.net_connect(p), None => -1 };
-                        return self.set(regs, *r, SVal::Res { ok: res >= 0, payload: alloc::boxed::Box::new(SVal::Int(res)) });
-                    }
-                    crate::ir::B::NetSend => {
-                        let fd = self.get(regs, args[0])?.as_int()?;
-                        let msg = self.get(regs, args[1])?.show();
-                        let res = match self.host.as_mut() { Some(h) => h.net_send(fd, &msg), None => -1 };
-                        return self.set(regs, *r, SVal::Res { ok: res >= 0, payload: alloc::boxed::Box::new(SVal::Int(res)) });
-                    }
-                    crate::ir::B::NetRecvLine => {
-                        let fd = self.get(regs, args[0])?.as_int()?;
-                        let line = match self.host.as_mut() { Some(h) => h.net_recv_line(fd), None => String::new() };
-                        return self.set(regs, *r, SVal::Res { ok: true, payload: alloc::boxed::Box::new(SVal::Str(line)) });
-                    }
-                    crate::ir::B::NetClose => {
-                        let fd = self.get(regs, args[0])?.as_int()?;
-                        if let Some(h) = self.host.as_mut() { let _ = h.net_close(fd); }
-                        return self.set(regs, *r, SVal::Int(0));
-                    }
-                    crate::ir::B::NetTryRecv => {
-                        let fd = self.get(regs, args[0])?.as_int()?;
-                        let line = match self.host.as_mut() { Some(h) => h.net_try_recv_line(fd), None => None };
-                        return self.set(regs, *r, match line { Some(s) => SVal::Str(s), None => SVal::Unit });
-                    }
-                    // SetDefault: mutate the dict cell (insert if absent), return the value.
-                    crate::ir::B::SetDefault => {
-                        let cv = self.get(regs, args[0])?.clone();
-                        let key = self.get(regs, args[1])?.clone();
-                        let dflt = self.get(regs, args[2])?.clone();
-                        let mut outv = dflt.clone();
-                        if let SVal::Cell(i) = &cv {
-                            if let Some(SVal::Dict(d)) = self.cells.get_mut(*i) {
-                                match d.iter().find(|(k, _)| cmp_vals(k, &key) == core::cmp::Ordering::Equal) { Some((_, v)) => outv = v.clone(), None => d.push((key, dflt)) }
-                            }
-                        }
-                        return self.set(regs, *r, outv);
-                    }
-                    // DictUpdate: mutate the dict cell (merge other into it).
-                    crate::ir::B::DictUpdate => {
-                        let cv = self.get(regs, args[0])?.clone();
-                        let other = self.deep_resolve(self.get(regs, args[1])?);
-                        if let SVal::Cell(i) = &cv {
-                            if let Some(SVal::Dict(d)) = self.cells.get_mut(*i) {
-                                if let SVal::Dict(o) = &other {
-                                    for (k, v) in o { if let Some(slot) = d.iter_mut().find(|(kk, _)| cmp_vals(kk, k) == core::cmp::Ordering::Equal) { slot.1 = v.clone(); } else { d.push((k.clone(), v.clone())); } }
-                                }
-                            }
-                        }
-                        return self.set(regs, *r, cv);
-                    }
-                    // Copy: shallow-copy the container into a fresh cell (independent).
-                    crate::ir::B::Copy => {
-                        let cv = self.get(regs, args[0])?.clone();
-                        let resolved = self.deep_resolve(&cv);
-                        let newd = match resolved { SVal::Dict(d) => SVal::Dict(d), SVal::Tuple(t) => SVal::List(t), SVal::List(l) => SVal::List(l), other => other };
-                        self.cells.push(newd);
-                        return self.set(regs, *r, SVal::Cell(self.cells.len() - 1));
-                    }
-                    _ => {}
-                }
-                let mut vals = Vec::with_capacity(args.len());
-                for a in args {
-                    let v = self.get(regs, *a)?.clone();
-                    vals.push(self.deep_resolve(&v));
-                }
-                let out = eval_builtin(*b, &vals)?;
-                self.set(regs, *r, out)
-            }
+            Inst::Builtin(r, b, args) => self.exec_builtin(regs, *r, b, args),
             Inst::CallExtern(r, name, args) => {
                 let fidx = prog.find(name).ok_or_else(|| SsaError::Msg(alloc::format!("unresolved extern fn `{}`", name)))?;
                 let mut vals = Vec::with_capacity(args.len());
@@ -1417,116 +1297,7 @@ impl Interp {
                 }
                 Ok(())
             }
-            Inst::ArrOp(r, op, args) => {
-                use crate::ssa::ArrOp::*;
-                let out = match op {
-                    Zeros => {
-                        let mut shape = Vec::with_capacity(args.len());
-                        for a in args {
-                            let d = self.get(regs, *a)?.as_int()?;
-                            shape.push(if d < 0 { 0 } else { d as usize });
-                        }
-                        let n: usize = shape.iter().product();
-                        self.cells.push(SVal::Arr { shape, data: alloc::vec![0; n] });
-                        SVal::Cell(self.cells.len() - 1)
-                    }
-                    Index => {
-                        // args[0] = array value, args[1..] = indices (1-based)
-                        let arr = self.get(regs, args[0])?.clone();
-                        let (shape, data) = match arr {
-                            SVal::Arr { shape, data } => (shape, data),
-                            SVal::Cell(i) => match self.cells.get(i).cloned() {
-                                Some(SVal::Arr { shape, data }) => (shape, data),
-                                _ => return Err(SsaError::Type("index on non-array".into())),
-                            },
-                            _ => return Err(SsaError::Type("index on non-array".into())),
-                        };
-                        let mut idxs = Vec::new();
-                        for a in &args[1..] { idxs.push(self.get(regs, *a)?.as_int()? as usize); }
-                        if idxs.len() != shape.len() { return Err(SsaError::Msg("index rank mismatch".into())); }
-                        let mut flat = 0usize;
-                        for (d, &k) in idxs.iter().enumerate() {
-                            if k < 1 || k > shape[d] { return Err(SsaError::Msg("index out of bounds".into())); }
-                            flat = flat * shape[d] + (k - 1);
-                        }
-                        SVal::Int(*data.get(flat).unwrap_or(&0))
-                    }
-                    IndexBounded => {
-                        // args = [arr, idx(1-based), len]; interpreter bounds via shape but ALSO
-                        // honor len so behavior matches native exactly.
-                        let arr = self.get(regs, args[0])?.clone();
-                        let (shape, data) = match arr {
-                            SVal::Arr { shape, data } => (shape, data),
-                            SVal::Cell(i) => match self.cells.get(i).cloned() {
-                                Some(SVal::Arr { shape, data }) => (shape, data),
-                                _ => return Err(SsaError::Type("index on non-array".into())),
-                            },
-                            _ => return Err(SsaError::Type("index on non-array".into())),
-                        };
-                        let k = self.get(regs, args[1])?.as_int()?;
-                        let len = self.get(regs, args[2])?.as_int()?;
-                        if k < 1 || k > len || k as usize > shape.first().copied().unwrap_or(0) {
-                            return Err(SsaError::Msg("index out of bounds".into()));
-                        }
-                        SVal::Int(*data.get((k - 1) as usize).unwrap_or(&0))
-                    }
-                    SetBounded => {
-                        // args = [cell(arr), idx(1-based), len, value]
-                        let cellv = self.get(regs, args[0])?.clone();
-                        let ci = match cellv { SVal::Cell(i) => i, _ => return Err(SsaError::Type("array store needs a cell".into())) };
-                        let k = self.get(regs, args[1])?.as_int()?;
-                        let len = self.get(regs, args[2])?.as_int()?;
-                        let val = self.get(regs, args[3])?.as_int()?;
-                        let shape0 = match self.cells.get(ci) { Some(SVal::Arr { shape, .. }) => shape.first().copied().unwrap_or(0), _ => return Err(SsaError::Type("store on non-array".into())) };
-                        if k < 1 || k > len || k as usize > shape0 { return Err(SsaError::Msg("index out of bounds".into())); }
-                        if let Some(SVal::Arr { data, .. }) = self.cells.get_mut(ci) {
-                            if let Some(slot) = data.get_mut((k - 1) as usize) { *slot = val; }
-                        }
-                        return Ok(()); // in-place store: no result register
-                    }
-                    Set => {
-                        // args[0]=cell(array), args[1..n]=indices, last=value
-                        let cellv = self.get(regs, args[0])?.clone();
-                        let ci = match cellv { SVal::Cell(i) => i, _ => return Err(SsaError::Type("array store needs a cell".into())) };
-                        let value = self.get(regs, *args.last().unwrap())?.as_int()?;
-                        let idx_ids = &args[1..args.len() - 1];
-                        let (shape,) = match self.cells.get(ci) { Some(SVal::Arr { shape, .. }) => (shape.clone(),), _ => return Err(SsaError::Type("store on non-array".into())) };
-                        let mut idxs = Vec::new();
-                        for a in idx_ids { idxs.push(self.get(regs, *a)?.as_int()? as usize); }
-                        if idxs.len() != shape.len() { return Err(SsaError::Msg("index rank mismatch".into())); }
-                        let mut flat = 0usize;
-                        for (d, &k) in idxs.iter().enumerate() {
-                            if k < 1 || k > shape[d] { return Err(SsaError::Msg("index out of bounds".into())); }
-                            flat = flat * shape[d] + (k - 1);
-                        }
-                        if let Some(SVal::Arr { data, .. }) = self.cells.get_mut(ci) {
-                            if let Some(slot) = data.get_mut(flat) { *slot = value; }
-                        }
-                        return Ok(()); // in-place store: no result register
-                    }
-                    Sum => {
-                        let arr = self.get(regs, args[0])?.clone();
-                        match arr {
-                            SVal::Arr { data, .. } => SVal::Int(data.iter().sum()),
-                            SVal::Cell(i) => match self.cells.get(i).cloned() {
-                                Some(SVal::Arr { data, .. }) => SVal::Int(data.iter().sum()),
-                                _ => return Err(SsaError::Type("sum on non-array".into())),
-                            },
-                            SVal::Int(iv) => SVal::Int(iv),
-                            _ => return Err(SsaError::Type("sum on non-array".into())),
-                        }
-                    }
-                    Bcast(bop) => {
-                        let deref = |v: SVal, cells: &Vec<SVal>| -> SVal {
-                            match v { SVal::Cell(i) => cells.get(i).cloned().unwrap_or(SVal::Unit), other => other }
-                        };
-                        let a0 = deref(self.get(regs, args[0])?.clone(), &self.cells);
-                        let b0 = deref(self.get(regs, args[1])?.clone(), &self.cells);
-                        bcast_values(*bop, a0, b0)?
-                    }
-                };
-                self.set(regs, *r, out)
-            }
+            Inst::ArrOp(r, op, args) => self.exec_arrop(regs, *r, op, args),
             Inst::NewObj(r, fields) => {
                 let init: alloc::vec::Vec<(String, SVal)> = fields.iter().map(|f| (f.clone(), SVal::Int(0))).collect();
                 self.objs.push(init);
@@ -2011,6 +1782,241 @@ impl Interp {
                         }
                     }
         };
+        self.set(regs, r, out)
+    }
+
+    /// Interpreter for `Inst::Builtin` (split from `exec_inst` for readability).
+    fn exec_builtin(&mut self, regs: &mut [SVal], r: u32, b: &crate::ir::B, args: &[u32]) -> Result<(), SsaError> {
+                // In-place list mutations operate on the cell-backed container directly.
+                match b {
+                    crate::ir::B::Append => {
+                        let cv = self.get(regs, args[0])?.clone();
+                        let item = self.get(regs, args[1])?.clone();
+                        if let SVal::Cell(i) = &cv {
+                            if let Some(SVal::List(v)) = self.cells.get_mut(*i) { v.push(item); }
+                        }
+                        return self.set(regs, r, cv);
+                    }
+                    crate::ir::B::Pop => {
+                        let cv = self.get(regs, args[0])?.clone();
+                        if let SVal::Cell(i) = &cv {
+                            if let Some(SVal::List(v)) = self.cells.get_mut(*i) { let x = v.pop().unwrap_or(SVal::Unit); return self.set(regs, r, x); }
+                        }
+                        return self.set(regs, r, SVal::Unit);
+                    }
+                    // DictPop: mutate the dict cell (remove key), return value or default.
+                    crate::ir::B::DictPop => {
+                        let cv = self.get(regs, args[0])?.clone();
+                        let key = self.get(regs, args[1])?.clone();
+                        let dflt = if args.len() > 2 { Some(self.get(regs, args[2])?.clone()) } else { None };
+                        let mut found: Option<SVal> = None;
+                        if let SVal::Cell(i) = &cv {
+                            if let Some(SVal::Dict(d)) = self.cells.get_mut(*i) {
+                                if let Some(pos) = d.iter().position(|(k, _)| cmp_vals(k, &key) == core::cmp::Ordering::Equal) { found = Some(d.remove(pos).1); }
+                            }
+                        }
+                        if found.is_none() && dflt.is_none() { return Err(SsaError::Msg("pop key missing".into())); }
+                        return self.set(regs, r, found.or(dflt).unwrap_or(SVal::Unit));
+                    }
+                    // SetAdd: mutate the list cell (dedup by value).
+                    crate::ir::B::SetAdd => {
+                        let cv = self.get(regs, args[0])?.clone();
+                        let item = self.get(regs, args[1])?.clone();
+                        if let SVal::Cell(i) = &cv {
+                            if let Some(SVal::List(v)) = self.cells.get_mut(*i) {
+                                if !v.iter().any(|x| cmp_vals(x, &item) == core::cmp::Ordering::Equal) { v.push(item.clone()); }
+                            }
+                        }
+                        return self.set(regs, r, cv);
+                    }
+                    // SetNew: a cell-backed deduped list (so .add mutates in place).
+                    crate::ir::B::SetNew => {
+                        let cv = self.deep_resolve(self.get(regs, args[0])?);
+                        let items = match cv { SVal::List(l) | SVal::Tuple(l) => dedup(l), SVal::Dict(d) => d.into_iter().map(|(k, _)| k).collect(), other => alloc::vec![other] };
+                        self.cells.push(SVal::List(items));
+                        return self.set(regs, r, SVal::Cell(self.cells.len() - 1));
+                    }
+                    // Network builtins route to the host (Opal net_*).
+                    crate::ir::B::NetConnect => {
+                        let p = self.get(regs, args[0])?.as_int()?;
+                        let res = match self.host.as_mut() { Some(h) => h.net_connect(p), None => -1 };
+                        return self.set(regs, r, SVal::Res { ok: res >= 0, payload: alloc::boxed::Box::new(SVal::Int(res)) });
+                    }
+                    crate::ir::B::NetSend => {
+                        let fd = self.get(regs, args[0])?.as_int()?;
+                        let msg = self.get(regs, args[1])?.show();
+                        let res = match self.host.as_mut() { Some(h) => h.net_send(fd, &msg), None => -1 };
+                        return self.set(regs, r, SVal::Res { ok: res >= 0, payload: alloc::boxed::Box::new(SVal::Int(res)) });
+                    }
+                    crate::ir::B::NetRecvLine => {
+                        let fd = self.get(regs, args[0])?.as_int()?;
+                        let line = match self.host.as_mut() { Some(h) => h.net_recv_line(fd), None => String::new() };
+                        return self.set(regs, r, SVal::Res { ok: true, payload: alloc::boxed::Box::new(SVal::Str(line)) });
+                    }
+                    crate::ir::B::NetClose => {
+                        let fd = self.get(regs, args[0])?.as_int()?;
+                        if let Some(h) = self.host.as_mut() { let _ = h.net_close(fd); }
+                        return self.set(regs, r, SVal::Int(0));
+                    }
+                    crate::ir::B::NetTryRecv => {
+                        let fd = self.get(regs, args[0])?.as_int()?;
+                        let line = match self.host.as_mut() { Some(h) => h.net_try_recv_line(fd), None => None };
+                        return self.set(regs, r, match line { Some(s) => SVal::Str(s), None => SVal::Unit });
+                    }
+                    // SetDefault: mutate the dict cell (insert if absent), return the value.
+                    crate::ir::B::SetDefault => {
+                        let cv = self.get(regs, args[0])?.clone();
+                        let key = self.get(regs, args[1])?.clone();
+                        let dflt = self.get(regs, args[2])?.clone();
+                        let mut outv = dflt.clone();
+                        if let SVal::Cell(i) = &cv {
+                            if let Some(SVal::Dict(d)) = self.cells.get_mut(*i) {
+                                match d.iter().find(|(k, _)| cmp_vals(k, &key) == core::cmp::Ordering::Equal) { Some((_, v)) => outv = v.clone(), None => d.push((key, dflt)) }
+                            }
+                        }
+                        return self.set(regs, r, outv);
+                    }
+                    // DictUpdate: mutate the dict cell (merge other into it).
+                    crate::ir::B::DictUpdate => {
+                        let cv = self.get(regs, args[0])?.clone();
+                        let other = self.deep_resolve(self.get(regs, args[1])?);
+                        if let SVal::Cell(i) = &cv {
+                            if let Some(SVal::Dict(d)) = self.cells.get_mut(*i) {
+                                if let SVal::Dict(o) = &other {
+                                    for (k, v) in o { if let Some(slot) = d.iter_mut().find(|(kk, _)| cmp_vals(kk, k) == core::cmp::Ordering::Equal) { slot.1 = v.clone(); } else { d.push((k.clone(), v.clone())); } }
+                                }
+                            }
+                        }
+                        return self.set(regs, r, cv);
+                    }
+                    // Copy: shallow-copy the container into a fresh cell (independent).
+                    crate::ir::B::Copy => {
+                        let cv = self.get(regs, args[0])?.clone();
+                        let resolved = self.deep_resolve(&cv);
+                        let newd = match resolved { SVal::Dict(d) => SVal::Dict(d), SVal::Tuple(t) => SVal::List(t), SVal::List(l) => SVal::List(l), other => other };
+                        self.cells.push(newd);
+                        return self.set(regs, r, SVal::Cell(self.cells.len() - 1));
+                    }
+                    _ => {}
+                }
+                let mut vals = Vec::with_capacity(args.len());
+                for a in args {
+                    let v = self.get(regs, *a)?.clone();
+                    vals.push(self.deep_resolve(&v));
+                }
+                let out = eval_builtin(*b, &vals)?;
+        self.set(regs, r, out)
+    }
+
+    /// Interpreter for `Inst::ArrOp` (split from `exec_inst` for readability).
+    fn exec_arrop(&mut self, regs: &mut [SVal], r: u32, op: &crate::ssa::ArrOp, args: &[u32]) -> Result<(), SsaError> {
+                use crate::ssa::ArrOp::*;
+                let out = match op {
+                    Zeros => {
+                        let mut shape = Vec::with_capacity(args.len());
+                        for a in args {
+                            let d = self.get(regs, *a)?.as_int()?;
+                            shape.push(if d < 0 { 0 } else { d as usize });
+                        }
+                        let n: usize = shape.iter().product();
+                        self.cells.push(SVal::Arr { shape, data: alloc::vec![0; n] });
+                        SVal::Cell(self.cells.len() - 1)
+                    }
+                    Index => {
+                        // args[0] = array value, args[1..] = indices (1-based)
+                        let arr = self.get(regs, args[0])?.clone();
+                        let (shape, data) = match arr {
+                            SVal::Arr { shape, data } => (shape, data),
+                            SVal::Cell(i) => match self.cells.get(i).cloned() {
+                                Some(SVal::Arr { shape, data }) => (shape, data),
+                                _ => return Err(SsaError::Type("index on non-array".into())),
+                            },
+                            _ => return Err(SsaError::Type("index on non-array".into())),
+                        };
+                        let mut idxs = Vec::new();
+                        for a in &args[1..] { idxs.push(self.get(regs, *a)?.as_int()? as usize); }
+                        if idxs.len() != shape.len() { return Err(SsaError::Msg("index rank mismatch".into())); }
+                        let mut flat = 0usize;
+                        for (d, &k) in idxs.iter().enumerate() {
+                            if k < 1 || k > shape[d] { return Err(SsaError::Msg("index out of bounds".into())); }
+                            flat = flat * shape[d] + (k - 1);
+                        }
+                        SVal::Int(*data.get(flat).unwrap_or(&0))
+                    }
+                    IndexBounded => {
+                        // args = [arr, idx(1-based), len]; interpreter bounds via shape but ALSO
+                        // honor len so behavior matches native exactly.
+                        let arr = self.get(regs, args[0])?.clone();
+                        let (shape, data) = match arr {
+                            SVal::Arr { shape, data } => (shape, data),
+                            SVal::Cell(i) => match self.cells.get(i).cloned() {
+                                Some(SVal::Arr { shape, data }) => (shape, data),
+                                _ => return Err(SsaError::Type("index on non-array".into())),
+                            },
+                            _ => return Err(SsaError::Type("index on non-array".into())),
+                        };
+                        let k = self.get(regs, args[1])?.as_int()?;
+                        let len = self.get(regs, args[2])?.as_int()?;
+                        if k < 1 || k > len || k as usize > shape.first().copied().unwrap_or(0) {
+                            return Err(SsaError::Msg("index out of bounds".into()));
+                        }
+                        SVal::Int(*data.get((k - 1) as usize).unwrap_or(&0))
+                    }
+                    SetBounded => {
+                        // args = [cell(arr), idx(1-based), len, value]
+                        let cellv = self.get(regs, args[0])?.clone();
+                        let ci = match cellv { SVal::Cell(i) => i, _ => return Err(SsaError::Type("array store needs a cell".into())) };
+                        let k = self.get(regs, args[1])?.as_int()?;
+                        let len = self.get(regs, args[2])?.as_int()?;
+                        let val = self.get(regs, args[3])?.as_int()?;
+                        let shape0 = match self.cells.get(ci) { Some(SVal::Arr { shape, .. }) => shape.first().copied().unwrap_or(0), _ => return Err(SsaError::Type("store on non-array".into())) };
+                        if k < 1 || k > len || k as usize > shape0 { return Err(SsaError::Msg("index out of bounds".into())); }
+                        if let Some(SVal::Arr { data, .. }) = self.cells.get_mut(ci) {
+                            if let Some(slot) = data.get_mut((k - 1) as usize) { *slot = val; }
+                        }
+                        return Ok(()); // in-place store: no result register
+                    }
+                    Set => {
+                        // args[0]=cell(array), args[1..n]=indices, last=value
+                        let cellv = self.get(regs, args[0])?.clone();
+                        let ci = match cellv { SVal::Cell(i) => i, _ => return Err(SsaError::Type("array store needs a cell".into())) };
+                        let value = self.get(regs, *args.last().unwrap())?.as_int()?;
+                        let idx_ids = &args[1..args.len() - 1];
+                        let (shape,) = match self.cells.get(ci) { Some(SVal::Arr { shape, .. }) => (shape.clone(),), _ => return Err(SsaError::Type("store on non-array".into())) };
+                        let mut idxs = Vec::new();
+                        for a in idx_ids { idxs.push(self.get(regs, *a)?.as_int()? as usize); }
+                        if idxs.len() != shape.len() { return Err(SsaError::Msg("index rank mismatch".into())); }
+                        let mut flat = 0usize;
+                        for (d, &k) in idxs.iter().enumerate() {
+                            if k < 1 || k > shape[d] { return Err(SsaError::Msg("index out of bounds".into())); }
+                            flat = flat * shape[d] + (k - 1);
+                        }
+                        if let Some(SVal::Arr { data, .. }) = self.cells.get_mut(ci) {
+                            if let Some(slot) = data.get_mut(flat) { *slot = value; }
+                        }
+                        return Ok(()); // in-place store: no result register
+                    }
+                    Sum => {
+                        let arr = self.get(regs, args[0])?.clone();
+                        match arr {
+                            SVal::Arr { data, .. } => SVal::Int(data.iter().sum()),
+                            SVal::Cell(i) => match self.cells.get(i).cloned() {
+                                Some(SVal::Arr { data, .. }) => SVal::Int(data.iter().sum()),
+                                _ => return Err(SsaError::Type("sum on non-array".into())),
+                            },
+                            SVal::Int(iv) => SVal::Int(iv),
+                            _ => return Err(SsaError::Type("sum on non-array".into())),
+                        }
+                    }
+                    Bcast(bop) => {
+                        let deref = |v: SVal, cells: &Vec<SVal>| -> SVal {
+                            match v { SVal::Cell(i) => cells.get(i).cloned().unwrap_or(SVal::Unit), other => other }
+                        };
+                        let a0 = deref(self.get(regs, args[0])?.clone(), &self.cells);
+                        let b0 = deref(self.get(regs, args[1])?.clone(), &self.cells);
+                        bcast_values(*bop, a0, b0)?
+                    }
+                };
         self.set(regs, r, out)
     }
 }

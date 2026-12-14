@@ -1541,113 +1541,10 @@ fn g_method(b: &mut Sb, rv: Reg, m: &str, args: &[Expr], fns: &alloc::collection
             }
             // partition(|x| pred) -> [matches, nonMatches] (a 2-element list of lists).
             // associateBy(|x| key) -> map(key -> elem). Inline lambda.
-            if m == "associateBy" || m == "associateWith" || m == "groupBy" {
-                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
-                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => unreachable!() };
-                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
-                    let zero = b.const_i64(0);
-                    let icell = b.ref_new(zero);
-                    let map = b.coll_op(crate::ssa::CollOp::NewDict, &[]);
-                    let list = rv;
-                    let pn = params.first().cloned().unwrap_or_else(|| "__x".to_string());
-                    let mut inner = vars.clone();
-                    let body2 = body.clone();
-                    let mm = m.clone();
-                    b.while_loop(
-                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
-                        |bb| {
-                            let i = bb.ref_get(icell);
-                            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
-                            bb.define(&pn, elem); inner.insert(pn.clone(), elem);
-                            let r2 = g_expr(bb, &body2, fns, &inner).map_err(crate::ssa::SsaError::Msg)?;
-                            if mm == "groupBy" {
-                                // key = body; value = list of elements sharing the key
-                                let fresh = bb.coll_op(crate::ssa::CollOp::NewList, &[]);
-                                let grp = bb.coll_op(crate::ssa::CollOp::DictGetOr, &[map, r2, fresh]);
-                                bb.builtin(crate::ir::B::Append, &[grp, elem], STy::Unit);
-                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, r2, grp]);
-                            } else if mm == "associateWith" {
-                                // key = elem; value = body
-                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, elem, r2]);
-                            } else {
-                                // associateBy: key = body; value = elem
-                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, r2, elem]);
-                            }
-                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                        },
-                    ).map_err(|e| format!("{}", e))?;
-                    return Ok(map);
-                }
-                return Err("ruven: associateBy/groupBy/associateWith need a lambda".into());
-            }
-            if m == "partition" {
-                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
-                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => unreachable!() };
-                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
-                    let zero = b.const_i64(0);
-                    let icell = b.ref_new(zero);
-                    let yes = b.coll_op(crate::ssa::CollOp::NewList, &[]);
-                    let no = b.coll_op(crate::ssa::CollOp::NewList, &[]);
-                    let list = rv;
-                    let pn = params.first().cloned().unwrap_or_else(|| "__x".to_string());
-                    let mut inner = vars.clone();
-                    let body2 = body.clone();
-                    b.while_loop(
-                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
-                        |bb| {
-                            let i = bb.ref_get(icell);
-                            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
-                            bb.define(&pn, elem);
-                            inner.insert(pn.clone(), elem);
-                            let res = g_expr(bb, &body2, fns, &inner).map_err(crate::ssa::SsaError::Msg)?;
-                            bb.if_else(res,
-                                |c| { c.builtin(crate::ir::B::Append, &[yes, elem], STy::Unit); Ok(()) },
-                                |c| { c.builtin(crate::ir::B::Append, &[no, elem], STy::Unit); Ok(()) })?;
-                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                        },
-                    ).map_err(|e| format!("{}", e))?;
-                    let out = b.coll_op(crate::ssa::CollOp::NewList, &[yes, no]);
-                    return Ok(out);
-                }
-                return Err("ruven: partition needs a lambda".into());
-            }
+            if let Some(v) = g_assoc(b, rv, m, args, fns, vars)? { return Ok(v); }
+            if let Some(v) = g_partition(b, rv, m, args, fns, vars)? { return Ok(v); }
             // zipWith(other, |a, b| ..) -> [f(a_i, b_i)] up to the shorter length. Inline lambda.
-            if m == "zipWith" {
-                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
-                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => unreachable!() };
-                    let other_ix = if li == 0 { 1 } else { 0 };
-                    let other = g_expr(b, args.get(other_ix).ok_or("zipWith needs another list")?, fns, vars)?;
-                    let la = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
-                    let lb = b.coll_op(crate::ssa::CollOp::Len, &[other]);
-                    let lt = b.bin(crate::ssa::BinOp::Lt, la, lb);
-                    let endc = b.ref_new(lb);
-                    b.if_else(lt, |c| { c.ref_set(endc, la); Ok(()) }, |c| { c.ref_set(endc, lb); Ok(()) }).map_err(|e| format!("{}", e))?;
-                    let end = b.ref_get(endc);
-                    let zero = b.const_i64(0);
-                    let icell = b.ref_new(zero);
-                    let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
-                    let a1 = rv; let b1 = other;
-                    let pa = params.first().cloned().unwrap_or_else(|| "__a".to_string());
-                    let pb = params.get(1).cloned().unwrap_or_else(|| "__b".to_string());
-                    let mut inner = vars.clone();
-                    let body2 = body.clone();
-                    b.while_loop(
-                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, end)) },
-                        |bb| {
-                            let i = bb.ref_get(icell);
-                            let ea = bb.coll_op(crate::ssa::CollOp::ListGet, &[a1, i]);
-                            let eb = bb.coll_op(crate::ssa::CollOp::ListGet, &[b1, i]);
-                            bb.define(&pa, ea); bb.define(&pb, eb);
-                            inner.insert(pa.clone(), ea); inner.insert(pb.clone(), eb);
-                            let res = g_expr(bb, &body2, fns, &inner).map_err(crate::ssa::SsaError::Msg)?;
-                            bb.builtin(crate::ir::B::Append, &[acc, res], STy::Unit);
-                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                        },
-                    ).map_err(|e| format!("{}", e))?;
-                    return Ok(acc);
-                }
-                return Err("ruven: zipWith needs a lambda".into());
-            }
+            if let Some(v) = g_zipwith(b, rv, m, args, fns, vars)? { return Ok(v); }
             let mut aregs = alloc::vec::Vec::new();
             for a in args { if matches!(a, Expr::Lambda(..)) { continue; } aregs.push(g_expr(b, a, fns, vars)?); }
             use crate::ir::B;
@@ -1838,4 +1735,125 @@ fn g_method(b: &mut Sb, rv: Reg, m: &str, args: &[Expr], fns: &alloc::collection
         
     };
     Ok(v)
+}
+
+/// A g_method branch (split out); returns None if not applicable.
+fn g_assoc(b: &mut Sb, rv: Reg, m: &str, args: &[Expr], fns: &alloc::collections::BTreeMap<String, u16>, vars: &alloc::collections::BTreeMap<String, Reg>) -> Result<Option<Reg>, String> {
+            if m == "associateBy" || m == "associateWith" || m == "groupBy" {
+                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
+                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => unreachable!() };
+                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let map = b.coll_op(crate::ssa::CollOp::NewDict, &[]);
+                    let list = rv;
+                    let pn = params.first().cloned().unwrap_or_else(|| "__x".to_string());
+                    let mut inner = vars.clone();
+                    let body2 = body.clone();
+                    let mm = m.clone();
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
+                            bb.define(&pn, elem); inner.insert(pn.clone(), elem);
+                            let r2 = g_expr(bb, &body2, fns, &inner).map_err(crate::ssa::SsaError::Msg)?;
+                            if mm == "groupBy" {
+                                // key = body; value = list of elements sharing the key
+                                let fresh = bb.coll_op(crate::ssa::CollOp::NewList, &[]);
+                                let grp = bb.coll_op(crate::ssa::CollOp::DictGetOr, &[map, r2, fresh]);
+                                bb.builtin(crate::ir::B::Append, &[grp, elem], STy::Unit);
+                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, r2, grp]);
+                            } else if mm == "associateWith" {
+                                // key = elem; value = body
+                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, elem, r2]);
+                            } else {
+                                // associateBy: key = body; value = elem
+                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, r2, elem]);
+                            }
+                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+                        },
+                    ).map_err(|e| format!("{}", e))?;
+                    return Ok(Some(map));
+                }
+                return Err("ruven: associateBy/groupBy/associateWith need a lambda".into());
+            }
+    Ok(None)
+}
+
+/// A g_method branch (split out); returns None if not applicable.
+fn g_partition(b: &mut Sb, rv: Reg, m: &str, args: &[Expr], fns: &alloc::collections::BTreeMap<String, u16>, vars: &alloc::collections::BTreeMap<String, Reg>) -> Result<Option<Reg>, String> {
+            if m == "partition" {
+                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
+                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => unreachable!() };
+                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let yes = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let no = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let list = rv;
+                    let pn = params.first().cloned().unwrap_or_else(|| "__x".to_string());
+                    let mut inner = vars.clone();
+                    let body2 = body.clone();
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
+                            bb.define(&pn, elem);
+                            inner.insert(pn.clone(), elem);
+                            let res = g_expr(bb, &body2, fns, &inner).map_err(crate::ssa::SsaError::Msg)?;
+                            bb.if_else(res,
+                                |c| { c.builtin(crate::ir::B::Append, &[yes, elem], STy::Unit); Ok(()) },
+                                |c| { c.builtin(crate::ir::B::Append, &[no, elem], STy::Unit); Ok(()) })?;
+                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+                        },
+                    ).map_err(|e| format!("{}", e))?;
+                    let out = b.coll_op(crate::ssa::CollOp::NewList, &[yes, no]);
+                    return Ok(Some(out));
+                }
+                return Err("ruven: partition needs a lambda".into());
+            }
+    Ok(None)
+}
+
+/// A g_method branch (split out); returns None if not applicable.
+fn g_zipwith(b: &mut Sb, rv: Reg, m: &str, args: &[Expr], fns: &alloc::collections::BTreeMap<String, u16>, vars: &alloc::collections::BTreeMap<String, Reg>) -> Result<Option<Reg>, String> {
+            if m == "zipWith" {
+                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
+                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => unreachable!() };
+                    let other_ix = if li == 0 { 1 } else { 0 };
+                    let other = g_expr(b, args.get(other_ix).ok_or("zipWith needs another list")?, fns, vars)?;
+                    let la = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let lb = b.coll_op(crate::ssa::CollOp::Len, &[other]);
+                    let lt = b.bin(crate::ssa::BinOp::Lt, la, lb);
+                    let endc = b.ref_new(lb);
+                    b.if_else(lt, |c| { c.ref_set(endc, la); Ok(()) }, |c| { c.ref_set(endc, lb); Ok(()) }).map_err(|e| format!("{}", e))?;
+                    let end = b.ref_get(endc);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let a1 = rv; let b1 = other;
+                    let pa = params.first().cloned().unwrap_or_else(|| "__a".to_string());
+                    let pb = params.get(1).cloned().unwrap_or_else(|| "__b".to_string());
+                    let mut inner = vars.clone();
+                    let body2 = body.clone();
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, end)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let ea = bb.coll_op(crate::ssa::CollOp::ListGet, &[a1, i]);
+                            let eb = bb.coll_op(crate::ssa::CollOp::ListGet, &[b1, i]);
+                            bb.define(&pa, ea); bb.define(&pb, eb);
+                            inner.insert(pa.clone(), ea); inner.insert(pb.clone(), eb);
+                            let res = g_expr(bb, &body2, fns, &inner).map_err(crate::ssa::SsaError::Msg)?;
+                            bb.builtin(crate::ir::B::Append, &[acc, res], STy::Unit);
+                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
+                        },
+                    ).map_err(|e| format!("{}", e))?;
+                    return Ok(Some(acc));
+                }
+                return Err("ruven: zipWith needs a lambda".into());
+            }
+    Ok(None)
 }

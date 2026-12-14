@@ -134,6 +134,29 @@ trigger it). Native can't trap (no unwinding), so it guards instead; a native pr
 on the interpreter returns 0. This is a pinned **design boundary**, not a bug: portable code should
 avoid relying on traps, and use the `Result` channel for recoverable errors.
 
+### String-list provenance on the native backend
+
+A string is a *packed* value (`ptr<<32 | len`); a list is a bare mmap pointer. The native printer
+decides per register whether to render text or a decimal, so it must know when a list's elements are
+strings even when the list is built dynamically. The native backend tracks this with a set of
+provenance rules (`str_list_regs` / `str_set` in `src/ssa_native.rs`), extended to cover every
+construction path:
+
+- a list literal whose elements are all strings, or appended with a string (`add`/`addAll`);
+- results of string-preserving builtins (`split`, `sorted`, `reversed`, dict `keys()`);
+- `listOf(..).map { it.toString() }` / `map { it + "!" }` — element from an indirect call whose
+  lambda returns a string; the lambda **parameter** is typed string via a joint fixpoint
+  (`functions_str_ret_and_params`) so string ops on it stay strings;
+- a `[str]` **returned** from a user function (`ret_str_list`) or **passed** as a parameter;
+- a `[str]` stored in a **struct field** (`str_list_fields`);
+- nested `[[str]]`: `chunked`/`windowed`/`flatten` inner chunks, and `joinToString` on an inner list
+  whose static element type is unknown (per-element runtime dispatch in both join passes).
+
+All of these are pinned interp==native by `tests/kael_native_str_list.rs` and
+`tests/kael_str_list_paths.rs`. The scalar integer printer stays *static* (a huge negative int such
+as `i64::MIN` must not be mistaken for a packed string — `tests/native_i64_min_print.rs`).
+
+
 ## Adding a new backend (e.g. aarch64 native, or a second wasm path)
 
 1. Add an `Output` variant if the artifact kind is new.

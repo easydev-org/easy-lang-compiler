@@ -100,11 +100,13 @@ to `true` (a bare `i64` has no `__type` field, but the checker fixed `x : T`). `
 respects the inheritance chain: `dot is Circle` and `circle is Shape` are true
 (subclass IS-A parent), which is a correctness fix over exact-tag comparison.
 
-Status / limits: `is T` is fully reified for records (struct/enum). Container element
-types (`x is List<Int>`) and `T::class` reflection are not reified — matching the fact
-that even Kotlin/Native erases *nested* type arguments. Generic *classes* with type
-parameters that need reification at runtime are future work; today reification is
-function-scoped, exactly like `reified` in Kotlin.
+Status / limits: `is T` is fully reified for records (struct/enum). Primitive tests
+(`x is i64` / `str` / `bool`) are supported and decided statically from the value's
+declared type. Container element types (`x is List<Int>`) and `T::class` reflection are
+not reified — matching the fact that even Kotlin/Native erases *nested* type arguments
+(Kotlin requires `x is List<*>`). Generic *classes* with type parameters that need
+reification at runtime are future work; today reification is function-scoped, exactly
+like `reified` in Kotlin.
 
 ### Dorn (Dart lineage) — reified, not erasure
 

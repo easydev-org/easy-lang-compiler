@@ -197,7 +197,7 @@ pub fn compile_program_at_base_data(p: &Program, base: u64, data_va: u64) -> Res
         }
     }
     let stub = stub_func();
-    let (ret_str, str_params) = functions_str_ret_and_params(&p.funcs);
+    let (ret_str, str_params, ret_str_list, str_list_params, str_list_fields) = functions_str_ret_and_params(&p.funcs);
     let ret_list = functions_returning_list(&p.funcs);
     let ret_dict = functions_returning_dict(&p.funcs);
     let ret_rec = functions_returning_rec(&p.funcs);
@@ -207,9 +207,9 @@ pub fn compile_program_at_base_data(p: &Program, base: u64, data_va: u64) -> Res
     for (i, f) in p.funcs.iter().enumerate() {
         if reachable.contains(&i) {
             let my_str_params = str_params.get(&(i as u16)).cloned().unwrap_or_default();
-            compiled.push(compile_one(&*isa, f, &p.funcs, &gfields, &gdfields, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va, &my_str_params)?);
+            compiled.push(compile_one(&*isa, f, &p.funcs, &gfields, &gdfields, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va, &my_str_params, &ret_str_list, str_list_params.get(&(i as u16)).cloned().unwrap_or_default(), &str_list_fields)?);
         } else {
-            compiled.push(compile_one(&*isa, &stub, &p.funcs, &gfields, &gdfields, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va, &alloc::collections::BTreeSet::new())?);
+            compiled.push(compile_one(&*isa, &stub, &p.funcs, &gfields, &gdfields, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va, &alloc::collections::BTreeSet::new(), &ret_str_list, alloc::collections::BTreeSet::new(), &str_list_fields)?);
         }
     }
     let mut starts = Vec::with_capacity(compiled.len());
@@ -338,7 +338,7 @@ pub fn compile_program_elf_for(p: &Program, target: easy_elf::Target) -> Result<
     }
 }
 
-fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::collections::BTreeSet<alloc::string::String>, gdfields: &alloc::collections::BTreeSet<alloc::string::String>, ret_str: &alloc::collections::BTreeSet<u16>, ret_list: &alloc::collections::BTreeSet<u16>, ret_dict: &alloc::collections::BTreeSet<u16>, ret_rec: &alloc::collections::BTreeMap<u16, (alloc::vec::Vec<alloc::string::String>, bool)>, field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, strs: &BTreeMap<String, (u64,u64)>, data_va: u64, my_str_params: &alloc::collections::BTreeSet<usize>) -> Result<CompiledFn, String> {
+fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::collections::BTreeSet<alloc::string::String>, gdfields: &alloc::collections::BTreeSet<alloc::string::String>, ret_str: &alloc::collections::BTreeSet<u16>, ret_list: &alloc::collections::BTreeSet<u16>, ret_dict: &alloc::collections::BTreeSet<u16>, ret_rec: &alloc::collections::BTreeMap<u16, (alloc::vec::Vec<alloc::string::String>, bool)>, field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, strs: &BTreeMap<String, (u64,u64)>, data_va: u64, my_str_params: &alloc::collections::BTreeSet<usize>, ret_str_list: &alloc::collections::BTreeSet<u16>, my_str_list_params: alloc::collections::BTreeSet<usize>, str_list_fields: &alloc::collections::BTreeSet<alloc::string::String>) -> Result<CompiledFn, String> {
     let nparams = f.blocks.get(0).map(|b| b.params.len()).unwrap_or(0);
     let mut sig = Signature::new(isa.default_call_conv());
     for _ in 0..nparams {
@@ -435,7 +435,7 @@ fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::col
     }
     for _ in 0..64 {
         let ss = str_regs_p(f, ret_str, &str_list_set, &ret_param, my_str_params);
-        let sl = str_list_regs(f, &ss);
+        let sl = str_list_regs_pp(f, &ss, ret_str_list, &my_str_list_params, &str_list_fields);
         let stable = ss == str_set && sl == str_list_set;
         str_set = ss; str_list_set = sl;
         if stable { break; }
@@ -1298,8 +1298,21 @@ fn emit_list_join_native(fb: &mut FunctionBuilder, data_va: u64, sep: ir::Value,
     let o16 = fb.ins().iadd_imm(off, 16);
     let eaddr = fb.ins().iadd(list, o16);
     let elem = fb.ins().load(types::I64, ir::MemFlags::new(), eaddr, 0);
-    // Non-string elements are rendered to a packed string first (int lists join with string parts).
-    let elem = if elems_are_str { elem } else { emit_int_to_str(fb, data_va, elem) };
+    // Render each element to a packed string. If we statically know the elements are strings, use
+    // them directly; otherwise dispatch at RUNTIME (a packed string has hi!=0, lo<4096; an int does
+    // not). This makes `joinToString` correct for nested/inner string lists whose element type the
+    // static analysis did not track (e.g. `chunked`/`flatten` of a str-list).
+    let elem = if elems_are_str {
+        elem
+    } else {
+        let lo = fb.ins().band_imm(elem, 0xffff_ffff);
+        let hi = fb.ins().ushr_imm(elem, 32);
+        let has_hi = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, hi, 0);
+        let small = fb.ins().icmp_imm(ir::condcodes::IntCC::UnsignedLessThan, lo, 4096);
+        let is_str = fb.ins().band(has_hi, small);
+        let as_int = emit_int_to_str(fb, data_va, elem);
+        fb.ins().select(is_str, elem, as_int)
+    };
     let el = fb.ins().band_imm(elem, 0xffff_ffff);
     let cur = fb.ins().load(types::I64, ir::MemFlags::new(), total_a, 0);
     let mut nsum = fb.ins().iadd(cur, el);
@@ -1333,7 +1346,17 @@ fn emit_list_join_native(fb: &mut FunctionBuilder, data_va: u64, sep: ir::Value,
     let o162 = fb.ins().iadd_imm(off2, 16);
     let eaddr2 = fb.ins().iadd(list, o162);
     let elem2 = fb.ins().load(types::I64, ir::MemFlags::new(), eaddr2, 0);
-    let elem2 = if elems_are_str { elem2 } else { emit_int_to_str(fb, data_va, elem2) };
+    let elem2 = if elems_are_str {
+        elem2
+    } else {
+        let lo2 = fb.ins().band_imm(elem2, 0xffff_ffff);
+        let hi2 = fb.ins().ushr_imm(elem2, 32);
+        let has_hi2 = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, hi2, 0);
+        let small2 = fb.ins().icmp_imm(ir::condcodes::IntCC::UnsignedLessThan, lo2, 4096);
+        let is_str2 = fb.ins().band(has_hi2, small2);
+        let as_int2 = emit_int_to_str(fb, data_va, elem2);
+        fb.ins().select(is_str2, elem2, as_int2)
+    };
     let ep = fb.ins().ushr_imm(elem2, 32);
     let el2 = fb.ins().band_imm(elem2, 0xffff_ffff);
     let pos = fb.ins().load(types::I64, ir::MemFlags::new(), pos_a, 0);
@@ -3005,8 +3028,20 @@ fn emit_dict_lookup(fb: &mut FunctionBuilder, dict: ir::Value, key: ir::Value, d
 /// Registers holding a list whose ELEMENTS are strings (e.g. the result of `split`). Propagated
 /// through Copy/Jmp/Br so `p = s.split(..)` then `p[i]` (ListGet/DictGet) yields a string.
 fn str_list_regs(f: &Func, str_set: &alloc::collections::BTreeSet<u32>) -> alloc::collections::BTreeSet<u32> {
+    str_list_regs_p(f, str_set, &alloc::collections::BTreeSet::new())
+}
+fn str_list_regs_p(f: &Func, str_set: &alloc::collections::BTreeSet<u32>, ret_str_list: &alloc::collections::BTreeSet<u16>) -> alloc::collections::BTreeSet<u32> {
+    str_list_regs_pp(f, str_set, ret_str_list, &alloc::collections::BTreeSet::new(), &alloc::collections::BTreeSet::new())
+}
+fn str_list_regs_pp(f: &Func, str_set: &alloc::collections::BTreeSet<u32>, ret_str_list: &alloc::collections::BTreeSet<u16>, str_list_params: &alloc::collections::BTreeSet<usize>, str_list_fields: &alloc::collections::BTreeSet<alloc::string::String>) -> alloc::collections::BTreeSet<u32> {
     use crate::ssa::{Inst, Term};
     let mut is_ls: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
+    // Seed entry parameters known to be string lists via call-site propagation (`show(xs: [str])`).
+    if let Some(b0) = f.blocks.get(0) {
+        for (pi, pr) in b0.params.iter().enumerate() { if str_list_params.contains(&pi) { is_ls.insert(*pr); } }
+    }
+    let mut clo_fn: alloc::collections::BTreeMap<u32, u16> = alloc::collections::BTreeMap::new();
+    for b in &f.blocks { for ins in &b.insts { if let Inst::MakeClosure(r, fi, _) = ins { clo_fn.insert(*r, *fi); } } }
     loop {
         let mut changed = false;
         let mut seeds: alloc::vec::Vec<u32> = alloc::vec::Vec::new();
@@ -3052,11 +3087,39 @@ fn str_list_regs(f: &Func, str_set: &alloc::collections::BTreeSet<u32>) -> alloc
                     // distinct/etc. (element type is unchanged).
                     Inst::Builtin(r, crate::ir::B::Sorted | crate::ir::B::Reversed, a)
                         => { if let Some(x) = a.first() { if is_ls.contains(x) { seeds.push(*r); } } },
-                    // A list literal whose elements are all string constants is a str-list.
+                    // A struct field read (`b.items`) is a str-list if that field was constructed with a
+                    // str-list value anywhere (`Bag { items: [str] }`).
+                    Inst::FieldGet(r, _, name) | Inst::ObjGet(r, _, name) => {
+                        if str_list_fields.contains(name) { seeds.push(*r); }
+                    }
+                    // A call whose callee is known to return a str-list yields a str-list.
+                    Inst::Call(r, fi, _) => { if ret_str_list.contains(fi) { seeds.push(*r); } }
+                    // An indirect call of a closure whose target returns a str-list yields a str-list
+                    // (`map { listOf(..) }`: the lambda returns `[str]`).
+                    Inst::CallInd(r, f2, _) | Inst::CallInd2(r, f2, _, _) | Inst::Apply(r, f2, _) => {
+                        if let Some(fi) = clo_fn.get(f2) { if ret_str_list.contains(fi) { seeds.push(*r); } }
+                    }
+                    // An element read from a list-of-str-lists is itself a str-list. The outer list is
+                    // a "list of str-lists" if some `Append(outer, inner)` appended a str-list, or its
+                    // NewList operands are all str-lists. (Covers `chunked`/`windowed`/`flatten` inner
+                    // chunks: `x[0]` of `[[str]]` is a str-list.)
+                    Inst::CollOp(r, crate::ssa::CollOp::ListGet, a) | Inst::CollOp(r, crate::ssa::CollOp::DictGet, a) => {
+                        if let Some(base) = a.first() {
+                            let outer_holds_str_lists = f.blocks.iter().flat_map(|bb| bb.insts.iter()).any(|i| match i {
+                                crate::ssa::Inst::Builtin(_, crate::ir::B::Append, aa) if aa.first() == Some(base) => aa.get(1).map(|e| is_ls.contains(e)).unwrap_or(false),
+                                crate::ssa::Inst::CollOp(d, crate::ssa::CollOp::NewList, da) if d == base => !da.is_empty() && da.iter().all(|e| is_ls.contains(e)),
+                                _ => false,
+                            });
+                            if outer_holds_str_lists { seeds.push(*r); }
+                        }
+                    }
+                    // A str-list built by `map { listOf(..) }` etc.: list element produced by an Apply/
+                    // CallInd returning a str-list is a str-list (handled when assigned in the loop).
+                    // A list literal whose elements are all STRINGS (string constants OR values in
+                    // str_set, e.g. `it.toString()` results) is a str-list.
                     Inst::CollOp(r, crate::ssa::CollOp::NewList, args)
-                        if !args.is_empty() && args.iter().all(|a| {
-                            b.insts.iter().any(|i| matches!(i, Inst::Str(d, _) if d == a))
-                        }) => seeds.push(*r),
+                        if !args.is_empty() && args.iter().all(|a| str_set.contains(a)
+                            || b.insts.iter().any(|i| matches!(i, Inst::Str(d, _) if d == a))) => seeds.push(*r),
                     _ => {}
                 }
             }
@@ -3083,9 +3146,15 @@ fn str_list_regs(f: &Func, str_set: &alloc::collections::BTreeSet<u32>) -> alloc
 /// lambda returns a string only if its (string-typed) parameter is used in a string op, and a caller
 /// only knows an arg is a string if the callee (e.g. an identity) returns one. Returns the set of
 /// string-returning function indices and the map from function index to string-parameter indices.
-pub fn functions_str_ret_and_params(all: &[Func]) -> (alloc::collections::BTreeSet<u16>, alloc::collections::BTreeMap<u16, alloc::collections::BTreeSet<usize>>) {
+pub fn functions_str_ret_and_params(all: &[Func]) -> (alloc::collections::BTreeSet<u16>, alloc::collections::BTreeMap<u16, alloc::collections::BTreeSet<usize>>, alloc::collections::BTreeSet<u16>, alloc::collections::BTreeMap<u16, alloc::collections::BTreeSet<usize>>, alloc::collections::BTreeSet<alloc::string::String>) {
+    // `ret_str_list`: functions whose return value is a STRING LIST (`fun f() -> [str]`). Needed so
+    // `f()` at the call site is treated as a str-list when printing/indexing its elements.
+    // These facts form one joint fixpoint (all mutually dependent).
     let mut ret_str: alloc::collections::BTreeSet<u16> = alloc::collections::BTreeSet::new();
+    let mut ret_str_list: alloc::collections::BTreeSet<u16> = alloc::collections::BTreeSet::new();
     let mut sp: alloc::collections::BTreeMap<u16, alloc::collections::BTreeSet<usize>> = alloc::collections::BTreeMap::new();
+    let mut slp: alloc::collections::BTreeMap<u16, alloc::collections::BTreeSet<usize>> = alloc::collections::BTreeMap::new();
+    let mut str_list_fields: alloc::collections::BTreeSet<alloc::string::String> = alloc::collections::BTreeSet::new();
     loop {
         let mut changed = false;
         for (fi_idx, f) in all.iter().enumerate() {
@@ -3093,16 +3162,41 @@ pub fn functions_str_ret_and_params(all: &[Func]) -> (alloc::collections::BTreeS
             let mut str_list_set: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
             let mut str_set: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
             let my_sp = sp.get(&(fi_idx as u16)).cloned().unwrap_or_default();
+            let my_slp = slp.get(&(fi_idx as u16)).cloned().unwrap_or_default();
             for _ in 0..16 {
                 let ss = str_regs_p(f, &ret_str, &str_list_set, &alloc::collections::BTreeMap::new(), &my_sp);
-                let sl = str_list_regs(f, &ss);
+                let sl = str_list_regs_pp(f, &ss, &ret_str_list, &my_slp, &str_list_fields);
                 let stable = ss == str_set && sl == str_list_set;
                 str_set = ss; str_list_set = sl;
                 if stable { break; }
             }
+            // Record struct fields constructed with a str-list value (FieldSet/ObjSet or NewRec/NewObj).
+            for b in &f.blocks { for ins in &b.insts {
+                match ins {
+                    crate::ssa::Inst::FieldSet(_, _, name, v) | crate::ssa::Inst::ObjSet(_, name, v) => {
+                        if str_list_set.contains(v) { if str_list_fields.insert(name.clone()) { changed = true; } }
+                    }
+                    crate::ssa::Inst::NewRec(_, fields) => {
+                        for (name, v) in fields { if str_list_set.contains(v) { if str_list_fields.insert(name.clone()) { changed = true; } } }
+                    }
+                    _ => {}
+                }
+            } }
             // Does this function return a string?
             let returns_str = f.blocks.iter().any(|b| if let crate::ssa::Term::Ret(r) = &b.term { str_set.contains(r) } else { false });
             if returns_str && ret_str.insert(fi_idx as u16) { changed = true; }
+            // Does this function return a string list?
+            let returns_str_list = f.blocks.iter().any(|b| if let crate::ssa::Term::Ret(r) = &b.term { str_list_set.contains(r) } else { false });
+            if returns_str_list && ret_str_list.insert(fi_idx as u16) { changed = true; }
+            // Propagate string-LIST arguments into direct callee parameters (`f(xs)` where xs is [str]).
+            for b in &f.blocks { for ins in &b.insts {
+                if let crate::ssa::Inst::Call(_, fi, args) = ins {
+                    let tgt = *fi as u16;
+                    for (pi, ar) in args.iter().enumerate() {
+                        if str_list_set.contains(ar) { if slp.entry(tgt).or_default().insert(pi) { changed = true; } }
+                    }
+                }
+            }}
             // Propagate string-typed arguments into closure parameters.
             let mut clo_fn: alloc::collections::BTreeMap<u32, u16> = alloc::collections::BTreeMap::new();
             for b in &f.blocks { for ins in &b.insts { if let crate::ssa::Inst::MakeClosure(r, fi, _) = ins { clo_fn.insert(*r, *fi); } } }
@@ -3129,7 +3223,7 @@ pub fn functions_str_ret_and_params(all: &[Func]) -> (alloc::collections::BTreeS
         }
         if !changed { break; }
     }
-    (ret_str, sp)
+    (ret_str, sp, ret_str_list, slp, str_list_fields)
 }
 
 /// Set of function indices whose `Ret` value is a list (fixpoint; a call result is a list iff its

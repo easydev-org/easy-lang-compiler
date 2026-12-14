@@ -1686,6 +1686,12 @@ impl Checker {
                     // concrete type is resolved per call site during lowering (see reify pass),
                     // so the checker accepts a type parameter appearing here.
                     Ty::Param(_) => {}
+                    // Primitive type tests (`x is i64`, `x is str`, `x is bool`): legal in Kotlin and
+                    // decided statically from the value's declared type (lowering folds to a constant).
+                    Ty::Int | Ty::Bool | Ty::Str => {
+                        let xt = self.check_expr(x);
+                        let _ = xt;
+                    }
                     other => self.fail(format!("`is` expects a class/struct/enum type, got `{}`", other.show())),
                 }
                 Ty::Bool
@@ -4274,6 +4280,17 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
             b.builtin(B::Range, &[a, z], STy::Unit)
         }
         Expr::IsType(x, t) => {
+            // Primitive type test: decided statically from the value's static type (`x is i64`).
+            // (Nested generic args like `x is List<Int>` are rejected, matching Kotlin erasure.)
+            if matches!(t, Ty::Int | Ty::Bool | Ty::Str) {
+                // Determine the static type of x by a lightweight inference: variables carry their
+                // declared type in the SSA register type table, so compare the register's type.
+                let r = jssa_expr(b, x, fns)?;
+                let rt = b.ty_of(r);
+                let want = match t { Ty::Int => STy::I64, Ty::Bool => STy::Bool, Ty::Str => STy::Str, _ => STy::I64 };
+                let ok = rt == want;
+                return Ok(b.const_bool(ok));
+            }
             // Runtime type test. `x is T` is true when the value's runtime tag names `T` itself
             // or any transitive subtype of `T` (Kotlin/Native semantics: a subclass IS-A parent).
             // The old form compared only for exact equality, so `Dot is Circle` / `Circle is Shape`

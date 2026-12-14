@@ -21,7 +21,8 @@
 //! ```
 
 #![cfg_attr(target_arch = "wasm32", no_std)]
-#[cfg(target_arch = "wasm32")]
+// `alloc` is used by the `Plugin`/ABI surface on every target (Vec/String); on wasm it is no_std,
+// on the host it re-exports std's alloc.
 extern crate alloc;
 #[cfg(target_arch = "wasm32")]
 use alloc::string::String;

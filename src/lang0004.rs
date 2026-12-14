@@ -906,39 +906,6 @@ pub fn to_flint(src: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// Lower the **IR-compatible subset** of Basalt (func/let/var/while/if/return,
-/// arithmetic, comparisons, calls, print) to the `mini` IR language, so a Basalt
-/// program can run on the shared int63 tagged-value JIT/interpreter — the SAME
-/// engine the compiled frontends use — instead of only the Flint AOT backend.
-///
-/// This is deliberately the subset that the IR VM expresses (no structs/refs/arrays:
-/// those still go through the Flint backend). `print(x)` is the sink; C-style `for`
-/// is desugared; `func`->`func` (same keyword in the IR language).
-pub fn to_ir_src(src: &str) -> Result<String, String> {
-    // Reuse the token-level lowering (func/var/:=/for), but WITHOUT the runtime
-    // prelude (the IR has its own services).
-    let toks = tokenize(src)?;
-    // Reject managed-container constructs BEFORE lowering (lower() rewrites vec->bs_vec_new,
-    // which the IR tier cannot resolve). These go through the Flint backend instead.
-    for t in &toks {
-        if let Tk::Word(w) = t {
-            if w == "vec" || w == "str" { return Err(alloc::format!("lang0004->ir: `{}` needs the Faleth backend (--faleth)", w)); }
-        }
-    }
-    let lowered = normalize_semis(clean_semis(lower_mode(&toks, true)?));
-    // The IR mini-language uses `print` already; `func` is its keyword too, so the
-    // rendered text is directly consumable. Reject constructs the IR can't express.
-    for t in &lowered {
-        if let Tk::Word(w) = t {
-            if w == "import" || w == "export" || w == "defer"
-               || w == "vec" || w == "str" {
-                return Err(alloc::format!("lang0004->ir: `{}` not supported on the IR tier (use the Flint backend: --lang0004)", w));
-            }
-        }
-    }
-    Ok(render(&lowered))
-}
-
 /// The **go-like language is Basalt**: this is its IR-tier frontend. It lowers Basalt
 /// source into the shared mini-IR (dropping `-> T` return annotations, which the untyped
 /// IR has no notion of) and compiles it straight to the canonical SSA `ssa::Program` — so a Basalt program
@@ -971,40 +938,14 @@ pub fn abi_surface(src: &str) -> Result<crate::library::AbiSurface, String> {
     Ok(surface)
 }
 
+/// Gorn's canonical SSA entry point. There is ONE frontend (the full `lang0005::compile_gorn`,
+/// which prepends the shared `CORE_STDLIB`), not a lossy "translate to the IR mini-language and
+/// re-parse" path. The old two-path design dropped constructs the IR subset could not express
+/// (e.g. `for k, v in`, multi-value returns) and rejected `vec`/`str` before reaching this point;
+/// routing everything through `compile_gorn` removes that whole class of "works on --run but not
+/// --gorn" inconsistency.
 pub fn to_ssa(src: &str) -> Result<crate::ssa::Program, String> {
-    let wrapped = if has_fn(src) { alloc::string::String::from(src) }
-        else { alloc::format!("func main() {{\n{}\n}}", src) };
-    let ir_src = to_ir_src(&wrapped)?;
-    let untyped = strip_return_types(&ir_src);
-    crate::lang0005::compile_program(&untyped, &crate::lang0005::Dialect { print_kw: "print" })
-}
-
-fn has_fn(src: &str) -> bool {
-    src.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| w == "func" || w == "fn")
-}
-
-/// Remove `-> Type` annotations (the IR mini-language has untyped functions).
-fn strip_return_types(src: &str) -> String {
-    let chars: Vec<char> = src.chars().collect();
-    let mut out = String::with_capacity(src.len());
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '-' && i + 1 < chars.len() && chars[i + 1] == '>' {
-            i += 2;
-            while i < chars.len() && chars[i] == ' ' { i += 1; }
-            // skip a bracketed type `[i64; 3]` or a single identifier-ish type token
-            if i < chars.len() && chars[i] == '[' {
-                while i < chars.len() && chars[i] != ']' { i += 1; }
-                if i < chars.len() { i += 1; }
-            } else {
-                while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') { i += 1; }
-            }
-            continue;
-        }
-        out.push(chars[i]);
-        i += 1;
-    }
-    out
+    crate::lang0005::compile_gorn(src)
 }
 
 #[cfg(test)]
@@ -1018,16 +959,6 @@ mod tests {
         // lang0004 lowers straight to SSA (go-like text -> lang0005); no stack IR.
         let ssa = to_ssa("func main() -> i64 { var s = 0 for i := 0; i < 5; i = i + 1 { s = s + i } print(s) return s }").unwrap();
         assert_eq!(crate::ssa::Interp::run_program(&ssa).unwrap(), alloc::vec!["10".to_string()]);
-    }
-
-    #[test]
-    fn ir_tier_rejects_managed_containers() {
-        // vec()/str() belong to the Flint backend; the IR tier must refuse them rather
-        // than silently miscompile.
-        assert!(to_ir_src("func main() -> i64 { let v = vec(4) return 0 }").is_err());
-        assert!(to_ir_src("func main() -> i64 { let s = str(8) return 0 }").is_err());
-        // plain arithmetic still lowers fine
-        assert!(to_ir_src("func main() -> i64 { let x = 1 + 2 return x }").is_ok());
     }
 
     #[test]

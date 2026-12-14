@@ -411,6 +411,34 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
         }
         Some(Tk::Id(w)) if w == "let" || w == "var" || w == "val" => {
             let mut p = p + 1;
+            // Multi-bind destructuring: `let a, b = f()` where f returns multiple values (a list).
+            // Detect a `, name` run before `=`; take the RHS once, bind `a = rhs[0]`, `b = rhs[1]`, ...
+            {
+                let mut q = p;
+                if matches!(ci.peek(q), Some(Tk::Id(_))) {
+                    q += 1;
+                    let mut names = alloc::vec::Vec::new();
+                    let first = match ci.peek(p) { Some(Tk::Id(n)) => n.clone(), _ => unreachable!() };
+                    names.push(first);
+                    while matches!(ci.peek(q), Some(Tk::Op(o)) if o == ",") && matches!(ci.peek(q + 1), Some(Tk::Id(_))) {
+                        if let Some(Tk::Id(n)) = ci.peek(q + 1) { names.push(n.clone()); }
+                        q += 2;
+                    }
+                    if names.len() > 1 && matches!(ci.peek(q), Some(Tk::Op(o)) if o == "=") {
+                        let mut rp = q + 1;
+                        let (rhs, nrp) = bool_expr(b, ci, rp)?;
+                        // The RHS is a NewList [v0, v1, ...]; read each element out.
+                        for (i, nm) in names.iter().enumerate() {
+                            let idx = b.const_i64(i as i64);
+                            let el = b.coll_op(crate::ssa::CollOp::ListGet, &[rhs, idx]);
+                            b.define(nm, el);
+                            ci.vars.insert(nm.clone(), Var::Scalar);
+                        }
+                        rp = nrp;
+                        return Ok(rp);
+                    }
+                }
+            }
             let name = match ci.peek(p) { Some(Tk::Id(n)) => { p += 1; n.clone() }, _ => return Err("name expected".into()) };
             // array decl `name : [T; N]` — a FIXED array with a compile-time size. Only this form
             // allocates zeros eagerly; `name : [T]` (no `;`, a dynamic list) must fall through so its
@@ -525,9 +553,23 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
                 run_defers(b, ci)?;
                 let z = b.const_i64(0); b.ret(z); Ok(p)
             } else {
-                let (r, np) = bool_expr(b, ci, p)?;
+                let (r, mut np) = bool_expr(b, ci, p)?;
+                // Multiple return values: `return a, b, c` -> build a list [a, b, c] and return it
+                // (callers destructure with `let x, y = f()`). A single value returns as before.
+                let mut regs = alloc::vec::Vec::new();
+                regs.push(r);
+                while matches!(ci.peek(np), Some(Tk::Op(o)) if o == ",") {
+                    np += 1;
+                    let (rv, nq) = bool_expr(b, ci, np)?;
+                    regs.push(rv);
+                    np = nq;
+                }
                 run_defers(b, ci)?;
-                b.ret(r); Ok(np)
+                if regs.len() == 1 { b.ret(r); } else {
+                    let tup = b.coll_op(crate::ssa::CollOp::NewList, &regs);
+                    b.ret(tup);
+                }
+                Ok(np)
             }
         }
         Some(Tk::Id(_)) => {

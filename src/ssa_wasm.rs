@@ -1485,7 +1485,12 @@ fn emit_inst(out: &mut Vec<u8>, l: &Layout, f: &Func, ins: &Inst, clo: &mut allo
                 // linear scan: for i in 0..len: if list[i] == val -> found.  IndexOf returns i or -1;
                 // Contains returns 1/0.  `args[0]` is the list, `args[1]` the value.
                 emit_list_search(out, l, args[0], args[1], *r, matches!(b, crate::ir::B::Contains));
-            } else { i64c(out, 0); lset(out, lreg(l, *r)); }
+            } else {
+                // Do NOT silently return 0 for an unimplemented builtin: that would produce wrong
+                // results without any signal. Fail the wasm compile instead, so an unsupported
+                // operation is a clear error (mirror of the native/interpreted "outside subset").
+                return Err(alloc::format!("ssa_wasm: builtin {:?} is not implemented in the wasm backend", b));
+            }
         }
         Inst::NewRec(r, fields) => {
             // bump-allocate nfields*8 bytes; base = sp; store each provided field at idx*8; sp += size.

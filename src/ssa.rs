@@ -3062,6 +3062,81 @@ impl FnBuilder {
         Ok(())
     }
 
+    /// SHARED functional-collection engine (used by EVERY frontend: Kael/Ruven/Sylth/...).
+    /// These build functional operators from the EXISTING low-level IR primitives
+    /// (NewList/Len/ListGet/Append/CallInd/while_loop) — they add NO new IR instruction, so every
+    /// backend (interpreter/native/wasm) supports them for free. This mirrors LINQ: the operators
+    /// are written once in a shared layer, not baked into the instruction set or duplicated per
+    /// language. `list` may be a list or a cell holding one; `clo` is a function value `Reg`.
+    pub fn emit_map(&mut self, list: Reg, clo: Reg) -> Result<Reg, SsaError> {
+        let len = self.coll_op(crate::ssa::CollOp::Len, &[list]);
+        let zero = self.const_i64(0);
+        let icell = self.ref_new(zero);
+        let acc = self.coll_op(crate::ssa::CollOp::NewList, &[]);
+        self.while_loop(
+            |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+            |bb| {
+                let i = bb.ref_get(icell);
+                let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
+                let res = bb.call_ind(clo, elem);
+                bb.builtin(crate::ir::B::Append, &[acc, res], Ty::Unit);
+                let one = bb.const_i64(1);
+                let ni = bb.bin(BinOp::Add, i, one);
+                bb.ref_set(icell, ni);
+                Ok(())
+            },
+        )?;
+        Ok(acc)
+    }
+
+    /// `filter`: keep elements whose predicate (`clo`) is truthy. `negate` implements filterNot.
+    pub fn emit_filter(&mut self, list: Reg, clo: Reg, negate: bool) -> Result<Reg, SsaError> {
+        let len = self.coll_op(crate::ssa::CollOp::Len, &[list]);
+        let zero = self.const_i64(0);
+        let icell = self.ref_new(zero);
+        let acc = self.coll_op(crate::ssa::CollOp::NewList, &[]);
+        self.while_loop(
+            |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+            |bb| {
+                let i = bb.ref_get(icell);
+                let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
+                let res = bb.call_ind(clo, elem);
+                let keep = if negate { let z = bb.const_i64(0); bb.bin(BinOp::Eq, res, z) } else { res };
+                bb.if_else(keep,
+                    |c| { c.builtin(crate::ir::B::Append, &[acc, elem], Ty::Unit); Ok(()) },
+                    |_| Ok(()))?;
+                let one = bb.const_i64(1);
+                let ni = bb.bin(BinOp::Add, i, one);
+                bb.ref_set(icell, ni);
+                Ok(())
+            },
+        )?;
+        Ok(acc)
+    }
+
+    /// `fold(init, clo(acc, x)) -> acc` (also the basis for reduce/sumOf/any/all/countIf).
+    pub fn emit_fold(&mut self, list: Reg, init: Reg, clo: Reg) -> Result<Reg, SsaError> {
+        let len = self.coll_op(crate::ssa::CollOp::Len, &[list]);
+        let zero = self.const_i64(0);
+        let icell = self.ref_new(zero);
+        let acc = self.ref_new(init);
+        self.while_loop(
+            |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+            |bb| {
+                let i = bb.ref_get(icell);
+                let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
+                let cur = bb.ref_get(acc);
+                let nv = bb.call_ind2(clo, cur, elem);
+                bb.ref_set(acc, nv);
+                let one = bb.const_i64(1);
+                let ni = bb.bin(BinOp::Add, i, one);
+                bb.ref_set(icell, ni);
+                Ok(())
+            },
+        )?;
+        Ok(self.ref_get(acc))
+    }
+
     /// `for var in start..end { body }` with correct `continue` semantics: a `continue` jumps
     /// to a *latch* block that performs `var = var + 1`, then re-tests at the head. `break`
     /// jumps to the exit. Threads the whole env through head/latch/exit block params.

@@ -296,6 +296,19 @@ fn shape_nested_sum(r: &mut Rng, l: L) -> Option<String> {
     Some(main_of(l, &body))
 }
 
+fn shape_map_dedup(r: &mut Rng, l: L) -> Option<String> {
+    // Duplicate keys drawn from a tiny range force the dedup path.
+    let k1 = r.n(0, 2); let v1 = r.n(0, 50); let k2 = r.n(0, 2); let v2 = r.n(0, 50);
+    let body = match l {
+        L::Faleth => return None,
+        L::Kael => format!("val m = mapOf({k1} to {v1}, {k2} to {v2})\nprintln(m.size); println(m[{k1}])"),
+        L::Ruven => return None,
+        L::Sylth => return None,
+        L::Gorn => format!("let m = {{{k1}: {v1}, {k2}: {v2}}}\nprintln(m.keys().len())\nprintln(m[{k1}])"),
+    };
+    Some(main_of(l, &body))
+}
+
 fn main_of(l: L, body: &str) -> String {
     match l {
         L::Faleth => format!("fn main() -> i64 {{ {body} }}"),
@@ -324,6 +337,7 @@ const SHAPES: &[(&str, Shape)] = &[
     ("reversed", shape_reversed),
     ("contains", shape_contains),
     ("nested_sum", shape_nested_sum),
+    ("map_dedup", shape_map_dedup),
 ];
 
 #[test]

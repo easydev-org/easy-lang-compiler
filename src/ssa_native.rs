@@ -4157,6 +4157,57 @@ const _: Option<Arc<()>> = None;
 
 /// Native lowering of `Inst::CollOp` — a whole collection-operation family, split out of
 /// `emit_inst` for readability. Appends code to `fb` and records the result in `reg_val`.
+/// Insert or update `key -> val` in a dict `[count@0][cap@8][k,v pairs from 16]`. Scans existing
+/// keys; on a match updates the value, else appends a new pair and bumps the count. Used by both
+/// DictSet and NewDict (so literal construction dedups repeated keys like the interpreter).
+fn emit_dict_insert(fb: &mut FunctionBuilder, dict: ir::Value, key: ir::Value, val: ir::Value) {
+    let count = fb.ins().load(types::I64, ir::MemFlags::new(), dict, 0);
+    let flag_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let faddr = fb.ins().stack_addr(types::I64, flag_slot, 0);
+    let z = fb.ins().iconst(types::I64, 0);
+    fb.ins().store(ir::MemFlags::new(), z, faddr, 0);
+    let hdr = fb.create_block(); fb.append_block_param(hdr, types::I64);
+    let body = fb.create_block(); let exit = fb.create_block();
+    fb.ins().jump(hdr, &[z]);
+    fb.switch_to_block(hdr);
+    let i = fb.block_params(hdr)[0];
+    let cond = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, i, count);
+    fb.ins().brif(cond, body, &[], exit, &[]);
+    fb.switch_to_block(body);
+    let off = fb.ins().imul_imm(i, 16);
+    let o16 = fb.ins().iadd_imm(off, 16);
+    let eaddr = fb.ins().iadd(dict, o16);
+    let k = fb.ins().load(types::I64, ir::MemFlags::new(), eaddr, 0);
+    let vaddr = fb.ins().iadd_imm(eaddr, 8);
+    let eq = fb.ins().icmp(ir::condcodes::IntCC::Equal, k, key);
+    let hit = fb.create_block(); let cont = fb.create_block();
+    fb.ins().brif(eq, hit, &[], cont, &[]);
+    fb.switch_to_block(hit);
+    fb.ins().store(ir::MemFlags::new(), val, vaddr, 0);
+    let one = fb.ins().iconst(types::I64, 1);
+    fb.ins().store(ir::MemFlags::new(), one, faddr, 0);
+    fb.ins().jump(cont, &[]);
+    fb.switch_to_block(cont);
+    let ni = fb.ins().iadd_imm(i, 1);
+    fb.ins().jump(hdr, &[ni]);
+    fb.switch_to_block(exit);
+    let flag = fb.ins().load(types::I64, ir::MemFlags::new(), faddr, 0);
+    let missing = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, flag, 0);
+    let app = fb.create_block(); let done = fb.create_block();
+    fb.ins().brif(missing, app, &[], done, &[]);
+    fb.switch_to_block(app);
+    let off = fb.ins().imul_imm(count, 16);
+    let o16 = fb.ins().iadd_imm(off, 16);
+    let eaddr = fb.ins().iadd(dict, o16);
+    fb.ins().store(ir::MemFlags::new(), key, eaddr, 0);
+    let vaddr = fb.ins().iadd_imm(eaddr, 8);
+    fb.ins().store(ir::MemFlags::new(), val, vaddr, 0);
+    let nc = fb.ins().iadd_imm(count, 1);
+    fb.ins().store(ir::MemFlags::new(), nc, dict, 0);
+    fb.ins().jump(done, &[]);
+    fb.switch_to_block(done);
+}
+
 fn emit_collop(
     fb: &mut FunctionBuilder,
     reg_val: &mut BTreeMap<u32, ir::Value>,
@@ -4188,70 +4239,32 @@ fn emit_collop(
                     let off = fb.ins().iconst(types::I64, 0);
                     let c = fb.ins().call(fr, &[nr, a0, lb, prot, flags, fd, off]);
                     let base = fb.inst_results(c)[0];
-                    let nval = fb.ins().iconst(types::I64, npairs);
-                    fb.ins().store(ir::MemFlags::new(), nval, base, 0);
+                    // Start EMPTY (count=0), then insert each pair through the SAME dedup path as
+                    // DictSet — so a literal with a repeated key (`{1: a, 1: b}`) keeps ONE entry
+                    // (last value wins), exactly like the interpreter. (Previously NewDict stored
+                    // every pair blindly, so `.size`/`.keys()` counted duplicates.)
+                    let zc = fb.ins().iconst(types::I64, 0);
+                    fb.ins().store(ir::MemFlags::new(), zc, base, 0);
                     // Tag the (never-read) cap slot with -2 so the printer can tell a DICT from a
                     // LIST at runtime (both are bare mmap pointers with no other type info).
                     let capv = fb.ins().iconst(types::I64, -2);
                     fb.ins().store(ir::MemFlags::new(), capv, base, 8);
-                    for (i, a) in args.iter().enumerate() {
-                        let v = get(reg_val, *a)?;
-                        fb.ins().store(ir::MemFlags::new(), v, base, 16 + (i as i32) * 8);
+                    let _ = npairs;
+                    let mut pi = 0;
+                    while pi + 1 < args.len() {
+                        let k = get(reg_val, args[pi])?;
+                        let v = get(reg_val, args[pi + 1])?;
+                        emit_dict_insert(fb, base, k, v);
+                        pi += 2;
                     }
                     reg_val.insert(*r, base);
                 }
                 CollOp::DictSet if dict_set.contains(&args[0]) => {
-                    // dict_set(dict, k, v): find k -> update v; else append pair at 16+count*16; count++.
+                    // dict_set(dict, k, v): find k -> update v; else append pair; count++.
                     let dict = get(reg_val, args[0])?;
                     let key = get(reg_val, args[1])?;
                     let val = get(reg_val, args[2])?;
-                    let count = fb.ins().load(types::I64, ir::MemFlags::new(), dict, 0);
-                    let flag_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
-                    let faddr = fb.ins().stack_addr(types::I64, flag_slot, 0);
-                    let z = fb.ins().iconst(types::I64, 0);
-                    fb.ins().store(ir::MemFlags::new(), z, faddr, 0);
-                    let hdr = fb.create_block(); fb.append_block_param(hdr, types::I64);
-                    let body = fb.create_block(); let exit = fb.create_block();
-                    fb.ins().jump(hdr, &[z]);
-                    fb.switch_to_block(hdr);
-                    let i = fb.block_params(hdr)[0];
-                    let cond = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, i, count);
-                    fb.ins().brif(cond, body, &[], exit, &[]);
-                    fb.switch_to_block(body);
-                    let off = fb.ins().imul_imm(i, 16);
-                    let o16 = fb.ins().iadd_imm(off, 16);
-                    let eaddr = fb.ins().iadd(dict, o16);
-                    let k = fb.ins().load(types::I64, ir::MemFlags::new(), eaddr, 0);
-                    let vaddr = fb.ins().iadd_imm(eaddr, 8);
-                    let eq = fb.ins().icmp(ir::condcodes::IntCC::Equal, k, key);
-                    // if eq { store val; flag=1 }
-                    let hit = fb.create_block(); let cont = fb.create_block();
-                    fb.ins().brif(eq, hit, &[], cont, &[]);
-                    fb.switch_to_block(hit);
-                    fb.ins().store(ir::MemFlags::new(), val, vaddr, 0);
-                    let one = fb.ins().iconst(types::I64, 1);
-                    fb.ins().store(ir::MemFlags::new(), one, faddr, 0);
-                    fb.ins().jump(cont, &[]);
-                    fb.switch_to_block(cont);
-                    let ni = fb.ins().iadd_imm(i, 1);
-                    fb.ins().jump(hdr, &[ni]);
-                    fb.switch_to_block(exit);
-                    // if flag==0 append new pair at 16+count*16
-                    let flag = fb.ins().load(types::I64, ir::MemFlags::new(), faddr, 0);
-                    let missing = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, flag, 0);
-                    let app = fb.create_block(); let done = fb.create_block();
-                    fb.ins().brif(missing, app, &[], done, &[]);
-                    fb.switch_to_block(app);
-                    let off = fb.ins().imul_imm(count, 16);
-                    let o16 = fb.ins().iadd_imm(off, 16);
-                    let eaddr = fb.ins().iadd(dict, o16);
-                    fb.ins().store(ir::MemFlags::new(), key, eaddr, 0);
-                    let vaddr = fb.ins().iadd_imm(eaddr, 8);
-                    fb.ins().store(ir::MemFlags::new(), val, vaddr, 0);
-                    let nc = fb.ins().iadd_imm(count, 1);
-                    fb.ins().store(ir::MemFlags::new(), nc, dict, 0);
-                    fb.ins().jump(done, &[]);
-                    fb.switch_to_block(done);
+                    emit_dict_insert(fb, dict, key, val);
                     reg_val.insert(*r, dict);
                 }
                 CollOp::DictSet => {

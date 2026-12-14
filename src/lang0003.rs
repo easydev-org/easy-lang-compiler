@@ -79,6 +79,10 @@ enum Expr {
     Call(String, Vec<Expr>),
     /// A string with interpolation: literal text parts and `\(expr)` parts, concatenated.
     Interp(Vec<StrSeg>),
+    /// `String(x)` — int/value -> string.
+    ToStr(Box<Expr>),
+    /// `Int(str)` — string -> int.
+    ToInt(Box<Expr>),
 }
 
 #[derive(Clone, Debug)]
@@ -681,6 +685,9 @@ impl P {
                     self.bump(); let mut args = Vec::new();
                     while !self.at(")") { args.push(self.parse_expr(cl, st)?); if self.at(",") { self.bump(); } }
                     self.eat(")")?;
+                    // `String(x)` / `Int(s)` conversions (Swift core).
+                    if n == "String" && args.len() == 1 { return Ok(Expr::ToStr(Box::new(args.pop().unwrap()))); }
+                    if n == "Int" && args.len() == 1 { return Ok(Expr::ToInt(Box::new(args.pop().unwrap()))); }
                     if cl.iter().any(|c| *c == n) { Ok(Expr::New(n)) }
                     else if st.iter().any(|c| *c == n) { Ok(Expr::StructNew(n)) }
                     else { Ok(Expr::Call(n, args)) }
@@ -785,6 +792,8 @@ impl<'a> Ck<'a> {
                 let ck = self.check_expr(c); let _ = self.check_expr(i);
                 match ck { Kind::List(t) => tag_elem(t), Kind::Map(_, vt) => tag_elem(vt), _ => Kind::Int }
             }
+            Expr::ToStr(e) => { let _ = self.check_expr(e); Kind::Str }
+            Expr::ToInt(e) => { let _ = self.check_expr(e); Kind::Int }
             Expr::Int(_) => Kind::Int,
             Expr::Bool(_) => Kind::Bool,
             Expr::Str(_) => Kind::Str,
@@ -1044,6 +1053,8 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
             }
             (acc, K::Str)
         }
+        Expr::ToStr(e) => { let (r, _) = q_expr(b, e, cx, vars)?; (b.builtin(crate::ir::B::Str, &[r], crate::ssa::Ty::Str), K::Str) }
+        Expr::ToInt(e) => { let (r, _) = q_expr(b, e, cx, vars)?; (b.builtin(crate::ir::B::StrToInt, &[r], crate::ssa::Ty::I64), K::Int) }
         Expr::Int(i) => (b.const_i64(*i), K::Int),
         Expr::Bool(v) => (b.const_bool(*v), K::Int),
         Expr::Str(s) => (b.const_str(s), K::Str),

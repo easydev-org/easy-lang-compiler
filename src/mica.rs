@@ -462,4 +462,4 @@ pub fn run(src: &str) -> Result<Vec<String>, String> {
     crate::ssa::Interp::run_program(&prog).map_err(|e| format!("{}", e))
 }
 
-crate::plugin_ssa_lang!(crate::mica::lower_ssa, crate::mica::check, crate::mica::run, MicaLang, "mica", "mic", crate::managed::GcPolicy::MarkSweep);
+crate::plugin_ssa_lang!(crate::mica::lower_ssa, crate::mica::check, crate::mica::run, MicaLang, "mica", "lang0007", "mic", crate::managed::GcPolicy::MarkSweep);

@@ -686,4 +686,4 @@ pub fn run(src: &str) -> Result<Vec<String>, String> {
     crate::ssa::Interp::run_program(&prog).map_err(|e| format!("{}", e))
 }
 
-crate::plugin_ssa_lang!(crate::obsidian::lower_ssa, crate::obsidian::check, crate::obsidian::run, ObsidianLang, "obsidian", "obs", crate::managed::GcPolicy::RefcountCycle);
+crate::plugin_ssa_lang!(crate::obsidian::lower_ssa, crate::obsidian::check, crate::obsidian::run, ObsidianLang, "obsidian", "lang0014", "obs", crate::managed::GcPolicy::RefcountCycle);

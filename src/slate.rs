@@ -419,7 +419,7 @@ pub fn run(src: &str) -> Result<Vec<String>, String> {
     crate::ssa::Interp::run_program(&prog).map_err(|e| format!("{}", e))
 }
 
-crate::plugin_ssa_lang!(crate::slate::lower_ssa, crate::slate::check, crate::slate::run, SlateLang, "slate", "slt", crate::managed::GcPolicy::MarkSweep);
+crate::plugin_ssa_lang!(crate::slate::lower_ssa, crate::slate::check, crate::slate::run, SlateLang, "slate", "lang0009", "slt", crate::managed::GcPolicy::MarkSweep);
 
 /// Demonstrate persistence: `assoc` on a map yields a NEW version; the original is unchanged.
 /// Computed through the real program path (SSA pipeline) so there is one engine.

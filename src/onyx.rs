@@ -395,4 +395,4 @@ pub fn run(src: &str) -> Result<Vec<String>, String> {
     crate::ssa::Interp::run_program(&prog).map_err(|e| format!("{}", e))
 }
 
-crate::plugin_ssa_lang!(crate::onyx::lower_ssa, crate::onyx::check, crate::onyx::run, OnyxLang, "onyx", "onyx", crate::managed::GcPolicy::MarkSweep);
+crate::plugin_ssa_lang!(crate::onyx::lower_ssa, crate::onyx::check, crate::onyx::run, OnyxLang, "onyx", "lang0008", "onyx", crate::managed::GcPolicy::MarkSweep);

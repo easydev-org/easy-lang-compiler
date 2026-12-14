@@ -53,6 +53,7 @@ pub mod nodule;
 pub mod caps;
 pub mod ir;
 pub mod plugin;
+pub mod langspec;
 pub mod wasm;
 pub mod earthvm;
 pub mod conformance;

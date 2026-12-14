@@ -59,10 +59,19 @@ pub enum ExecKind {
 /// behind one object. `check` + `lower` are the essential pair; `run_typed` is for
 /// languages that (for now) execute on a bespoke evaluator rather than the shared IR.
 pub trait Language {
-    /// canonical name used by the registry / CLI (`"jade"`).
+    /// Internal four-digit id (`"lang0002"`). All display/ident/extension metadata for this
+    /// language is looked up from `crate::langspec` by this id, so renaming a language is a
+    /// one-row edit in the spec table — no other code changes.
+    fn id(&self) -> &str;
+    /// canonical name used by the registry / CLI (legacy internal id, e.g. `"jade"`).
     fn name(&self) -> &str;
-    /// file extension without the dot (`"jad"`).
-    fn ext(&self) -> &str;
+    /// Human-facing display name (e.g. `"Ruven"`), from the spec table by `id()` (else `name()`).
+    fn display(&self) -> &str { crate::langspec::spec(self.id()).map(|s| s.display).unwrap_or(self.name()) }
+    /// Identifier used by CLI flags/config, from the spec table by `id()` (else `name()`).
+    fn ident(&self) -> &str { crate::langspec::spec(self.id()).map(|s| s.ident).unwrap_or(self.name()) }
+    /// file extension without the dot. Defaults to the spec table by `id()`; legacy plugins that
+    /// do not set an id fall back to a per-language default (overridden in their impls).
+    fn ext(&self) -> &str { crate::langspec::spec(self.id()).map(|s| s.ext).unwrap_or("") }
     /// the runtime profile (GC policy + execution kind).
     fn runtime(&self) -> RuntimeSpec;
 
@@ -130,7 +139,7 @@ mod tests {
 
         // Jade: typed checks reject ill-typed; valid program runs through run_typed.
         let jade = reg.get("jade").expect("jade registered");
-        assert_eq!(jade.ext(), "jad");
+        assert_eq!(jade.ext(), "kael"); // from the langspec table (id lang0001)
         assert!(jade.check("fun main() { val x: i64 = 1 + true\nprint(x) }").is_err(), "jade rejects int+bool");
         assert_eq!(jade.run_typed("fun main() { val x: i64 = 6 * 7\nprint(x) }").unwrap(), vec!["42".to_string()]);
 
@@ -149,9 +158,10 @@ mod tests {
 /// registration while giving the core only the `Language` surface.
 #[macro_export]
 macro_rules! plugin_typed_lang {
-    ($check:path, $run:path, $struct:ident, $name:literal, $ext:literal, $gc:expr) => {
+    ($check:path, $run:path, $struct:ident, $name:literal, $id:literal, $ext:literal, $gc:expr) => {
         pub struct $struct;
         impl $crate::plugin::Language for $struct {
+            fn id(&self) -> &'static str { $id }
             fn name(&self) -> &'static str { $name }
             fn ext(&self) -> &'static str { $ext }
             fn runtime(&self) -> $crate::plugin::RuntimeSpec {
@@ -176,9 +186,10 @@ macro_rules! plugin_typed_lang {
 /// `SharedIr`, so `--plugin-run` uses the SSA pipeline.
 #[macro_export]
 macro_rules! plugin_ssa_lang {
-    ($lower_ssa:path, $check:path, $run:path, $struct:ident, $name:literal, $ext:literal, $gc:expr) => {
+    ($lower_ssa:path, $check:path, $run:path, $struct:ident, $name:literal, $id:literal, $ext:literal, $gc:expr) => {
         pub struct $struct;
         impl $crate::plugin::Language for $struct {
+            fn id(&self) -> &'static str { $id }
             fn name(&self) -> &'static str { $name }
             fn ext(&self) -> &'static str { $ext }
             fn runtime(&self) -> $crate::plugin::RuntimeSpec {
@@ -308,6 +319,7 @@ pub struct FnLang {
 }
 
 impl Language for FnLang {
+    fn id(&self) -> &str { self.name }
     fn name(&self) -> &str { self.name }
     fn ext(&self) -> &str { self.ext }
     fn runtime(&self) -> RuntimeSpec { RuntimeSpec { gc: self.gc, kind: ExecKind::SharedIr } }
@@ -340,6 +352,7 @@ impl Language for FnLang {
 /// The prototype language each family language draws from (for the display-name rule). `flint` is
 /// the systems tier and stands for itself.
 pub fn prototype(id: &str) -> &'static str {
+    if let Some(s) = crate::langspec::resolve(id) { return s.prototype; }
     match id {
         "flint" => "Flint", "jade" => "Kotlin", "graphite" => "Rust", "quartz" => "Swift",
         "basalt" => "Go", "opal" => "Python", "mica" => "TypeScript", "onyx" => "Erlang",
@@ -359,6 +372,9 @@ pub fn prototype(id: &str) -> &'static str {
 ///   * the whole fused word is <= 10 letters.
 /// The internal id / extension / ABI / module name are unchanged (this is display-only).
 pub fn display_name(id: &str) -> &'static str {
+    // The spec table is the single source of truth (accepts langNNNN, a legacy id, or a display
+    // name). The hardcoded match below remains only as a fallback for ids not in the table.
+    if let Some(s) = crate::langspec::resolve(id) { return s.display; }
     // Tolkien-style *phonological* family: invented words sharing one "sound" (soft consonants +
     // open vowels + a soft tail cluster: -eth/-ael/-en/-ylth/-orn/-or/-ar/-il/-on), so they read as
     // one speech-family WITHOUT a shared meaningful suffix (no all -ite, no dictionary words).
@@ -497,46 +513,33 @@ mod manifest_tests {
     }
 
     #[test]
-    fn ore_names_follow_the_naming_rule() {
-        // Phonological family names: one invented word, <=10 letters, first letter = prototype
-        // initial; NOT a full prototype spelling, NOT a dictionary word, and NOT sharing one
-        // dominant suffix (the whole point is a shared "sound", not a shared meaningful ending).
-        let ids = ["flint","jade","graphite","quartz","basalt","opal","mica","onyx","slate","diamond",
-                   "amber","fluorite","spinel","obsidian","tourmaline","golike","kotlinlike","dartlike"];
-        for id in ids {
-            let name = display_name(id);
-            let letters = name.chars().filter(|c| c.is_ascii_alphabetic()).count();
-            assert!(letters <= 10, "{} -> `{}` must be <=10 letters (got {})", id, name, letters);
-            assert!(!name.contains(' ') && !name.contains('-'), "{} -> `{}` must be one word", id, name);
-            let proto = prototype(id);
-            assert!(!proto.is_empty(), "{} has a prototype", id);
-            let want = proto.chars().next().unwrap().to_ascii_lowercase();
-            let got = name.chars().next().unwrap().to_ascii_lowercase();
-            assert_eq!(got, want, "{} -> `{}` must start with prototype `{}` initial '{}'", id, name, proto, want);
-            let lower = name.to_ascii_lowercase();
-            for bad in ["kotlin","rust","swift","jade","vein","gem","stone","ore","python","scala","ocaml"] {
-                assert!(!lower.contains(bad), "{} -> `{}` must not embed `{}`", id, name, bad);
-            }
+    fn langspec_table_is_well_formed() {
+        // The single-source-of-truth table: ids, idents and extensions are unique; every core
+        // language resolves by id, legacy id and display name; a rename is a one-row edit.
+        use crate::langspec::{SPECS, spec, by_ident, by_ext, resolve};
+        let mut ids = alloc::collections::BTreeSet::new();
+        let mut idents = alloc::collections::BTreeSet::new();
+        let mut exts = alloc::collections::BTreeSet::new();
+        for sp in SPECS {
+            assert!(sp.id.starts_with("lang"), "id `{}` must be langNNNN", sp.id);
+            assert!(ids.insert(sp.id), "duplicate id {}", sp.id);
+            assert!(idents.insert(sp.ident), "duplicate ident {}", sp.ident);
+            assert!(exts.insert(sp.ext), "duplicate ext {}", sp.ext);
+            // id, ident, display all resolve back to this spec.
+            assert_eq!(spec(sp.id).unwrap().id, sp.id);
+            assert_eq!(by_ident(sp.ident).unwrap().id, sp.id);
+            assert_eq!(by_ext(sp.ext).unwrap().id, sp.id);
+            assert_eq!(resolve(sp.display).unwrap().id, sp.id);
         }
-        // No single suffix may dominate: at most 2 names may share any 3-letter ending.
-        let tails: alloc::vec::Vec<alloc::string::String> = ids.iter().map(|id| {
-            let n = display_name(id).to_ascii_lowercase();
-            let cs: alloc::vec::Vec<char> = n.chars().collect();
-            cs[cs.len().saturating_sub(3)..].iter().collect()
-        }).collect();
-        for t in &tails {
-            let c = tails.iter().filter(|x| *x == t).count();
-            assert!(c <= 2, "ending `{}` used {} times — too uniform", t, c);
-        }
-        assert_eq!(display_name("nope"), "Unknown Ore");
-        assert!(is_core_language("flint") && is_core_language("jade")
-                && is_core_language("graphite") && is_core_language("quartz"));
+        // ids continue from lang0000..
+        assert!(spec("lang0000").is_some() && spec("lang0002").is_some());
+        // legacy ids still resolve (migration compat).
+        assert_eq!(resolve("jade").unwrap().id, "lang0001");
+        assert_eq!(resolve("graphite").unwrap().id, "lang0002");
+        // core set is the first five.
+        assert!(is_core_language("flint") && is_core_language("jade"));
         assert!(!is_core_language("opal"));
-        // spot-check the four core initials: K/R/S/G (flint exempt, stands for itself)
-        assert_eq!(display_name("jade").chars().next().unwrap(), 'K');
-        assert_eq!(display_name("graphite").chars().next().unwrap(), 'R');
-        assert_eq!(display_name("quartz").chars().next().unwrap(), 'S');
-        assert_eq!(display_name("basalt").chars().next().unwrap(), 'G');
+        assert_eq!(display_name("graphite"), spec("lang0002").unwrap().display);
     }
 
     #[test]

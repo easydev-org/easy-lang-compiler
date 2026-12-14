@@ -1965,7 +1965,311 @@ impl Checker {
                 for (n, e) in fields { if !def.iter().any(|(d, _)| d == n) { self.fail(format!("unknown field `{}` in `{}`", n, name)); } self.check_expr(e); }
                 Ty::Struct(name.clone())
             }
-        Expr::Method(recv, mname, args) => {
+        Expr::Method(recv, mname, args) => self.check_method(recv, mname, args),
+            Expr::Interp(parts) => {
+                for part in parts {
+                    match part {
+                        StrPart::Lit(_) => {}
+                        StrPart::Name(n) => {
+                            match self.vars.get(n).cloned() {
+                                Some((t, _)) => { if !matches!(t, Ty::Int | Ty::Bool | Ty::Str) { self.fail(format!("cannot interpolate `{}` of type `{}`", n, t.show())); } }
+                                None => self.fail(format!("unknown variable `{}` in string", n)),
+                            }
+                        }
+                        StrPart::Expr(e) => {
+                            let t = self.check_expr(e);
+                            if !matches!(t, Ty::Int | Ty::Bool | Ty::Str) { self.fail(format!("cannot interpolate a `{}` value", t.show())); }
+                        }
+                    }
+                }
+                Ty::Str
+            }
+            Expr::DispatchMethod(recv, _m, args, cands) => {
+                let _rt = self.check_expr(recv);
+                // All candidates must agree on signature; use the first.
+                let mut ret = Ty::Int;
+                if let Some((_, mangled)) = cands.first() {
+                    if let Some((ps, r)) = self.sigs.get(mangled).cloned() {
+                        ret = r;
+                        let want = ps.len() - 1;
+                        if args.len() != want { self.fail(format!("method expects {} arg(s), got {}", want, args.len())); }
+                        for (i, a) in args.iter().enumerate() { let at = self.check_expr(a); if let Some(pt) = ps.get(i + 1) { if !self.assignable(&at, pt) { self.fail(format!("arg {} type mismatch", i + 1)); } } }
+                    }
+                }
+                ret
+            }
+            Expr::Field(recv, fname) => {
+                // Enum variant literal: `Color.RED` (recv is a bare enum name).
+                if let Expr::Var(n) = &**recv {
+                    if let Some((_params, vs)) = self.enums.get(n).cloned() {
+                        if !vs.iter().any(|(v, _)| v == fname) { self.fail(format!("enum `{}` has no variant `{}`", n, fname)); }
+                        return Ty::Struct(n.clone());
+                    }
+                }
+                let rt = self.check_expr(recv);
+                // Destructuring component: `__compN` -> the Nth component of the receiver.
+                if let Some(idx) = fname.strip_prefix("__comp").and_then(|x| x.parse::<usize>().ok()) {
+                    return match &rt {
+                        Ty::Pair(a, b) => if idx == 0 { *a.clone() } else { *b.clone() },
+                        Ty::List(t) => *t.clone(),
+                        Ty::Struct(sn) => {
+                            let flds = self.structs.get(sn).cloned().unwrap_or_default();
+                            match flds.get(idx) { Some((_, t)) => t.clone(), None => { self.fail(format!("destructuring `{}` has no component {}", sn, idx)); Ty::Int } }
+                        }
+                        other => { self.fail(format!("cannot destructure `{}`", other.show())); Ty::Int }
+                    };
+                }
+                match rt {
+                    Ty::Map(k, v) => match fname.as_str() {
+                        "keys" => Ty::List(k),
+                        "values" => Ty::List(v),
+                        // Kotlin-style properties on a map.
+                        "size" | "count" => Ty::Int,
+                        "isEmpty" | "isNotEmpty" => Ty::Bool,
+                        other => { self.fail(format!("map has no field `{}` (use keys/values/size/isEmpty)", other)); Ty::Int }
+                    },
+                    Ty::Pair(a, b) => match fname.as_str() {
+                        "first" => *a,
+                        "second" => *b,
+                        other => { self.fail(format!("pair has no field `{}` (use first/second)", other)); Ty::Int }
+                    },
+                    // Enum instance members: .name (str) / .ordinal (i64) / constructor params.
+                    Ty::Struct(sname) if self.enums.contains_key(&sname) => {
+                        match fname.as_str() {
+                            "name" => Ty::Str,
+                            "ordinal" => Ty::Int,
+                            other => {
+                                let params = self.enums.get(&sname).map(|(p, _)| p.clone()).unwrap_or_default();
+                                match params.iter().find(|(n, _)| n == other).map(|(_, t)| t.clone()) {
+                                    Some(t) => t,
+                                    None => { self.fail(format!("enum `{}` has no property `{}`", sname, other)); Ty::Int }
+                                }
+                            }
+                        }
+                    }
+                    Ty::Struct(sname) => {
+                        if fname == "__type" { Ty::Str } // hidden runtime type tag
+                        else { match self.structs.get(&sname).and_then(|fs| fs.iter().find(|(n, _)| n == fname)).cloned() {
+                            Some((_, fty)) => fty,
+                            None => { self.fail(format!("struct `{}` has no field `{}`", sname, fname)); Ty::Int }
+                        } }
+                    },
+                    // Kotlin-style properties on lists.
+                    Ty::List(t) => match fname.as_str() {
+                        "size" | "count" => Ty::Int,
+                        "isEmpty" | "isNotEmpty" => Ty::Bool,
+                        // Kotlin Pair-like element accessors (used by partition): first/second/last.
+                        "first" | "last" | "second" => *t.clone(),
+                        other => { self.fail(format!("list has no field `{}` (use size/isEmpty, or a method)", other)); Ty::Int }
+                    },
+                    Ty::Str => match fname.as_str() {
+                        "length" => Ty::Int,
+                        "isEmpty" | "isNotEmpty" => Ty::Bool,
+                        other => { self.fail(format!("str has no field `{}`", other)); Ty::Int }
+                    },
+                    other => { self.fail(format!("field access on non-struct `{}`", other.show())); Ty::Int }
+                }
+            }
+            Expr::EnumLit(ename, _, _, _, _) => Ty::Struct(ename.clone()),
+            Expr::ClosureFn(..) => Ty::Fn(Box::new(Ty::Int), Box::new(Ty::Int)),
+            Expr::Lambda(params, body) => {
+                let mut prevs = alloc::vec::Vec::new();
+                for p in params.iter() { prevs.push((p.clone(), self.vars.insert(p.clone(), (Ty::Int, false)))); }
+                self.lambda_depth += 1;
+                let bt = self.check_expr(body);
+                self.lambda_depth -= 1;
+                for (p, prev) in prevs.into_iter().rev() { match prev { Some(x) => { self.vars.insert(p, x); }, None => { self.vars.remove(&p); } } }
+                match params.len() {
+                    1 => Ty::Fn(Box::new(Ty::Int), Box::new(bt)),
+                    2 => Ty::Fn2(Box::new(Ty::Int), Box::new(Ty::Int), Box::new(bt)),
+                    n => Ty::FnN(alloc::vec![Ty::Int; n], Box::new(bt)),
+                }
+            }
+            Expr::Ok(x) => { let t = self.check_expr(x); Ty::Result(Box::new(t), Box::new(Ty::Str)) }
+            Expr::Err(x) => { let t = self.check_expr(x); Ty::Result(Box::new(Ty::Int), Box::new(t)) }
+            Expr::Try(x) => {
+                let t = self.check_expr(x);
+                match t {
+                    Ty::Result(ok, _err) => {
+                        if self.lambda_depth > 0 {
+                            // A lambda is lifted to its own function returning a plain value; `?`
+                            // inside it could not propagate the error to the enclosing function,
+                            // so it would silently drop the Err. Reject it (use try/catch instead).
+                            self.fail("`?` cannot be used inside a lambda body (the error cannot propagate out of the lambda; use `try`/`catch`)".into());
+                        }
+                        if !self.cur_ret.is_result() {
+                            self.fail("`?` used in a function whose return type is not a Result".into());
+                        }
+                        *ok
+                    }
+                    other => { self.fail(format!("`?` applied to non-Result `{}`", other.show())); Ty::Int }
+                }
+            }
+        }
+    }
+
+    fn check_stmts(&mut self, stmts: &[Stmt]) {
+        for s in stmts { self.check_stmt(s); if self.err.is_some() { return; } }
+    }
+
+    fn check_stmt(&mut self, s: &Stmt) {
+        match s {
+            Stmt::Val { name, ty, init, mutable } => {
+                let it = self.check_expr(init);
+                let declared = match ty {
+                    Some(t) => {
+                        // An empty list literal `[]` is polymorphic: it fits any `[T]` declared type.
+                        let empty_list_ok = matches!(init, Expr::ListLit(items) if items.is_empty())
+                            && matches!(t, Ty::List(_));
+                        // `T?` accepts `null`; otherwise types must match exactly.
+                        let ok = empty_list_ok || self.assignable(&it, t)
+                            || (matches!(init, Expr::Null) && matches!(t, Ty::Nullable(_)))
+                            || (*t == Ty::Nullable(Box::new(it.clone())) && matches!(init, Expr::Null));
+                        if !ok { self.fail(format!("cannot assign `{}` to `{}` of type `{}`", it.show(), name, t.show())); }
+                        t.clone()
+                    }
+                    None => it.clone(), // type inference: the binding takes the initializer's type
+                };
+                self.vars.insert(name.clone(), (declared, *mutable));
+            }
+            Stmt::Assign(name, e) => {
+                let t = self.check_expr(e);
+                match self.vars.get(name).cloned() {
+                    Some((decl, true)) if self.assignable(&t, &decl) => {}
+                    Some((decl, true)) => self.fail(format!("cannot assign `{}` to `var {}` of type `{}`", t.show(), name, decl.show())),
+                    Some((_, false)) => self.fail(format!("cannot reassign `{}`: it is a `val` (immutable); declare it `var` to allow reassignment", name)),
+                    None => self.fail(format!("assignment to unknown variable `{}`", name)),
+                }
+            }
+            Stmt::IndexSet(name, idx, val) => {
+                let it = self.check_expr(idx);
+                if it != Ty::Int { self.fail(format!("index must be i64, got `{}`", it.show())); }
+                let vt = self.check_expr(val);
+                match self.vars.get(name).cloned() {
+                    Some((Ty::List(elem), true)) => {
+                        if !self.assignable(&vt, &elem) {
+                            self.fail(format!("cannot store `{}` into [{}] element", vt.show(), elem.show()));
+                        }
+                    }
+                    Some((Ty::List(_), false)) => self.fail(format!("cannot mutate `{}` list: it is a `val`; declare it `var`", name)),
+                    Some((Ty::Map(k, v), mutb)) => {
+                        if !mutb { self.fail(format!("cannot mutate `{}` map: it is a `val`; declare it `var`", name)); }
+                        if !self.assignable(&it, &k) { self.fail(format!("map key `{}` vs `{}`", it.show(), k.show())); }
+                        if !self.assignable(&vt, &v) { self.fail(format!("map value `{}` vs `{}`", vt.show(), v.show())); }
+                    }
+                    Some((other, _)) => self.fail(format!("cannot index-assign to `{}` of type `{}`", name, other.show())),
+                    None => self.fail(format!("assignment to unknown variable `{}`", name)),
+                }
+            }
+            Stmt::FieldSet(name, field, val) => {
+                let vt = self.check_expr(val);
+                match self.vars.get(name).cloned() {
+                    Some((Ty::Struct(sname), true)) => {
+                        match self.structs.get(&sname).and_then(|fs| fs.iter().find(|(n, _)| n == field)).cloned() {
+                            Some((_, fty)) => if !self.assignable(&vt, &fty) { self.fail(format!("field `{}` of `{}`: expected `{}`, got `{}`", field, sname, fty.show(), vt.show())); },
+                            None => self.fail(format!("struct `{}` has no field `{}`", sname, field)),
+                        }
+                    }
+                    Some((Ty::Struct(_), false)) => self.fail(format!("cannot mutate `{}`: it is a `val`; declare it `var`", name)),
+                    Some((other, _)) => self.fail(format!("field-assign on non-struct `{}`", other.show())),
+                    None => self.fail(format!("assignment to unknown variable `{}`", name)),
+                }
+            }
+            Stmt::Return(e) => {
+                let t = self.check_expr(e);
+                if !self.assignable(&t, &self.cur_ret) {
+                    self.fail(format!("return type `{}` does not match declared `{}`", t.show(), self.cur_ret.show()));
+                }
+            }
+            Stmt::Print(e) => { self.check_expr(e); }
+            Stmt::ExprStmt(e) => { self.check_expr(e); }
+            Stmt::Block(stmts) => { self.check_stmts(stmts); }
+            Stmt::Yield(e) => { self.check_expr(e); }
+            Stmt::Break | Stmt::Continue => {}
+            Stmt::If { cond, then, els } => {
+                let ct = self.check_expr(cond);
+                if ct != Ty::Bool { self.fail(format!("`if` condition must be bool, got `{}`", ct.show())); }
+                // Null narrowing: `if x != null { then } else { els }` narrows x from T? to T in the
+                // `then` branch. Conversely `if x == null { then } else { els }` narrows x to T in the
+                // `else` branch. Additionally, when the `then` branch TERMINATES (eg. `if x == null {
+                // return }`), x is known non-null AFTER the if — early-return narrowing.
+                let neq_var = null_cmp(cond, "!=");
+                let eq_var = null_cmp(cond, "==");
+                let then_terminates = block_terminates(then);
+                let else_terminates = block_terminates(els);
+
+                // `then` narrowing: non-null if cond is `x != null`; null if cond is `x == null`.
+                let mut then_bind: Vec<(String, Ty)> = Vec::new();
+                if let Some(v) = &neq_var { if let Some((Ty::Nullable(inner), _)) = self.vars.get(v).cloned() { then_bind.push((v.clone(), *inner)); } }
+                let then_saved: Vec<(String, Ty)> = then_bind.iter().map(|(v, _)| (v.clone(), self.vars[v].0.clone())).collect();
+                for (v, t) in &then_bind { let m = self.vars[v].1; self.vars.insert(v.clone(), (t.clone(), m)); }
+                self.check_stmts(then);
+                for (v, t) in then_saved { let m = self.vars[&v].1; self.vars.insert(v, (t, m)); }
+
+                // `else` narrowing: non-null if cond is `x == null`; null if cond is `x != null`
+                // (a null there would be caught on use as non-null).
+                let mut else_bind: Vec<(String, Ty)> = Vec::new();
+                if let Some(v) = &eq_var { if let Some((Ty::Nullable(inner), _)) = self.vars.get(v).cloned() { else_bind.push((v.clone(), *inner)); } }
+                let else_saved: Vec<(String, Ty)> = else_bind.iter().map(|(v, _)| (v.clone(), self.vars[v].0.clone())).collect();
+                for (v, t) in &else_bind { let m = self.vars[v].1; self.vars.insert(v.clone(), (t.clone(), m)); }
+                self.check_stmts(els);
+                for (v, t) in else_saved { let m = self.vars[&v].1; self.vars.insert(v, (t, m)); }
+
+                // Early-return narrowing: `if x == null { <terminates> }` => x non-null afterwards;
+                // `if x != null { <terminates> }` with a non-terminating else => x non-null afterwards
+                // (the else branch is the one that continues).
+                let mut after: Option<String> = None;
+                if let Some(v) = &eq_var { if then_terminates && !else_terminates { after = Some(v.clone()); } }
+                if let Some(v) = &neq_var { if else_terminates && !then_terminates { after = Some(v.clone()); } }
+                if let Some(v) = after { if let Some((Ty::Nullable(inner), m)) = self.vars.get(&v).cloned() { self.vars.insert(v, (*inner, m)); } }
+            }
+            Stmt::While { cond, body } => {
+                let ct = self.check_expr(cond);
+                if ct != Ty::Bool { self.fail(format!("`while` condition must be bool, got `{}`", ct.show())); }
+                self.check_stmts(body);
+            }
+            Stmt::Repeat { count, body } => {
+                let ct = self.check_expr(count);
+                if ct != Ty::Int { self.fail(format!("`repeat` count must be i64, got `{}`", ct.show())); }
+                let prev = self.vars.insert("it".to_string(), (Ty::Int, false));
+                self.check_stmts(body);
+                match prev { Some(p) => { self.vars.insert("it".to_string(), p); }, None => { self.vars.remove("it"); } }
+            }
+            Stmt::ForIn { var, list, body } => {
+                let lt = self.check_expr(list);
+                let elem = match lt {
+                    Ty::List(e) => *e,
+                    other => { self.fail(format!("`for ... in` needs a list, got `{}`", other.show())); Ty::Int }
+                };
+                let prev = self.vars.insert(var.clone(), (elem, false));
+                self.check_stmts(body);
+                // restore any prior binding of the same name
+                match prev { Some(p) => { self.vars.insert(var.clone(), p); }, None => { self.vars.remove(var); } }
+            }
+            Stmt::Repeat { count, body } => {
+                let ct = self.check_expr(count);
+                if ct != Ty::Int { self.fail(format!("`repeat` count must be i64, got `{}`", ct.show())); }
+                let prev = self.vars.insert("it".to_string(), (Ty::Int, false));
+                self.check_stmts(body);
+                match prev { Some(p) => { self.vars.insert("it".to_string(), p); }, None => { self.vars.remove("it"); } }
+            }
+            Stmt::ForRange { var, lo, hi, step, body, .. } => {
+                for (e, w) in [(lo, "start"), (hi, "end")] {
+                    let t = self.check_expr(e);
+                    if t != Ty::Int { self.fail(format!("`for {}..{}` bounds must be i64, got `{}` in {}", var, var, t.show(), w)); }
+                }
+                if let Some(e) = step { let t = self.check_expr(e); if t != Ty::Int { self.fail(format!("`step` must be i64, got `{}`", t.show())); } }
+                let prev = self.vars.insert(var.clone(), (Ty::Int, false));
+                self.check_stmts(body);
+                match prev { Some(p) => { self.vars.insert(var.clone(), p); }, None => { self.vars.remove(var); } }
+            }
+        }
+    }
+
+    /// Type-check the `recv.method(args)` form (split from `check_expr`). Returns the result type;
+    /// early `return Ty` still exit this helper.
+    fn check_method(&mut self, recv: &Box<Expr>, mname: &String, args: &[Expr]) -> Ty {
+        let v = {
                 // Enum companion-style access: `Color.values()` / `Color.entries` return [Color].
                 if (mname == "values" || mname == "entries") && args.is_empty() {
                     if let Expr::Var(n) = &**recv {
@@ -2362,305 +2666,9 @@ impl Checker {
                     self.fail(format!("method `{}` is only defined on str or list, got `{}`", mname, rt.show()));
                 }
                 self.check_string_method(mname, args)
-            }
-            Expr::Interp(parts) => {
-                for part in parts {
-                    match part {
-                        StrPart::Lit(_) => {}
-                        StrPart::Name(n) => {
-                            match self.vars.get(n).cloned() {
-                                Some((t, _)) => { if !matches!(t, Ty::Int | Ty::Bool | Ty::Str) { self.fail(format!("cannot interpolate `{}` of type `{}`", n, t.show())); } }
-                                None => self.fail(format!("unknown variable `{}` in string", n)),
-                            }
-                        }
-                        StrPart::Expr(e) => {
-                            let t = self.check_expr(e);
-                            if !matches!(t, Ty::Int | Ty::Bool | Ty::Str) { self.fail(format!("cannot interpolate a `{}` value", t.show())); }
-                        }
-                    }
-                }
-                Ty::Str
-            }
-            Expr::DispatchMethod(recv, _m, args, cands) => {
-                let _rt = self.check_expr(recv);
-                // All candidates must agree on signature; use the first.
-                let mut ret = Ty::Int;
-                if let Some((_, mangled)) = cands.first() {
-                    if let Some((ps, r)) = self.sigs.get(mangled).cloned() {
-                        ret = r;
-                        let want = ps.len() - 1;
-                        if args.len() != want { self.fail(format!("method expects {} arg(s), got {}", want, args.len())); }
-                        for (i, a) in args.iter().enumerate() { let at = self.check_expr(a); if let Some(pt) = ps.get(i + 1) { if !self.assignable(&at, pt) { self.fail(format!("arg {} type mismatch", i + 1)); } } }
-                    }
-                }
-                ret
-            }
-            Expr::Field(recv, fname) => {
-                // Enum variant literal: `Color.RED` (recv is a bare enum name).
-                if let Expr::Var(n) = &**recv {
-                    if let Some((_params, vs)) = self.enums.get(n).cloned() {
-                        if !vs.iter().any(|(v, _)| v == fname) { self.fail(format!("enum `{}` has no variant `{}`", n, fname)); }
-                        return Ty::Struct(n.clone());
-                    }
-                }
-                let rt = self.check_expr(recv);
-                // Destructuring component: `__compN` -> the Nth component of the receiver.
-                if let Some(idx) = fname.strip_prefix("__comp").and_then(|x| x.parse::<usize>().ok()) {
-                    return match &rt {
-                        Ty::Pair(a, b) => if idx == 0 { *a.clone() } else { *b.clone() },
-                        Ty::List(t) => *t.clone(),
-                        Ty::Struct(sn) => {
-                            let flds = self.structs.get(sn).cloned().unwrap_or_default();
-                            match flds.get(idx) { Some((_, t)) => t.clone(), None => { self.fail(format!("destructuring `{}` has no component {}", sn, idx)); Ty::Int } }
-                        }
-                        other => { self.fail(format!("cannot destructure `{}`", other.show())); Ty::Int }
-                    };
-                }
-                match rt {
-                    Ty::Map(k, v) => match fname.as_str() {
-                        "keys" => Ty::List(k),
-                        "values" => Ty::List(v),
-                        // Kotlin-style properties on a map.
-                        "size" | "count" => Ty::Int,
-                        "isEmpty" | "isNotEmpty" => Ty::Bool,
-                        other => { self.fail(format!("map has no field `{}` (use keys/values/size/isEmpty)", other)); Ty::Int }
-                    },
-                    Ty::Pair(a, b) => match fname.as_str() {
-                        "first" => *a,
-                        "second" => *b,
-                        other => { self.fail(format!("pair has no field `{}` (use first/second)", other)); Ty::Int }
-                    },
-                    // Enum instance members: .name (str) / .ordinal (i64) / constructor params.
-                    Ty::Struct(sname) if self.enums.contains_key(&sname) => {
-                        match fname.as_str() {
-                            "name" => Ty::Str,
-                            "ordinal" => Ty::Int,
-                            other => {
-                                let params = self.enums.get(&sname).map(|(p, _)| p.clone()).unwrap_or_default();
-                                match params.iter().find(|(n, _)| n == other).map(|(_, t)| t.clone()) {
-                                    Some(t) => t,
-                                    None => { self.fail(format!("enum `{}` has no property `{}`", sname, other)); Ty::Int }
-                                }
-                            }
-                        }
-                    }
-                    Ty::Struct(sname) => {
-                        if fname == "__type" { Ty::Str } // hidden runtime type tag
-                        else { match self.structs.get(&sname).and_then(|fs| fs.iter().find(|(n, _)| n == fname)).cloned() {
-                            Some((_, fty)) => fty,
-                            None => { self.fail(format!("struct `{}` has no field `{}`", sname, fname)); Ty::Int }
-                        } }
-                    },
-                    // Kotlin-style properties on lists.
-                    Ty::List(t) => match fname.as_str() {
-                        "size" | "count" => Ty::Int,
-                        "isEmpty" | "isNotEmpty" => Ty::Bool,
-                        // Kotlin Pair-like element accessors (used by partition): first/second/last.
-                        "first" | "last" | "second" => *t.clone(),
-                        other => { self.fail(format!("list has no field `{}` (use size/isEmpty, or a method)", other)); Ty::Int }
-                    },
-                    Ty::Str => match fname.as_str() {
-                        "length" => Ty::Int,
-                        "isEmpty" | "isNotEmpty" => Ty::Bool,
-                        other => { self.fail(format!("str has no field `{}`", other)); Ty::Int }
-                    },
-                    other => { self.fail(format!("field access on non-struct `{}`", other.show())); Ty::Int }
-                }
-            }
-            Expr::EnumLit(ename, _, _, _, _) => Ty::Struct(ename.clone()),
-            Expr::ClosureFn(..) => Ty::Fn(Box::new(Ty::Int), Box::new(Ty::Int)),
-            Expr::Lambda(params, body) => {
-                let mut prevs = alloc::vec::Vec::new();
-                for p in params.iter() { prevs.push((p.clone(), self.vars.insert(p.clone(), (Ty::Int, false)))); }
-                self.lambda_depth += 1;
-                let bt = self.check_expr(body);
-                self.lambda_depth -= 1;
-                for (p, prev) in prevs.into_iter().rev() { match prev { Some(x) => { self.vars.insert(p, x); }, None => { self.vars.remove(&p); } } }
-                match params.len() {
-                    1 => Ty::Fn(Box::new(Ty::Int), Box::new(bt)),
-                    2 => Ty::Fn2(Box::new(Ty::Int), Box::new(Ty::Int), Box::new(bt)),
-                    n => Ty::FnN(alloc::vec![Ty::Int; n], Box::new(bt)),
-                }
-            }
-            Expr::Ok(x) => { let t = self.check_expr(x); Ty::Result(Box::new(t), Box::new(Ty::Str)) }
-            Expr::Err(x) => { let t = self.check_expr(x); Ty::Result(Box::new(Ty::Int), Box::new(t)) }
-            Expr::Try(x) => {
-                let t = self.check_expr(x);
-                match t {
-                    Ty::Result(ok, _err) => {
-                        if self.lambda_depth > 0 {
-                            // A lambda is lifted to its own function returning a plain value; `?`
-                            // inside it could not propagate the error to the enclosing function,
-                            // so it would silently drop the Err. Reject it (use try/catch instead).
-                            self.fail("`?` cannot be used inside a lambda body (the error cannot propagate out of the lambda; use `try`/`catch`)".into());
-                        }
-                        if !self.cur_ret.is_result() {
-                            self.fail("`?` used in a function whose return type is not a Result".into());
-                        }
-                        *ok
-                    }
-                    other => { self.fail(format!("`?` applied to non-Result `{}`", other.show())); Ty::Int }
-                }
-            }
-        }
-    }
-
-    fn check_stmts(&mut self, stmts: &[Stmt]) {
-        for s in stmts { self.check_stmt(s); if self.err.is_some() { return; } }
-    }
-
-    fn check_stmt(&mut self, s: &Stmt) {
-        match s {
-            Stmt::Val { name, ty, init, mutable } => {
-                let it = self.check_expr(init);
-                let declared = match ty {
-                    Some(t) => {
-                        // An empty list literal `[]` is polymorphic: it fits any `[T]` declared type.
-                        let empty_list_ok = matches!(init, Expr::ListLit(items) if items.is_empty())
-                            && matches!(t, Ty::List(_));
-                        // `T?` accepts `null`; otherwise types must match exactly.
-                        let ok = empty_list_ok || self.assignable(&it, t)
-                            || (matches!(init, Expr::Null) && matches!(t, Ty::Nullable(_)))
-                            || (*t == Ty::Nullable(Box::new(it.clone())) && matches!(init, Expr::Null));
-                        if !ok { self.fail(format!("cannot assign `{}` to `{}` of type `{}`", it.show(), name, t.show())); }
-                        t.clone()
-                    }
-                    None => it.clone(), // type inference: the binding takes the initializer's type
-                };
-                self.vars.insert(name.clone(), (declared, *mutable));
-            }
-            Stmt::Assign(name, e) => {
-                let t = self.check_expr(e);
-                match self.vars.get(name).cloned() {
-                    Some((decl, true)) if self.assignable(&t, &decl) => {}
-                    Some((decl, true)) => self.fail(format!("cannot assign `{}` to `var {}` of type `{}`", t.show(), name, decl.show())),
-                    Some((_, false)) => self.fail(format!("cannot reassign `{}`: it is a `val` (immutable); declare it `var` to allow reassignment", name)),
-                    None => self.fail(format!("assignment to unknown variable `{}`", name)),
-                }
-            }
-            Stmt::IndexSet(name, idx, val) => {
-                let it = self.check_expr(idx);
-                if it != Ty::Int { self.fail(format!("index must be i64, got `{}`", it.show())); }
-                let vt = self.check_expr(val);
-                match self.vars.get(name).cloned() {
-                    Some((Ty::List(elem), true)) => {
-                        if !self.assignable(&vt, &elem) {
-                            self.fail(format!("cannot store `{}` into [{}] element", vt.show(), elem.show()));
-                        }
-                    }
-                    Some((Ty::List(_), false)) => self.fail(format!("cannot mutate `{}` list: it is a `val`; declare it `var`", name)),
-                    Some((Ty::Map(k, v), mutb)) => {
-                        if !mutb { self.fail(format!("cannot mutate `{}` map: it is a `val`; declare it `var`", name)); }
-                        if !self.assignable(&it, &k) { self.fail(format!("map key `{}` vs `{}`", it.show(), k.show())); }
-                        if !self.assignable(&vt, &v) { self.fail(format!("map value `{}` vs `{}`", vt.show(), v.show())); }
-                    }
-                    Some((other, _)) => self.fail(format!("cannot index-assign to `{}` of type `{}`", name, other.show())),
-                    None => self.fail(format!("assignment to unknown variable `{}`", name)),
-                }
-            }
-            Stmt::FieldSet(name, field, val) => {
-                let vt = self.check_expr(val);
-                match self.vars.get(name).cloned() {
-                    Some((Ty::Struct(sname), true)) => {
-                        match self.structs.get(&sname).and_then(|fs| fs.iter().find(|(n, _)| n == field)).cloned() {
-                            Some((_, fty)) => if !self.assignable(&vt, &fty) { self.fail(format!("field `{}` of `{}`: expected `{}`, got `{}`", field, sname, fty.show(), vt.show())); },
-                            None => self.fail(format!("struct `{}` has no field `{}`", sname, field)),
-                        }
-                    }
-                    Some((Ty::Struct(_), false)) => self.fail(format!("cannot mutate `{}`: it is a `val`; declare it `var`", name)),
-                    Some((other, _)) => self.fail(format!("field-assign on non-struct `{}`", other.show())),
-                    None => self.fail(format!("assignment to unknown variable `{}`", name)),
-                }
-            }
-            Stmt::Return(e) => {
-                let t = self.check_expr(e);
-                if !self.assignable(&t, &self.cur_ret) {
-                    self.fail(format!("return type `{}` does not match declared `{}`", t.show(), self.cur_ret.show()));
-                }
-            }
-            Stmt::Print(e) => { self.check_expr(e); }
-            Stmt::ExprStmt(e) => { self.check_expr(e); }
-            Stmt::Block(stmts) => { self.check_stmts(stmts); }
-            Stmt::Yield(e) => { self.check_expr(e); }
-            Stmt::Break | Stmt::Continue => {}
-            Stmt::If { cond, then, els } => {
-                let ct = self.check_expr(cond);
-                if ct != Ty::Bool { self.fail(format!("`if` condition must be bool, got `{}`", ct.show())); }
-                // Null narrowing: `if x != null { then } else { els }` narrows x from T? to T in the
-                // `then` branch. Conversely `if x == null { then } else { els }` narrows x to T in the
-                // `else` branch. Additionally, when the `then` branch TERMINATES (eg. `if x == null {
-                // return }`), x is known non-null AFTER the if — early-return narrowing.
-                let neq_var = null_cmp(cond, "!=");
-                let eq_var = null_cmp(cond, "==");
-                let then_terminates = block_terminates(then);
-                let else_terminates = block_terminates(els);
-
-                // `then` narrowing: non-null if cond is `x != null`; null if cond is `x == null`.
-                let mut then_bind: Vec<(String, Ty)> = Vec::new();
-                if let Some(v) = &neq_var { if let Some((Ty::Nullable(inner), _)) = self.vars.get(v).cloned() { then_bind.push((v.clone(), *inner)); } }
-                let then_saved: Vec<(String, Ty)> = then_bind.iter().map(|(v, _)| (v.clone(), self.vars[v].0.clone())).collect();
-                for (v, t) in &then_bind { let m = self.vars[v].1; self.vars.insert(v.clone(), (t.clone(), m)); }
-                self.check_stmts(then);
-                for (v, t) in then_saved { let m = self.vars[&v].1; self.vars.insert(v, (t, m)); }
-
-                // `else` narrowing: non-null if cond is `x == null`; null if cond is `x != null`
-                // (a null there would be caught on use as non-null).
-                let mut else_bind: Vec<(String, Ty)> = Vec::new();
-                if let Some(v) = &eq_var { if let Some((Ty::Nullable(inner), _)) = self.vars.get(v).cloned() { else_bind.push((v.clone(), *inner)); } }
-                let else_saved: Vec<(String, Ty)> = else_bind.iter().map(|(v, _)| (v.clone(), self.vars[v].0.clone())).collect();
-                for (v, t) in &else_bind { let m = self.vars[v].1; self.vars.insert(v.clone(), (t.clone(), m)); }
-                self.check_stmts(els);
-                for (v, t) in else_saved { let m = self.vars[&v].1; self.vars.insert(v, (t, m)); }
-
-                // Early-return narrowing: `if x == null { <terminates> }` => x non-null afterwards;
-                // `if x != null { <terminates> }` with a non-terminating else => x non-null afterwards
-                // (the else branch is the one that continues).
-                let mut after: Option<String> = None;
-                if let Some(v) = &eq_var { if then_terminates && !else_terminates { after = Some(v.clone()); } }
-                if let Some(v) = &neq_var { if else_terminates && !then_terminates { after = Some(v.clone()); } }
-                if let Some(v) = after { if let Some((Ty::Nullable(inner), m)) = self.vars.get(&v).cloned() { self.vars.insert(v, (*inner, m)); } }
-            }
-            Stmt::While { cond, body } => {
-                let ct = self.check_expr(cond);
-                if ct != Ty::Bool { self.fail(format!("`while` condition must be bool, got `{}`", ct.show())); }
-                self.check_stmts(body);
-            }
-            Stmt::Repeat { count, body } => {
-                let ct = self.check_expr(count);
-                if ct != Ty::Int { self.fail(format!("`repeat` count must be i64, got `{}`", ct.show())); }
-                let prev = self.vars.insert("it".to_string(), (Ty::Int, false));
-                self.check_stmts(body);
-                match prev { Some(p) => { self.vars.insert("it".to_string(), p); }, None => { self.vars.remove("it"); } }
-            }
-            Stmt::ForIn { var, list, body } => {
-                let lt = self.check_expr(list);
-                let elem = match lt {
-                    Ty::List(e) => *e,
-                    other => { self.fail(format!("`for ... in` needs a list, got `{}`", other.show())); Ty::Int }
-                };
-                let prev = self.vars.insert(var.clone(), (elem, false));
-                self.check_stmts(body);
-                // restore any prior binding of the same name
-                match prev { Some(p) => { self.vars.insert(var.clone(), p); }, None => { self.vars.remove(var); } }
-            }
-            Stmt::Repeat { count, body } => {
-                let ct = self.check_expr(count);
-                if ct != Ty::Int { self.fail(format!("`repeat` count must be i64, got `{}`", ct.show())); }
-                let prev = self.vars.insert("it".to_string(), (Ty::Int, false));
-                self.check_stmts(body);
-                match prev { Some(p) => { self.vars.insert("it".to_string(), p); }, None => { self.vars.remove("it"); } }
-            }
-            Stmt::ForRange { var, lo, hi, step, body, .. } => {
-                for (e, w) in [(lo, "start"), (hi, "end")] {
-                    let t = self.check_expr(e);
-                    if t != Ty::Int { self.fail(format!("`for {}..{}` bounds must be i64, got `{}` in {}", var, var, t.show(), w)); }
-                }
-                if let Some(e) = step { let t = self.check_expr(e); if t != Ty::Int { self.fail(format!("`step` must be i64, got `{}`", t.show())); } }
-                let prev = self.vars.insert(var.clone(), (Ty::Int, false));
-                self.check_stmts(body);
-                match prev { Some(p) => { self.vars.insert(var.clone(), p); }, None => { self.vars.remove(var); } }
-            }
-        }
+            
+        };
+        v
     }
 }
 

@@ -77,10 +77,13 @@ enum Expr {
     /// `expr?` — Rust error propagation: if the operand is `Err`, RETURN it from the enclosing
     /// function; otherwise yield the `Ok` payload. Requires the function to return a Result.
     Try(Box<Expr>),
+    /// A block used as an expression (`{ stmts; last }`), yielding the value of a trailing
+    /// `expr;`-less statement or 0. Used by if-let desugaring.
+    Block(Vec<Stmt>),
 }
 
 #[derive(Clone, Debug)]
-enum Pat { Lit(Expr), Wild }
+enum Pat { Lit(Expr), Wild, Ok(String), Err(String), Some(String), NoneE }
 
 #[derive(Clone, Debug)]
 enum Stmt {
@@ -139,7 +142,7 @@ fn lex(src: &str) -> Result<Vec<T>, String> {
         if c.is_ascii_alphabetic() || c == b'_' {
             let s = i; while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
             let w = core::str::from_utf8(&b[s..i]).unwrap_or("").to_string();
-            let kw = matches!(w.as_str(), "fn"|"let"|"mut"|"return"|"if"|"else"|"while"|"true"|"false"|"drop"|"print"|"yield"|"async"|"await"|"struct"|"for"|"in"|"break"|"continue"|"match");
+            let kw = matches!(w.as_str(), "fn"|"let"|"mut"|"return"|"if"|"else"|"while"|"loop"|"true"|"false"|"drop"|"print"|"yield"|"async"|"await"|"struct"|"for"|"in"|"break"|"continue"|"match");
             o.push(if kw { T::Kw(w) } else { T::Id(w) }); continue;
         }
         let two = if i + 1 < b.len() { &src[i..i + 2] } else { "" };
@@ -293,10 +296,48 @@ impl P {
                 self.bump(); self.eat("(")?; let e = self.parse_expr()?; self.eat(")")?; self.eat(";")?;
                 Ok(Some(Stmt::Print(e)))
             }
+            Some(T::Kw(k)) if k == "if" && matches!(self.t.get(self.i + 1), Some(T::Kw(w)) if w == "let") => {
+                // `if let PAT = EXPR { then } else { els }` — desugar to a match expression:
+                //   let __ifl = EXPR; match __ifl { PAT => then, _ => els }
+                self.bump(); // if
+                self.bump(); // let
+                let pat = match self.peek().cloned() {
+                    Some(T::Id(w)) if w == "Ok" || w == "Err" || w == "Some" => {
+                        self.bump(); self.eat("(")?;
+                        let n = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("binding, got {:?}", o)) };
+                        self.eat(")")?;
+                        match w.as_str() { "Ok" => Pat::Ok(n), "Err" => Pat::Err(n), _ => Pat::Some(n) }
+                    }
+                    Some(T::Id(w)) if w == "None" => { self.bump(); Pat::NoneE }
+                    o => return Err(format!("if-let pattern, got {:?}", o)),
+                };
+                self.eat("=")?;
+                let scrut = self.parse_expr()?;
+                self.eat("{")?; let then = self.parse_block()?;
+                let els = if self.atkw("else") { self.bump(); if self.atkw("if") { return Err("else-if after if-let not supported; use else { if .. }".into()); } self.eat("{")?; self.parse_block()? } else { Vec::new() };
+                // Represent then/else as expression blocks so the match yields a value.
+                let then_e = Expr::Block(then);
+                let els_e = Expr::Block(els);
+                let arms = alloc::vec![(pat, then_e), (Pat::Wild, els_e)];
+                Ok(Some(Stmt::Expr(Expr::Match(Box::new(scrut), arms))))
+            }
             Some(T::Kw(k)) if k == "if" => {
                 self.bump(); let cond = self.parse_expr()?; self.eat("{")?; let then = self.parse_block()?;
                 let els = if self.atkw("else") { self.bump(); self.eat("{")?; self.parse_block()? } else { Vec::new() };
                 Ok(Some(Stmt::If { cond, then, els }))
+            }
+            Some(T::Kw(k)) if k == "loop" => {
+                // Rust `loop { .. }` — an unconditional loop; exits via `break`. Lowered as
+                // `while true { .. }`; `break`/`continue` already target the innermost loop.
+                self.bump(); self.eat("{")?; let body = self.parse_block()?;
+                Ok(Some(Stmt::While { cond: Expr::Bool(true), body }))
+            }
+            Some(T::Kw(k)) if k == "match" => {
+                // `match expr { .. }` used as a STATEMENT: lower the match expression and discard
+                // its value (arm bodies are blocks/exprs). Overflow-safe: wrap in an Expr stmt.
+                let m = self.parse_primary()?; // parse_primary already handles `match`
+                if self.at(";") { self.bump(); }
+                Ok(Some(Stmt::Expr(m)))
             }
             Some(T::Kw(k)) if k == "while" => {
                 self.bump(); let cond = self.parse_expr()?; self.eat("{")?; let body = self.parse_block()?;
@@ -428,10 +469,31 @@ impl P {
                 self.eat("{")?;
                 let mut arms: Vec<(Pat, Expr)> = Vec::new();
                 while !self.at("}") {
-                    let pat = if matches!(self.peek(), Some(T::Id(w)) if w == "_") { self.bump(); Pat::Wild }
-                        else { Pat::Lit(self.parse_expr()?) };
+                    let pat = match self.peek().cloned() {
+                        Some(T::Id(w)) if w == "_" => { self.bump(); Pat::Wild }
+                        // Result/Option patterns with a bound payload: `Ok(v)`, `Err(e)`, `Some(x)`, `None`.
+                        Some(T::Id(w)) if w == "Ok" || w == "Err" || w == "Some" => {
+                            self.bump(); self.eat("(")?;
+                            let name = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("binding name, got {:?}", o)) };
+                            self.eat(")")?;
+                            match w.as_str() { "Ok" => Pat::Ok(name), "Err" => Pat::Err(name), _ => Pat::Some(name) }
+                        }
+                        Some(T::Id(w)) if w == "None" => { self.bump(); Pat::NoneE }
+                        _ => Pat::Lit(self.parse_expr()?),
+                    };
                     self.eat("=>")?;
-                    let body = self.parse_expr()?;
+                    // An arm body may be a BLOCK (`{ stmts; }`) or an expression.
+                    let body = if self.at("{") {
+                        self.bump(); let stmts = self.parse_block()?; Expr::Block(stmts)
+                    } else if self.atkw("print") {
+                        // `print(x)` arm body (statement form) — parse directly; a trailing `,`/`;`
+                        // is the arm separator and is consumed by the loop below.
+                        self.bump(); self.eat("(")?; let e = self.parse_expr()?; self.eat(")")?;
+                        Expr::Block(alloc::vec![Stmt::Print(e)])
+                    } else if self.atkw("return") {
+                        self.bump(); let e = self.parse_expr()?; self.eat(";")?;
+                        Expr::Block(alloc::vec![Stmt::Return(e)])
+                    } else { self.parse_expr()? };
                     arms.push((pat, body));
                     if self.at(",") { self.bump(); }
                 }
@@ -663,11 +725,26 @@ impl Ck {
 
     fn check_expr(&mut self, e: &Expr) -> Ty {
         match e {
+            Expr::Block(stmts) => {
+                self.check_stmts(stmts);
+                match stmts.last() { Some(Stmt::Expr(e)) => self.check_expr(e), _ => Ty::Int }
+            }
             Expr::Match(subj, arms) => {
-                let _ = self.check_expr(subj);
+                let subj_ty = self.check_expr(subj);
                 let mut t = Ty::Int;
                 for (pat, body) in arms {
-                    if let Pat::Lit(pe) = pat { let _ = self.check_expr(pe); }
+                    // Bind payload names for Result/Option patterns while checking the arm body.
+                    let mut bound: Option<String> = None;
+                    match pat {
+                        Pat::Lit(pe) => { let _ = self.check_expr(pe); }
+                        Pat::Ok(n) | Pat::Some(n) => bound = Some(n.clone()),
+                        Pat::Err(n) => bound = Some(n.clone()),
+                        _ => {}
+                    }
+                    if let Some(n) = bound {
+                        let pt = match &subj_ty { Ty::Result(o, _) | Ty::Option(o) => (**o).clone(), _ => Ty::Int };
+                        self.vars.insert(n, VarInfo::new(pt, false));
+                    }
                     t = self.check_expr(body);
                 }
                 t
@@ -1075,6 +1152,7 @@ fn lower_to_flint(src: &str) -> Result<String, String> {
             Expr::Var(n) => out.push_str(n),
             Expr::Borrow(n) | Expr::BorrowMut(n) => { let base = split_path(n).0; out.push_str(base); } // erased (borrow -> base value)
             Expr::Match(_, _) => out.push_str("0"), // legacy text path only; SSA lowers it structurally
+            Expr::Block(_) => out.push_str("0"), // legacy text path only
             Expr::Ok(x) => { out.push_str("Ok("); ex(x, out); out.push(')'); }
             Expr::Err(x) => { out.push_str("Err("); ex(x, out); out.push(')'); }
             Expr::SomeE(x) => { out.push_str("Ok("); ex(x, out); out.push(')'); }
@@ -1245,6 +1323,35 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
                             |cb| { let vc = vars2.clone(); build(cb, sv, out, &later, i + 1, &fnsc, &vc).map_err(crate::ssa::SsaError::Msg) },
                         ).map_err(|x| format!("{}", x))
                     }
+                    // Result/Option patterns: test the tag, bind the payload into `vars` for the body.
+                    Pat::Ok(nm) | Pat::Err(nm) | Pat::Some(nm) => {
+                        let is_ok = b.builtin(crate::ir::B::IsOk, &[sv], STy::Bool);
+                        let want_ok = !matches!(pat, Pat::Err(_));
+                        let c = if want_ok { is_ok } else { { let t = b.const_bool(true); b.bin(BinOp::Sub, t, is_ok) } };
+                        // Ok/Some take the success payload; Err takes the failure payload.
+                        let payload = if matches!(pat, Pat::Err(_)) {
+                            b.builtin(crate::ir::B::UnwrapErr, &[sv], STy::I64)
+                        } else {
+                            b.builtin(crate::ir::B::Unwrap, &[sv], STy::I64)
+                        };
+                        let nm = nm.clone();
+                        let later = arms.to_vec();
+                        let fnsc = fns.clone();
+                        b.if_else(c,
+                            |cb| { cb.define(&nm, payload); let mut vc = vars2.clone(); vc.insert(nm.clone(), payload); let v = g_expr(cb, &body2, fns, &vc).map_err(crate::ssa::SsaError::Msg)?; cb.ref_set(out, v); Ok(()) },
+                            |cb| { let vc = vars2.clone(); build(cb, sv, out, &later, i + 1, &fnsc, &vc).map_err(crate::ssa::SsaError::Msg) },
+                        ).map_err(|x| format!("{}", x))
+                    }
+                    Pat::NoneE => {
+                        let is_ok = b.builtin(crate::ir::B::IsOk, &[sv], STy::Bool);
+                        let t = b.const_bool(true); let c = b.bin(BinOp::Sub, t, is_ok);
+                        let later = arms.to_vec();
+                        let fnsc = fns.clone();
+                        b.if_else(c,
+                            |cb| { let v = g_expr(cb, &body2, fns, &vars2).map_err(crate::ssa::SsaError::Msg)?; cb.ref_set(out, v); Ok(()) },
+                            |cb| { let vc = vars2.clone(); build(cb, sv, out, &later, i + 1, &fnsc, &vc).map_err(crate::ssa::SsaError::Msg) },
+                        ).map_err(|x| format!("{}", x))
+                    }
                 }
             }
             let sv = g_expr(b, subj, fns, vars)?;
@@ -1327,6 +1434,19 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
         }
         Expr::Ok(x) => { let v = g_expr(b, x, fns, vars)?; b.builtin(crate::ir::B::OkNew, &[v], STy::Unit) }
         Expr::Err(x) => { let v = g_expr(b, x, fns, vars)?; b.builtin(crate::ir::B::ErrNew, &[v], STy::Unit) }
+        Expr::Block(stmts) => {
+            // Run every statement but a trailing bare expression; the trailing one yields the block
+            // value. (If-let desugaring uses this so both arms produce a value.)
+            if stmts.is_empty() { b.const_i64(0) } else {
+                let (body, last) = stmts.split_at(stmts.len() - 1);
+                let mut lv = vars.clone();
+                g_stmts(b, body, fns, &mut lv).map_err(|e| format!("{}", e))?;
+                match &last[0] {
+                    Stmt::Expr(e) => g_expr(b, e, fns, &lv)?,
+                    other => { g_stmts(b, alloc::slice::from_ref(other), fns, &mut lv).map_err(|e| format!("{}", e))?; b.const_i64(0) }
+                }
+            }
+        }
         Expr::Try(x) => {
             // `expr?`: if the operand is Err, return it from this fn; else yield the Ok payload.
             let r = g_expr(b, x, fns, vars)?;

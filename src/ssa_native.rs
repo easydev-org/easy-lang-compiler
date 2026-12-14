@@ -4466,7 +4466,7 @@ fn emit_builtin(
                 let eq = fb.ins().icmp(ir::condcodes::IntCC::Equal, tag, want);
                 let out = fb.ins().uextend(types::I64, eq);
                 reg_val.insert(*r, out);
-            } else if matches!(b, crate::ir::B::OkVal | crate::ir::B::ErrVal | crate::ir::B::Unwrap) && args.len()==1 {
+            } else if matches!(b, crate::ir::B::OkVal | crate::ir::B::ErrVal | crate::ir::B::Unwrap | crate::ir::B::UnwrapErr) && args.len()==1 {
                 let blk = get(reg_val, args[0])?;
                 let payload = fb.ins().load(types::I64, ir::MemFlags::new(), blk, 8);
                 reg_val.insert(*r, payload);

@@ -135,7 +135,7 @@ fn lex(src: &str) -> Result<Vec<T>, String> {
         if c.is_ascii_alphabetic() || c == b'_' {
             let s = i; while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
             let w = core::str::from_utf8(&b[s..i]).unwrap_or("").to_string();
-            let kw = matches!(w.as_str(), "class"|"struct"|"var"|"let"|"weak"|"func"|"return"|"if"|"else"|"while"|"true"|"false"|"init"|"deinit"|"print"|"in"|"yield"|"async"|"await"|"for"|"actor"|"self"|"sync"|"break"|"continue");
+            let kw = matches!(w.as_str(), "class"|"struct"|"var"|"let"|"weak"|"func"|"return"|"if"|"else"|"while"|"switch"|"case"|"default"|"true"|"false"|"init"|"deinit"|"print"|"in"|"yield"|"async"|"await"|"for"|"actor"|"self"|"sync"|"break"|"continue");
             o.push(if kw { T::Kw(w) } else { T::Id(w) }); continue;
         }
         let two = if i + 1 < b.len() { &src[i..i + 2] } else { "" };
@@ -396,6 +396,42 @@ impl P {
             Some(T::Kw(k)) if k == "print" => { self.bump(); self.eat("(")?; let e = self.parse_expr(cl, st)?; self.eat(")")?; self.eat(";")?; Ok(Some(Stmt::Print(e))) }
             Some(T::Kw(k)) if k == "return" => { self.bump(); let e = self.parse_expr(cl, st)?; self.eat(";")?; Ok(Some(Stmt::Return(e))) }
             Some(T::Kw(k)) if k == "yield" => { self.bump(); let e = self.parse_expr(cl, st)?; self.eat(";")?; Ok(Some(Stmt::Yield(e))) }
+            Some(T::Kw(k)) if k == "switch" => {
+                // `switch subj { case v1: ...; case v2: ...; default: ... }` — desugared to a chain of
+                // `if subj == v1 { } else if subj == v2 { } else { default }`. First match wins.
+                self.bump();
+                let subj = self.parse_expr(cl, st)?;
+                self.eat("{")?;
+                let mut arms: alloc::vec::Vec<(Expr, alloc::vec::Vec<Stmt>)> = alloc::vec::Vec::new();
+                let mut default_body: alloc::vec::Vec<Stmt> = alloc::vec::Vec::new();
+                while !self.at("}") {
+                    if self.atkw("case") {
+                        self.bump();
+                        // pattern may be an expression (int/str/bool literal or enum-ish)
+                        let pat = self.parse_expr(cl, st)?;
+                        self.eat(":")?;
+                        let mut body = alloc::vec::Vec::new();
+                        while !self.atkw("case") && !self.atkw("default") && !self.at("}") {
+                            if let Some(s) = self.parse_stmt(cl, st)? { body.push(s); }
+                        }
+                        arms.push((pat, body));
+                    } else if self.atkw("default") {
+                        self.bump(); self.eat(":")?;
+                        while !self.atkw("case") && !self.at("}") {
+                            if let Some(s) = self.parse_stmt(cl, st)? { default_body.push(s); }
+                        }
+                    } else { self.bump(); }
+                }
+                self.eat("}")?;
+                // Build nested if-chain from the arms (reverse), innermost is default.
+                let mut else_body = default_body;
+                for (pat, body) in arms.into_iter().rev() {
+                    let c = Expr::Bin("==".into(), Box::new(subj.clone()), Box::new(pat));
+                    else_body = alloc::vec![Stmt::If { cond: c, then: body, els: else_body }];
+                }
+                // If there were no arms, just emit the default as a scope.
+                Ok(Some(if else_body.len() == 1 { else_body.pop().unwrap() } else { Stmt::Scope(else_body) }))
+            }
             Some(T::Kw(k)) if k == "if" => {
                 self.bump(); let cond = self.parse_expr(cl, st)?; self.eat("{")?; let then = self.parse_block(cl, st)?;
                 let els = if self.atkw("else") { self.bump(); self.eat("{")?; self.parse_block(cl, st)? } else { Vec::new() };

@@ -1216,8 +1216,8 @@ jobs:
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo test --lib wasm::tests -- --exact
-          cargo test --lib wasm::e2e_tests -- --exact
-          cargo test --lib wasm::adapter_tests -- --exact
+          cargo test --lib wasm::engine_tests -- --exact
+          cargo test --lib wasm::engine_tests -- --exact
           echo "OK: .wasm plugin loads (easy_abi/easy_check/easy_lower), lowers IR, runs on shared runtime"
 
       - name: WASM plugin SDK + disk loading

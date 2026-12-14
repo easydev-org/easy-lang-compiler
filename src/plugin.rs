@@ -488,7 +488,7 @@ mod wasm_host_tests {
         host.register_all(&mut reg, &[("demo".to_string(), stub())]);
         let p = reg.get("demo").expect("wasm plugin registered via manifest");
         assert_eq!(p.ext(), "dm");
-        // structural load works; execution is the wasmi seam.
-        assert!(p.lower("x").is_err(), "execution needs the wasmi backend");
+        // structural load works; this stub is not a real module, so lowering yields a wasm error.
+        assert!(p.lower("x").is_err(), "stub module is not executable");
     }
 }

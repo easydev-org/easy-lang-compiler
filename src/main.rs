@@ -2110,16 +2110,16 @@ mod integration_tests {
 mod wasm_plugin_bin_tests {
     #[test]
     fn wasm_plugin_structural_validation() {
-        // The shipped reference wasm validates structurally (magic/version/easy_* exports)
-        // without an execution engine. Execution is the wasmi seam (see src/wasm.rs).
+        // The shipped reference wasm validates structurally AND executes on the wired wasmi
+        // engine (check + lower produce IR that runs on the shared runtime).
         let path = "plugins/calc/example_calc.wasm";
         let bytes = match std::fs::read(path) { Ok(b) => b, Err(_) => return };
         let p = easy_lang_compiler::wasm::WasmPlugin::load(&bytes, "calc", "calc")
             .expect("structural load of a valid wasm plugin");
         assert!(p.exports().iter().any(|n| n == "easy_lower"), "exports easy_lower");
-        // executing is unavailable until the wasmi backend is wired; the error must say so.
-        let e = p.lower("6 * 7").unwrap_err();
-        assert!(format!("{}", e).contains("wasmi"), "engine error is actionable: {}", e);
+        assert!(p.check("6 * 7").is_ok(), "easy_check accepts");
+        let ir = p.lower("6 * 7").expect("wasm plugin lowers via wasmi");
+        assert!(ir.contains("print"), "lowered IR: {}", ir);
     }
 }
 

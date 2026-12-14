@@ -31,7 +31,7 @@ pub const SRC_BASE: usize = 0;
 pub const OUT_BASE: usize = 4096;
 
 /// Human-readable marker of the execution backend state (surfaced in `--plugins`).
-pub const ENGINE: &str = "pending wasmi backend";
+pub const ENGINE: &str = "wasmi (in-process interpreter)";
 
 /// The actionable message returned when a plugin is exercised without an engine.
 pub const ENGINE_UNAVAILABLE: &str =
@@ -116,17 +116,21 @@ impl WasmPlugin {
     /// The module's export names (so callers can introspect without an engine).
     pub fn exports(&self) -> &[String] { &self.exports }
 
-    /// Run `easy_check(src)`. Delegates to wasmi when available.
-    pub fn check(&self, _src: &str) -> Result<(), WasmError> {
-        // Hook point: instantiate `self.bytes` with wasmi, write src at SRC_BASE, call easy_check.
-        Err(WasmError(ENGINE_UNAVAILABLE.into()))
+    /// Run `easy_check(src)` in a fresh wasmi instance. Ok(()) when the plugin accepts (returns 0).
+    pub fn check(&self, src: &str) -> Result<(), WasmError> {
+        let r = crate::wasm_engine::run(self.bytes.as_slice(), src.as_bytes(), "easy_check", false)?;
+        if r < 0 { return Err(WasmError(alloc::format!("plugin `{}` rejected the program", self.name))); }
+        Ok(())
     }
 
-    /// Run `easy_lower(src)` → IR mini-syntax text. Delegates to wasmi when available.
-    pub fn lower(&self, _src: &str) -> Result<String, WasmError> {
-        // Hook point: instantiate with wasmi, write src at SRC_BASE, call easy_lower, read
-        // OUT_BASE..OUT_BASE+len. (Kept as a seam so the engine can drop in without API churn.)
-        Err(WasmError(ENGINE_UNAVAILABLE.into()))
+    /// Run `easy_lower(src)`; return the IR text the plugin wrote to OUT_BASE..OUT_BASE+len.
+    pub fn lower(&self, src: &str) -> Result<String, WasmError> {
+        let (r, bytes) = crate::wasm_engine::run_lower(self.bytes.as_slice(), src.as_bytes(), OUT_BASE)?;
+        if r < 0 { return Err(WasmError(alloc::format!("plugin `{}` rejected the program", self.name))); }
+        let len = r as usize;
+        if bytes.len() < len { return Err(WasmError("plugin wrote past its output buffer".into())); }
+        core::str::from_utf8(&bytes[..len]).map(|s| alloc::string::String::from(s))
+            .map_err(|_| WasmError("plugin output is not valid UTF-8".into()))
     }
 }
 
@@ -161,6 +165,88 @@ impl crate::plugin::Language for WasmLangPlugin {
 }
 
 #[cfg(test)]
+mod engine_tests {
+    use super::*;
+
+    /// Hand-assemble a minimal VALID wasm module that:
+    ///   * exports a linear `memory` (1 page),
+    ///   * exports `easy_abi() -> i32` = 1,
+    ///   * exports `easy_check(len:i32) -> i32` = 0,
+    ///   * exports `easy_lower(len:i32) -> i32` that writes the fixed bytes `func main() { print(7) }`
+    ///     to the OUT region and returns the length.
+    /// This exercises the real wasmi engine without any external file or toolchain.
+    fn tiny_plugin() -> alloc::vec::Vec<u8> {
+        fn uleb(mut v: u32, out: &mut alloc::vec::Vec<u8>) { loop { let mut b = (v & 0x7f) as u8; v >>= 7; if v != 0 { b |= 0x80; } out.push(b); if v == 0 { break; } } }
+        fn name(n: &str, out: &mut alloc::vec::Vec<u8>) { uleb(n.len() as u32, out); out.extend_from_slice(n.as_bytes()); }
+        fn sleb(mut v: i64, out: &mut alloc::vec::Vec<u8>) { loop { let mut b = (v & 0x7f) as u8; v >>= 7; let done = (v == 0 && b & 0x40 == 0) || (v == -1 && b & 0x40 != 0); if !done { b |= 0x80; } out.push(b); if done { break; } } }
+        let mut m = alloc::vec::Vec::new();
+        m.extend_from_slice(b"\0asm"); m.extend_from_slice(&[1, 0, 0, 0]);
+        // type section: 3 types
+        //  [0] () -> i32
+        //  [1] (i32) -> i32
+        let mut ty = alloc::vec::Vec::new(); uleb(2, &mut ty);
+        ty.push(0x60); uleb(0, &mut ty); uleb(1, &mut ty); ty.push(0x7f);          // () -> i32
+        ty.push(0x60); uleb(1, &mut ty); ty.push(0x7f); uleb(1, &mut ty); ty.push(0x7f); // (i32) -> i32
+        m.push(1); uleb(ty.len() as u32, &mut m); m.extend_from_slice(&ty);
+        // function section: 3 funcs, types [0,1,1]
+        let mut fs = alloc::vec::Vec::new(); uleb(3, &mut fs); uleb(0, &mut fs); uleb(1, &mut fs); uleb(1, &mut fs);
+        m.push(3); uleb(fs.len() as u32, &mut m); m.extend_from_slice(&fs);
+        // memory section: 1 memory, min 1
+        let mut ms = alloc::vec::Vec::new(); uleb(1, &mut ms); ms.push(0x00); uleb(1, &mut ms);
+        m.push(5); uleb(ms.len() as u32, &mut m); m.extend_from_slice(&ms);
+        // export section: memory + 3 funcs
+        let mut ex = alloc::vec::Vec::new(); uleb(4, &mut ex);
+        name("memory", &mut ex); ex.push(0x02); uleb(0, &mut ex);            // mem 0
+        name("easy_abi", &mut ex); ex.push(0x00); uleb(0, &mut ex);
+        name("easy_check", &mut ex); ex.push(0x00); uleb(1, &mut ex);
+        name("easy_lower", &mut ex); ex.push(0x00); uleb(2, &mut ex);
+        m.push(7); uleb(ex.len() as u32, &mut m); m.extend_from_slice(&ex);
+        // code section
+        let text = b"func main() { print(7) }";
+        let mut codes = alloc::vec::Vec::new(); uleb(3, &mut codes);
+        // func0: i32.const 1; end
+        let body0: [u8; 4] = [0x00, 0x41, 0x01, 0x0b]; // size=4? size counts locals+code
+        uleb(4, &mut codes); codes.extend_from_slice(&body0);
+        // func1: i32.const 0; end
+        let body1: [u8; 4] = [0x00, 0x41, 0x00, 0x0b];
+        uleb(4, &mut codes); codes.extend_from_slice(&body1);
+        // func2: write `text` to OUT (addr = OUT_BASE + k) then i32.const text.len; end.
+        // locals: none. i32.const addr; i32.const byte; i32.store8 align0 off0; ... ; i32.const len
+        let mut body2 = alloc::vec::Vec::new();
+        body2.push(0x00); // no locals
+        for (k, b) in text.iter().enumerate() {
+            body2.push(0x41); sleb((OUT_BASE + k) as i64, &mut body2);     // i32.const addr
+            body2.push(0x41); sleb(*b as i64, &mut body2);                // i32.const byte
+            body2.push(0x3a); body2.push(0x00); body2.push(0x00);            // i32.store8 align=0 offset=0
+        }
+        body2.push(0x41); sleb(text.len() as i64, &mut body2);        // i32.const len
+        body2.push(0x0b); // end
+        uleb(body2.len() as u32, &mut codes); codes.extend_from_slice(&body2);
+        m.push(10); uleb(codes.len() as u32, &mut m); m.extend_from_slice(&codes);
+        m
+    }
+
+    #[test]
+    fn engine_runs_real_wasm_plugin() {
+        let bytes = tiny_plugin();
+        let p = WasmPlugin::load(&bytes, "tiny", "tiny").expect("structural load");
+        assert!(p.exports().iter().any(|n| n == "memory"));
+        assert!(p.check("anything").is_ok(), "easy_check returns 0 -> ok");
+        assert_eq!(p.lower("anything").unwrap(), "func main() { print(7) }");
+    }
+
+    #[test]
+    fn adapter_lowers_to_ssa_and_runs() {
+        use crate::plugin::Language;
+        let bytes = tiny_plugin();
+        let lang = WasmLangPlugin::load(&bytes, "tiny", "tiny", crate::managed::GcPolicy::MarkSweep).unwrap();
+        let prog = lang.lower("x").expect("wasm plugin lowers via the shared pipeline");
+        let out = crate::ssa::Interp::run_program(&prog).expect("runs on shared runtime");
+        assert_eq!(out, alloc::vec![alloc::string::String::from("7")]);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -180,14 +266,14 @@ mod tests {
     }
 
     #[test]
-    fn validates_exports_without_engine() {
+    fn validates_exports() {
         let b = stub_plugin_bytes();
         let p = WasmPlugin::load(&b, "demo", "dm").expect("structural load");
         assert!(p.exports().iter().any(|n| n == "easy_lower"));
-        // execution is a deliberate seam: no engine wired => clear, actionable error.
+        // The engine is wired (wasmi). This stub has no real code/memory, so execution fails with a
+        // real wasm error (not the old "engine unavailable" marker).
         assert!(p.check("x").is_err());
-        let e = p.lower("x").unwrap_err();
-        assert!(alloc::format!("{}", e).contains("wasmi"), "error names the missing backend");
+        assert!(p.lower("x").is_err());
     }
 
     #[test]

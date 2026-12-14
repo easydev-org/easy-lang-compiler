@@ -55,6 +55,7 @@ pub mod ir;
 pub mod plugin;
 pub mod langspec;
 pub mod wasm;
+pub mod wasm_engine;
 pub mod earthvm;
 pub mod conformance;
 pub mod typecheck;

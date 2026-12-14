@@ -2045,6 +2045,9 @@ impl Checker {
                         }
                         "len" | "size" => { if !args.is_empty() { self.fail("`len()` takes no args".into()); } return Ty::Int; }
                         "first" | "last" | "second" | "firstOrNull" | "lastOrNull" => { if !args.is_empty() { self.fail(format!("`{}()` takes no args", mname)); } return Ty::Nullable(Box::new(elem)); }
+                        "single" | "singleOrNull" => { if !args.is_empty() { self.fail(format!("`{}()` takes no args", mname)); } return Ty::Nullable(Box::new(elem)); }
+                        "elementAt" => { if args.len() != 1 { self.fail("`elementAt(i)` takes 1 arg".into()); } let at = self.check_expr(&args[0]); if at != Ty::Int { self.fail("`elementAt` index must be i64".into()); } return Ty::Nullable(Box::new(elem)); }
+                        "sortedDescending" => { if !args.is_empty() { self.fail("`sortedDescending()` takes no args".into()); } return Ty::List(Box::new(elem)); }
                         "isEmpty" | "is_empty" => { if !args.is_empty() { self.fail(format!("`{}()` takes no args", mname)); } return Ty::Bool; }
                         "isNotEmpty" | "is_not_empty" => { if !args.is_empty() { self.fail(format!("`{}()` takes no args", mname)); } return Ty::Bool; }
                         "any" | "all" | "none" => {
@@ -4325,7 +4328,30 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
             if mname == "isErr" { return Ok(b.builtin(B::IsErr, &[r], STy::Bool)); }
             if mname == "okOr" || mname == "unwrapOr" || mname == "getOrElse" { let d = jssa_expr(b, &args[0], fns)?; return Ok(b.builtin(B::UnwrapOr, &[r, d], STy::I64)); }
             // List higher-order methods: map/filter/forEach over a lambda.
-            if mname == "first" || mname == "last" || mname == "second" || mname == "firstOrNull" || mname == "lastOrNull" {
+            if mname == "single" || mname == "singleOrNull" {
+                // the element when the list has exactly one, else null (0).
+                let len = b.coll_op(CollOp::Len, &[r]);
+                let one = b.const_i64(1);
+                let is_one = b.bin(BinOp::Eq, len, one);
+                let nul0 = b.const_null();
+                let out = b.ref_new(nul0);
+                b.if_else(is_one, |c| { let z = c.const_i64(0); let e = c.coll_op(CollOp::ListGet, &[r, z]); c.ref_set(out, e); Ok(()) }, |_| Ok(())).map_err(|e| format!("{}", e))?;
+                b.ref_get(out)
+            } else if mname == "elementAt" {
+                // element at index i (clamped to a null/0 when out of range).
+                let idx = jssa_expr(b, &args[0], fns)?;
+                let len = b.coll_op(CollOp::Len, &[r]);
+                let zero = b.const_i64(0);
+                let in_range = b.bin(BinOp::Lt, idx, len);
+                let nul1 = b.const_null();
+                let out = b.ref_new(nul1);
+                b.if_else(in_range, |c| { let e = c.coll_op(CollOp::ListGet, &[r, idx]); c.ref_set(out, e); Ok(()) }, |_| Ok(())).map_err(|e| format!("{}", e))?;
+                b.ref_get(out)
+            } else if mname == "sortedDescending" {
+                // sort ascending then reverse (frontend SSA loops over the shared builtins).
+                let sorted = b.builtin(B::Sorted, &[r], STy::Unit);
+                b.builtin(B::Reversed, &[sorted], STy::Unit)
+            } else if mname == "first" || mname == "last" || mname == "second" || mname == "firstOrNull" || mname == "lastOrNull" {
                 // first()/last(): element at 0 / len-1, or null (0) when empty.
                 let len = b.coll_op(CollOp::Len, &[r]);
                 let zero = b.const_i64(0);

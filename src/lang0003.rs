@@ -88,6 +88,8 @@ enum Expr {
     ToInt(Box<Expr>),
     /// `Enum.Variant(args)` — an enum value (record `{__tag, __variant, p0..}`).
     EnumLit(String, String, i64, Vec<Expr>),
+    /// `nil` — the absence value (SSA null / Unit).
+    Nil,
 }
 
 #[derive(Clone, Debug)]
@@ -109,6 +111,7 @@ enum Stmt {
     SyncCall(Box<Expr>, String, Vec<Expr>), // `sync recv.method(args);` — inline (non-deferred) call
     ForRange { var: String, lo: Expr, hi: Expr, body: Vec<Stmt> }, // for v in lo..hi { .. }
     ForIn { var: String, list: Expr, body: Vec<Stmt> },           // for v in list { .. }
+    Guard { name: String, opt: Expr, els: Vec<Stmt> }, // `guard let x = opt else { .. };` (transform in parse_block)
     Break,                           // break; (exit the innermost loop)
     Continue,                        // continue; (next iteration)
 }
@@ -144,8 +147,12 @@ fn lex(src: &str) -> Result<Vec<T>, String> {
         if c.is_ascii_alphabetic() || c == b'_' {
             let s = i; while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
             let w = core::str::from_utf8(&b[s..i]).unwrap_or("").to_string();
-            let kw = matches!(w.as_str(), "class"|"struct"|"enum"|"case"|"var"|"let"|"weak"|"func"|"return"|"if"|"else"|"while"|"switch"|"case"|"default"|"true"|"false"|"init"|"deinit"|"print"|"in"|"yield"|"async"|"await"|"for"|"actor"|"self"|"sync"|"break"|"continue");
+            let kw = matches!(w.as_str(), "class"|"struct"|"enum"|"case"|"var"|"let"|"weak"|"func"|"return"|"if"|"else"|"while"|"switch"|"case"|"default"|"nil"|"guard"|"true"|"false"|"init"|"deinit"|"print"|"in"|"yield"|"async"|"await"|"for"|"actor"|"self"|"sync"|"break"|"continue");
             o.push(if kw { T::Kw(w) } else { T::Id(w) }); continue;
+        }
+        if c == b'$' && i + 1 < b.len() && b[i + 1].is_ascii_digit() {
+            let s0 = i; i += 1; while i < b.len() && b[i].is_ascii_digit() { i += 1; }
+            o.push(T::Id(core::str::from_utf8(&b[s0..i]).unwrap_or("$0").to_string())); continue;
         }
         let two = if i + 1 < b.len() { &src[i..i + 2] } else { "" };
         if i + 2 < b.len() && &src[i..i + 3] == "..<" { o.push(T::Sym("..<".into())); i += 3; continue; }
@@ -162,6 +169,22 @@ fn lex(src: &str) -> Result<Vec<T>, String> {
 
 /// Split an interpolated string `text\(expr)text...` into literal/expr segments. Each `\(..)` body
 /// is re-lexed and parsed as an expression in the current (cl/st) scope.
+
+/// Find the maximum `$N` index referenced in an expression (for shorthand-closure params).
+fn collect_dollar_max(e: &Expr, m: &mut usize) {
+    match e {
+        Expr::Var(n) if n.starts_with('$') => { if let Ok(k) = n[1..].parse::<usize>() { if k > *m { *m = k; } } }
+        Expr::Bin(_, a, b) | Expr::Index(a, b) => { collect_dollar_max(a, m); collect_dollar_max(b, m); }
+        Expr::Await(a) | Expr::ToStr(a) | Expr::ToInt(a) | Expr::Field(a, _) => collect_dollar_max(a, m),
+        Expr::Method(r, _, args) => { collect_dollar_max(r, m); for a in args { collect_dollar_max(a, m); } }
+        Expr::Call(_, args) => for a in args { collect_dollar_max(a, m); }
+        Expr::ListLit(xs) => for x in xs { collect_dollar_max(x, m); },
+        Expr::MapLit(kv) => for (k, v) in kv { collect_dollar_max(k, m); collect_dollar_max(v, m); },
+        Expr::Interp(segs) => for s in segs { if let StrSeg::Expr(e) = s { collect_dollar_max(e, m); } },
+        _ => {}
+    }
+}
+
 fn split_interp(s: &str, cl: &[String], st: &[String]) -> Result<Vec<StrSeg>, String> {
     let bytes = s.as_bytes();
     let mut segs: Vec<StrSeg> = Vec::new();
@@ -215,6 +238,12 @@ impl P {
     fn atkw(&self, s: &str) -> bool { matches!(self.peek(), Some(T::Kw(x)) if x == s) }
 
     fn parse_type(&mut self, classes: &[String], structs: &[String]) -> Result<Kind, String> {
+        let k = self.parse_type_inner(classes, structs)?;
+        // `T?` optional — erase to base kind (nil-ness is a dynamic value, not a static type here).
+        while self.at("?") { self.bump(); }
+        Ok(k)
+    }
+    fn parse_type_inner(&mut self, classes: &[String], structs: &[String]) -> Result<Kind, String> {
         if self.at("[") {
             self.bump();
             let inner = self.parse_type(classes, structs)?;
@@ -231,6 +260,10 @@ impl P {
             Some(T::Id(n)) if n == "Int" || n == "i64" => Ok(Kind::Int),
             Some(T::Id(n)) if n == "Bool" || n == "bool" => Ok(Kind::Bool),
             Some(T::Id(n)) if n == "Str" || n == "str" || n == "String" => Ok(Kind::Str),
+            Some(T::Id(n)) if n == "Optional" || n == "Opt" => {
+                // `Optional<T>` or bare optional — parse inner, erase to base (nil-ness is dynamic).
+                if self.at("<") { self.bump(); let inner = self.parse_type(classes, structs)?; self.eat(">")?; Ok(inner) } else { Ok(Kind::TypeVar) }
+            }
             Some(T::Id(n)) => {
                 if self.tparams.contains(&n) { Ok(Kind::TypeVar) }
                 else if let Some(ix) = classes.iter().position(|c| *c == n) { Ok(Kind::Class(ix)) }
@@ -427,7 +460,24 @@ fn parse(src: &str) -> Result<(Vec<ClassDef>, Vec<StructDef>, Vec<EnumDef>, Vec<
 impl P {
     fn parse_block(&mut self, cl: &[String], st: &[String]) -> Result<Vec<Stmt>, String> {
         let mut out = Vec::new();
-        while !self.at("}") && self.peek().is_some() { if let Some(s) = self.parse_stmt(cl, st)? { out.push(s); } }
+        while !self.at("}") && self.peek().is_some() {
+            let s = match self.parse_stmt(cl, st)? { Some(s) => s, None => continue };
+            // `guard let x = opt else { els };` -> { let __g = opt; if __g == nil { els } else { let x = __g; <rest> } }
+            if let Stmt::Guard { name, opt, els } = s {
+                let mut rest = self.parse_block(cl, st)?;
+                let tmp = alloc::format!("__g{}", self.i);
+                let cond = Expr::Bin("==".into(), Box::new(Expr::Var(tmp.clone())), Box::new(Expr::Nil));
+                let mut then_body = alloc::vec![Stmt::Var { name, kind: Kind::TypeVar, init: Expr::Var(tmp.clone()), weak: false }];
+                then_body.append(&mut rest);
+                out.push(Stmt::Scope(alloc::vec![
+                    Stmt::Var { name: tmp.clone(), kind: Kind::TypeVar, init: opt, weak: false },
+                    Stmt::If { cond, then: els, els: then_body },
+                ]));
+                // `parse_block(rest)` above already consumed the block's closing `}`.
+                return Ok(out);
+            }
+            out.push(s);
+        }
         self.eat("}")?;
         Ok(out)
     }
@@ -517,6 +567,39 @@ impl P {
                     else_body = alloc::vec![Stmt::If { cond, then: body, els: else_body }];
                 }
                 Ok(Some(if else_body.len() == 1 { else_body.pop().unwrap() } else { Stmt::Scope(else_body) }))
+            }
+            Some(T::Kw(k)) if k == "guard" && matches!(self.t.get(self.i + 1), Some(T::Kw(w)) if w == "let") => {
+                // `guard let name = opt else { E };` — the rest of the block runs only on success.
+                // Emitted as a Guard marker; parse_block stitches the rest into the success branch.
+                self.bump(); // guard
+                self.bump(); // let
+                let name = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("guard-let binding, got {:?}", o)) };
+                self.eat("=")?;
+                let opt = self.parse_expr(cl, st)?;
+                if !self.atkw("else") { return Err("guard let needs `else`".into()); }
+                self.bump(); // else
+                self.eat("{")?; let els = self.parse_block(cl, st)?;
+                if self.at(";") { self.bump(); }
+                Ok(Some(Stmt::Guard { name, opt, els }))
+            }
+            Some(T::Kw(k)) if k == "if" && matches!(self.t.get(self.i + 1), Some(T::Kw(w)) if w == "let") => {
+                // `if let name = opt { then } else { els }` (Swift optional binding):
+                //   { let __ifopt = opt; if __ifopt != nil { let name: T = __ifopt; then } else { els } }
+                self.bump(); // if
+                self.bump(); // let
+                let name = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("if-let binding, got {:?}", o)) };
+                self.eat("=")?;
+                let opt = self.parse_expr(cl, st)?;
+                self.eat("{")?; let then = self.parse_block(cl, st)?;
+                let els = if self.atkw("else") { self.bump(); self.eat("{")?; self.parse_block(cl, st)? } else { Vec::new() };
+                let tmp = alloc::format!("__ifopt{}", self.i);
+                let cond = Expr::Bin("!=".into(), Box::new(Expr::Var(tmp.clone())), Box::new(Expr::Nil));
+                let mut inner_then = alloc::vec![Stmt::Var { name, kind: Kind::TypeVar, init: Expr::Var(tmp.clone()), weak: false }];
+                inner_then.extend(then);
+                Ok(Some(Stmt::Scope(alloc::vec![
+                    Stmt::Var { name: tmp.clone(), kind: Kind::TypeVar, init: opt, weak: false },
+                    Stmt::If { cond, then: inner_then, els },
+                ])))
             }
             Some(T::Kw(k)) if k == "if" => {
                 self.bump(); let cond = self.parse_expr(cl, st)?; self.eat("{")?; let then = self.parse_block(cl, st)?;
@@ -681,7 +764,16 @@ impl P {
                     self.eat(")")?;
                     // Trailing closure: `xs.fold(0) { a, x in .. }` — a `{` right after `)` whose
                     // contents look like a lambda (params then `in`). Append it as the last argument.
-                    if self.at("{") {
+                    if self.at("{") && matches!(self.t.get(self.i + 1), Some(T::Id(n)) if n.starts_with('$')) {
+                        // Swift `$0` shorthand trailing closure: `xs.fold(0) { $0 + $1 }`.
+                        self.bump(); // {
+                        let body = self.parse_expr(cl, st)?;
+                        self.eat("}")?;
+                        let mut max_i = 0usize;
+                        collect_dollar_max(&body, &mut max_i);
+                        let params: Vec<String> = (0..=max_i).map(|k| alloc::format!("${}", k)).collect();
+                        args.push(Expr::Lambda(params, Box::new(body)));
+                    } else if self.at("{") {
                         let is_lam = {
                             let mut j = self.i + 1;
                             let mut ok = false;
@@ -710,6 +802,15 @@ impl P {
                         }
                     }
                     e = Expr::Method(Box::new(e), f, args);
+                } else if self.at("{") && matches!(self.t.get(self.i + 1), Some(T::Id(n)) if n.starts_with('$')) {
+                    // Swift `$0` shorthand trailing closure: `xs.map { $0 * 2 }`.
+                    self.bump(); // {
+                    let body = self.parse_expr(cl, st)?;
+                    self.eat("}")?;
+                    let mut max_i = 0usize;
+                    collect_dollar_max(&body, &mut max_i);
+                    let params: Vec<String> = (0..=max_i).map(|k| alloc::format!("${}", k)).collect();
+                    e = Expr::Method(Box::new(e), f, alloc::vec![Expr::Lambda(params, Box::new(body))]);
                 } else if self.at("{") {
                     // Trailing closure with NO parentheses: `xs.map { x in .. }`. Only when the
                     // brace contents look like a lambda (`Id .. in`), not a real block.
@@ -767,6 +868,7 @@ impl P {
             Some(T::Kw(k)) if k == "self" => Ok(Expr::Var("self".to_string())),
             Some(T::Kw(k)) if k == "true" => Ok(Expr::Bool(true)),
             Some(T::Kw(k)) if k == "false" => Ok(Expr::Bool(false)),
+            Some(T::Kw(k)) if k == "nil" => Ok(Expr::Nil),
             Some(T::Id(n)) => {
                 // Enum construction `E.Variant(args)` (n is an enum name, next is `.`).
                 if self.at(".") && self.enum_variants.contains_key(&n) {
@@ -826,6 +928,17 @@ impl P {
                         self.eat("}")?;
                         return Ok(Expr::Lambda(params, Box::new(body)));
                     }
+                }
+                // Swift `$0`/`$1` shorthand closure: `{ $0 * 2 }` (no `in`). Detect a body whose
+                // first token is `$N`; synthesize params `$0..$max` and bind them to the body.
+                if matches!(self.peek(), Some(T::Id(n)) if n.starts_with('$')) {
+                    let body = self.parse_expr(cl, st)?;
+                    self.eat("}")?;
+                    // Collect the max $N index used.
+                    let mut max_i = 0usize;
+                    collect_dollar_max(&body, &mut max_i);
+                    let params: Vec<String> = (0..=max_i).map(|k| alloc::format!("${}", k)).collect();
+                    return Ok(Expr::Lambda(params, Box::new(body)));
                 }
                 let mut items = Vec::new();
                 while !self.at("}") { let k = self.parse_expr(cl, st)?; self.eat(":")?; let v = self.parse_expr(cl, st)?; items.push((k, v)); if self.at(",") { self.bump(); } }
@@ -896,6 +1009,7 @@ impl<'a> Ck<'a> {
                 for a in args { let _ = self.check_expr(a); }
                 match self.structs.iter().position(|s| s.name == *ename) { Some(i) => Kind::Struct(i), None => Kind::Int }
             }
+            Expr::Nil => Kind::TypeVar,
             Expr::Int(_) => Kind::Int,
             Expr::Bool(_) => Kind::Bool,
             Expr::Str(_) => Kind::Str,
@@ -989,7 +1103,7 @@ impl<'a> Ck<'a> {
                         Kind::Str
                     }
                     "+"|"-"|"*"|"/"|"%"|"&"|"|"|"^"|"<<"|">>" => { if !(kcompat(ta, Kind::Int) && ta != Kind::Str) || !(kcompat(tb, Kind::Int) && tb != Kind::Str) { self.fail(format!("`{}` needs Int operands", op)); } Kind::Int }
-                    "=="|"!="|"<"|">"|"<="|">=" => { if ta != tb { self.fail(format!("cannot compare {:?} with {:?}", ta, tb)); } Kind::Bool }
+                    "=="|"!="|"<"|">"|"<="|">=" => { if !kcompat(ta, tb) { self.fail(format!("cannot compare {:?} with {:?}", ta, tb)); } Kind::Bool }
                     _ => Kind::Int,
                 }
             }
@@ -1016,6 +1130,7 @@ impl<'a> Ck<'a> {
     fn check_stmts(&mut self, s: &[Stmt]) { for x in s { self.check_stmt(x); if self.err.is_some() { return; } } }
     fn check_stmt(&mut self, s: &Stmt) {
         match s {
+            Stmt::Guard { .. } => { /* transformed in parse_block; unreachable here */ }
             Stmt::Var { name, kind, init, weak } => {
                 let it = self.check_expr(init);
                 // `weak` only valid for class-typed vars, and the initializer must be a class
@@ -1167,6 +1282,7 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
             let ix = cx.structs.iter().position(|s| s.name == *ename).unwrap_or(0);
             (b.ref_new(rec), K::Struct(ix))
         }
+        Expr::Nil => (b.const_null(), K::Int),
         Expr::Int(i) => (b.const_i64(*i), K::Int),
         Expr::Bool(v) => (b.const_bool(*v), K::Int),
         Expr::Str(s) => (b.const_str(s), K::Str),
@@ -1393,6 +1509,7 @@ fn q_stmts(b: &mut Sb, stmts: &[Stmt], cx: &QCtx, vars: &mut alloc::collections:
     macro_rules! qf { ($e:expr) => { q_expr(b, $e, cx, vars).map_err(crate::ssa::SsaError::Msg)? }; }
     for s in stmts {
         match s {
+            Stmt::Guard { .. } => {}
             Stmt::Var { name, init, weak, .. } => q_stmt_var(b, name, init, *weak, cx, vars)?,
             Stmt::Assign(n, e) => {
                 let (r, k) = qf!(e);

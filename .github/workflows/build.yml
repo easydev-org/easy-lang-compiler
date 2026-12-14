@@ -1230,6 +1230,17 @@ jobs:
           ./target/debug/easyc --plugins | grep -q "from plugins/"
           echo "OK: SDK builds; example plugin builds; wasm plugin loads from manifest on disk"
 
+      - name: Core languages compiled as wasm plugins (frontend-in-wasm)
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup target add wasm32-unknown-unknown || true
+          for id in lang0000 lang0001 lang0002 lang0003 lang0004; do
+            (cd sdk/$id-plugin && cargo build --offline --release --target wasm32-unknown-unknown) || exit 1
+          done
+          cargo test --lib wasm::engine_tests -- --exact
+          cargo test --test wasm_core_langs -- || exit 1
+          echo "OK: all five core languages build as wasm plugins and run via the engine"
+
       - name: WASM plugin structural validation + scaffolder (wasmi engine wired)
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"

@@ -34,7 +34,7 @@ pub type Reg = u32;
 pub type BlockId = u32;
 
 /// Static type a register carries (drives the verifier and typed codegen).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Ty {
     I64,
     Bool,
@@ -43,7 +43,7 @@ pub enum Ty {
 }
 
 /// Binary operators (pure, register→register).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BinOp {
     Add,
     Sub,
@@ -80,7 +80,7 @@ impl BinOp {
 }
 
 /// A single SSA instruction: it produces `dst` (except the terminators live in `Term`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Inst {
     /// `dst = const i64`
     I64(Reg, i64),
@@ -226,7 +226,7 @@ pub enum Inst {
 }
 
 /// Growable-vector operations (the stack IR's Vec*), stored in the cell arena as `SVal::Vec`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum VecOp {
     /// vec_new(cap) -> handle (cap ignored; grows dynamically)
     New,
@@ -241,7 +241,7 @@ pub enum VecOp {
 }
 
 /// Atomic read-modify-write operations (`&addr` based).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AtomicOp {
     /// store `val` at addr; returns `val`.
     Store,
@@ -258,7 +258,7 @@ pub enum AtomicOp {
 }
 
 /// Persistent collection ops (immutable; produce a NEW value).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum MapKind {
     /// assoc(map, k, v) -> a new map with k→v (original unchanged)
     Assoc,
@@ -271,7 +271,7 @@ pub enum MapKind {
 }
 
 /// Dynamic list/dict operations (the family's Python-like containers).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum CollOp {
     /// list(v0, v1, …) -> a new list (args are the N elements)
     NewList,
@@ -294,7 +294,7 @@ pub enum CollOp {
     /// dict_get_or(dict, key, default) -> value or default
     DictGetOr,
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ArrOp {
     /// zeros(d0, d1, …) — a fresh array of the given shape.
     Zeros,
@@ -352,7 +352,7 @@ impl Inst {
 }
 
 /// Block terminator (control flow).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Term {
     /// Unconditional jump; `args` bind the destination block's parameters.
     Jmp(BlockId, Vec<Reg>),
@@ -365,7 +365,7 @@ pub enum Term {
 }
 
 /// A basic block: parameters (phi inputs), straight-line instructions, a terminator.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Block {
     /// Block parameters — the SSA phi. A jump into this block supplies their values.
     pub params: Vec<Reg>,
@@ -374,7 +374,7 @@ pub struct Block {
 }
 
 /// A function in SSA form. `blocks[0]` is the entry (its `params` are the function params).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Func {
     pub name: String,
     pub blocks: Vec<Block>,
@@ -389,9 +389,20 @@ impl Func {
 }
 
 /// A whole program: functions (index 0 = entry/main).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Program {
     pub funcs: Vec<Func>,
+}
+
+impl Program {
+    /// Serialize to a compact byte form (postcard) for crossing the wasm plugin ABI.
+    pub fn encode(&self) -> Result<Vec<u8>, String> {
+        postcard::to_allocvec(self).map_err(|e| alloc::format!("encode program: {}", e))
+    }
+    /// Decode a program produced by [`Program::encode`].
+    pub fn decode(bytes: &[u8]) -> Result<Program, String> {
+        postcard::from_bytes(bytes).map_err(|e| alloc::format!("decode program: {}", e))
+    }
 }
 
 impl Program {

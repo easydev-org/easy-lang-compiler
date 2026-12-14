@@ -24,8 +24,9 @@ fn instantiate(bytes: &[u8], src: &[u8], entry: &str) -> Result<(Store<HostState
         .map_err(|e| WasmError(alloc::format!("instantiate: {}", e)))?;
     let memory = instance.get_memory(&store, "memory")
         .ok_or_else(|| WasmError("plugin has no exported linear `memory`".into()))?;
-    // Grow memory if the source doesn't fit past the reserved SRC/OUT regions.
-    let need = crate::wasm::SRC_BASE + src.len();
+    // Grow memory so SRC, OUT, the allocator arena (>=13MiB) and output all fit.
+    // Reserve out to OUT_BASE + 4MiB of output headroom.
+    let need = (crate::wasm::SRC_BASE + src.len()).max(crate::wasm::OUT_BASE + 4 * 1024 * 1024);
     let have = memory.data(&store).len();
     if need > have {
         let extra_pages = ((need - have) + 0xffff) / 0x10000;
@@ -46,13 +47,13 @@ pub fn run(bytes: &[u8], src: &[u8], entry: &str, _lower: bool) -> Result<i32, W
         .map_err(|e| WasmError(alloc::format!("call `{}`: {}", entry, e)))
 }
 
-/// Run `easy_lower(src.len())` and return (result len, bytes read from OUT_BASE..OUT_BASE+len).
-pub fn run_lower(bytes: &[u8], src: &[u8], out_base: usize) -> Result<(i32, Vec<u8>), WasmError> {
-    let (mut store, instance, mem) = instantiate(bytes, src, "easy_lower")?;
-    let f = instance.get_typed_func::<i32, i32>(&store, "easy_lower")
-        .map_err(|e| WasmError(alloc::format!("export `easy_lower`: {}", e)))?;
+/// Run `entry(src.len())` and return (result len, bytes read from OUT_BASE..OUT_BASE+len).
+pub fn run_lower(bytes: &[u8], src: &[u8], out_base: usize, entry: &str) -> Result<(i32, Vec<u8>), WasmError> {
+    let (mut store, instance, mem) = instantiate(bytes, src, entry)?;
+    let f = instance.get_typed_func::<i32, i32>(&store, entry)
+        .map_err(|e| WasmError(alloc::format!("export `{}`: {}", entry, e)))?;
     let ret = f.call(&mut store, src.len() as i32)
-        .map_err(|e| WasmError(alloc::format!("call `easy_lower`: {}", e)))?;
+        .map_err(|e| WasmError(alloc::format!("call `{}`: {}", entry, e)))?;
     let data = mem.data(&store);
     let mut out = Vec::new();
     if ret > 0 {

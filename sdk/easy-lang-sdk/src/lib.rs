@@ -36,19 +36,34 @@ fn ph(_: &core::panic::PanicInfo) -> ! { loop {} }
 mod bump_alloc {
     use core::alloc::{GlobalAlloc, Layout};
     use core::cell::UnsafeCell;
-    const HEAP_START: usize = 64 * 1024;      // after SRC(0)/OUT(4096) reserves
-    const HEAP_END: usize = 16 * 1024 * 1024; // 16 MiB ceiling
+    const HEAP_START: usize = 13 * 1024 * 1024; // above SRC(8MiB)/OUT(12MiB) reserves
+    const PAGE: usize = 64 * 1024;
     struct Bump { next: UnsafeCell<usize> }
     unsafe impl Sync for Bump {}
     #[global_allocator]
     static A: Bump = Bump { next: UnsafeCell::new(HEAP_START) };
+    impl Bump {
+        /// Ensure linear memory has at least `need` bytes; grow a full page (or more) on demand.
+        /// A plugin links the whole compiler frontend, so its allocations far exceed the default
+        /// memory size — a fixed ceiling would fail mid-encode. We grow instead.
+        #[inline]
+        fn ensure(&self, need: usize) {
+            let have = core::arch::wasm32::memory_size(0) * PAGE;
+            if need > have {
+                let grow = (need - have + PAGE - 1) / PAGE;
+                let _ = core::arch::wasm32::memory_grow(0, grow);
+            }
+        }
+    }
     unsafe impl GlobalAlloc for Bump {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             let n = *self.next.get();
             let align = layout.align().max(1);
             let start = (n + align - 1) & !(align - 1);
             let end = start + layout.size();
-            if end > HEAP_END { return core::ptr::null_mut(); }
+            self.ensure(end);
+            // If growth still didn't cover it, fail cleanly (null) rather than corrupt memory.
+            if end > core::arch::wasm32::memory_size(0) * PAGE { return core::ptr::null_mut(); }
             *self.next.get() = end;
             start as *mut u8
         }
@@ -56,15 +71,21 @@ mod bump_alloc {
     }
 }
 
-pub const PLUGIN_ABI: i32 = 1;
-pub const SRC_BASE: usize = 0;
-pub const OUT_BASE: usize = 4096;
+pub const PLUGIN_ABI: i32 = 2; // v2: SRC_BASE=8MiB, OUT_BASE=12MiB (no longer collides with static data)
+pub const SRC_BASE: usize = 8 * 1024 * 1024;
+pub const OUT_BASE: usize = 12 * 1024 * 1024;
 
 /// What a language plugin provides. `check` rejects invalid programs; `lower` produces the
 /// shared mini-IR text (the same format the core compiles to `ir::Program`).
 pub trait Plugin {
     fn check(&self, src: &str) -> Result<(), &'static str>;
+    /// Produce the shared mini-IR **text** (the simple form, compiled by the host).
     fn lower(&self, src: &str) -> Result<&'static str, &'static str>;
+    /// OPTIONAL: produce a **serialized `ssa::Program`** (postcard bytes). When a plugin implements
+    /// this (returns Some), the host uses it directly instead of re-parsing IR text — this is how
+    /// a full frontend (e.g. one of the five core languages) ships as a wasm plugin without needing
+    /// a `Program -> text` renderer. Default: None (use `lower`).
+    fn lower_program(&self, _src: &str) -> Option<alloc::vec::Vec<u8>> { None }
 }
 
 /// The generated ABI helpers need a `String`-like buffer; in `no_std`/wasm we keep a fixed
@@ -87,6 +108,14 @@ pub mod abi {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn emit(text: &str) -> i32 { text.len() as i32 }
     pub fn reject() -> i32 { 1 }
+    /// Copy raw bytes into OUT_BASE and return the length (for `easy_lower_program`).
+    #[cfg(target_arch = "wasm32")]
+    pub fn emit_bytes(bytes: &[u8]) -> i32 {
+        unsafe { let dst = super::OUT_BASE as *mut u8; core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len()); }
+        bytes.len() as i32
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn emit_bytes(bytes: &[u8]) -> i32 { bytes.len() as i32 }
 }
 
 /// Export the WASM plugin ABI for `$plugin`.
@@ -106,6 +135,13 @@ macro_rules! easy_lang_plugin {
             let p = $plugin;
             let src = $crate::abi::source(len.max(0) as usize);
             match $crate::Plugin::lower(&p, src) { Ok(text) => $crate::abi::emit(text), Err(_) => -1 }
+        }
+        /// 0 = this plugin does not provide a serialized Program; >0 = its byte length at OUT_BASE.
+        #[no_mangle]
+        pub extern "C" fn easy_lower_program(len: i32) -> i32 {
+            let p = $plugin;
+            let src = $crate::abi::source(len.max(0) as usize);
+            match $crate::Plugin::lower_program(&p, src) { Some(bytes) => $crate::abi::emit_bytes(&bytes), None => 0 }
         }
     };
 }
@@ -134,7 +170,7 @@ mod tests {
 
     #[test]
     fn abi_constants() {
-        assert_eq!(PLUGIN_ABI, 1);
+        assert_eq!(PLUGIN_ABI, 2);
         assert!(OUT_BASE > SRC_BASE);
     }
 }

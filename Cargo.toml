@@ -21,3 +21,5 @@ target-lexicon = { version = "0.13", default-features = false }
 libm = { version = "0.2", default-features = false }
 cranelift-frontend = { version = "0.116", default-features = false }
 wasmi = { version = "2.0.6", default-features = false, features = ["validate", "libm", "auto-dispatch"] }
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }

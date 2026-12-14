@@ -24,11 +24,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// ABI version a wasm plugin must report.
-pub const PLUGIN_ABI: i32 = 1;
+pub const PLUGIN_ABI: i32 = 2;
 /// Where the host places the source bytes in plugin memory.
-pub const SRC_BASE: usize = 0;
+pub const SRC_BASE: usize = 8 * 1024 * 1024; // 8 MiB: above plugin static data / allocator arena
 /// Where the plugin must write lowered IR text.
-pub const OUT_BASE: usize = 4096;
+pub const OUT_BASE: usize = 12 * 1024 * 1024; // 12 MiB: output region, above SRC
 
 /// Human-readable marker of the execution backend state (surfaced in `--plugins`).
 pub const ENGINE: &str = "wasmi (in-process interpreter)";
@@ -110,7 +110,17 @@ impl WasmPlugin {
     /// This does not require an execution engine.
     pub fn load(bytes: &[u8], name: &str, ext: &str) -> Result<WasmPlugin, WasmError> {
         let exports = validate_plugin(bytes)?;
-        Ok(WasmPlugin { name: String::from(name), ext: String::from(ext), bytes: bytes.to_vec(), exports })
+        let p = WasmPlugin { name: String::from(name), ext: String::from(ext), bytes: bytes.to_vec(), exports };
+        // Verify the plugin's ABI version matches ours (layout/SRC/OUT conventions). Our own
+        // hand-assembled test module reports via easy_abi; a real SDK plugin always does.
+        if p.exports.iter().any(|n| n == "easy_abi") {
+            if let Ok(v) = crate::wasm_engine::run(&p.bytes, b"", "easy_abi", false) {
+                if v > 0 && v != PLUGIN_ABI {
+                    return Err(WasmError(alloc::format!("plugin `{}` ABI {} != host {}", name, v, PLUGIN_ABI)));
+                }
+            }
+        }
+        Ok(p)
     }
 
     /// The module's export names (so callers can introspect without an engine).
@@ -125,12 +135,24 @@ impl WasmPlugin {
 
     /// Run `easy_lower(src)`; return the IR text the plugin wrote to OUT_BASE..OUT_BASE+len.
     pub fn lower(&self, src: &str) -> Result<String, WasmError> {
-        let (r, bytes) = crate::wasm_engine::run_lower(self.bytes.as_slice(), src.as_bytes(), OUT_BASE)?;
+        let (r, bytes) = crate::wasm_engine::run_lower(self.bytes.as_slice(), src.as_bytes(), OUT_BASE, "easy_lower")?;
         if r < 0 { return Err(WasmError(alloc::format!("plugin `{}` rejected the program", self.name))); }
         let len = r as usize;
         if bytes.len() < len { return Err(WasmError("plugin wrote past its output buffer".into())); }
         core::str::from_utf8(&bytes[..len]).map(|s| alloc::string::String::from(s))
             .map_err(|_| WasmError("plugin output is not valid UTF-8".into()))
+    }
+
+    /// Try the plugin's `easy_lower_program` (serialized `ssa::Program`). Returns `None` when the
+    /// plugin does not export it or returns 0 (meaning "use IR text instead").
+    pub fn lower_program(&self, src: &str) -> Result<Option<crate::ssa::Program>, WasmError> {
+        if !self.exports.iter().any(|n| n == "easy_lower_program") { return Ok(None); }
+        let (r, bytes) = crate::wasm_engine::run_lower(self.bytes.as_slice(), src.as_bytes(), OUT_BASE, "easy_lower_program")?;
+        if r < 0 { return Err(WasmError(alloc::format!("plugin `{}` rejected the program", self.name))); }
+        if r == 0 { return Ok(None); } // plugin opts out
+        let len = r as usize;
+        if bytes.len() < len { return Err(WasmError("plugin wrote past its output buffer".into())); }
+        crate::ssa::Program::decode(&bytes[..len]).map(Some).map_err(|e| WasmError(e))
     }
 }
 
@@ -158,6 +180,10 @@ impl crate::plugin::Language for WasmLangPlugin {
         self.wasm.check(src).map_err(|e| crate::plugin::LangError::new(crate::plugin::Phase::TypeCheck, alloc::format!("{}", e)))
     }
     fn lower(&self, src: &str) -> Result<crate::ssa::Program, crate::plugin::LangError> {
+        // Prefer a serialized Program (a full frontend shipped as wasm); else parse IR text.
+        if let Some(prog) = self.wasm.lower_program(src).map_err(|e| crate::plugin::LangError::new(crate::plugin::Phase::Lower, alloc::format!("{}", e)))? {
+            return Ok(prog);
+        }
         let ir_text = self.wasm.lower(src).map_err(|e| crate::plugin::LangError::new(crate::plugin::Phase::Lower, alloc::format!("{}", e)))?;
         crate::lang0005::compile_program(&ir_text, &crate::lang0005::Dialect { print_kw: "print" })
             .map_err(|e| crate::plugin::LangError::new(crate::plugin::Phase::Lower, e))
@@ -233,6 +259,17 @@ mod engine_tests {
         assert!(p.exports().iter().any(|n| n == "memory"));
         assert!(p.check("anything").is_ok(), "easy_check returns 0 -> ok");
         assert_eq!(p.lower("anything").unwrap(), "func main() { print(7) }");
+    }
+
+    #[test]
+    fn program_encode_decode_roundtrip() {
+        // The plugin ABI carries a serialized `ssa::Program` (postcard). Round-trip a real
+        // frontend program through encode->decode and confirm it still runs.
+        let prog = crate::lang0002::lower_ssa("fn main() { let xs: [i64] = [1,2,3]; print(xs.sum()); }").unwrap();
+        let bytes = prog.encode().unwrap();
+        let back = crate::ssa::Program::decode(&bytes).unwrap();
+        assert_eq!(back, prog, "program survives encode/decode");
+        assert_eq!(crate::ssa::Interp::run_program(&back).unwrap(), alloc::vec![alloc::string::String::from("6")]);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //! `Builtin` instruction names (implemented in `ssa::eval_builtin`) and the standard library
 //! written in the language itself.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum B {
     // strings (argc: the receiver is the first popped arg)
     Upper, Lower, Strip,         // 1

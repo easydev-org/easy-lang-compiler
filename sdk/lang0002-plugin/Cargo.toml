@@ -1,0 +1,18 @@
+[package]
+name = "lang0002-plugin"
+version = "0.1.0"
+edition = "2021"
+description = "Ruven (lang0002) frontend as a wasm language plugin"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+easy-lang-sdk = { path = "../easy-lang-sdk" }
+easy-lang-compiler = { path = "../..", default-features = false }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true

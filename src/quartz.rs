@@ -730,6 +730,10 @@ impl<'a> Ck<'a> {
                 if matches!(f.as_str(), "first" | "last") {
                     if let Kind::List(t) = rk { return tag_elem(t); }
                 }
+                // Swift-style map properties: `m.keys` / `m.values` are lists.
+                if f == "keys" || f == "values" {
+                    if matches!(rk, Kind::Map(_, _)) { return Kind::List(0); }
+                }
                 match self.field_kind(rk, f) { Some(t) => t, None => { self.fail(format!("no field `{}` on type {:?}", f, rk)); Kind::Int } }
             }
             Expr::Method(r, m, args) => {
@@ -1018,6 +1022,10 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
             let (rv, k) = q_expr(b, r, cx, vars)?;
             if matches!(f.as_str(), "count" | "length") {
                 return Ok((b.coll_op(crate::ssa::CollOp::Len, &[rv]), K::Int));
+            }
+            if f == "keys" || f == "values" {
+                let op = if f == "keys" { crate::ir::B::Keys } else { crate::ir::B::Values };
+                return Ok((b.builtin(op, &[rv], STy::Unit), K::List(0)));
             }
             if f == "first" || f == "last" {
                 if let K::List(_) = k {

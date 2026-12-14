@@ -5333,26 +5333,7 @@ fn jssa_method_expr(b: &mut Sb, recv: &Expr, mname: &str, args: &[Expr], fns: &a
             } else if mname == "zip" { return kael_zip(b, r, mname, args, fns);
             } else if mname == "unzip" { return kael_unzip(b, r, mname, args, fns);
             } else if mname == "zipWithNext" || mname == "zip_with_next" { return kael_zipwithnext(b, r, mname, args, fns);
-            } else if mname == "eachCount" {
-                // Map<K, List> -> Map<K, Int>: rebuild {k: len(list)} over the keys.
-                let ks = b.builtin(B::Keys, &[r], STy::Unit);
-                let len = b.coll_op(CollOp::Len, &[ks]);
-                let zero = b.const_i64(0);
-                let icell = b.ref_new(zero);
-                let out = b.coll_op(CollOp::NewDict, &[]);
-                let map = r;
-                b.while_loop(
-                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
-                    |bb| {
-                        let i = bb.ref_get(icell);
-                        let k = bb.coll_op(CollOp::ListGet, &[ks, i]);
-                        let grp = bb.coll_op(CollOp::DictGet, &[map, k]);
-                        let gl = bb.coll_op(CollOp::Len, &[grp]);
-                        bb.coll_op(CollOp::DictSet, &[out, k, gl]);
-                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
-                        Ok(())
-                    }).map_err(|e| format!("{}", e))?;
-                return Ok(out);
+            } else if mname == "eachCount" { return kael_eachcount(b, r, mname, args, fns);
             } else if mname == "containsKey" {
                 let key = jssa_expr(b, &args[0], fns)?;
                 let ks = b.builtin(B::Keys, &[r], STy::Unit);
@@ -5366,121 +5347,18 @@ fn jssa_method_expr(b: &mut Sb, recv: &Expr, mname: &str, args: &[Expr], fns: &a
             } else if mname == "getOrNull" {
                 let key = jssa_expr(b, &args[0], fns)?;
                 b.coll_op(CollOp::DictGet, &[r, key])
-            } else if mname == "associateBy" {
-                let fv = jssa_expr(b, &args[0], fns)?;
-                let len = b.coll_op(CollOp::Len, &[r]);
-                let zero = b.const_i64(0);
-                let icell = b.ref_new(zero);
-                let map = b.coll_op(CollOp::NewDict, &[]);
-                let list = r;
-                b.while_loop(
-                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
-                    |bb| {
-                        let i = bb.ref_get(icell);
-                        let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
-                        let key = bb.call_ind(fv, elem);
-                        bb.coll_op(CollOp::DictSet, &[map, key, elem]);
-                        let one = bb.const_i64(1);
-                        let ni = bb.bin(BinOp::Add, i, one);
-                        bb.ref_set(icell, ni);
-                        Ok(())
-                    }).map_err(|e| format!("{}", e))?;
-                map
+            } else if mname == "associateBy" { return kael_associateby(b, r, mname, args, fns);
             } else if mname == "flatten" { return kael_flatten(b, r, mname, args, fns);
             } else if mname == "zipWith" { return kael_zipwith(b, r, mname, args, fns);
             } else if mname == "sortedWith" { return kael_sortedwith(b, r, mname, args, fns);
             } else if mname == "sortedBy" || mname == "sortedByDescending" || mname == "sorted_by_descending" { return kael_sorted(b, r, mname, args, fns);
-            } else if mname == "associateWith" {
-                // Map<T,V>: key = element, value = lambda(element).
-                let fv = jssa_expr(b, &args[0], fns)?;
-                let len = b.coll_op(CollOp::Len, &[r]);
-                let zero = b.const_i64(0);
-                let icell = b.ref_new(zero);
-                let map = b.coll_op(CollOp::NewDict, &[]);
-                let list = r;
-                b.while_loop(
-                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
-                    |bb| {
-                        let i = bb.ref_get(icell);
-                        let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
-                        let val = bb.call_ind(fv, elem);
-                        bb.coll_op(CollOp::DictSet, &[map, elem, val]);
-                        let one = bb.const_i64(1);
-                        let ni = bb.bin(BinOp::Add, i, one);
-                        bb.ref_set(icell, ni);
-                        Ok(())
-                    }).map_err(|e| format!("{}", e))?;
-                map
-            } else if mname == "associate" {
-                // Map<K,V> from a lambda(elem) -> pair(first=K, second=V).
-                let fv = jssa_expr(b, &args[0], fns)?;
-                let len = b.coll_op(CollOp::Len, &[r]);
-                let zero = b.const_i64(0);
-                let icell = b.ref_new(zero);
-                let map = b.coll_op(CollOp::NewDict, &[]);
-                let list = r;
-                b.while_loop(
-                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
-                    |bb| {
-                        let i = bb.ref_get(icell);
-                        let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
-                        let pair = bb.call_ind(fv, elem); // a pair record
-                        let k = bb.field_get(pair, "first");
-                        let vv = bb.field_get(pair, "second");
-                        bb.coll_op(CollOp::DictSet, &[map, k, vv]);
-                        let one = bb.const_i64(1);
-                        let ni = bb.bin(BinOp::Add, i, one);
-                        bb.ref_set(icell, ni);
-                        Ok(())
-                    }).map_err(|e| format!("{}", e))?;
-                map
+            } else if mname == "associateWith" { return kael_associatewith(b, r, mname, args, fns);
+            } else if mname == "associate" { return kael_associate(b, r, mname, args, fns);
             } else if mname == "chunked" { return kael_chunked(b, r, mname, args, fns);
             } else if mname == "windowed" { return kael_windowed(b, r, mname, args, fns);
             } else if mname == "groupBy" || mname == "groupingBy" { return kael_groupby(b, r, mname, args, fns);
-            } else if mname == "reduce" {
-                // reduce(lambda): first element is the seed, then fold over the rest.
-                let fv = jssa_expr(b, &args[0], fns)?;
-                let len = b.coll_op(CollOp::Len, &[r]);
-                let zero = b.const_i64(0);
-                let seed = b.coll_op(CollOp::ListGet, &[r, zero]);
-                let one0 = b.const_i64(1);
-                let icell = b.ref_new(one0);
-                let acc = b.ref_new(seed);
-                let list = r;
-                b.while_loop(
-                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
-                    |bb| {
-                        let i = bb.ref_get(icell);
-                        let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
-                        let cur = bb.ref_get(acc);
-                        let nv = bb.call_ind2(fv, cur, elem);
-                        bb.ref_set(acc, nv);
-                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
-                        Ok(())
-                    }).map_err(|e| format!("{}", e))?;
-                return Ok(b.ref_get(acc));
-            } else if mname == "partition" {
-                // partition(pred): [[matching...], [non-matching...]] (Kotlin returns a Pair;
-                // here a 2-element list for family consistency).
-                let fv = jssa_expr(b, &args[0], fns)?;
-                let len = b.coll_op(CollOp::Len, &[r]);
-                let zero = b.const_i64(0);
-                let icell = b.ref_new(zero);
-                let yes = b.coll_op(CollOp::NewList, &[]);
-                let no = b.coll_op(CollOp::NewList, &[]);
-                let list = r;
-                b.while_loop(
-                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
-                    |bb| {
-                        let i = bb.ref_get(icell);
-                        let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
-                        let pred = bb.call_ind(fv, elem);
-                        bb.if_else(pred, |c| { c.builtin(B::Append, &[yes, elem], STy::Unit); Ok(()) }, |c| { c.builtin(B::Append, &[no, elem], STy::Unit); Ok(()) })?;
-                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
-                        Ok(())
-                    }).map_err(|e| format!("{}", e))?;
-                let out = b.coll_op(CollOp::NewList, &[yes, no]);
-                return Ok(out);
+            } else if mname == "reduce" { return kael_reduce(b, r, mname, args, fns);
+            } else if mname == "partition" { return kael_partition(b, r, mname, args, fns);
             } else if mname == "runningFold" || mname == "scan" { return kael_runningfold(b, r, mname, args, fns);
             } else if mname == "fold" {
                 let init = jssa_expr(b, &args[0], fns)?;
@@ -5509,50 +5387,8 @@ fn jssa_method_expr(b: &mut Sb, recv: &Expr, mname: &str, args: &[Expr], fns: &a
                         Ok(())
                     }).map_err(|e| format!("{}", e))?;
                 return Ok(r);
-            } else if mname == "maxOf" || mname == "minOf" {
-                let fv = jssa_expr(b, &args[0], fns)?;
-                let len = b.coll_op(CollOp::Len, &[r]);
-                let zero = b.const_i64(0);
-                let first = b.coll_op(CollOp::ListGet, &[r, zero]);
-                let f0 = b.call_ind(fv, first);
-                let accv = b.ref_new(f0);
-                let one0 = b.const_i64(1);
-                let icell = b.ref_new(one0);
-                let list = r;
-                let is_max = mname == "maxOf";
-                b.while_loop(
-                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
-                    |bb| {
-                        let i = bb.ref_get(icell);
-                        let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
-                        let v = bb.call_ind(fv, elem);
-                        let cur = bb.ref_get(accv);
-                        let better = if is_max { bb.bin(BinOp::Gt, v, cur) } else { bb.bin(BinOp::Lt, v, cur) };
-                        bb.if_else(better, |c| { c.ref_set(accv, v); Ok(()) }, |_| Ok(()))?;
-                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
-                        Ok(())
-                    }).map_err(|e| format!("{}", e))?;
-                return Ok(b.ref_get(accv));
-            } else if mname == "sumOf" {
-                let fv = jssa_expr(b, &args[0], fns)?;
-                let len = b.coll_op(CollOp::Len, &[r]);
-                let zero = b.const_i64(0);
-                let icell = b.ref_new(zero);
-                let accv = b.ref_new(zero);
-                let list = r;
-                b.while_loop(
-                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
-                    |bb| {
-                        let i = bb.ref_get(icell);
-                        let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
-                        let v = bb.call_ind(fv, elem);
-                        let cur = bb.ref_get(accv);
-                        let nv = bb.bin(BinOp::Add, cur, v);
-                        bb.ref_set(accv, nv);
-                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
-                        Ok(())
-                    }).map_err(|e| format!("{}", e))?;
-                return Ok(b.ref_get(accv));
+            } else if mname == "maxOf" || mname == "minOf" { return kael_maxof(b, r, mname, args, fns);
+            } else if mname == "sumOf" { return kael_sumof(b, r, mname, args, fns);
             } else if mname == "distinctBy" {
                 let fv = jssa_expr(b, &args[0], fns)?;
                 return b.emit_distinct_by_with(r, |bb, x| Ok(bb.call_ind(fv, x))).map_err(|e| format!("{}", e));
@@ -5571,27 +5407,7 @@ fn jssa_method_expr(b: &mut Sb, recv: &Expr, mname: &str, args: &[Expr], fns: &a
             } else if mname == "indexOf" {
                 let a = jssa_expr(b, &args[0], fns)?;
                 b.builtin(B::IndexOf, &[r, a], STy::I64)
-            } else if mname == "takeLast" || mname == "dropLast" {
-                // takeLast(n) = elements [len-min(n,len) .. len); dropLast(n) = [0 .. len-min(n,len))
-                let n = jssa_expr(b, &args[0], fns)?;
-                let len = b.coll_op(CollOp::Len, &[r]);
-                let zero = b.const_i64(0);
-                // m = min(n, len)
-                let lt = b.bin(BinOp::Lt, n, len);
-                let mc = b.ref_new(len);
-                b.if_else(lt, |c| { c.ref_set(mc, n); Ok(()) }, |c| { c.ref_set(mc, len); Ok(()) }).map_err(|e| format!("{}", e))?;
-                let m = b.ref_get(mc);
-                let cut = b.bin(BinOp::Sub, len, m);
-                let is_tl = mname == "takeLast";
-                let start = if is_tl { cut } else { zero };
-                let end = if is_tl { len } else { cut };
-                let icell = b.ref_new(start);
-                let acc = b.coll_op(CollOp::NewList, &[]);
-                let list = r;
-                b.while_loop(
-                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, end)) },
-                    |bb| { let i = bb.ref_get(icell); let elem = bb.coll_op(CollOp::ListGet, &[list, i]); bb.builtin(B::Append, &[acc, elem], STy::Unit); let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(()) }).map_err(|e| format!("{}", e))?;
-                acc
+            } else if mname == "takeLast" || mname == "dropLast" { return kael_takelast(b, r, mname, args, fns);
             } else if mname == "take" || mname == "drop" { return kael_takedrop(b, r, mname, args, fns);
             } else if matches!(mname, "map" | "filter" | "filterNot" | "forEach") { return kael_mapfilter(b, r, mname, args, fns);
             } else if matches!(mname, "mapIndexed" | "forEachIndexed" | "reduceIndexed" | "foldIndexed" | "flatMapIndexed") { return kael_indexed(b, r, mname, args, fns);
@@ -6529,4 +6345,247 @@ fn kael_count(b: &mut Sb, r: Reg, mname: &str, args: &[Expr], fns: &alloc::colle
                     b.ref_get(cnt)
                 }
     })
+}
+
+/// One method family of the Kael lowering, split out of `jssa_method_expr`.
+fn kael_maxof(b: &mut Sb, r: Reg, mname: &str, args: &[Expr], fns: &alloc::collections::BTreeMap<String, u16>) -> Result<Reg, String> {
+    let v = {
+                let fv = jssa_expr(b, &args[0], fns)?;
+                let len = b.coll_op(CollOp::Len, &[r]);
+                let zero = b.const_i64(0);
+                let first = b.coll_op(CollOp::ListGet, &[r, zero]);
+                let f0 = b.call_ind(fv, first);
+                let accv = b.ref_new(f0);
+                let one0 = b.const_i64(1);
+                let icell = b.ref_new(one0);
+                let list = r;
+                let is_max = mname == "maxOf";
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                    |bb| {
+                        let i = bb.ref_get(icell);
+                        let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
+                        let v = bb.call_ind(fv, elem);
+                        let cur = bb.ref_get(accv);
+                        let better = if is_max { bb.bin(BinOp::Gt, v, cur) } else { bb.bin(BinOp::Lt, v, cur) };
+                        bb.if_else(better, |c| { c.ref_set(accv, v); Ok(()) }, |_| Ok(()))?;
+                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                        Ok(())
+                    }).map_err(|e| format!("{}", e))?;
+                return Ok(b.ref_get(accv));
+    };
+    Ok(v)
+}
+
+/// One method family of the Kael lowering, split out of `jssa_method_expr`.
+fn kael_associate(b: &mut Sb, r: Reg, mname: &str, args: &[Expr], fns: &alloc::collections::BTreeMap<String, u16>) -> Result<Reg, String> {
+    Ok({
+                // Map<K,V> from a lambda(elem) -> pair(first=K, second=V).
+                let fv = jssa_expr(b, &args[0], fns)?;
+                let len = b.coll_op(CollOp::Len, &[r]);
+                let zero = b.const_i64(0);
+                let icell = b.ref_new(zero);
+                let map = b.coll_op(CollOp::NewDict, &[]);
+                let list = r;
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                    |bb| {
+                        let i = bb.ref_get(icell);
+                        let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
+                        let pair = bb.call_ind(fv, elem); // a pair record
+                        let k = bb.field_get(pair, "first");
+                        let vv = bb.field_get(pair, "second");
+                        bb.coll_op(CollOp::DictSet, &[map, k, vv]);
+                        let one = bb.const_i64(1);
+                        let ni = bb.bin(BinOp::Add, i, one);
+                        bb.ref_set(icell, ni);
+                        Ok(())
+                    }).map_err(|e| format!("{}", e))?;
+                map
+    })
+}
+
+/// One method family of the Kael lowering, split out of `jssa_method_expr`.
+fn kael_partition(b: &mut Sb, r: Reg, mname: &str, args: &[Expr], fns: &alloc::collections::BTreeMap<String, u16>) -> Result<Reg, String> {
+    let v = {
+                // partition(pred): [[matching...], [non-matching...]] (Kotlin returns a Pair;
+                // here a 2-element list for family consistency).
+                let fv = jssa_expr(b, &args[0], fns)?;
+                let len = b.coll_op(CollOp::Len, &[r]);
+                let zero = b.const_i64(0);
+                let icell = b.ref_new(zero);
+                let yes = b.coll_op(CollOp::NewList, &[]);
+                let no = b.coll_op(CollOp::NewList, &[]);
+                let list = r;
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                    |bb| {
+                        let i = bb.ref_get(icell);
+                        let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
+                        let pred = bb.call_ind(fv, elem);
+                        bb.if_else(pred, |c| { c.builtin(B::Append, &[yes, elem], STy::Unit); Ok(()) }, |c| { c.builtin(B::Append, &[no, elem], STy::Unit); Ok(()) })?;
+                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                        Ok(())
+                    }).map_err(|e| format!("{}", e))?;
+                let out = b.coll_op(CollOp::NewList, &[yes, no]);
+                return Ok(out);
+    };
+    Ok(v)
+}
+
+/// One method family of the Kael lowering, split out of `jssa_method_expr`.
+fn kael_reduce(b: &mut Sb, r: Reg, mname: &str, args: &[Expr], fns: &alloc::collections::BTreeMap<String, u16>) -> Result<Reg, String> {
+    let v = {
+                // reduce(lambda): first element is the seed, then fold over the rest.
+                let fv = jssa_expr(b, &args[0], fns)?;
+                let len = b.coll_op(CollOp::Len, &[r]);
+                let zero = b.const_i64(0);
+                let seed = b.coll_op(CollOp::ListGet, &[r, zero]);
+                let one0 = b.const_i64(1);
+                let icell = b.ref_new(one0);
+                let acc = b.ref_new(seed);
+                let list = r;
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                    |bb| {
+                        let i = bb.ref_get(icell);
+                        let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
+                        let cur = bb.ref_get(acc);
+                        let nv = bb.call_ind2(fv, cur, elem);
+                        bb.ref_set(acc, nv);
+                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                        Ok(())
+                    }).map_err(|e| format!("{}", e))?;
+                return Ok(b.ref_get(acc));
+    };
+    Ok(v)
+}
+
+/// One method family of the Kael lowering, split out of `jssa_method_expr`.
+fn kael_takelast(b: &mut Sb, r: Reg, mname: &str, args: &[Expr], fns: &alloc::collections::BTreeMap<String, u16>) -> Result<Reg, String> {
+    Ok({
+                // takeLast(n) = elements [len-min(n,len) .. len); dropLast(n) = [0 .. len-min(n,len))
+                let n = jssa_expr(b, &args[0], fns)?;
+                let len = b.coll_op(CollOp::Len, &[r]);
+                let zero = b.const_i64(0);
+                // m = min(n, len)
+                let lt = b.bin(BinOp::Lt, n, len);
+                let mc = b.ref_new(len);
+                b.if_else(lt, |c| { c.ref_set(mc, n); Ok(()) }, |c| { c.ref_set(mc, len); Ok(()) }).map_err(|e| format!("{}", e))?;
+                let m = b.ref_get(mc);
+                let cut = b.bin(BinOp::Sub, len, m);
+                let is_tl = mname == "takeLast";
+                let start = if is_tl { cut } else { zero };
+                let end = if is_tl { len } else { cut };
+                let icell = b.ref_new(start);
+                let acc = b.coll_op(CollOp::NewList, &[]);
+                let list = r;
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, end)) },
+                    |bb| { let i = bb.ref_get(icell); let elem = bb.coll_op(CollOp::ListGet, &[list, i]); bb.builtin(B::Append, &[acc, elem], STy::Unit); let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(()) }).map_err(|e| format!("{}", e))?;
+                acc
+    })
+}
+
+/// One method family of the Kael lowering, split out of `jssa_method_expr`.
+fn kael_associatewith(b: &mut Sb, r: Reg, mname: &str, args: &[Expr], fns: &alloc::collections::BTreeMap<String, u16>) -> Result<Reg, String> {
+    Ok({
+                // Map<T,V>: key = element, value = lambda(element).
+                let fv = jssa_expr(b, &args[0], fns)?;
+                let len = b.coll_op(CollOp::Len, &[r]);
+                let zero = b.const_i64(0);
+                let icell = b.ref_new(zero);
+                let map = b.coll_op(CollOp::NewDict, &[]);
+                let list = r;
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                    |bb| {
+                        let i = bb.ref_get(icell);
+                        let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
+                        let val = bb.call_ind(fv, elem);
+                        bb.coll_op(CollOp::DictSet, &[map, elem, val]);
+                        let one = bb.const_i64(1);
+                        let ni = bb.bin(BinOp::Add, i, one);
+                        bb.ref_set(icell, ni);
+                        Ok(())
+                    }).map_err(|e| format!("{}", e))?;
+                map
+    })
+}
+
+/// One method family of the Kael lowering, split out of `jssa_method_expr`.
+fn kael_sumof(b: &mut Sb, r: Reg, mname: &str, args: &[Expr], fns: &alloc::collections::BTreeMap<String, u16>) -> Result<Reg, String> {
+    let v = {
+                let fv = jssa_expr(b, &args[0], fns)?;
+                let len = b.coll_op(CollOp::Len, &[r]);
+                let zero = b.const_i64(0);
+                let icell = b.ref_new(zero);
+                let accv = b.ref_new(zero);
+                let list = r;
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                    |bb| {
+                        let i = bb.ref_get(icell);
+                        let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
+                        let v = bb.call_ind(fv, elem);
+                        let cur = bb.ref_get(accv);
+                        let nv = bb.bin(BinOp::Add, cur, v);
+                        bb.ref_set(accv, nv);
+                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                        Ok(())
+                    }).map_err(|e| format!("{}", e))?;
+                return Ok(b.ref_get(accv));
+    };
+    Ok(v)
+}
+
+/// One method family of the Kael lowering, split out of `jssa_method_expr`.
+fn kael_associateby(b: &mut Sb, r: Reg, mname: &str, args: &[Expr], fns: &alloc::collections::BTreeMap<String, u16>) -> Result<Reg, String> {
+    Ok({
+                let fv = jssa_expr(b, &args[0], fns)?;
+                let len = b.coll_op(CollOp::Len, &[r]);
+                let zero = b.const_i64(0);
+                let icell = b.ref_new(zero);
+                let map = b.coll_op(CollOp::NewDict, &[]);
+                let list = r;
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                    |bb| {
+                        let i = bb.ref_get(icell);
+                        let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
+                        let key = bb.call_ind(fv, elem);
+                        bb.coll_op(CollOp::DictSet, &[map, key, elem]);
+                        let one = bb.const_i64(1);
+                        let ni = bb.bin(BinOp::Add, i, one);
+                        bb.ref_set(icell, ni);
+                        Ok(())
+                    }).map_err(|e| format!("{}", e))?;
+                map
+    })
+}
+
+/// One method family of the Kael lowering, split out of `jssa_method_expr`.
+fn kael_eachcount(b: &mut Sb, r: Reg, mname: &str, args: &[Expr], fns: &alloc::collections::BTreeMap<String, u16>) -> Result<Reg, String> {
+    let v = {
+                // Map<K, List> -> Map<K, Int>: rebuild {k: len(list)} over the keys.
+                let ks = b.builtin(B::Keys, &[r], STy::Unit);
+                let len = b.coll_op(CollOp::Len, &[ks]);
+                let zero = b.const_i64(0);
+                let icell = b.ref_new(zero);
+                let out = b.coll_op(CollOp::NewDict, &[]);
+                let map = r;
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                    |bb| {
+                        let i = bb.ref_get(icell);
+                        let k = bb.coll_op(CollOp::ListGet, &[ks, i]);
+                        let grp = bb.coll_op(CollOp::DictGet, &[map, k]);
+                        let gl = bb.coll_op(CollOp::Len, &[grp]);
+                        bb.coll_op(CollOp::DictSet, &[out, k, gl]);
+                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                        Ok(())
+                    }).map_err(|e| format!("{}", e))?;
+                return Ok(out);
+    };
+    Ok(v)
 }

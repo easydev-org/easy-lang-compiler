@@ -83,10 +83,16 @@ enum Expr {
     Block(Vec<Stmt>),
     /// `(a, b, ..)` — a tuple value (lowered to a list; `.0`/`.1` read elements).
     Tuple(Vec<Expr>),
+    /// `Enum.Variant(args)` — an enum value. Lowered to a record `{__tag, __variant, <payload..>}`.
+    EnumLit(String, String, i64, Vec<Expr>),
 }
 
 #[derive(Clone, Debug)]
-enum Pat { Lit(Expr), Wild, Ok(String), Err(String), Some(String), NoneE }
+enum Pat {
+    Lit(Expr), Wild, Ok(String), Err(String), Some(String), NoneE,
+    /// `Enum::Variant(bind)` — matches an enum value's `__tag`; binds payload field p0 if present.
+    Enum(String, i64, Vec<String>),
+}
 
 #[derive(Clone, Debug)]
 enum Stmt {
@@ -147,11 +153,12 @@ fn lex(src: &str) -> Result<Vec<T>, String> {
         if c.is_ascii_alphabetic() || c == b'_' {
             let s = i; while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
             let w = core::str::from_utf8(&b[s..i]).unwrap_or("").to_string();
-            let kw = matches!(w.as_str(), "fn"|"let"|"mut"|"return"|"if"|"else"|"while"|"loop"|"true"|"false"|"drop"|"print"|"yield"|"async"|"await"|"struct"|"for"|"in"|"break"|"continue"|"match");
+            let kw = matches!(w.as_str(), "fn"|"let"|"mut"|"return"|"if"|"else"|"while"|"loop"|"true"|"false"|"drop"|"print"|"yield"|"async"|"await"|"struct"|"enum"|"for"|"in"|"break"|"continue"|"match");
             o.push(if kw { T::Kw(w) } else { T::Id(w) }); continue;
         }
         let two = if i + 1 < b.len() { &src[i..i + 2] } else { "" };
         if two == ".." { o.push(T::Sym("..".into())); i += 2; continue; }
+        if two == "::" { o.push(T::Sym("::".into())); i += 2; continue; }
         if matches!(two, "->"|"=="|"!="|"<="|">="|"&&"|"||"|"=>") { o.push(T::Sym(two.to_string())); i += 2; continue; }
         o.push(T::Sym((c as char).to_string())); i += 1;
     }
@@ -160,7 +167,7 @@ fn lex(src: &str) -> Result<Vec<T>, String> {
 
 // ---------------- Parser ----------------
 
-struct P { t: Vec<T>, i: usize, structs: alloc::collections::BTreeMap<String, Vec<(String, Ty)>> }
+struct P { t: Vec<T>, i: usize, structs: alloc::collections::BTreeMap<String, Vec<(String, Ty)>>, enums: alloc::collections::BTreeMap<String, Vec<(String, Vec<Ty>)>> }
 impl P {
     fn peek(&self) -> Option<&T> { self.t.get(self.i) }
     fn bump(&mut self) -> Option<T> { let v = self.t.get(self.i).cloned(); self.i += 1; v }
@@ -235,6 +242,25 @@ impl P {
                     let body = self.parse_block()?;
                     let is_gen = body.iter().any(stmt_has_yield);
                     funcs.push(Func { name, params, ret, body, is_gen, is_async: true });
+                }
+                Some(T::Kw(k)) if k == "enum" => {
+                    // `enum Name { A, B(T), C(T, U) }` — variants may carry typed payloads.
+                    let name = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("enum name, got {:?}", o)) };
+                    self.eat("{")?;
+                    let mut variants: Vec<(String, Vec<Ty>)> = Vec::new();
+                    while !self.at("}") {
+                        let vn = match self.bump() { Some(T::Id(v)) => v, o => return Err(format!("enum variant, got {:?}", o)) };
+                        let mut tys = Vec::new();
+                        if self.at("(") {
+                            self.bump();
+                            while !self.at(")") { tys.push(self.parse_type()?); if self.at(",") { self.bump(); } }
+                            self.eat(")")?;
+                        }
+                        variants.push((vn, tys));
+                        if self.at(",") { self.bump(); }
+                    }
+                    self.eat("}")?;
+                    self.enums.insert(name, variants);
                 }
                 Some(T::Kw(k)) if k == "struct" => {
                     let name = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("struct name, got {:?}", o)) };
@@ -509,6 +535,17 @@ impl P {
                             match w.as_str() { "Ok" => Pat::Ok(name), "Err" => Pat::Err(name), _ => Pat::Some(name) }
                         }
                         Some(T::Id(w)) if w == "None" => { self.bump(); Pat::NoneE }
+                        // Enum pattern `E::Variant` / `E::Variant(bind)`.
+                        Some(T::Id(w)) if self.enums.contains_key(&w) && matches!(self.t.get(self.i + 1), Some(T::Sym(x)) if x == "::") => {
+                            self.bump(); // enum name
+                            self.bump(); // ::
+                            let vn = match self.bump() { Some(T::Id(v)) => v, o => return Err(format!("enum variant, got {:?}", o)) };
+                            let variants = self.enums.get(&w).cloned().unwrap_or_default();
+                            let ord = variants.iter().position(|(v, _)| *v == vn).ok_or_else(|| format!("enum `{}` has no variant `{}`", w, vn))? as i64;
+                            let mut binds: Vec<String> = Vec::new();
+                            if self.at("(") { self.bump(); while !self.at(")") { if let Some(T::Id(bn)) = self.peek().cloned() { self.bump(); binds.push(bn); } if self.at(",") { self.bump(); } } self.eat(")")?; }
+                            Pat::Enum(w, ord, binds)
+                        }
                         _ => Pat::Lit(self.parse_expr()?),
                     };
                     self.eat("=>")?;
@@ -545,6 +582,16 @@ impl P {
             }
             Some(T::Id(n)) if n == "None" && !self.at("(") => Ok(Expr::NoneE),
             Some(T::Id(n)) => {
+                // Enum variant `E::Variant` / `E::Variant(args)`.
+                if self.at("::") && self.enums.contains_key(&n) {
+                    self.bump(); // ::
+                    let vn = match self.bump() { Some(T::Id(v)) => v, o => return Err(format!("enum variant, got {:?}", o)) };
+                    let variants = self.enums.get(&n).cloned().unwrap_or_default();
+                    let ord = variants.iter().position(|(v, _)| *v == vn).ok_or_else(|| format!("enum `{}` has no variant `{}`", n, vn))? as i64;
+                    let mut args = Vec::new();
+                    if self.at("(") { self.bump(); while !self.at(")") { args.push(self.parse_expr()?); if self.at(",") { self.bump(); } } self.eat(")")?; }
+                    return Ok(Expr::EnumLit(n, vn, ord, args));
+                }
                 if self.at("(") {
                     self.bump(); let mut args = Vec::new();
                     while !self.at(")") { args.push(self.parse_expr()?); if self.at(",") { self.bump(); } }
@@ -714,6 +761,7 @@ struct Ck {
     locals: alloc::collections::BTreeSet<String>,
     sigs: BTreeMap<String, (Vec<Ty>, Ty)>,
     structs: BTreeMap<String, Vec<(String, Ty)>>,
+    enums: BTreeMap<String, Vec<(String, Vec<Ty>)>>,
     cur_ret: Ty,
     err: Option<String>,
 }
@@ -772,14 +820,15 @@ impl Ck {
                 let mut t = Ty::Int;
                 for (pat, body) in arms {
                     // Bind payload names for Result/Option patterns while checking the arm body.
-                    let mut bound: Option<String> = None;
+                    let mut bound: alloc::vec::Vec<String> = alloc::vec::Vec::new();
                     match pat {
                         Pat::Lit(pe) => { let _ = self.check_expr(pe); }
-                        Pat::Ok(n) | Pat::Some(n) => bound = Some(n.clone()),
-                        Pat::Err(n) => bound = Some(n.clone()),
-                        _ => {}
+                        Pat::Ok(n) | Pat::Some(n) => bound.push(n.clone()),
+                        Pat::Err(n) => bound.push(n.clone()),
+                        Pat::Enum(_, _, ns) => bound.extend(ns.iter().cloned()),
+                        Pat::NoneE | Pat::Wild => {}
                     }
-                    if let Some(n) = bound {
+                    for n in bound {
                         let pt = match &subj_ty { Ty::Result(o, _) | Ty::Option(o) => (**o).clone(), _ => Ty::Int };
                         self.vars.insert(n, VarInfo::new(pt, false));
                     }
@@ -955,6 +1004,15 @@ impl Ck {
             Expr::SomeE(x) => { let t = self.check_expr(x); Ty::Option(Box::new(t)) }
             Expr::NoneE => Ty::Option(Box::new(Ty::Int)),
             Expr::Tuple(items) => Ty::Tuple(items.iter().map(|e| self.check_expr(e)).collect()),
+            Expr::EnumLit(ename, vname, _, args) => {
+                for a in args { let _ = self.check_expr(a); }
+                if let Some(variants) = self.enums.get(ename).cloned() {
+                    if let Some((_, tys)) = variants.iter().find(|(v, _)| v == vname) {
+                        if tys.len() != args.len() { self.fail(format!("enum variant `{}::{}` expects {} arg(s), got {}", ename, vname, tys.len(), args.len())); }
+                    }
+                }
+                Ty::Struct(ename.clone())
+            }
             Expr::Int(_) => Ty::Int,
             Expr::Str(_) => Ty::Str,
             Expr::Bool(_) => Ty::Bool,
@@ -1153,7 +1211,7 @@ impl Ck {
 
 /// Type-check + ownership-check a Graphite program.
 pub fn check(src: &str) -> Result<(), OwErr> {
-    let mut p = P { t: lex(src).map_err(OwErr)?, i: 0, structs: alloc::collections::BTreeMap::new() };
+    let mut p = P { t: lex(src).map_err(OwErr)?, i: 0, structs: alloc::collections::BTreeMap::new(), enums: alloc::collections::BTreeMap::new() };
     let funcs = p.parse_program().map_err(OwErr)?;
     let mut sigs = BTreeMap::new();
     for f in &funcs {
@@ -1161,7 +1219,7 @@ pub fn check(src: &str) -> Result<(), OwErr> {
         sigs.insert(f.name.clone(), (f.params.iter().map(|(_, t)| t.clone()).collect(), ret));
     }
     for f in &funcs {
-        let mut ck = Ck { vars: BTreeMap::new(), locals: alloc::collections::BTreeSet::new(), sigs: sigs.clone(), structs: p.structs.clone(), cur_ret: f.ret.clone(), err: None };
+        let mut ck = Ck { vars: BTreeMap::new(), locals: alloc::collections::BTreeSet::new(), sigs: sigs.clone(), structs: p.structs.clone(), enums: p.enums.clone(), cur_ret: f.ret.clone(), err: None };
         for (n, t) in &f.params { ck.vars.insert(n.clone(), VarInfo::new(t.clone(), false)); }
         ck.check_stmts(&f.body);
         if let Some(e) = ck.err.take() { return Err(OwErr(format!("in fn `{}`: {}", f.name, e))); }
@@ -1196,6 +1254,7 @@ fn lower_to_flint(src: &str) -> Result<String, String> {
             Expr::Borrow(n) | Expr::BorrowMut(n) => { let base = split_path(n).0; out.push_str(base); } // erased (borrow -> base value)
             Expr::Match(_, _) => out.push_str("0"), // legacy text path only; SSA lowers it structurally
             Expr::Block(_) => out.push_str("0"), // legacy text path only
+            Expr::EnumLit(_, _, _, _) => out.push_str("0"), // legacy text path only
             Expr::Tuple(items) => { out.push('('); for (i, it) in items.iter().enumerate() { if i > 0 { out.push_str(", "); } ex(it, out); } out.push(')'); }
             Expr::Ok(x) => { out.push_str("Ok("); ex(x, out); out.push(')'); }
             Expr::Err(x) => { out.push_str("Err("); ex(x, out); out.push(')'); }
@@ -1271,7 +1330,7 @@ fn lower_to_flint(src: &str) -> Result<String, String> {
             Stmt::Continue => { out.push_str(&pad); out.push_str("continue;\n"); }
         }
     }
-    let mut p = P { t: lex(src)?, i: 0, structs: alloc::collections::BTreeMap::new() };
+    let mut p = P { t: lex(src)?, i: 0, structs: alloc::collections::BTreeMap::new(), enums: alloc::collections::BTreeMap::new() };
     let funcs = p.parse_program()?;
     let mut out = alloc::string::String::new();
     for f in &funcs {
@@ -1397,6 +1456,24 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
                             |cb| { let vc = vars2.clone(); build(cb, sv, out, &later, i + 1, &fnsc, &vc).map_err(crate::ssa::SsaError::Msg) },
                         ).map_err(|x| format!("{}", x))
                     }
+                    Pat::Enum(_ename, ord, binds) => {
+                        // Match when `sv.__tag == ord`; bind each `sv.p{i}` to binds[i].
+                        let tag = b.field_get(sv, "__tag");
+                        let ordr = b.const_i64(*ord);
+                        let c = b.bin(BinOp::Eq, tag, ordr);
+                        let payloads: alloc::vec::Vec<Reg> = binds.iter().enumerate().map(|(i, _)| b.field_get(sv, &alloc::format!("p{}", i))).collect();
+                        let bindsc = binds.clone();
+                        let later = arms.to_vec();
+                        let fnsc = fns.clone();
+                        b.if_else(c,
+                            |cb| {
+                                let mut vc = vars2.clone();
+                                for (nm, pr) in bindsc.iter().zip(payloads.iter()) { cb.define(nm, *pr); vc.insert(nm.clone(), *pr); }
+                                let v = g_expr(cb, &body2, fns, &vc).map_err(crate::ssa::SsaError::Msg)?; cb.ref_set(out, v); Ok(())
+                            },
+                            |cb| { let vc = vars2.clone(); build(cb, sv, out, &later, i + 1, &fnsc, &vc).map_err(crate::ssa::SsaError::Msg) },
+                        ).map_err(|x| format!("{}", x))
+                    }
                 }
             }
             let sv = g_expr(b, subj, fns, vars)?;
@@ -1462,6 +1539,17 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
         }
         Expr::Lambda(_, _) => return Err("ruven ssa: a lambda is only valid as a map/filter/fold argument".into()),
         Expr::Closure(fi) => b.make_closure(*fi, &[]),
+        Expr::EnumLit(_ename, vname, ord, args) => {
+            // Represent an enum value as a record: {__tag: ordinal, __variant: name, p0: arg0, ...}.
+            let mut regs: alloc::vec::Vec<(String, Reg)> = alloc::vec::Vec::new();
+            let tag = b.const_i64(*ord);
+            let nm = b.const_str(vname);
+            regs.push(("__tag".to_string(), tag));
+            regs.push(("__variant".to_string(), nm));
+            for (i, a) in args.iter().enumerate() { let r = g_expr(b, a, fns, vars)?; regs.push((alloc::format!("p{}", i), r)); }
+            let refs: alloc::vec::Vec<(&str, Reg)> = regs.iter().map(|(k, r)| (k.as_str(), *r)).collect();
+            b.new_rec(&refs)
+        }
         Expr::StructLit(_name, fields) => {
             // Build an SSA record (name-indexed fields).
             let mut regs: alloc::vec::Vec<(String, Reg)> = alloc::vec::Vec::new();
@@ -1659,7 +1747,7 @@ fn g_stmts(b: &mut Sb, stmts: &[Stmt], fns: &alloc::collections::BTreeMap<String
 /// empty (scalar/str/ref signatures produce a valid, cross-language-comparable descriptor).
 pub fn abi_surface(src: &str) -> Result<crate::library::AbiSurface, String> {
     check(src).map_err(|e| format!("{}", e))?;
-    let mut p = P { t: lex(src)?, i: 0, structs: alloc::collections::BTreeMap::new() };
+    let mut p = P { t: lex(src)?, i: 0, structs: alloc::collections::BTreeMap::new(), enums: alloc::collections::BTreeMap::new() };
     let funcs = p.parse_program()?;
     let env = crate::types::TypeEnv::new();
     let mut exports = alloc::vec::Vec::new();
@@ -1727,7 +1815,7 @@ fn lift_closures(funcs: &mut alloc::vec::Vec<Func>) -> alloc::collections::BTree
 
 pub fn lower_ssa(src: &str) -> Result<SP, String> {
     check(src).map_err(|e| format!("{}", e))?;
-    let mut p = P { t: lex(src)?, i: 0, structs: alloc::collections::BTreeMap::new() };
+    let mut p = P { t: lex(src)?, i: 0, structs: alloc::collections::BTreeMap::new(), enums: alloc::collections::BTreeMap::new() };
     let mut funcs = p.parse_program()?;
     // First-class closures: lift `let f = |x| ..` to a top-level fn; `f(..)` becomes an indirect call.
     let closure_vars = lift_closures(&mut funcs);

@@ -105,11 +105,18 @@ Defining mechanism: a real **ownership checker** rejects the classic memory erro
 | free `len(x)` / `str_len(x)` | ✔ | length of a string or a list, usable in expressions — `tests/ruven_len.rs` |
 | string **`starts_with`/`ends_with`/`contains`** (and camelCase aliases) | ✔ | substring predicates on native + interpreter via the shared builtins — `tests/ruven_string_predicates.rs` |
 | struct **field assignment** `p.x = v` | ✔ | `base.field = value;` on a `mut` struct binding (value semantics; reads and updates, incl. `p.x = p.x + k`); mutating through an immutable binding is rejected — `tests/ruven_field_assign.rs` |
-| **`match` expression** `match x { 1 => .., _ => .. }` | ✔ | literal / `_` wildcard arms, arm bodies are expressions, FIRST matching arm wins; lowers to a nested if/else through a result cell on interpreter + native — `tests/ruven_match.rs` |
+| **`match` expression** `match x { 1 => .., _ => .. }` | ✔ | literal / `_` wildcard arms, arm bodies are expressions (or `{ blocks }` / `print(..)` statements), FIRST matching arm wins; `match` also works as a statement; lowers to a nested if/else through a result cell on interpreter + native — `tests/ruven_match.rs`, `tests/ruven_control_flow.rs` |
+| **`Result<T,E>` + `Option<T>`** | ✔ | `Ok(x)` / `Err(x)` / `Some(x)` / `None`; `.isOk`/`.isErr`/`.isSome`/`.isNone`/`.unwrap`/`.expect`/`.unwrapOr`; types parse as `Result<A,B>` / `Option<A>` — `tests/ruven_result_option.rs` |
+| **`?` error propagation** `let y = f(x)?;` | ✔ | if the operand is `Err`/`None`, RETURN it from the enclosing fn; else yield the payload. Requires the fn to return a Result/Option. (Bare `?`, no `From` conversion — see below.) — `tests/ruven_question_op.rs` |
+| **`match` Result/Option deconstruction** `Ok(v) => ..` / `Some(x) => ..` | ✔ | payload patterns bind the payload (Ok/Some via `Unwrap`, Err via `UnwrapErr`) into the arm body — `tests/ruven_control_flow.rs` |
+| `loop { .. }` | ✔ | unconditional loop; exit via `break` (lowered to `while true`) — `tests/ruven_control_flow.rs` |
+| **`if let PAT = EXPR { } else { }`** | ✔ | desugared to a one-arm `match` — `tests/ruven_control_flow.rs` |
+| **enums with payloads** `enum E { A, B(i64) }` | ✔ | `E::Variant(args)` builds a tagged value; `match v { E::Variant(x) => .. }` matches on the tag and binds payload — `tests/ruven_enums.rs` |
+| **tuples** `-> (i64, i64)`, `(a, b)`, `t.0`/`t.1`, `let (a, b) = ..` | ✔ | canonical multiple-value form; lowered to a list value — `tests/ruven_tuples.rs` |
 | **`unsafe` blocks** | ✘ | we do **not** transplant `unsafe` (interop goes through the typed ABI + a systems tier, not C-ABI UB) |
 | **trait/impl coherence, blanket impls, specialization** | ✘ | Rust's trait system tax; not transplanted into a core language |
 | **macro_rules! / procedural macros** | ✘ | compile-time build complexity; dropped |
-| **`?` `From`-conversion error plumbing** | ✘ | errors are the family `Result` (Kael's model), not `From` chains |
+| **`?` `From`-conversion plumbing** | ✘ | bare `?` propagation IS supported (see above); the `From`-based auto-conversion of error types is not — one family `Result` error model, no conversion maze |
 | **async runtimes (tokio-style) / executors** | ✘ | concurrency is per-language (Gorn goroutines / Sylth tasks), not a trait ecosystem |
 | lifetimes-prone reference-returning APIs | ✘ | discouraged; values + `ref` params only |
 | ➕ ownership checks are **observable on AOT** | ➕ | accepted programs run as real ELF; violations fail *before* codegen (the Ruven AOT test suite) |
@@ -143,6 +150,9 @@ Defining mechanism: reference types with a real refcount + value types with copy
 | **`@objc`/runtime reflection** | ✘ | no Obj-C runtime baggage |
 | optionals + `guard`-style early exit | ✔ | via the shared `T?` (same as Kael's null safety) |
 | generics (monomorphized, erased) | ✔ | `<T>` on funcs/methods/structs/classes; type parameters are ERASED (the runtime is dynamically typed), so `T` is a checker wildcard — syntax, arity and bodies are fully checked, programs run identically on interpreter + AOT (`tests/sylth_generics.rs`) |
+| **enums with associated values** `enum E { case A, case B(Int) }` | ✔ | `E.Variant(args)` builds a tagged value; `switch v { case .Variant(let x): .. }` matches on the tag and binds the payload (registered as a struct with `__tag`/`__variant`/`p0..` so field reads and printing reuse existing machinery) — `tests/sylth_enums.rs` |
+| **`String(x)` / `Int(s)` conversions** | ✔ | int→string and string→int, on interp + native — `tests/sylth_conversions.rs` |
+| **`switch`** (value + enum cases) | ✔ | literal cases match by `==`; `.Variant(let x)` cases match by tag and bind payload; `default` is the final arm |
 | ➕ deinit/ARC **observable on the AOT backend** | ➕ | struct copy independent, class `deinit` printed (the Sylth AOT test suite) |
 | ➕ one `T?` semantics shared with Kael | ➕ | the family has a *single* optional model |
 
@@ -316,7 +326,13 @@ is backed by a `tests/*` regression.
 | higher-order `map/filter/fold` (inline lambda) | ✔ | ✔ | ✔ | ✔ | ✔ |
 | maps `{k:v}` + `get/insert/keys/values` | ✔ | ✔ | ✔ | ✔ | (dict via vec/dict builtins) |
 | fixed arrays `[T; N]` | ✔ | — | — | — | — |
-| closures / generators / async | — | ✔ | — | — | — |
+| closures (first-class fn values) | ✔ | ✔ | ✔ | ✔ | ✔ |
+| generators (`yield`) / `async`-`await` | ✔ | ✔ | ✔ | ✔ | ✔ |
+| `Result<T,E>` / `Option<T>` + accessors | — | ✔ | ✔ | — | ✔ |
+| error propagation `?` | — | ✔ | ✔ | — | — |
+| enums with payloads | — | ✔ (sealed + data) | ✔ | ✔ | — |
+| tuples / multiple return values | — (return by value) | ✔ (`Pair`) | ✔ | — | ✔ |
+| `String(x)` / `Int(s)` conversions | — | ✔ (`toString`/`toInt`) | ✔ (`to_string`) | ✔ | — |
 
 Known IR-level limitations (documented, not hidden):
 - **Gorn** now tracks *list-of-list* element types (zip/enumerate), so `z[0][1]` reads the inner
@@ -346,6 +362,16 @@ multi-domain concurrency, and OTP-style supervision) is covered by
   associateBy/associateWith/groupBy). Two silent native gaps: `set` builtins and `Sorted` return 0 on
   the native backend (integer `sorted`), by design of the "other builtins -> 0" fallback.
 - **Per-language idiom polish** (naming, error messages) is uneven.
+- **Error-model parity is by-language, not universal.** `Result<T,E>`/`Option<T>` + `?` live in
+  Kael, Ruven and Gorn; Sylth carries `T?` optionals but not `Result`/`?`; Faleth (systems tier) uses
+  error-as-value (`syscall` errno) rather than the family `Result`. This is the intended per-language
+  answer to errors, not a gap to close uniformly.
+- **Enums with payloads** are in Kael (sealed/data), Ruven (`enum E { A(i64) }` + `match`), and Sylth
+  (`enum E { case A(Int) }` + `switch`); Faleth and Gorn do not model enums.
+- **Tuples / multiple values**: Ruven and Gorn return multiple values; Kael has 2-tuples (`Pair`);
+  Sylth and Faleth return a single value.
+- **`String(x)`/`Int(s)`-style conversions** exist where idiomatic (Kael `toString`/`toInt`, Ruven
+  `to_string`, Sylth `String()`/`Int()`); Faleth/Gorn coerce via `str()`/parse helpers instead.
 
 ---
 

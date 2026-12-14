@@ -41,3 +41,29 @@ and ~13-15% slower than gcc -O2 — the gap is cranelift-vs-LLVM pass strength.
 Faleth's compiler produces **algorithmically optimal** code (optimal addressing,
 no redundant work). Efficiency differences vs a mature `-O2` toolchain are due to
 the backend optimizer, which is out of scope by design.
+
+## Function collection engine — benchmark (TODO, not yet measured)
+
+The shared functional-collection engine (`ssa::FnBuilder::emit_map_with` /
+`emit_filter_with` / `emit_fold_with`, used by Kael / Ruven / Sylth) is built from
+the same low-level IR primitives, so it is *algorithmically* a straight loop with a
+single indirect call per element. What is **not** measured yet:
+
+- **No functional-workload benchmark exists.** `bench/` only has a scalar `while`
+  loop (`perf.fl` vs `perf.c`), timed once with `date` (no warmup, no statistics).
+- **No cross-language comparison** for `map/filter/fold` chains (Rust / C# / Go).
+- **No data on the known cost**: each element crosses an indirect call (`CallInd`,
+  a closure value), which the cranelift backend does **not** inline or devirtualize.
+  A `xs.map { it*2 }.filter { .. }.fold(0,+)` chain therefore pays closure-allocation
+  + call overhead per element; mature `-O2` toolchains inline it away. The size of
+  this gap is currently **unknown** — it must be measured, not assumed.
+
+Planned benchmark (when picked up):
+- Workloads: `(0..N).map(f).filter(p).fold(0,+)` at several N; `sort`; a string pass.
+- Reference: the same algorithms in Rust and C# (.NET) (and Go), release/`-O2`, same host.
+- Method: warmup + multiple runs, report median + spread (not a single `date`).
+- Report both **wall time** and the **per-element overhead** attributable to the
+  closure/`CallInd` (to show where inlining/devirtualization would close the gap).
+
+Until this exists, **no claim of parity with mature languages** is made for the
+functional operators — the scalar-loop numbers above cover only straight-line code.

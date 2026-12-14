@@ -55,6 +55,27 @@ That's it — it immediately runs on all three engines and compiles to native an
 
 Reference implementation: `src/spinel.rs::lower_ssa`.
 
+## What goes in the IR — and what must NOT
+
+The IR is a small, orthogonal, **low-level** instruction set shared by every language and every
+backend. Two rules keep it healthy:
+
+- **Syntax stays in the frontends.** Lambda syntax (`{ x -> }`, `|x|`, `{ x in }`), query-looking
+  sugar, etc. are parser concerns. The IR only carries the *semantics*: `MakeClosure(func, caps)`
+  produces a closure value, and `CallInd` / `CallInd2` / `Apply` call one. No language's surface
+  syntax is admitted into the IR.
+- **Library operators are not IR primitives.** `map` / `filter` / `fold` / `groupBy` are *composed*
+  from existing primitives, never baked in as new `ir::B` variants. They are written **once** in a
+  shared layer — `ssa::FnBuilder::emit_map_with` / `emit_filter_with` / `emit_fold_with` — and every
+  frontend (Kael / Ruven / Sylth / …) calls that shared helper, supplying only its lambda body. This
+  mirrors LINQ: `Enumerable.Where` is library code shared by all .NET languages, not an IL opcode.
+
+Corollary for adding a `B` variant: it is a contract across **all** backends (interpreter, native,
+wasm), so it must be implemented in each, or the operation must be rejected. A backend must **fail
+loudly** on a builtin it does not implement — never silently return a default (the wasm backend used
+to emit `0` for unknown builtins; that is now a compile error). New *library-style* operators should
+go through the shared `emit_*` helpers instead of extending `B` at all.
+
 ## Migration status
 
 * **Done:** SSA IR + interpreter + cranelift backend + wasm backend (all proven).

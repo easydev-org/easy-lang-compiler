@@ -1128,27 +1128,21 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                 let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
                 let r2 = rv; let r3 = rv;
                 if m == "fold" || m == "reduce" {
+                    // SHARED functional engine (inline-lambda form).
                     let init_ix = if li == 0 { 1 } else { 0 };
                     let (init, _) = q_expr(b, args.get(init_ix).ok_or("fold needs an initial value")?, cx, vars)?;
-                    let accv = b.ref_new(init);
                     let an = params.first().cloned().unwrap_or_else(|| "__a".to_string());
                     let xn = params.get(1).cloned().unwrap_or_else(|| "__x".to_string());
                     let body2 = body.clone();
-                    let mut inner = vars.clone();
-                    b.while_loop(
-                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
-                        |bb| {
-                            let i = bb.ref_get(icell);
-                            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[r2, i]);
-                            let cur = bb.ref_get(accv);
-                            bb.define(&an, cur); bb.define(&xn, elem);
-                            inner.insert(an.clone(), (cur, K::Int)); inner.insert(xn.clone(), (elem, K::Int));
-                            let (r3v, _) = q_expr(bb, &body2, cx, &inner).map_err(crate::ssa::SsaError::Msg)?;
-                            bb.ref_set(accv, r3v);
-                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                        },
-                    ).map_err(|e| format!("{}", e))?;
-                    return Ok((b.ref_get(accv), K::Int));
+                    let inner0 = vars.clone();
+                    let res = b.emit_fold_with(r2, init, |bb, cur, elem| {
+                        let mut inner = inner0.clone();
+                        bb.define(&an, cur); bb.define(&xn, elem);
+                        inner.insert(an.clone(), (cur, K::Int)); inner.insert(xn.clone(), (elem, K::Int));
+                        let (r3v, _) = q_expr(bb, &body2, cx, &inner).map_err(crate::ssa::SsaError::Msg)?;
+                        Ok(r3v)
+                    }).map_err(|e| format!("{}", e))?;
+                    return Ok((res, K::Int));
                 }
                 // any/all/allSatisfy: accumulate a boolean (any: OR from false; all/allSatisfy: AND
                 // from true). A separate bool cell is used so the result reflects ALL elements.
@@ -1177,24 +1171,28 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                 }
                 let pn = params.first().cloned().unwrap_or_else(|| "__x".to_string());
                 let body2 = body.clone();
-                let mut inner = vars.clone();
-                b.while_loop(
-                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
-                    |bb| {
-                        let i = bb.ref_get(icell);
-                        let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[r3, i]);
-                        bb.define(&pn, elem);
-                        inner.insert(pn.clone(), (elem, K::Int));
-                        let (res, _) = q_expr(bb, &body2, cx, &inner).map_err(crate::ssa::SsaError::Msg)?;
-                        match m.as_str() {
-                            "map" => { bb.builtin(crate::ir::B::Append, &[acc, res], STy::Unit); }
-                            "filter" => { bb.if_else(res, |c| { c.builtin(crate::ir::B::Append, &[acc, elem], STy::Unit); Ok(()) }, |_| Ok(()))?; }
-                            _ => {}
-                        }
-                        let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                    },
-                ).map_err(|e| format!("{}", e))?;
-                return Ok((acc, K::Int));
+                let inner0 = vars.clone();
+                let mk = |bb: &mut crate::ssa::FnBuilder, elem: crate::ssa::Reg| -> Result<crate::ssa::Reg, crate::ssa::SsaError> {
+                    let mut inner = inner0.clone();
+                    bb.define(&pn, elem);
+                    inner.insert(pn.clone(), (elem, K::Int));
+                    let (res, _) = q_expr(bb, &body2, cx, &inner).map_err(crate::ssa::SsaError::Msg)?;
+                    Ok(res)
+                };
+                let res = if m == "map" {
+                    b.emit_map_with(r3, mk).map_err(|e| format!("{}", e))?
+                } else if m == "filter" {
+                    b.emit_filter_with(r3, mk, false).map_err(|e| format!("{}", e))?
+                } else {
+                    // forEach: effect-only.
+                    let len2 = b.coll_op(crate::ssa::CollOp::Len, &[r3]);
+                    let zero2 = b.const_i64(0);
+                    let ic2 = b.ref_new(zero2);
+                    b.while_loop(|bb| { let i = bb.ref_get(ic2); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len2)) },
+                        |bb| { let i = bb.ref_get(ic2); let e = bb.coll_op(crate::ssa::CollOp::ListGet, &[r3, i]); let _ = mk(bb, e)?; let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(ic2, ni); Ok(()) }).map_err(|e| format!("{}", e))?;
+                    b.const_i64(0)
+                };
+                return Ok((res, K::Int));
             }
             if m == "associateBy" || m == "associateWith" || m == "groupBy" {
                 if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {

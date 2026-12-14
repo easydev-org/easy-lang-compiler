@@ -5030,25 +5030,8 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
             } else if mname == "fold" {
                 let init = jssa_expr(b, &args[0], fns)?;
                 let fv = jssa_expr(b, &args[1], fns)?;
-                let len = b.coll_op(CollOp::Len, &[r]);
-                let zero = b.const_i64(0);
-                let icell = b.ref_new(zero);
-                let acc = b.ref_new(init);
-                let list = r;
-                b.while_loop(
-                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
-                    |bb| {
-                        let i = bb.ref_get(icell);
-                        let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
-                        let cur = bb.ref_get(acc);
-                        let nv = bb.call_ind2(fv, cur, elem);
-                        bb.ref_set(acc, nv);
-                        let one = bb.const_i64(1);
-                        let ni = bb.bin(BinOp::Add, i, one);
-                        bb.ref_set(icell, ni);
-                        Ok(())
-                    }).map_err(|e| format!("{}", e))?;
-                b.ref_get(acc)
+                // SHARED functional engine.
+                b.emit_fold(r, init, fv).map_err(|e| format!("{}", e))?
             } else if matches!(mname.as_str(), "any" | "all" | "none") {
                 // any/all/none: short-circuit loop with CallInd predicate.
                 let fv = jssa_expr(b, &args[0], fns)?;
@@ -5423,36 +5406,31 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                 acc
             } else if matches!(mname.as_str(), "map" | "filter" | "filterNot" | "forEach") {
                 let fv = jssa_expr(b, &args[0], fns)?;
-                let len = b.coll_op(CollOp::Len, &[r]);
-                let zero = b.const_i64(0);
-                let icell = b.ref_new(zero);
-                let acc = b.coll_op(CollOp::NewList, &[]); // result list (cell)
-                let is_map = mname == "map";
-                let is_filter = mname == "filter" || mname == "filterNot";
-                let negate = mname == "filterNot";
-                let r2 = r;
-                b.while_loop(
-                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
-                    |bb| {
-                        let i = bb.ref_get(icell);
-                        let elem = bb.coll_op(CollOp::ListGet, &[r2, i]);
-                        let res = bb.call_ind(fv, elem);
-                        if is_map {
-                            bb.builtin(B::Append, &[acc, res], STy::Unit);
-                        } else if is_filter {
-                            // if res { acc.append(elem) } ; filterNot negates res.
-                            let keep = if negate { let z = bb.const_i64(0); bb.bin(BinOp::Eq, res, z) } else { res };
-                            bb.if_else(keep,
-                                |c| { c.builtin(B::Append, &[acc, elem], STy::Unit); Ok(()) },
-                                |_| Ok(()))?;
-                        }
-                        // forEach: the call's side effect stands; nothing to accumulate
-                        let one = bb.const_i64(1);
-                        let ni = bb.bin(BinOp::Add, i, one);
-                        bb.ref_set(icell, ni);
-                        Ok(())
-                    }).map_err(|e| format!("{}", e))?;
-                if mname == "forEach" { b.const_i64(0) } else { acc }
+                // map/filter/filterNot use the SHARED functional engine (ssa.rs emit_*), built from
+                // the same low-level primitives every backend understands; forEach stays inline
+                // (its effect is the call itself, with no accumulated result).
+                if mname == "forEach" {
+                    let len = b.coll_op(CollOp::Len, &[r]);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let r2 = r;
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let elem = bb.coll_op(CollOp::ListGet, &[r2, i]);
+                            let _ = bb.call_ind(fv, elem);
+                            let one = bb.const_i64(1);
+                            let ni = bb.bin(BinOp::Add, i, one);
+                            bb.ref_set(icell, ni);
+                            Ok(())
+                        }).map_err(|e| format!("{}", e))?;
+                    b.const_i64(0)
+                } else if mname == "map" {
+                    b.emit_map(r, fv).map_err(|e| format!("{}", e))?
+                } else {
+                    b.emit_filter(r, fv, mname == "filterNot").map_err(|e| format!("{}", e))?
+                }
             } else if matches!(mname.as_str(), "mapIndexed" | "forEachIndexed" | "reduceIndexed" | "foldIndexed" | "flatMapIndexed") {
                 let len = b.coll_op(CollOp::Len, &[r]);
                 let zero = b.const_i64(0);

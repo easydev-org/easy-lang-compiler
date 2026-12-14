@@ -1196,62 +1196,62 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
             } else { None };
             if let Some(li) = lam_ix_l {
                 let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => unreachable!() };
-                let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
-                let zero = b.const_i64(0);
-                let icell = b.ref_new(zero);
-                let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
                 let pname = params.first().cloned().unwrap_or_else(|| "__x".to_string());
                 let r2 = rv;
-                let r3 = rv;
                 if m == "fold" {
-                    // fold(init, |acc, x| body): second arg is the init value
+                    // fold(init, |acc, x| body): second arg is the init value. SHARED engine.
                     let init_ix = if li == 0 { 1 } else { 0 };
                     let init = g_expr(b, args.get(init_ix).ok_or("fold needs an initial value")?, fns, vars)?;
-                    let accv = b.ref_new(init);
                     let aname = params.first().cloned().unwrap_or_else(|| "__a".to_string());
                     let xname = params.get(1).cloned().unwrap_or_else(|| "__x".to_string());
                     let body2 = body.clone();
-                    let mut inner = vars.clone();
-                    let pn = pname.clone(); let an = aname.clone(); let xn = xname.clone();
+                    let inner0 = vars.clone();
+                    let an = aname.clone(); let xn = xname.clone();
+                    let res = b.emit_fold_with(r2, init, |bb, cur, elem| {
+                        let mut inner = inner0.clone();
+                        bb.define(&an, cur); bb.define(&xn, elem);
+                        inner.insert(an.clone(), cur); inner.insert(xn.clone(), elem);
+                        g_expr(bb, &body2, fns, &inner).map_err(crate::ssa::SsaError::Msg)
+                    }).map_err(|e| format!("{}", e))?;
+                    return Ok(res);
+                }
+                let body2 = body.clone();
+                let inner0 = vars.clone();
+                let pn = pname.clone();
+                let res = if m == "map" {
+                    b.emit_map_with(r2, |bb, elem| {
+                        let mut inner = inner0.clone();
+                        bb.define(&pn, elem); inner.insert(pn.clone(), elem);
+                        g_expr(bb, &body2, fns, &inner).map_err(crate::ssa::SsaError::Msg)
+                    }).map_err(|e| format!("{}", e))?
+                } else if m == "filter" {
+                    b.emit_filter_with(r2, |bb, elem| {
+                        let mut inner = inner0.clone();
+                        bb.define(&pn, elem); inner.insert(pn.clone(), elem);
+                        g_expr(bb, &body2, fns, &inner).map_err(crate::ssa::SsaError::Msg)
+                    }, false).map_err(|e| format!("{}", e))?
+                } else {
+                    // any/all keep their own accumulation semantics (last-element overwrite is a
+                    // separate concern); fall through to the original inline loop.
+                    let len = b.coll_op(crate::ssa::CollOp::Len, &[r2]);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
                     b.while_loop(
                         |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
                         |bb| {
                             let i = bb.ref_get(icell);
                             let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[r2, i]);
-                            let cur = bb.ref_get(accv);
-                            // In fold, `a` is the accumulator and `x` the element — bind both; do NOT
-                            // rebind `pn` (== params.first() == `a`) to the element, or `a` clobbers.
-                            bb.define(&an, cur); bb.define(&xn, elem);
-                            inner.insert(an.clone(), cur); inner.insert(xn.clone(), elem);
+                            let mut inner = inner0.clone();
+                            bb.define(&pn, elem); inner.insert(pn.clone(), elem);
                             let r3v = g_expr(bb, &body2, fns, &inner).map_err(crate::ssa::SsaError::Msg)?;
-                            bb.ref_set(accv, r3v);
+                            bb.ref_set(acc, r3v);
                             let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
                         },
                     ).map_err(|e| format!("{}", e))?;
-                    return Ok(b.ref_get(accv));
-                }
-                let mut inner = vars.clone();
-                let body2 = body.clone();
-                let pn = pname.clone();
-                b.while_loop(
-                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
-                    |bb| {
-                        let i = bb.ref_get(icell);
-                        let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[r3, i]);
-                        bb.define(&pn, elem);
-                        inner.insert(pn.clone(), elem);
-                        let res = g_expr(bb, &body2, fns, &inner).map_err(crate::ssa::SsaError::Msg)?;
-                        match m.as_str() {
-                            "map" => { bb.builtin(crate::ir::B::Append, &[acc, res], STy::Unit); }
-                            "filter" => { bb.if_else(res, |c| { c.builtin(crate::ir::B::Append, &[acc, elem], STy::Unit); Ok(()) }, |_| Ok(()))?; }
-                            "any" | "all" => { bb.ref_set(acc, res); }
-                            _ => {}
-                        }
-                        let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                    },
-                ).map_err(|e| format!("{}", e))?;
-                if matches!(m.as_str(), "any" | "all") { return Ok(b.ref_get(acc)); }
-                return Ok(acc);
+                    return Ok(b.ref_get(acc));
+                };
+                return Ok(res);
             }
             // partition(|x| pred) -> [matches, nonMatches] (a 2-element list of lists).
             // associateBy(|x| key) -> map(key -> elem). Inline lambda.

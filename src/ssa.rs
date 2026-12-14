@@ -3068,7 +3068,15 @@ impl FnBuilder {
     /// backend (interpreter/native/wasm) supports them for free. This mirrors LINQ: the operators
     /// are written once in a shared layer, not baked into the instruction set or duplicated per
     /// language. `list` may be a list or a cell holding one; `clo` is a function value `Reg`.
-    pub fn emit_map(&mut self, list: Reg, clo: Reg) -> Result<Reg, SsaError> {
+    /// SHARED functional-collection engine (used by EVERY frontend: Kael/Ruven/Sylth/...).
+    /// Built ONLY from existing low-level IR primitives so every backend supports it for free —
+    /// no new IR instruction (LINQ-style: the operator is written once in a shared layer).
+    ///
+    /// `emit_map_with` takes a BODY BUILDER (element -> result) so a frontend can supply either a
+    /// closure value (`|b,x| b.call_ind(clo, x)`) or an inlined lambda body (Ruven binds the
+    /// lambda param to `x` and evaluates its AST). The loop SCAFFOLD is identical either way.
+    pub fn emit_map_with<FB>(&mut self, list: Reg, mut body: FB) -> Result<Reg, SsaError>
+    where FB: FnMut(&mut FnBuilder, Reg) -> Result<Reg, SsaError> {
         let len = self.coll_op(crate::ssa::CollOp::Len, &[list]);
         let zero = self.const_i64(0);
         let icell = self.ref_new(zero);
@@ -3078,7 +3086,7 @@ impl FnBuilder {
             |bb| {
                 let i = bb.ref_get(icell);
                 let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
-                let res = bb.call_ind(clo, elem);
+                let res = body(bb, elem)?;
                 bb.builtin(crate::ir::B::Append, &[acc, res], Ty::Unit);
                 let one = bb.const_i64(1);
                 let ni = bb.bin(BinOp::Add, i, one);
@@ -3089,8 +3097,9 @@ impl FnBuilder {
         Ok(acc)
     }
 
-    /// `filter`: keep elements whose predicate (`clo`) is truthy. `negate` implements filterNot.
-    pub fn emit_filter(&mut self, list: Reg, clo: Reg, negate: bool) -> Result<Reg, SsaError> {
+    /// `filter`: keep elements whose predicate (body builder) is truthy. `negate` = filterNot.
+    pub fn emit_filter_with<FB>(&mut self, list: Reg, mut body: FB, negate: bool) -> Result<Reg, SsaError>
+    where FB: FnMut(&mut FnBuilder, Reg) -> Result<Reg, SsaError> {
         let len = self.coll_op(crate::ssa::CollOp::Len, &[list]);
         let zero = self.const_i64(0);
         let icell = self.ref_new(zero);
@@ -3100,7 +3109,7 @@ impl FnBuilder {
             |bb| {
                 let i = bb.ref_get(icell);
                 let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
-                let res = bb.call_ind(clo, elem);
+                let res = body(bb, elem)?;
                 let keep = if negate { let z = bb.const_i64(0); bb.bin(BinOp::Eq, res, z) } else { res };
                 bb.if_else(keep,
                     |c| { c.builtin(crate::ir::B::Append, &[acc, elem], Ty::Unit); Ok(()) },
@@ -3114,8 +3123,9 @@ impl FnBuilder {
         Ok(acc)
     }
 
-    /// `fold(init, clo(acc, x)) -> acc` (also the basis for reduce/sumOf/any/all/countIf).
-    pub fn emit_fold(&mut self, list: Reg, init: Reg, clo: Reg) -> Result<Reg, SsaError> {
+    /// `fold(init, (acc,x) -> acc)` (also the basis for reduce/sumOf/any/all/countIf).
+    pub fn emit_fold_with<FB>(&mut self, list: Reg, init: Reg, mut body: FB) -> Result<Reg, SsaError>
+    where FB: FnMut(&mut FnBuilder, Reg, Reg) -> Result<Reg, SsaError> {
         let len = self.coll_op(crate::ssa::CollOp::Len, &[list]);
         let zero = self.const_i64(0);
         let icell = self.ref_new(zero);
@@ -3126,7 +3136,7 @@ impl FnBuilder {
                 let i = bb.ref_get(icell);
                 let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
                 let cur = bb.ref_get(acc);
-                let nv = bb.call_ind2(clo, cur, elem);
+                let nv = body(bb, cur, elem)?;
                 bb.ref_set(acc, nv);
                 let one = bb.const_i64(1);
                 let ni = bb.bin(BinOp::Add, i, one);
@@ -3135,6 +3145,17 @@ impl FnBuilder {
             },
         )?;
         Ok(self.ref_get(acc))
+    }
+
+    /// Convenience wrappers for a closure VALUE (`clo`): adapt to the body-builder form.
+    pub fn emit_map(&mut self, list: Reg, clo: Reg) -> Result<Reg, SsaError> {
+        self.emit_map_with(list, |b, x| Ok(b.call_ind(clo, x)))
+    }
+    pub fn emit_filter(&mut self, list: Reg, clo: Reg, negate: bool) -> Result<Reg, SsaError> {
+        self.emit_filter_with(list, |b, x| Ok(b.call_ind(clo, x)), negate)
+    }
+    pub fn emit_fold(&mut self, list: Reg, init: Reg, clo: Reg) -> Result<Reg, SsaError> {
+        self.emit_fold_with(list, init, |b, acc, x| Ok(b.call_ind2(clo, acc, x)))
     }
 
     /// `for var in start..end { body }` with correct `continue` semantics: a `continue` jumps

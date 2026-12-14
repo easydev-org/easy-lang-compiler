@@ -5,13 +5,13 @@
 // field) was not recognised as a list. Fix: track which field NAMES receive a list value (any
 // FieldSet/ObjSet of a list), program-wide (so a struct returned from one function can have its
 // list field printed in another); a FieldGet/ObjGet of such a field is a list and prints `[...]`.
-use easy_lang_compiler::{quartz, ssa_native};
+use easy_lang_compiler::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = quartz::lower_ssa(src).expect("lower");
+    let p = lang0003::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/struct_listfield_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
@@ -24,7 +24,7 @@ fn native(src: &str, tag: &str) -> String {
 #[test]
 fn struct_list_field_prints_matching_interpreter() {
     let src = "struct P { var xs: [Int]; var n: Int; }\nfunc main() { var p: P = P(); p.xs = [1, 2, 3]; p.n = 9; print(p.xs); print(p.n); }";
-    let out = quartz::run(src).unwrap();
+    let out = lang0003::run(src).unwrap();
     assert_eq!(out[0], "[1, 2, 3]");
     assert_eq!(out[1], "9");
     assert_eq!(native(src, "d"), "[1, 2, 3],9");
@@ -34,7 +34,7 @@ fn struct_list_field_prints_matching_interpreter() {
 fn returned_struct_list_field_prints() {
     // The list field is set in `mk` and printed in `main` — needs cross-function field-list info.
     let src = "struct P { var xs: [Int]; }\nfunc mk() -> P { var p: P = P(); p.xs = [4, 5]; return p; }\nfunc main() { var p: P = mk(); print(p.xs); }";
-    assert_eq!(quartz::run(src).unwrap()[0], "[4, 5]");
+    assert_eq!(lang0003::run(src).unwrap()[0], "[4, 5]");
     assert_eq!(native(src, "r"), "[4, 5]");
 }
 

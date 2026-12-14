@@ -1,9 +1,9 @@
-use easy_lang_compiler::{flint_ssa, ssa_native};
+use easy_lang_compiler::{lang0000_ssa, ssa_native};
 #[test]
 fn os_arena_on_ssa_native() {
     let _p = format!("/tmp/osa_{}.elf", uniq_tmp());
     let src = std::fs::read_to_string("examples/os_arena.fl").unwrap();
-    let p = flint_ssa::lower_ssa(&src).unwrap();
+    let p = lang0000_ssa::lower_ssa(&src).unwrap();
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).unwrap();
     std::fs::write(&_p, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&_p).status().unwrap();

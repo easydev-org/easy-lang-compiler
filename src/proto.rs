@@ -100,7 +100,7 @@ impl P {
 fn parse_type(p: &mut P) -> Result<Type, String> {
     let repeated = if let Some(T::Repeated) = p.peek() { p.i += 1; true } else { false };
     let base = match p.peek().cloned() {
-        Some(T::IntTy(name)) => { p.i += 1; crate::flint_ty::int_ty_from_name(&name).map(|t| match t { crate::flint_ty::Ty::Int { bits, signed } => Type::Int { bits, signed }, _ => Type::I64 }).unwrap_or(Type::I64) }
+        Some(T::IntTy(name)) => { p.i += 1; crate::lang0000_ty::int_ty_from_name(&name).map(|t| match t { crate::lang0000_ty::Ty::Int { bits, signed } => Type::Int { bits, signed }, _ => Type::I64 }).unwrap_or(Type::I64) }
         Some(T::Bool) => { p.i += 1; Type::Bool }
         Some(T::Str) => { p.i += 1; Type::Str }
         Some(T::LBracket) => { p.i += 1; let e = parse_type(p)?; p.eat(&T::RBracket)?; return Ok(Type::List(alloc::boxed::Box::new(e))); }

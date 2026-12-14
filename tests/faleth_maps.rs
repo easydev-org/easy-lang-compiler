@@ -1,9 +1,9 @@
 // Faleth (systems tier) maps: `{k: v}` literals with get/insert/keys/values, plus the aligned list
 // combinators distinct/take/drop/zip/enumerate. Verified on the interpreter and native AOT.
-use easy_lang_compiler::{flint_ssa, ssa, ssa_native};
+use easy_lang_compiler::{lang0000_ssa, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
-    let p = flint_ssa::lower_ssa(src).expect("faleth lower");
+    let p = lang0000_ssa::lower_ssa(src).expect("faleth lower");
     ssa::Interp::run_program(&p).expect("run")
 }
 
@@ -11,7 +11,7 @@ fn native_out(src: &str) -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = flint_ssa::lower_ssa(src).expect("faleth lower");
+    let p = lang0000_ssa::lower_ssa(src).expect("faleth lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/faleth_out_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
@@ -25,7 +25,7 @@ fn native_exit(src: &str) -> i32 {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = flint_ssa::lower_ssa(src).expect("faleth lower");
+    let p = lang0000_ssa::lower_ssa(src).expect("faleth lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/faleth_map_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

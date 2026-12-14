@@ -16,13 +16,13 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::flint_ty::{StructDef, Ty, TyCtx};
+use crate::lang0000_ty::{StructDef, Ty, TyCtx};
 use crate::frontend::{Block, Expr, Func, Program, Stmt, SwitchPat};
 use crate::module::ModuleSet;
 
-fn parse_ty(t: &str) -> Result<Ty, String> { crate::flint_ty::parse_ty_text(t) }
+fn parse_ty(t: &str) -> Result<Ty, String> { crate::lang0000_ty::parse_ty_text(t) }
 
-fn ty_name(t: &Ty) -> String { crate::flint_ty::ty_text(t) }
+fn ty_name(t: &Ty) -> String { crate::lang0000_ty::ty_text(t) }
 
 /// Numeric = arithmetic-operand type (i64; bool is separate).
 fn is_int(t: &Ty) -> bool {

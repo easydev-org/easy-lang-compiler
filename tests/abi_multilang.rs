@@ -3,7 +3,7 @@
 // any family frontend maps its types to the shared `types::Type` and gets version + @size + by-value/
 // by-ptr + ownership for free.
 fn jade_surface_abi(src: &str) -> easy_lang_compiler::library::LibraryAbi {
-    let surface = easy_lang_compiler::jade::abi_surface(src).expect("jade surface");
+    let surface = easy_lang_compiler::lang0001::abi_surface(src).expect("jade surface");
     easy_lang_compiler::library::library_abi_from_surface(&surface)
 }
 
@@ -33,7 +33,7 @@ fn jade_language_exports_the_same_abi() {
 fn jade_surface_has_no_flint_dependency() {
     // A pure-Jade module with only scalar/struct exports produces a valid surface with exports.
     let src = "fun export_inc(x: i64) -> i64 { return x + 1 }\nfun main() { print(1) }";
-    let surf = easy_lang_compiler::jade::abi_surface(src).unwrap();
+    let surf = easy_lang_compiler::lang0001::abi_surface(src).unwrap();
     assert_eq!(surf.exports.len(), 1);
     assert_eq!(surf.exports[0].name, "inc");
     let abi = easy_lang_compiler::library::library_abi_from_surface(&surf);

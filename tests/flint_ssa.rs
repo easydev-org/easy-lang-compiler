@@ -1,7 +1,7 @@
-use easy_lang_compiler::{flint_ssa, ssa::Interp};
+use easy_lang_compiler::{lang0000_ssa, ssa::Interp};
 
 fn interp(src: &str) -> Vec<String> {
-    let p = flint_ssa::lower_ssa(src).unwrap();
+    let p = lang0000_ssa::lower_ssa(src).unwrap();
     Interp::run_program(&p).unwrap()
 }
 
@@ -26,7 +26,7 @@ fn flint_scalar_fn_call() {
 #[test]
 fn flint_return_value() {
     // main returns 42 -> capture via run_program_full isn't exposed for return; verify lowering
-    let p = flint_ssa::lower_ssa("fn main() -> i64 { return 42; }").unwrap();
+    let p = lang0000_ssa::lower_ssa("fn main() -> i64 { return 42; }").unwrap();
     assert_eq!(p.funcs[0].name, "main");
     assert!(!p.funcs[0].blocks.is_empty());
 }

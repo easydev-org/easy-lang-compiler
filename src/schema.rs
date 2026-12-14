@@ -93,8 +93,8 @@ impl P {
     }
 }
 
-fn to_shared_int(t: crate::flint_ty::Ty) -> Type {
-    match t { crate::flint_ty::Ty::Int { bits, signed } => Type::Int { bits, signed }, _ => Type::I64 }
+fn to_shared_int(t: crate::lang0000_ty::Ty) -> Type {
+    match t { crate::lang0000_ty::Ty::Int { bits, signed } => Type::Int { bits, signed }, _ => Type::I64 }
 }
 
 fn parse_type(p: &mut P) -> Result<Type, String> {
@@ -102,7 +102,7 @@ fn parse_type(p: &mut P) -> Result<Type, String> {
         Some(Tok::Ref) => return Err(
             "schema: `ref T` is a language-internal memory construct and is not allowed in the IDL; \
              express links as `T?`, an id (u64), or an interface method".to_string()),
-        Some(Tok::Int(name)) => { p.i += 1; crate::flint_ty::int_ty_from_name(&name).map(to_shared_int).unwrap_or(Type::I64) }
+        Some(Tok::Int(name)) => { p.i += 1; crate::lang0000_ty::int_ty_from_name(&name).map(to_shared_int).unwrap_or(Type::I64) }
         Some(Tok::I64) => { p.i += 1; Type::I64 }
         Some(Tok::U64) => { p.i += 1; Type::U64 }
         Some(Tok::Bool) => { p.i += 1; Type::Bool }

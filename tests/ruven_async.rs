@@ -1,17 +1,17 @@
 // Ruven (Rust-like) async/await: an `async fn` is spawned as a task and `await f(args)` runs it to
 // completion, yielding its declared return value. Uses the shared SSA SpawnTask/Await ops that Kael
 // uses. Verified on the interpreter and native AOT.
-use easy_lang_compiler::{graphite, ssa, ssa_native};
+use easy_lang_compiler::{lang0002, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
-    ssa::Interp::run_program(&graphite::lower_ssa(src).expect("lower")).expect("run")
+    ssa::Interp::run_program(&lang0002::lower_ssa(src).expect("lower")).expect("run")
 }
 
 fn native(src: &str) -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = graphite::lower_ssa(src).expect("lower");
+    let p = lang0002::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/ruven_async_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

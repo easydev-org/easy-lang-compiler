@@ -21,7 +21,7 @@
 //! The version here is the **data-layout** version (see `docs/abi-v1.md`), not the
 //! machine/calling-convention version, which may evolve independently.
 
-use crate::flint_ty::Ty;
+use crate::lang0000_ty::Ty;
 use crate::frontend::Program;
 use crate::types::{Type, TypeDef, TypeEnv};
 use alloc::collections::BTreeMap;

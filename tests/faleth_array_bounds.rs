@@ -6,18 +6,18 @@
 // adjacent memory. Both are memory-safety holes. The frontend now threads the known length to
 // `ArrOp::IndexBounded`/`SetBounded`, and native guards `1 <= idx <= N`: an OOB read yields 0 and an
 // OOB write is a no-op. The interpreter still raises an explicit "index out of bounds" error.
-use easy_lang_compiler::{flint_ssa, ssa, ssa_native};
+use easy_lang_compiler::{lang0000_ssa, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp_ret(src: &str) -> Result<i64, String> {
-    let p = flint_ssa::lower_ssa(src).map_err(|e| format!("{e}"))?;
+    let p = lang0000_ssa::lower_ssa(src).map_err(|e| format!("{e}"))?;
     ssa::Interp::run_program_ret(&p).map(|(_o, r)| r).map_err(|e| format!("{e}"))
 }
 
 fn native(src: &str) -> (i32, String) {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = flint_ssa::lower_ssa(src).expect("faleth lower");
+    let p = lang0000_ssa::lower_ssa(src).expect("faleth lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/faleth_array_bounds_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

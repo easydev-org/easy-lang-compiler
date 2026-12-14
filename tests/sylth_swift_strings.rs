@@ -3,13 +3,13 @@
 //
 // These were unknown (only the family aliases `upper`/`lower`/`trim`/`replace`/`startsWith`/... were
 // wired). Added the Swift spellings as aliases of the existing builtins on both backends.
-use easy_lang_compiler::{quartz, ssa_native};
+use easy_lang_compiler::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = quartz::lower_ssa(src).expect("sylth lower");
+    let p = lang0003::lower_ssa(src).expect("sylth lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/sylth_str_{}_{}_{}.elf", tag, n, std::process::id());
     std::fs::write(&path, &elf).unwrap();
@@ -28,7 +28,7 @@ fn uppercased_lowercased() {
 #[test]
 fn has_prefix_suffix() {
     let p = "func main() { print(\"hello\".hasPrefix(\"he\")); print(\"hello\".hasPrefix(\"x\")); }";
-    assert_eq!(quartz::run(p).unwrap()[0..2].to_vec(), vec!["true", "false"]);
+    assert_eq!(lang0003::run(p).unwrap()[0..2].to_vec(), vec!["true", "false"]);
     assert_eq!(native(p, "pre"), "1,0");
     assert_eq!(native("func main() { print(\"hello\".hasSuffix(\"lo\")); }", "suf"), "1");
 }

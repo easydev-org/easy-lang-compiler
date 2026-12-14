@@ -3,10 +3,10 @@
 // (`parts[i].len()`, `parts[i].upper()`), on both the interpreter and native AOT. Before this,
 // split produced a list whose elements could not be read back as strings (mini_ssa had no
 // list-of-str var kind).
-use easy_lang_compiler::{basalt, ssa, ssa_native};
+use easy_lang_compiler::{lang0004, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
-    let p = basalt::to_ssa(src).expect("gorn lower");
+    let p = lang0004::to_ssa(src).expect("gorn lower");
     ssa::Interp::run_program(&p).expect("run")
 }
 
@@ -14,7 +14,7 @@ fn native(src: &str) -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = basalt::to_ssa(src).expect("gorn lower");
+    let p = lang0004::to_ssa(src).expect("gorn lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/gorn_split_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

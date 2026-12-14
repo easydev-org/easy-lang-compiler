@@ -19,7 +19,7 @@ fn eleven_languages_one_ssa_pipeline() {
     assert_eq!(run(mica), vec!["3".to_string()]);
 
     // Jade (Result): Ok/Err + `?` propagation.
-    let jade = easy_lang_compiler::jade::lower_ssa("fun parse(s: i64) -> Result<i64, str> { if s < 0 { return Err(\"neg\") }\nreturn Ok(s) }\nfun run2(s: i64) -> Result<i64, str> { val v: i64 = parse(s)?\nreturn Ok(v + 1) }\nfun main() { print(run2(41)) }").unwrap();
+    let jade = easy_lang_compiler::lang0001::lower_ssa("fun parse(s: i64) -> Result<i64, str> { if s < 0 { return Err(\"neg\") }\nreturn Ok(s) }\nfun run2(s: i64) -> Result<i64, str> { val v: i64 = parse(s)?\nreturn Ok(v + 1) }\nfun main() { print(run2(41)) }").unwrap();
     assert_eq!(run(jade), vec!["Ok(42)".to_string()]);
 
     // Obsidian (HM + modules): module field access.
@@ -35,13 +35,13 @@ fn eleven_languages_one_ssa_pipeline() {
     assert_eq!(run(tourmaline), vec!["[11 21 31]".to_string()]);
 
     // Quartz (identity objects + ARC): object field + live=0.
-    let qp = easy_lang_compiler::quartz::lower_ssa("class Box { var v: Int\n}\nfunc main() { var a: Box = Box(); a.v = 5; print(a.v); }").unwrap();
+    let qp = easy_lang_compiler::lang0003::lower_ssa("class Box { var v: Int\n}\nfunc main() { var a: Box = Box(); a.v = 5; print(a.v); }").unwrap();
     let qit = easy_lang_compiler::ssa::Interp::run_program_full(&qp).unwrap();
     assert_eq!(qit.output, vec!["5".to_string()]);
     assert_eq!(qit.live_objects(), 0);
 
     // Graphite (ownership-checked): moves + copy.
-    let graph = easy_lang_compiler::graphite::lower_ssa("fn main() { let a: i64 = 40; let b: i64 = a; print(a + b); }").unwrap();
+    let graph = easy_lang_compiler::lang0002::lower_ssa("fn main() { let a: i64 = 40; let b: i64 = a; print(a + b); }").unwrap();
     assert_eq!(run(graph), vec!["80".to_string()]);
 
     // Amber (event loop + generational GC): microtask runs after sync code.
@@ -54,7 +54,7 @@ fn eleven_languages_one_ssa_pipeline() {
     assert_eq!(run(on), vec!["hi=5".to_string()]);
 
     // Flint (scalar subset): arithmetic + fn call lower to SSA.
-    let fp = easy_lang_compiler::flint_ssa::lower_ssa("fn sq(x: i64) -> i64 { return x * x; } fn main() -> i64 { print(sq(7)); return 0; }").unwrap();
+    let fp = easy_lang_compiler::lang0000_ssa::lower_ssa("fn sq(x: i64) -> i64 { return x * x; } fn main() -> i64 { print(sq(7)); return 0; }").unwrap();
     assert_eq!(run(fp), vec!["49".to_string()]);
 
     // All eleven produced programs of the SAME IR type and ran on the SAME interpreter.

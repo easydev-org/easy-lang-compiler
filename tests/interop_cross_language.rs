@@ -1,7 +1,7 @@
 // Real cross-language calls in ONE static ELF (zero marshalling, direct call): a caller in one core
 // language calls an `export fn` from another. This is the documented in-process path of
 // docs/language-comparison.md §6 (the typed boundary: scalars by value, structs by pointer).
-use easy_lang_compiler::{compile_source_for, compile_source_with_modules, basalt};
+use easy_lang_compiler::{compile_source_for, compile_source_with_modules, lang0004};
 use easy_elf::Target;
 
 fn run_main(src: &str, mods: &[(&str, &str)]) -> i32 {
@@ -25,11 +25,11 @@ const FALETH_LIB: &str = "export fn twice(x: i64) -> i64 { return x * 2; }\nexpo
 fn gorn_calls_faleth_in_one_elf() {
     // Gorn caller -> Faleth library, one static binary, direct call.
     let gorn = "func main() -> i64 { return lib.twice(21) }";
-    let flint_src = basalt::to_flint(gorn).unwrap();
+    let flint_src = lang0004::to_flint(gorn).unwrap();
     assert_eq!(run_main(&flint_src, &[("lib", FALETH_LIB)]), 42, "Gorn -> Faleth twice(21)=42");
     // and a 3-arg call
     let gorn2 = "func main() -> i64 { return lib.add3(10, 20, 12) }";
-    let flint_src2 = basalt::to_flint(gorn2).unwrap();
+    let flint_src2 = lang0004::to_flint(gorn2).unwrap();
     assert_eq!(run_main(&flint_src2, &[("lib", FALETH_LIB)]), 42, "Gorn -> Faleth add3=42");
 }
 

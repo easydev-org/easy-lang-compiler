@@ -4,13 +4,13 @@
 //   minByOrNull/maxByOrNull(lambda) -> element whose key(lambda) is smallest/largest (0 if empty)
 //   takeWhile(pred) -> longest prefix satisfying pred
 //   dropWhile(pred) -> the suffix after the first element that fails pred
-use easy_lang_compiler::{jade, ssa_native};
+use easy_lang_compiler::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = jade::lower_ssa(src).expect("kael lower");
+    let p = lang0001::lower_ssa(src).expect("kael lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/kael_bywhile_{}_{}_{}.elf", tag, n, std::process::id());
     std::fs::write(&path, &elf).unwrap();
@@ -23,7 +23,7 @@ fn native(src: &str, tag: &str) -> String {
 #[test]
 fn min_max_by() {
     let src = "fun main() { println([3,1,2].minByOrNull { it }); println([3,1,2].maxByOrNull { it }) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["1", "3"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["1", "3"]);
     assert_eq!(native(src, "mm"), "1,3");
 }
 
@@ -36,14 +36,14 @@ fn min_by_negative_key() {
 #[test]
 fn take_while() {
     let src = "fun main() { println([1,2,3,4].takeWhile { it < 3 }) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["[1, 2]"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["[1, 2]"]);
     assert_eq!(native(src, "take"), "[1, 2]");
 }
 
 #[test]
 fn drop_while() {
     let src = "fun main() { println([1,2,3,4].dropWhile { it < 3 }) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["[3, 4]"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["[3, 4]"]);
     assert_eq!(native(src, "drop"), "[3, 4]");
 }
 

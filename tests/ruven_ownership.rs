@@ -1,7 +1,7 @@
 // Ruven's defining feature: a compile-time OWNERSHIP / BORROW checker that rejects the classic
 // memory errors before codegen. Each case asserts accept-vs-reject (a soundness contract).
-use easy_lang_compiler::graphite;
-fn errs(src: &str) -> bool { graphite::run(src).is_err() }
+use easy_lang_compiler::lang0002;
+fn errs(src: &str) -> bool { lang0002::run(src).is_err() }
 
 #[test]
 fn rejects_use_after_move() {
@@ -140,7 +140,7 @@ fn rejects_reading_an_index_while_it_is_mutably_borrowed() {
 
 #[test]
 fn index_borrow_runs_and_reads_the_right_element() {
-    assert_eq!(graphite::run("fn main() { let a: [i64] = [10, 20, 30]; let r: &i64 = &a[1]; print(*r); }").unwrap(), vec!["20"]);
+    assert_eq!(lang0002::run("fn main() { let a: [i64] = [10, 20, 30]; let r: &i64 = &a[1]; print(*r); }").unwrap(), vec!["20"]);
 }
 
 // ---- nested field × index borrow combinations ----
@@ -165,5 +165,5 @@ fn allows_split_borrows_of_sibling_fields_in_a_nested_struct() {
 #[test]
 fn nested_field_index_split_runs_and_reads_the_right_element() {
     // The accepted split must also produce correct runtime output (reads element 1 = 2).
-    assert_eq!(graphite::run("struct S { a: [i64] }\nfn main() { let mut s: S = S { a: [1, 2, 3] }; let r: &mut i64 = &mut s.a[0]; print(s.a[1]); }").unwrap(), vec!["2"]);
+    assert_eq!(lang0002::run("struct S { a: [i64] }\nfn main() { let mut s: S = S { a: [1, 2, 3] }; let r: &mut i64 = &mut s.a[0]; print(s.a[1]); }").unwrap(), vec!["2"]);
 }

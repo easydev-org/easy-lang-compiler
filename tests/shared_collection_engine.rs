@@ -2,7 +2,7 @@
 // `ssa::FnBuilder::emit_map_with/emit_filter_with/emit_fold_with` from existing low-level IR
 // primitives, and each frontend (Kael/Ruven/Sylth) just supplies its lambda body. These tests pin
 // that the three languages produce the SAME results through that single engine on both backends.
-use easy_lang_compiler::{jade, graphite, quartz, ssa_native};
+use easy_lang_compiler::{lang0001, lang0002, lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(p: &easy_lang_compiler::ssa::Program, tag: &str) -> String {
@@ -20,32 +20,32 @@ fn native(p: &easy_lang_compiler::ssa::Program, tag: &str) -> String {
 #[test]
 fn kael_shared_engine() {
     let map = "fun main() { println([1,2,3].map { it * 2 }) }";
-    assert_eq!(jade::run(map).unwrap(), vec!["[2, 4, 6]"]);
-    assert_eq!(native(&jade::lower_ssa(map).unwrap(), "kmap"), "[2, 4, 6]");
+    assert_eq!(lang0001::run(map).unwrap(), vec!["[2, 4, 6]"]);
+    assert_eq!(native(&lang0001::lower_ssa(map).unwrap(), "kmap"), "[2, 4, 6]");
     let filt = "fun main() { println([1,2,3,4].filter { it % 2 == 0 }) }";
-    assert_eq!(native(&jade::lower_ssa(filt).unwrap(), "kfilt"), "[2, 4]");
+    assert_eq!(native(&lang0001::lower_ssa(filt).unwrap(), "kfilt"), "[2, 4]");
     let fold = "fun main() { println([1,2,3].fold(0) { a, b -> a + b }) }";
-    assert_eq!(native(&jade::lower_ssa(fold).unwrap(), "kfold"), "6");
+    assert_eq!(native(&lang0001::lower_ssa(fold).unwrap(), "kfold"), "6");
 }
 
 #[test]
 fn ruven_shared_engine() {
     let map = "fn main() { let xs: [i64] = [1,2,3]; let ys: [i64] = xs.map(|x| x * 2); print(len(ys)); print(ys[2]); }";
-    assert_eq!(graphite::run(map).unwrap(), vec!["3", "6"]);
-    assert_eq!(native(&graphite::lower_ssa(map).unwrap(), "rmap"), "3,6");
+    assert_eq!(lang0002::run(map).unwrap(), vec!["3", "6"]);
+    assert_eq!(native(&lang0002::lower_ssa(map).unwrap(), "rmap"), "3,6");
     let filt = "fn main() { let xs: [i64] = [1,2,3,4]; let ys: [i64] = xs.filter(|x| x % 2 == 0); print(len(ys)); }";
-    assert_eq!(native(&graphite::lower_ssa(filt).unwrap(), "rfilt"), "2");
+    assert_eq!(native(&lang0002::lower_ssa(filt).unwrap(), "rfilt"), "2");
     let fold = "fn main() { let xs: [i64] = [1,2,3]; print(xs.fold(0, |a, x| a + x)); }";
-    assert_eq!(native(&graphite::lower_ssa(fold).unwrap(), "rfold"), "6");
+    assert_eq!(native(&lang0002::lower_ssa(fold).unwrap(), "rfold"), "6");
 }
 
 #[test]
 fn sylth_shared_engine() {
     let map = "func main() { let xs: [Int] = [1,2,3]; let ys: [Int] = xs.map { x in x * 2 }; print(ys.count); }";
-    assert_eq!(quartz::run(map).unwrap()[0], "3");
-    assert_eq!(native(&quartz::lower_ssa(map).unwrap(), "smap"), "3");
+    assert_eq!(lang0003::run(map).unwrap()[0], "3");
+    assert_eq!(native(&lang0003::lower_ssa(map).unwrap(), "smap"), "3");
     let filt = "func main() { let xs: [Int] = [1,2,3,4]; let ys: [Int] = xs.filter { x in x % 2 == 0 }; print(ys.count); }";
-    assert_eq!(native(&quartz::lower_ssa(filt).unwrap(), "sfilt"), "2");
+    assert_eq!(native(&lang0003::lower_ssa(filt).unwrap(), "sfilt"), "2");
     let fold = "func main() { let xs: [Int] = [1,2,3]; print(xs.fold(0) { a, x in a + x }); }";
-    assert_eq!(native(&quartz::lower_ssa(fold).unwrap(), "sfold"), "6");
+    assert_eq!(native(&lang0003::lower_ssa(fold).unwrap(), "sfold"), "6");
 }

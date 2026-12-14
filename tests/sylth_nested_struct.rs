@@ -6,13 +6,13 @@
 // inner struct kind and `o.i.v` fell back to the class/object path (`ObjGet` on a cell) instead of
 // chaining `field_get` into the inner record. Fix: `field_kind` also resolves STRUCT fields, so
 // `Expr::Field` returns the inner `K::Struct(ix)` and `o.i.v` reads the nested record correctly.
-use easy_lang_compiler::{quartz, ssa_native};
+use easy_lang_compiler::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = quartz::lower_ssa(src).expect("lower");
+    let p = lang0003::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/nested_struct_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
@@ -25,14 +25,14 @@ fn native(src: &str, tag: &str) -> String {
 #[test]
 fn nested_struct_set_then_read_matches_interpreter() {
     let src = "struct Inner { var v: Int; }\nstruct Outer { var i: Inner; var n: Int; }\nfunc main() { var o: Outer = Outer(); o.i = Inner(); o.i.v = 7; o.n = 9; print(o.i.v); print(o.n); }";
-    assert_eq!(quartz::run(src).unwrap()[0..2].to_vec(), vec!["7", "9"]);
+    assert_eq!(lang0003::run(src).unwrap()[0..2].to_vec(), vec!["7", "9"]);
     assert_eq!(native(src, "set"), "7,9");
 }
 
 #[test]
 fn build_inner_then_assign_into_outer_field() {
     let src = "struct Inner { var v: Int; }\nstruct Outer { var i: Inner; }\nfunc main() { var inn: Inner = Inner(); inn.v = 7; var o: Outer = Outer(); o.i = inn; print(o.i.v); }";
-    assert_eq!(quartz::run(src).unwrap()[0], "7");
+    assert_eq!(lang0003::run(src).unwrap()[0], "7");
     assert_eq!(native(src, "bta"), "7");
 }
 
@@ -46,7 +46,7 @@ fn nested_struct_read_without_write_uses_default() {
 #[test]
 fn three_level_nesting() {
     let src = "struct A { var x: Int; }\nstruct B { var a: A; }\nstruct C { var b: B; }\nfunc main() { var c: C = C(); c.b = B(); c.b.a = A(); c.b.a.x = 42; print(c.b.a.x); }";
-    assert_eq!(quartz::run(src).unwrap()[0], "42");
+    assert_eq!(lang0003::run(src).unwrap()[0], "42");
     assert_eq!(native(src, "deep"), "42");
 }
 

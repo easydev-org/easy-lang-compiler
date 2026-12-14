@@ -12,13 +12,13 @@
 //    ("Apply on non-static closure" before the dynamic-call path, then SIGSEGV). Fixed by using the
 //    176-byte base for Linux and always emitting the data-segment layout; the dynamic call path now
 //    uses an indirect call through the code pointer.
-use easy_lang_compiler::{jade, ssa_native};
+use easy_lang_compiler::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = jade::lower_ssa(src).expect("kael lower");
+    let p = lang0001::lower_ssa(src).expect("kael lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/kael_hof_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
@@ -31,7 +31,7 @@ fn native(src: &str, tag: &str) -> String {
 #[test]
 fn implicit_it_lambda_map_filter() {
     let src = "fun main() { println([1,2,3].map { it * 2 }); println([1,2,3,4].filter { it % 2 == 0 }) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["[2, 4, 6]", "[2, 4]"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["[2, 4, 6]", "[2, 4]"]);
     assert_eq!(native(src, "it"), "[2, 4, 6],[2, 4]");
 }
 
@@ -44,14 +44,14 @@ fn implicit_it_any_all() {
 #[test]
 fn explicit_lambda_still_works() {
     let src = "fun main() { println([1,2,3].fold(0) { a, b -> a + b }) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["6"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["6"]);
     assert_eq!(native(src, "fold"), "6");
 }
 
 #[test]
 fn user_hof_native() {
     let src = "fun ap(f: (i64) -> i64, x: i64) -> i64 { return f(x) }\nfun main() { println(ap({ n -> n * 3 }, 5)) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["15"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["15"]);
     assert_eq!(native(src, "hof"), "15");
 }
 
@@ -64,7 +64,7 @@ fn user_hof_implicit_it_native() {
 #[test]
 fn chained_implicit_lambdas() {
     let src = "fun main() { println([1,2,3].map { it * it }.filter { it > 2 }) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["[4, 9]"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["[4, 9]"]);
     assert_eq!(native(src, "chain"), "[4, 9]");
 }
 
@@ -82,7 +82,7 @@ fn capturing_closure_crosses_a_function_boundary() {
     // captures to prepend — previously this returned 10 (the arg alone) because the code pointer
     // carried no capture count. Now 5 + 100 = 105.
     let src = "fun ap(f: (i64) -> i64, x: i64) -> i64 { return f(x) }\nfun main() { val k = 100\nprintln(ap({ n -> n + k }, 5)) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["105"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["105"]);
     assert_eq!(native(src, "cap1"), "105");
 }
 
@@ -90,7 +90,7 @@ fn capturing_closure_crosses_a_function_boundary() {
 fn capturing_closure_with_two_captures_crosses_boundary() {
     // Two captured variables -> ncaps = 2 -> 5 + 10 + 20 = 35.
     let src = "fun ap(f: (i64) -> i64, x: i64) -> i64 { return f(x) }\nfun main() { val a = 10\nval b = 20\nprintln(ap({ n -> n + a + b }, 5)) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["35"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["35"]);
     assert_eq!(native(src, "cap2"), "35");
 }
 
@@ -98,14 +98,14 @@ fn capturing_closure_with_two_captures_crosses_boundary() {
 fn five_captures_cross_boundary() {
     // >4 captures used to fall back to the 4-capture case (wrong args). Now unrolled up to 16.
     let src = "fun ap(f: (i64) -> i64, x: i64) -> i64 { return f(x) }\nfun main() { val a=1\nval b=2\nval c=3\nval d=4\nval e=5\nprintln(ap({ n -> n + a + b + c + d + e }, 10)) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["25"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["25"]);
     assert_eq!(native(src, "cap5"), "25");
 }
 
 #[test]
 fn ten_captures_cross_boundary() {
     let src = "fun ap(f: (i64) -> i64, x: i64) -> i64 { return f(x) }\nfun main() { val a=1\nval b=2\nval c=3\nval d=4\nval e=5\nval g=6\nval h=7\nval i=8\nval j=9\nval l=10\nprintln(ap({ n -> n + a+b+c+d+e+g+h+i+j+l }, 0)) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["55"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["55"]);
     assert_eq!(native(src, "cap10"), "55");
 }
 

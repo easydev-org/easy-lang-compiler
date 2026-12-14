@@ -5,13 +5,13 @@
 // add `Stmt::Break` / `Stmt::Continue`, parse `break;` / `continue;`, accept them in the checker, and
 // lower to the SSA builder's `break_loop` / `continue_loop` (which jump to the innermost loop's exit /
 // head, threading the loop's live variables). Verified on the interpreter and native AOT.
-use easy_lang_compiler::{quartz, ssa_native};
+use easy_lang_compiler::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = quartz::lower_ssa(src).expect("lower");
+    let p = lang0003::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/sylth_bc_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
@@ -24,14 +24,14 @@ fn native(src: &str, tag: &str) -> String {
 #[test]
 fn break_exits_while_loop() {
     let src = "func main() { var i: Int = 0; while i < 10 { if i == 3 { break; } print(i); i = i + 1; } }";
-    assert_eq!(quartz::run(src).unwrap()[0..3].to_vec(), vec!["0", "1", "2"]);
+    assert_eq!(lang0003::run(src).unwrap()[0..3].to_vec(), vec!["0", "1", "2"]);
     assert_eq!(native(src, "wbreak"), "0,1,2");
 }
 
 #[test]
 fn continue_skips_the_rest_of_the_iteration() {
     let src = "func main() { var i: Int = 0; while i < 6 { i = i + 1; if i == 3 { continue; } print(i); } }";
-    assert_eq!(quartz::run(src).unwrap()[0..5].to_vec(), vec!["1", "2", "4", "5", "6"]);
+    assert_eq!(lang0003::run(src).unwrap()[0..5].to_vec(), vec!["1", "2", "4", "5", "6"]);
     assert_eq!(native(src, "wcont"), "1,2,4,5,6");
 }
 

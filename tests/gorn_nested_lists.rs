@@ -2,10 +2,10 @@
 // list-of-list, so `z[0]` yields a list and `z[0][1]` reads the inner element; and a list-producing
 // method supports DIRECT postfix chaining (`xs.map(..).filter(..)`, `a.zip(b)[0][1]`) instead of
 // requiring an intermediate variable. Verified on the interpreter and native AOT.
-use easy_lang_compiler::{basalt, ssa, ssa_native};
+use easy_lang_compiler::{lang0004, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
-    let p = basalt::to_ssa(src).expect("gorn lower");
+    let p = lang0004::to_ssa(src).expect("gorn lower");
     ssa::Interp::run_program(&p).expect("run")
 }
 
@@ -13,7 +13,7 @@ fn native(src: &str) -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = basalt::to_ssa(src).expect("gorn lower");
+    let p = lang0004::to_ssa(src).expect("gorn lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/gorn_nested_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

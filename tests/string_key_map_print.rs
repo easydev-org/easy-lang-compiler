@@ -7,13 +7,13 @@
 // keys at even operand positions — not `DictSet`. Fix: `str_list_regs` marks `Keys(dict)` as a
 // str-list when the dict was built (`NewDict` dest reg) with string keys, and a fixpoint resolves the
 // mutual dependency between `str_set` (a str-list's element is Str) and `str_list_set`.
-use easy_lang_compiler::{quartz, ssa_native};
+use easy_lang_compiler::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = quartz::lower_ssa(src).expect("lower");
+    let p = lang0003::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/skeys_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
@@ -26,14 +26,14 @@ fn native(src: &str, tag: &str) -> String {
 #[test]
 fn string_key_map_keys_element_prints_as_text() {
     let src = "func main() { let m: {Str: Int} = {\"a\": 1, \"b\": 2}; let ks: [Str] = m.keys(); print(ks[0]); print(ks[1]); }";
-    assert_eq!(quartz::run(src).unwrap()[0..2].to_vec(), vec!["a", "b"]);
+    assert_eq!(lang0003::run(src).unwrap()[0..2].to_vec(), vec!["a", "b"]);
     assert_eq!(native(src, "e"), "a,b");
 }
 
 #[test]
 fn string_key_map_keys_whole_prints_as_text() {
     let src = "func main() { let m: {Str: Int} = {\"a\": 1, \"b\": 2}; print(m.keys()); }";
-    assert_eq!(quartz::run(src).unwrap()[0], "[a, b]");
+    assert_eq!(lang0003::run(src).unwrap()[0], "[a, b]");
     assert_eq!(native(src, "w"), "[a, b]");
 }
 

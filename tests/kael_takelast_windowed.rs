@@ -6,13 +6,13 @@
 //   dropLast(n) -> all but the last min(n,len)   (clamped)
 //   windowed(n[, step]) -> windows of size n starting every `step` (default 1); count is
 //                          (len-n)/step + 1 when len>=n else 0.
-use easy_lang_compiler::{jade, ssa_native};
+use easy_lang_compiler::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = jade::lower_ssa(src).expect("kael lower");
+    let p = lang0001::lower_ssa(src).expect("kael lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/kael_tailwin_{}_{}_{}.elf", tag, n, std::process::id());
     std::fs::write(&path, &elf).unwrap();
@@ -25,14 +25,14 @@ fn native(src: &str, tag: &str) -> String {
 #[test]
 fn take_last() {
     let src = "fun main() { println([1,2,3,4].takeLast(2)) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["[3, 4]"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["[3, 4]"]);
     assert_eq!(native(src, "tl"), "[3, 4]");
 }
 
 #[test]
 fn drop_last() {
     let src = "fun main() { println([1,2,3,4].dropLast(2)) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["[1, 2]"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["[1, 2]"]);
     assert_eq!(native(src, "dl"), "[1, 2]");
 }
 
@@ -51,7 +51,7 @@ fn windowed_default_step() {
 #[test]
 fn windowed_with_step() {
     let src = "fun main() { println([1,2,3,4,5].windowed(2, 2)) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["[[1, 2], [3, 4]]"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["[[1, 2], [3, 4]]"]);
     assert_eq!(native(src, "w2"), "[[1, 2], [3, 4]]");
     assert_eq!(native("fun main() { println([1,2,3,4,5,6].windowed(3, 2)) }", "w3"), "[[1, 2, 3], [3, 4, 5]]");
 }

@@ -2689,8 +2689,7 @@ impl FnBuilder {
         r
     }
     /// `dst = a[i, j, …]` (args = array then indices). The interpreter bounds-checks via the array's
-    /// shape; native has no shape metadata, so callers that know the length should use
-    /// `arr_index_bounded` to also pass it for a native-side guard.
+    /// shape; native has no shape metadata, so callers that know the length should use /// `arr_index_bounded` to also pass it for a native-side guard.
     pub fn arr_index(&mut self, args: &[Reg]) -> Reg {
         let r = self.fresh(Ty::Unit);
         self.push(Inst::ArrOp(r, ArrOp::Index, args.to_vec()));

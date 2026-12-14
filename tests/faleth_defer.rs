@@ -1,12 +1,12 @@
 // Faleth's distinctive `defer`: registered actions run LIFO at block exit and on `return`, and
 // (Go semantics) capture their ARGUMENTS at defer time, not at run time. Interpreter + native AOT.
-use easy_lang_compiler::{flint_ssa, ssa, ssa_native};
-fn interp(src: &str) -> Vec<String> { ssa::Interp::run_program(&flint_ssa::lower_ssa(src).expect("lower")).expect("run") }
+use easy_lang_compiler::{lang0000_ssa, ssa, ssa_native};
+fn interp(src: &str) -> Vec<String> { ssa::Interp::run_program(&lang0000_ssa::lower_ssa(src).expect("lower")).expect("run") }
 fn native(src: &str) -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = flint_ssa::lower_ssa(src).expect("lower");
+    let p = lang0000_ssa::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/faleth_defer_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

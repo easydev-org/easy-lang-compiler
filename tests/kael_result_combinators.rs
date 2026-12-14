@@ -10,10 +10,10 @@
 //     plain (non-Result) return, so `?` there cannot propagate. It is rejected at type-check time
 //     (previously it silently dropped the error and the enclosing fn returned Ok). `try`/`catch`
 //     is the sound in-lambda alternative.
-use easy_lang_compiler::jade;
+use easy_lang_compiler::lang0001;
 
-fn run(src: &str) -> Vec<String> { jade::run(src).expect("run") }
-fn rejected(src: &str) -> bool { jade::check(src).is_err() }
+fn run(src: &str) -> Vec<String> { lang0001::run(src).expect("run") }
+fn rejected(src: &str) -> bool { lang0001::check(src).is_err() }
 
 #[test]
 fn question_mark_propagates_original_error_payload() {
@@ -120,7 +120,7 @@ fn native_out(src: &str) -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = jade::lower_ssa(src).expect("kael lower");
+    let p = lang0001::lower_ssa(src).expect("kael lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/kael_native_result_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

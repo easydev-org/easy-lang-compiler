@@ -1,17 +1,17 @@
 // Sylth (Swift-like) collections: list literals `[a, b, c]`, indexing `xs[i]`, and methods
 // len/get/first/last/sum/min/max/contains/indexOf/reversed, lowered to the shared SSA
 // CollOp/Append builtins so the ARC interpreter and native AOT agree.
-use easy_lang_compiler::{quartz, ssa_native};
+use easy_lang_compiler::{lang0003, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
-    quartz::run(src).expect("run")
+    lang0003::run(src).expect("run")
 }
 
 fn native(src: &str) -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = quartz::lower_ssa(src).expect("lower");
+    let p = lang0003::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/sylth_coll_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

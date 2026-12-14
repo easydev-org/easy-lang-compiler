@@ -4,20 +4,19 @@
 // multiple defers ran in source order rather than LIFO. `defer` was also not registered anywhere. Fix:
 // a `defer <one statement>` records that statement's token range in a per-function shared stack; on
 // every `return` (and at function fall-through, when not already terminated) the registered statements
-// run in LIFO order on a clone of the current scope. Statement bounds are found structurally because
-// the lexer drops newlines (a statement ends at `;`, a balanced `(...)` call chain, or end of block).
-use easy_lang_compiler::{mini_ssa, ssa, ssa_native};
+// run in LIFO order on a clone of the current scope. Statement bounds are found structurally because // the lexer drops newlines (a statement ends at `;`, a balanced `(...)` call chain, or end of block).
+use easy_lang_compiler::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {
-    let p = mini_ssa::golike_with_std(src).expect("gorn lower");
+    let p = lang0005::golike_with_std(src).expect("gorn lower");
     ssa::Interp::run_program(&p).expect("run")
 }
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = mini_ssa::golike_with_std(src).expect("gorn lower");
+    let p = lang0005::golike_with_std(src).expect("gorn lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/gorn_defer_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

@@ -24,7 +24,7 @@ extern crate alloc;
 pub mod types;
 pub mod abi;
 pub mod callback;
-pub mod flint_ty;
+pub mod lang0000_ty;
 pub mod module;
 pub mod library;
 pub mod ddl;
@@ -37,12 +37,12 @@ pub mod json;
 pub mod http;
 pub mod netserver;
 pub mod opal;
-pub mod basalt;
+pub mod lang0004;
 pub mod stub;
 pub mod manifest;
 pub mod callcheck;
 pub mod mock;
-pub mod flint_str;
+pub mod lang0000_str;
 pub mod frontend;
 pub mod mono;
 pub mod boundary;
@@ -58,9 +58,9 @@ pub mod wasm;
 pub mod earthvm;
 pub mod conformance;
 pub mod typecheck;
-pub mod jade;
-pub mod graphite;
-pub mod quartz;
+pub mod lang0001;
+pub mod lang0002;
+pub mod lang0003;
 pub mod diamond;
 pub mod amber;
 pub mod fluorite;
@@ -74,9 +74,9 @@ pub mod target;
 pub mod ssa;
 pub mod ssa_wasm;
 pub mod ssa_native;
-pub mod mini_ssa;
+pub mod lang0005;
 pub mod opal_ssa;
-pub mod flint_ssa;
+pub mod lang0000_ssa;
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -89,13 +89,13 @@ pub fn compile_source(source: &str) -> Result<Vec<u8>, String> {
 /// Compile to an ELF for a specific target OS (easyos or Linux). Only the base
 /// address and entry convention differ — the backend/ELF machinery is shared.
 pub fn compile_source_for(source: &str, target: easy_elf::Target) -> Result<Vec<u8>, String> {
-    let expanded = flint_str::expand(source)?;
+    let expanded = lang0000_str::expand(source)?;
     let mut program = frontend::parse(&expanded)?;
     mono::monomorphize(&mut program)?;
     // static type check, then escape checks, before codegen.
     typecheck::check(&program)?;
     borrow::check(&program)?;
-    let ssa = flint_ssa::lower_ssa(source)?;
+    let ssa = lang0000_ssa::lower_ssa(source)?;
     crate::ssa_native::compile_program_elf_for(&ssa, target)
 }
 
@@ -107,7 +107,7 @@ pub fn compile_source_with_modules(
     sources: &[(String, String)],
     target: easy_elf::Target,
 ) -> Result<Vec<u8>, String> {
-    let expanded = flint_str::expand(source)?;
+    let expanded = lang0000_str::expand(source)?;
     let mut program = frontend::parse(&expanded)?;
     let mut set = module::ModuleSet::default();
     for (name, src) in sources {
@@ -117,7 +117,7 @@ pub fn compile_source_with_modules(
     mono::monomorphize(&mut program)?;
     typecheck::check_with_modules(&program, Some(&set))?;
     borrow::check(&program)?;
-    let ssa = flint_ssa::lower_ssa_with_modules(source, sources)?;
+    let ssa = lang0000_ssa::lower_ssa_with_modules(source, sources)?;
     crate::ssa_native::compile_program_elf_for(&ssa, target)
 }
 
@@ -129,14 +129,14 @@ pub fn compile_source_with_schema(
     env: &types::TypeEnv,
     target: easy_elf::Target,
 ) -> Result<Vec<u8>, String> {
-    let expanded = flint_str::expand(source)?;
+    let expanded = lang0000_str::expand(source)?;
     let mut program = frontend::parse(&expanded)?;
     boundary::inject_schema(&mut program, env)?;
     mono::monomorphize(&mut program)?;
     boundary::check_boundary(&program, env)?;
     typecheck::check(&program)?;
     borrow::check(&program)?;
-    let ssa = flint_ssa::lower_program(&program)?;
+    let ssa = lang0000_ssa::lower_program(&program)?;
     crate::ssa_native::compile_program_elf_for(&ssa, target)
 }
 

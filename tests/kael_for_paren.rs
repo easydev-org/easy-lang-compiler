@@ -4,13 +4,13 @@
 // Previously `for (x in xs)` failed to parse ("for var, got `(`"): the parser only accepted a bare
 // identifier after `for`. Fix: accept an optional `(` before the loop variable (and an optional
 // `: Type` annotation, erased at runtime), closing the `)` before the body.
-use easy_lang_compiler::{jade, ssa_native};
+use easy_lang_compiler::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = jade::lower_ssa(src).expect("kael lower");
+    let p = lang0001::lower_ssa(src).expect("kael lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/kael_forp_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
@@ -23,7 +23,7 @@ fn native(src: &str, tag: &str) -> String {
 #[test]
 fn parenthesized_for_over_list() {
     let src = "fun main() { val xs = [1, 2, 3]\nvar s = 0\nfor (x in xs) { s = s + x }\nprintln(s) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["6"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["6"]);
     assert_eq!(native(src, "list"), "6");
 }
 
@@ -36,7 +36,7 @@ fn parenthesized_for_over_range() {
 #[test]
 fn typed_loop_variable() {
     let src = "fun main() { val xs = [10, 20]\nfor (x: i64 in xs) { println(x) } }";
-    assert_eq!(jade::run(src).unwrap(), vec!["10", "20"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["10", "20"]);
     assert_eq!(native(src, "typed"), "10,20");
 }
 

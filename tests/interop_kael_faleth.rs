@@ -1,15 +1,15 @@
 // Kael (Kotlin-like) calls a Faleth (systems) `export fn`, linked into ONE static ELF. This is the
 // in-process typed boundary (docs/language-comparison.md §6): the Kael side lowers to SSA with an
 // unresolved CallExtern; `Program::link` binds it to the Faleth export; one direct-call binary.
-use easy_lang_compiler::{jade, flint_ssa, ssa_native};
+use easy_lang_compiler::{lang0001, lang0000_ssa, ssa_native};
 use easy_elf::Target;
 
 fn run(src: &str, lib_src: &str) -> i32 {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let mut app = jade::lower_ssa(src).expect("kael lower");
-    let lib = flint_ssa::lower_ssa(lib_src).expect("faleth lower");
+    let mut app = lang0001::lower_ssa(src).expect("kael lower");
+    let lib = lang0000_ssa::lower_ssa(lib_src).expect("faleth lower");
     app.link("", lib).expect("link");
     let elf = ssa_native::compile_program_elf_for(&app, Target::Linux).expect("elf");
     let path = format!("/tmp/kael_faleth_{}_{}.elf_", n, uniq_tmp());

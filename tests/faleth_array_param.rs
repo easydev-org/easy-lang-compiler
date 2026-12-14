@@ -4,11 +4,11 @@
 // "index on unknown `xs`": a fixed-array parameter was `define`d as a scalar but never registered as
 // an aggregate, so `xs[i]` could not resolve its base. Array-typed parameters are now registered in
 // the aggregate table (Kind::Array with the known length), so element access works.
-use easy_lang_compiler::{compile_source_with_modules, flint_ssa, ssa, ssa_native};
+use easy_lang_compiler::{compile_source_with_modules, lang0000_ssa, ssa, ssa_native};
 use easy_elf::Target;
 
 fn interp_ret(src: &str) -> Result<i64, String> {
-    let p = flint_ssa::lower_ssa(src).map_err(|e| format!("{e}"))?;
+    let p = lang0000_ssa::lower_ssa(src).map_err(|e| format!("{e}"))?;
     ssa::Interp::run_program_ret(&p).map(|(_o, r)| r).map_err(|e| format!("{e}"))
 }
 
@@ -16,7 +16,7 @@ fn native(src: &str, tag: &str) -> i32 {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = flint_ssa::lower_ssa(src).expect("faleth lower");
+    let p = lang0000_ssa::lower_ssa(src).expect("faleth lower");
     let elf = ssa_native::compile_program_elf_for(&p, Target::Linux).expect("elf");
     let path = format!("/tmp/faleth_arrparam_{}_{}_{}.elf", tag, n, std::process::id());
     std::fs::write(&path, &elf).unwrap();

@@ -133,8 +133,8 @@ mod tests {
         // plugins, and the core drives them purely through the trait (no knowledge of their
         // internals): name/ext/runtime profile, check, run.
         let mut reg = Registry::new();
-        reg.add(crate::jade::plugin());
-        reg.add(crate::graphite::plugin());
+        reg.add(crate::lang0001::plugin());
+        reg.add(crate::lang0002::plugin());
         assert!(reg.count() >= 2);
 
         // Jade: typed checks reject ill-typed; valid program runs through run_typed.
@@ -469,16 +469,16 @@ pub fn builtin_by_name(name: &str) -> Option<alloc::boxed::Box<dyn Language>> {
     if !is_core_language(name) && !legacy_enabled() { return None; }
     Some(match name {
         // Function-pointer languages wrapped into the same trait.
-        "flint" => alloc::boxed::Box::new(FnLang { name: "flint", ext: "fl", gc: GcPolicy::MarkSweep, lower: crate::flint_ssa::lower_ssa }),
-        "basalt" => alloc::boxed::Box::new(FnLang { name: "basalt", ext: "bas", gc: GcPolicy::MarkSweep, lower: crate::basalt::to_ssa }),
+        "flint" => alloc::boxed::Box::new(FnLang { name: "flint", ext: "fl", gc: GcPolicy::MarkSweep, lower: crate::lang0000_ssa::lower_ssa }),
+        "basalt" => alloc::boxed::Box::new(FnLang { name: "basalt", ext: "bas", gc: GcPolicy::MarkSweep, lower: crate::lang0004::to_ssa }),
         "opal" => alloc::boxed::Box::new(FnLang { name: "opal", ext: "op", gc: GcPolicy::RefcountCycle, lower: crate::opal::to_ssa }),
-        "golike" => alloc::boxed::Box::new(FnLang { name: "golike", ext: "go", gc: GcPolicy::MarkSweep, lower: crate::mini_ssa::golike_with_std }),
-        "kotlinlike" => alloc::boxed::Box::new(FnLang { name: "kotlinlike", ext: "kt", gc: GcPolicy::RefcountCycle, lower: crate::mini_ssa::kotlinlike_with_std }),
-        "dartlike" => alloc::boxed::Box::new(FnLang { name: "dartlike", ext: "dart", gc: GcPolicy::Generational, lower: crate::mini_ssa::dartlike_with_std }),
+        "golike" => alloc::boxed::Box::new(FnLang { name: "golike", ext: "go", gc: GcPolicy::MarkSweep, lower: crate::lang0005::golike_with_std }),
+        "kotlinlike" => alloc::boxed::Box::new(FnLang { name: "kotlinlike", ext: "kt", gc: GcPolicy::RefcountCycle, lower: crate::lang0005::kotlinlike_with_std }),
+        "dartlike" => alloc::boxed::Box::new(FnLang { name: "dartlike", ext: "dart", gc: GcPolicy::Generational, lower: crate::lang0005::dartlike_with_std }),
         // Trait-object languages.
-        "jade" => crate::jade::plugin(),
-        "graphite" => crate::graphite::plugin(),
-        "quartz" => crate::quartz::plugin(),
+        "jade" => crate::lang0001::plugin(),
+        "graphite" => crate::lang0002::plugin(),
+        "quartz" => crate::lang0003::plugin(),
         "diamond" => crate::diamond::plugin(),
         "amber" => crate::amber::plugin(),
         "fluorite" => crate::fluorite::plugin(),

@@ -12,7 +12,7 @@
 //
 // Note: Faleth (the C/Zig systems tier) has no string-literal support in its frontend at all, so
 // "Faleth string return" is not an ABI bug there — it is a separate, larger feature out of scope.
-use easy_lang_compiler::{jade, mini_ssa};
+use easy_lang_compiler::{lang0001, lang0005};
 use easy_lang_compiler::ssa_native;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -28,8 +28,8 @@ fn native_out(p: easy_lang_compiler::ssa::Program, tag: &str) -> String {
     String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.trim() != "deinit").collect::<Vec<_>>().join(",")
 }
 
-fn kael(src: &str) -> String { native_out(jade::lower_ssa(src).expect("kael lower"), "k") }
-fn gorn(src: &str) -> String { native_out(mini_ssa::golike_with_std(src).expect("gorn lower"), "g") }
+fn kael(src: &str) -> String { native_out(lang0001::lower_ssa(src).expect("kael lower"), "k") }
+fn gorn(src: &str) -> String { native_out(lang0005::golike_with_std(src).expect("gorn lower"), "g") }
 
 #[test]
 fn kael_returned_string_prints_on_native() {
@@ -81,9 +81,9 @@ fn gorn_int_return_still_integer() {
 
 #[test]
 fn interpreter_agrees_for_both() {
-    assert_eq!(jade::run("fun id(x: str) -> str { return x }\nfun main() { println(id(\"hi\")) }").unwrap(), vec!["hi"]);
+    assert_eq!(lang0001::run("fun id(x: str) -> str { return x }\nfun main() { println(id(\"hi\")) }").unwrap(), vec!["hi"]);
     // Gorn's interpreter is the shared SSA interpreter.
-    let p = mini_ssa::golike_with_std("func id(x: str) -> str { return x }\nfunc main() { print(id(\"hi\")) }").unwrap();
+    let p = lang0005::golike_with_std("func id(x: str) -> str { return x }\nfunc main() { print(id(\"hi\")) }").unwrap();
     assert_eq!(easy_lang_compiler::ssa::Interp::run_program(&p).unwrap(), vec!["hi"]);
 }
 

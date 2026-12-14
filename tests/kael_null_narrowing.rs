@@ -1,7 +1,7 @@
 // Kael's defining feature: null safety via flow-narrowing. These pin the soundness AND completeness
 // of narrowing across if/else and early returns (the fixes made here). check() = accept/reject.
-use easy_lang_compiler::jade;
-fn rejected(src: &str) -> bool { jade::check(src).is_err() }
+use easy_lang_compiler::lang0001;
+fn rejected(src: &str) -> bool { lang0001::check(src).is_err() }
 
 #[test]
 fn nullable_used_as_nonnull_rejected() {
@@ -34,5 +34,5 @@ fn narrow_in_else_of_eq_null() {
 #[test]
 fn narrowed_program_runs_correctly() {
     let src = "fun f(x: Int?) -> Int { if x == null { return 0 }\n return x + 1 }\nfun main() { print(f(5)); print(f(null)) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["6", "0"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["6", "0"]);
 }

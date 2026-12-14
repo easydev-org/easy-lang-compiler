@@ -4,13 +4,13 @@
 // `5 & 3` failed to parse ("expected `)`, got `&`"). Added BinOp::{BitAnd,BitOr,BitXor,Shl,Shr} (SSA
 // interpreter + native Cranelift `band/bor/bxor/ishl/sshr` + wasm), lexer `<<`/`>>`, and parser levels
 // (or < xor < and < shift, above comparisons, below additive), with checker/lowering wiring.
-use easy_lang_compiler::{quartz, ssa_native};
+use easy_lang_compiler::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = quartz::lower_ssa(src).expect("lower");
+    let p = lang0003::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/sylth_bits_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
@@ -23,7 +23,7 @@ fn native(src: &str, tag: &str) -> String {
 #[test]
 fn and_or_xor_shifts() {
     let src = "func main() { print(5 & 3); print(5 | 2); print(5 ^ 1); print(1 << 3); print(8 >> 1); }";
-    assert_eq!(quartz::run(src).unwrap()[0..5].to_vec(), vec!["1", "7", "4", "8", "4"]);
+    assert_eq!(lang0003::run(src).unwrap()[0..5].to_vec(), vec!["1", "7", "4", "8", "4"]);
     assert_eq!(native(src, "all"), "1,7,4,8,4");
 }
 
@@ -43,7 +43,7 @@ fn shift_binds_looser_than_add() {
 fn bitwise_in_expression_and_variable() {
     let src = "func main() { let a: Int = 12; let b: Int = 10; let m: Int = a & b; print(m); print(a ^ b); }";
     // 12 & 10 = 8 ; 12 ^ 10 = 6
-    assert_eq!(quartz::run(src).unwrap()[0..2].to_vec(), vec!["8", "6"]);
+    assert_eq!(lang0003::run(src).unwrap()[0..2].to_vec(), vec!["8", "6"]);
     assert_eq!(native(src, "vars"), "8,6");
 }
 

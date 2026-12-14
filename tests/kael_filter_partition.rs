@@ -7,13 +7,13 @@
 //   rewritten to element accessors (a struct field of the same name is unaffected), and the
 //   list-of-list inference now follows a `ListGet` of a list-of-lists across blocks (and a ref-cell
 //   holding a list), so the inner lists print as lists.
-use easy_lang_compiler::{jade, ssa_native};
+use easy_lang_compiler::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = jade::lower_ssa(src).expect("kael lower");
+    let p = lang0001::lower_ssa(src).expect("kael lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/kael_filtpart_{}_{}_{}.elf", tag, n, std::process::id());
     std::fs::write(&path, &elf).unwrap();
@@ -26,17 +26,17 @@ fn native(src: &str, tag: &str) -> String {
 #[test]
 fn filter_not() {
     let src = "fun main() { println([1,2,3,4].filterNot { it % 2 == 0 }) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["[1, 3]"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["[1, 3]"]);
     assert_eq!(native(src, "fnot"), "[1, 3]");
 }
 
 #[test]
 fn partition_first_second() {
     let first = "fun main() { val p = [1,2,3,4].partition { it > 2 }\nprintln(p.first) }";
-    assert_eq!(jade::run(first).unwrap(), vec!["[3, 4]"]);
+    assert_eq!(lang0001::run(first).unwrap(), vec!["[3, 4]"]);
     assert_eq!(native(first, "pf"), "[3, 4]");
     let second = "fun main() { val p = [1,2,3,4].partition { it > 2 }\nprintln(p.second) }";
-    assert_eq!(jade::run(second).unwrap(), vec!["[1, 2]"]);
+    assert_eq!(lang0001::run(second).unwrap(), vec!["[1, 2]"]);
     assert_eq!(native(second, "ps"), "[1, 2]");
 }
 

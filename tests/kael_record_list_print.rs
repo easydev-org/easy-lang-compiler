@@ -5,13 +5,13 @@
 // a list whose elements are records (a NewList of records, or an empty NewList that only has record
 // values appended) is now recognised and printed element-by-element as `{f: v, ..}` (each element is
 // an independent heap copy, deep-copied at Append time, so no aliasing).
-use easy_lang_compiler::{jade, ssa_native};
+use easy_lang_compiler::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = jade::lower_ssa(src).expect("kael lower");
+    let p = lang0001::lower_ssa(src).expect("kael lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/kael_reclist_{}_{}_{}.elf", tag, n, std::process::id());
     std::fs::write(&path, &elf).unwrap();
@@ -24,20 +24,20 @@ fn native(src: &str, tag: &str) -> String {
 #[test]
 fn zip_result_prints_as_records() {
     let src = "fun main() { println([1,2].zip(listOf(4,5))) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["[{first: 1, second: 4}, {first: 2, second: 5}]"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["[{first: 1, second: 4}, {first: 2, second: 5}]"]);
     assert_eq!(native(src, "zip"), "[{first: 1, second: 4}, {first: 2, second: 5}]");
 }
 
 #[test]
 fn zip_three_pairs() {
     let src = "fun main() { println([1,2,3].zip(listOf(4,5,6))) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["[{first: 1, second: 4}, {first: 2, second: 5}, {first: 3, second: 6}]"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["[{first: 1, second: 4}, {first: 2, second: 5}, {first: 3, second: 6}]"]);
     assert_eq!(native(src, "zip3"), "[{first: 1, second: 4}, {first: 2, second: 5}, {first: 3, second: 6}]");
 }
 
 #[test]
 fn literal_pair_list_prints() {
     let src = "fun main() { val ps = listOf(1 to 10, 2 to 20)\nprintln(ps) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["[{first: 1, second: 10}, {first: 2, second: 20}]"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["[{first: 1, second: 10}, {first: 2, second: 20}]"]);
     assert_eq!(native(src, "pairs"), "[{first: 1, second: 10}, {first: 2, second: 20}]");
 }

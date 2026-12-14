@@ -6,16 +6,16 @@
 // are ERASED: a `T` is a wildcard the checker accepts for/from any concrete type, while the syntax,
 // arity, and bodies are fully checked. Programs then run identically on the interpreter and native
 // AOT (generics do not change codegen).
-use easy_lang_compiler::{quartz, ssa_native};
+use easy_lang_compiler::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-fn interp(src: &str) -> Vec<String> { quartz::run(src).expect("run") }
-fn rejected(src: &str) -> bool { quartz::check(src).is_err() }
+fn interp(src: &str) -> Vec<String> { lang0003::run(src).expect("run") }
+fn rejected(src: &str) -> bool { lang0003::check(src).is_err() }
 
 fn native(src: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = quartz::lower_ssa(src).expect("lower");
+    let p = lang0003::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/sylth_generic_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

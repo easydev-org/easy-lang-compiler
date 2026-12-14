@@ -2,14 +2,14 @@
 // state is reachable only through methods (message-style calls), and direct field access from
 // outside is a compile error. Methods mutate the actor's own fields; a lifted `Actor_method(self,..)`
 // executes on the actor's identity object. Interpreter + native AOT.
-use easy_lang_compiler::{quartz, ssa_native};
-fn interp(src: &str) -> Vec<String> { quartz::run(src).expect("run") }
-fn rejected(src: &str) -> bool { quartz::check(src).is_err() }
+use easy_lang_compiler::{lang0003, ssa_native};
+fn interp(src: &str) -> Vec<String> { lang0003::run(src).expect("run") }
+fn rejected(src: &str) -> bool { lang0003::check(src).is_err() }
 fn native(src: &str) -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = quartz::lower_ssa(src).expect("lower");
+    let p = lang0003::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/sylth_actor_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

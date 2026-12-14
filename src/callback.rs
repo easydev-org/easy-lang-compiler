@@ -29,8 +29,7 @@ impl Callback {
     pub fn from_pair(code_ptr: u64, user_data: u64) -> Self { Callback { code_ptr, user_data } }
 }
 
-/// Whether a `Type` is callback-shaped: a two-word value (the same layout as a callback). Callers use
-/// this to decide the boundary marshalling (copy two u64 words). Currently `str`/`[T]`/callback all
+/// Whether a `Type` is callback-shaped: a two-word value (the same layout as a callback). Callers use /// this to decide the boundary marshalling (copy two u64 words). Currently `str`/`[T]`/callback all
 /// share `(a: u64, b: u64)` — this helper documents the equivalence the ABI relies on.
 pub fn is_two_word(ty: &Type) -> bool {
     matches!(abi::layout_of(&crate::types::TypeEnv::new(), ty), Ok(l) if l.size == 16 && l.align == 8)

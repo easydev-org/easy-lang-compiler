@@ -1,7 +1,7 @@
-use easy_lang_compiler::{flint_ssa, ssa_native};
+use easy_lang_compiler::{lang0000_ssa, ssa_native};
 fn run(name: &str, src_path: &str) -> i32 {
     let src = std::fs::read_to_string(src_path).unwrap();
-    let p = flint_ssa::lower_ssa(&src).expect("lower");
+    let p = lang0000_ssa::lower_ssa(&src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/{}_{}.elf_", name, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

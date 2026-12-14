@@ -1,17 +1,17 @@
 // Sylth (Swift-like) async/await: an `async func` returns its value as a task; `await f(args)` spawns
 // it as a task and waits for the result. Uses the shared SSA SpawnTask/Await ops. Verified on the ARC
 // interpreter and native AOT.
-use easy_lang_compiler::{quartz, ssa_native};
+use easy_lang_compiler::{lang0003, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
-    quartz::run(src).expect("run")
+    lang0003::run(src).expect("run")
 }
 
 fn native(src: &str) -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = quartz::lower_ssa(src).expect("lower");
+    let p = lang0003::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/sylth_async_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

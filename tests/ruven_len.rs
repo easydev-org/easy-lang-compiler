@@ -3,13 +3,13 @@
 // `len(s)` and `len(xs)` failed to lower ("unresolved extern fn `len`"): the frontend had no builtin
 // for them and fell through to an extern call. Fix: special-case `len`/`str_len` in `Expr::Call` to
 // the shared length op, which works for both strings and lists on the interpreter and native AOT.
-use easy_lang_compiler::{graphite, ssa_native};
+use easy_lang_compiler::{lang0002, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = graphite::lower_ssa(src).expect("ruven lower");
+    let p = lang0002::lower_ssa(src).expect("ruven lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/ruven_len_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
@@ -22,21 +22,21 @@ fn native(src: &str, tag: &str) -> String {
 #[test]
 fn len_of_string() {
     let src = "fn main() { let s: str = \"hello\"; print(len(s)); }";
-    assert_eq!(graphite::run(src).unwrap(), vec!["5"]);
+    assert_eq!(lang0002::run(src).unwrap(), vec!["5"]);
     assert_eq!(native(src, "str"), "5");
 }
 
 #[test]
 fn len_of_list() {
     let src = "fn main() { let xs: [i64] = [1,2,3]; print(len(xs)); }";
-    assert_eq!(graphite::run(src).unwrap(), vec!["3"]);
+    assert_eq!(lang0002::run(src).unwrap(), vec!["3"]);
     assert_eq!(native(src, "list"), "3");
 }
 
 #[test]
 fn str_len_alias() {
     let src = "fn main() { let s: str = \"abcd\"; print(str_len(s)); }";
-    assert_eq!(graphite::run(src).unwrap(), vec!["4"]);
+    assert_eq!(lang0002::run(src).unwrap(), vec!["4"]);
     assert_eq!(native(src, "alias"), "4");
 }
 
@@ -49,7 +49,7 @@ fn len_of_empty_inputs() {
 #[test]
 fn len_usable_in_expression() {
     let src = "fn main() { let s: str = \"xyz\"; let n: i64 = len(s) + 10; print(n); }";
-    assert_eq!(graphite::run(src).unwrap(), vec!["13"]);
+    assert_eq!(lang0002::run(src).unwrap(), vec!["13"]);
     assert_eq!(native(src, "expr"), "13");
 }
 

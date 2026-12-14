@@ -10,18 +10,18 @@
 //   * `print(<str>)` routes to `str_print` when the arg is a literal, a `str`-typed local, or a call
 //     to a `str`-returning function;
 //   * the SSA interpreter now honours `write(fd,buf,count)` syscalls, so it emits the same text.
-use easy_lang_compiler::{flint_ssa, ssa, ssa_native};
+use easy_lang_compiler::{lang0000_ssa, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {
-    let p = flint_ssa::lower_ssa(src).expect("faleth lower");
+    let p = lang0000_ssa::lower_ssa(src).expect("faleth lower");
     ssa::Interp::run_program(&p).expect("run")
 }
 
 fn native(src: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = flint_ssa::lower_ssa(src).expect("faleth lower");
+    let p = lang0000_ssa::lower_ssa(src).expect("faleth lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/faleth_str_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
@@ -70,7 +70,7 @@ fn function_returning_a_literal_prints() {
 #[test]
 fn string_length_and_concat_still_work() {
     // The existing [len][bytes] string runtime is unaffected by the print wiring.
-    let p = flint_ssa::lower_ssa("fn main() -> i64 { return str_len(\"hello\"); }").unwrap();
+    let p = lang0000_ssa::lower_ssa("fn main() -> i64 { return str_len(\"hello\"); }").unwrap();
     let (_, r) = ssa::Interp::run_program_ret(&p).unwrap();
     assert_eq!(r, 5);
 }

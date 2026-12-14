@@ -7,18 +7,18 @@
 // tag in its cap slot (offset 8, written by NewDict); if the base is a bare pointer whose +8 word is
 // -2 it is a dict lookup, otherwise a list index. This resolves arbitrarily nested dict/list chains
 // correctly without static type inference.
-use easy_lang_compiler::{mini_ssa, ssa, ssa_native};
+use easy_lang_compiler::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {
-    let p = mini_ssa::golike_with_std(src).expect("gorn lower");
+    let p = lang0005::golike_with_std(src).expect("gorn lower");
     ssa::Interp::run_program(&p).expect("run")
 }
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = mini_ssa::golike_with_std(src).expect("gorn lower");
+    let p = lang0005::golike_with_std(src).expect("gorn lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/gorn_deep4_{}_{}_{}.elf", tag, n, std::process::id());
     std::fs::write(&path, &elf).unwrap();

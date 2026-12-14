@@ -474,7 +474,7 @@ mod tests {
         let all = [tags::VEC, tags::STR, tags::LIST, tags::DICT, tags::TUPLE, tags::INT, tags::BOOL, tags::CALLABLE];
         for i in 0..all.len() { for j in (i + 1)..all.len() { assert_ne!(all[i], all[j]); } }
         // The freestanding Basalt runtime uses the SAME numeric values (BS_VEC/BS_STR).
-        let rt = crate::basalt::MANAGED_RT;
+        let rt = crate::lang0004::MANAGED_RT;
         assert!(rt.contains("return 86;"), "freestanding VEC tag matches tags::VEC (0x56)");
         assert!(rt.contains("return 83;"), "freestanding STR tag matches tags::STR (0x53)");
     }

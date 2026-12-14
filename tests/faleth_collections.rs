@@ -1,10 +1,10 @@
 // Faleth (systems tier) gains list literals `[a, b, c]` and collection methods
 // len/get/first/last/sum/min/max/contains/indexOf, alongside its existing fixed arrays `[T; N]`.
 // Lists are heap-backed (shared CollOp/NewList), and methods route to the shared SSA builtins.
-use easy_lang_compiler::{flint_ssa, ssa, ssa_native};
+use easy_lang_compiler::{lang0000_ssa, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
-    let p = flint_ssa::lower_ssa(src).expect("faleth lower");
+    let p = lang0000_ssa::lower_ssa(src).expect("faleth lower");
     ssa::Interp::run_program(&p).expect("run")
 }
 
@@ -12,7 +12,7 @@ fn native_exit(src: &str) -> i32 {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = flint_ssa::lower_ssa(src).expect("faleth lower");
+    let p = lang0000_ssa::lower_ssa(src).expect("faleth lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/faleth_coll_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

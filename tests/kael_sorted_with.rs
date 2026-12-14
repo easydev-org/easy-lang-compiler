@@ -3,13 +3,13 @@
 // `sortedWith` was unknown ("only defined on str or list"). Implemented as a stable insertion sort
 // whose swap condition is `cmp(next, cur) > 0` (comparator returns a negative/zero/positive int, as in
 // Kotlin's `Comparator`): `{ a, b -> a - b }` sorts ascending, `{ a, b -> b - a }` descending.
-use easy_lang_compiler::{jade, ssa_native};
+use easy_lang_compiler::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = jade::lower_ssa(src).expect("kael lower");
+    let p = lang0001::lower_ssa(src).expect("kael lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/kael_sortedwith_{}_{}_{}.elf", tag, n, std::process::id());
     std::fs::write(&path, &elf).unwrap();
@@ -22,14 +22,14 @@ fn native(src: &str, tag: &str) -> String {
 #[test]
 fn ascending_comparator() {
     let src = "fun main() { println([3,1,2].sortedWith { a, b -> a - b }) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["[1, 2, 3]"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["[1, 2, 3]"]);
     assert_eq!(native(src, "asc"), "[1, 2, 3]");
 }
 
 #[test]
 fn descending_comparator() {
     let src = "fun main() { println([3,1,2].sortedWith { a, b -> b - a }) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["[3, 2, 1]"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["[3, 2, 1]"]);
     assert_eq!(native(src, "desc"), "[3, 2, 1]");
 }
 

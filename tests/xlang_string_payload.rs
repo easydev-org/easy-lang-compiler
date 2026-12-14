@@ -1,7 +1,7 @@
 // Cross-language string payload across an `export fn` boundary (Faleth ↔ Faleth module).
 //
 // Two defects found by probing string VALUES crossing the boundary:
-//  * A string LITERAL was typed `i64` (flint_str::expand rewrote every literal to a
+//  * A string LITERAL was typed `i64` (lang0000_str::expand rewrote every literal to a
 //    `__fl_lit__N() -> i64` helper), so passing `"abcd"` to a `str` parameter was rejected
 //    ("expected `str`, got `i64`"). The helper now declares `-> str`, and the checker permits
 //    str<->int (a Faleth string is one 8-byte word).

@@ -1,14 +1,14 @@
 // Gorn (Go-like) for-each loops: `for x in list { }` (alongside C-style `for init; cond; post`).
 // Lowered to a while_loop over list length; the token-lowering passes the for-each through to
 // mini_ssa. Interpreter + native AOT agree.
-use easy_lang_compiler::{basalt, ssa, ssa_native};
+use easy_lang_compiler::{lang0004, ssa, ssa_native};
 
-fn interp(src: &str) -> Vec<String> { ssa::Interp::run_program(&basalt::to_ssa(src).expect("lower")).expect("run") }
+fn interp(src: &str) -> Vec<String> { ssa::Interp::run_program(&lang0004::to_ssa(src).expect("lower")).expect("run") }
 fn native(src: &str) -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = basalt::to_ssa(src).expect("lower");
+    let p = lang0004::to_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/gorn_fe_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

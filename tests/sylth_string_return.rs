@@ -6,15 +6,15 @@
 // 90071992547409922). The frontend now types call results (and parameters) by their DECLARED kind,
 // and the backend seeds string-ness from that static type table, so a returned string is recognised.
 // Generic returns additionally infer the concrete kind from the argument bound to the type parameter.
-use easy_lang_compiler::{quartz, ssa_native};
+use easy_lang_compiler::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-fn interp(src: &str) -> Vec<String> { quartz::run(src).expect("run") }
+fn interp(src: &str) -> Vec<String> { lang0003::run(src).expect("run") }
 
 fn native(src: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = quartz::lower_ssa(src).expect("lower");
+    let p = lang0003::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/sylth_strret_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

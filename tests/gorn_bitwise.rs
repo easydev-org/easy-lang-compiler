@@ -4,18 +4,18 @@
 // (Gorn→Flint) lexer rejected `^` outright ("unexpected byte 0x5e"), so `12 ^ 10` was a parse error.
 // Added the operators in both lexers plus a bitwise precedence level (| < ^ < & < shift) between the
 // additive and comparison levels, lowering to the shared BinOp::* bitwise ops.
-use easy_lang_compiler::{mini_ssa, ssa, ssa_native};
+use easy_lang_compiler::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {
-    let p = mini_ssa::golike_with_std(src).expect("gorn lower");
+    let p = lang0005::golike_with_std(src).expect("gorn lower");
     ssa::Interp::run_program(&p).expect("run")
 }
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = mini_ssa::golike_with_std(src).expect("gorn lower");
+    let p = lang0005::golike_with_std(src).expect("gorn lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/gorn_bits_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

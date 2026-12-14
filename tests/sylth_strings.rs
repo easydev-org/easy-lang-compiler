@@ -1,17 +1,17 @@
 // Sylth (Swift-like ARC/value) gains a real string value model: string literals + length and case/
 // trim/find/replace methods, wired through the shared SSA builtins. Previously Sylth's lexer skipped
 // string literals entirely ("strings unsupported in this core"); now `str` is a first-class value.
-use easy_lang_compiler::{quartz, ssa_native};
+use easy_lang_compiler::{lang0003, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
-    quartz::run(src).expect("run")
+    lang0003::run(src).expect("run")
 }
 
 fn native(src: &str) -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = quartz::lower_ssa(src).expect("lower");
+    let p = lang0003::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/sylth_str_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

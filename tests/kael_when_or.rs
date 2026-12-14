@@ -4,13 +4,13 @@
 // Previously `when { x < 0, x > 100 -> 0 ... }` failed to parse ("expected `{`, got `,`"). Fix: after
 // the first condition, consume `, cond` repeats and fold them into `||`, so the arm's condition is the
 // disjunction.
-use easy_lang_compiler::{jade, ssa_native};
+use easy_lang_compiler::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = jade::lower_ssa(src).expect("kael lower");
+    let p = lang0001::lower_ssa(src).expect("kael lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/kael_orwhen_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
@@ -23,7 +23,7 @@ fn native(src: &str, tag: &str) -> String {
 #[test]
 fn when_or_conditions_arm() {
     let src = "fun f(x: i64) -> i64 { return when { x < 0, x > 100 -> 0\nelse -> x } }\nfun main() { print(f(-1)); print(f(50)); print(f(200)) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["0", "50", "0"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["0", "50", "0"]);
     assert_eq!(native(src, "or2"), "0,50,0");
 }
 

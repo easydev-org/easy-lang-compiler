@@ -7,7 +7,7 @@
 // * Sylth `firstIndex(of: x)` (Swift spelling) and `index(of: x)` are aliases of `indexOf` (element
 //   index or -1). Swift's `??` nil-coalescing is not part of Sylth (no optional type), so the
 //   established -1 miss sentinel is used instead.
-use easy_lang_compiler::{mini_ssa, ssa, quartz, ssa_native};
+use easy_lang_compiler::{lang0005, ssa, lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native_p(p: &easy_lang_compiler::ssa::Program, tag: &str) -> String {
@@ -29,35 +29,35 @@ fn native_p(p: &easy_lang_compiler::ssa::Program, tag: &str) -> String {
 #[test]
 fn gorn_take_while() {
     let src = "func main() { let xs = [1,2,3,4]\nprint(xs.takeWhile(|x| x < 3)) }";
-    assert_eq!(ssa::Interp::run_program(&mini_ssa::golike_with_std(src).unwrap()).unwrap(), vec!["[1, 2]"]);
-    assert_eq!(native_p(&mini_ssa::golike_with_std(src).unwrap(), "tw"), "[1, 2]");
+    assert_eq!(ssa::Interp::run_program(&lang0005::golike_with_std(src).unwrap()).unwrap(), vec!["[1, 2]"]);
+    assert_eq!(native_p(&lang0005::golike_with_std(src).unwrap(), "tw"), "[1, 2]");
     let none = "func main() { let xs = [1,2,3]\nprint(xs.takeWhile(|x| x > 9)) }";
-    assert_eq!(native_p(&mini_ssa::golike_with_std(none).unwrap(), "twn"), "[]");
+    assert_eq!(native_p(&lang0005::golike_with_std(none).unwrap(), "twn"), "[]");
 }
 
 #[test]
 fn gorn_drop_while() {
     let src = "func main() { let xs = [1,2,3,4]\nprint(xs.dropWhile(|x| x < 3)) }";
-    assert_eq!(ssa::Interp::run_program(&mini_ssa::golike_with_std(src).unwrap()).unwrap(), vec!["[3, 4]"]);
-    assert_eq!(native_p(&mini_ssa::golike_with_std(src).unwrap(), "dw"), "[3, 4]");
+    assert_eq!(ssa::Interp::run_program(&lang0005::golike_with_std(src).unwrap()).unwrap(), vec!["[3, 4]"]);
+    assert_eq!(native_p(&lang0005::golike_with_std(src).unwrap(), "dw"), "[3, 4]");
     let all = "func main() { let xs = [1,2,3]\nprint(xs.dropWhile(|x| x < 9)) }";
-    assert_eq!(native_p(&mini_ssa::golike_with_std(all).unwrap(), "dwa"), "[]");
+    assert_eq!(native_p(&lang0005::golike_with_std(all).unwrap(), "dwa"), "[]");
 }
 
 #[test]
 fn gorn_first_where() {
     let src = "func main() { let xs = [1,2,3,4]\nprint(xs.firstWhere(|x| x > 2)) }";
-    assert_eq!(ssa::Interp::run_program(&mini_ssa::golike_with_std(src).unwrap()).unwrap(), vec!["3"]);
-    assert_eq!(native_p(&mini_ssa::golike_with_std(src).unwrap(), "fw"), "3");
+    assert_eq!(ssa::Interp::run_program(&lang0005::golike_with_std(src).unwrap()).unwrap(), vec!["3"]);
+    assert_eq!(native_p(&lang0005::golike_with_std(src).unwrap(), "fw"), "3");
     let miss = "func main() { let xs = [1,2]\nprint(xs.firstWhere(|x| x > 9)) }";
-    assert_eq!(native_p(&mini_ssa::golike_with_std(miss).unwrap(), "fwm"), "0");
+    assert_eq!(native_p(&lang0005::golike_with_std(miss).unwrap(), "fwm"), "0");
 }
 
 #[test]
 fn sylth_first_index() {
     let hit = "func main() { let xs: [Int] = [1,2,3]; print(xs.firstIndex(of: 2)); }";
-    assert_eq!(quartz::run(hit).unwrap()[0], "1");
-    assert_eq!(native_p(&quartz::lower_ssa(hit).unwrap(), "fi"), "1");
+    assert_eq!(lang0003::run(hit).unwrap()[0], "1");
+    assert_eq!(native_p(&lang0003::lower_ssa(hit).unwrap(), "fi"), "1");
     let miss = "func main() { let xs: [Int] = [1,2,3]; print(xs.firstIndex(of: 9)); }";
-    assert_eq!(native_p(&quartz::lower_ssa(miss).unwrap(), "fim"), "-1");
+    assert_eq!(native_p(&lang0003::lower_ssa(miss).unwrap(), "fim"), "-1");
 }

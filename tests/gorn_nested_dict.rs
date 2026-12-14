@@ -6,13 +6,13 @@
 // a DictGet of a dict whose VALUES are dicts propagates the dict kind (dict_regs), and native now
 // also treats a ListGet whose base register is a KNOWN dict as a dict lookup. A dict-of-LIST
 // (`{"a":[10,20]}` -> `m["a"][0]`) is unaffected because the list value register is not a dict.
-use easy_lang_compiler::{mini_ssa, ssa_native};
+use easy_lang_compiler::{lang0005, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = mini_ssa::golike_with_std(src).expect("gorn lower");
+    let p = lang0005::golike_with_std(src).expect("gorn lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/gorn_nestdict_{}_{}_{}.elf", tag, n, std::process::id());
     std::fs::write(&path, &elf).unwrap();
@@ -23,7 +23,7 @@ fn native(src: &str, tag: &str) -> String {
 }
 
 fn interp(src: &str) -> Vec<String> {
-    let p = mini_ssa::golike_with_std(src).expect("gorn lower");
+    let p = lang0005::golike_with_std(src).expect("gorn lower");
     easy_lang_compiler::ssa::Interp::run_program(&p).expect("run")
 }
 

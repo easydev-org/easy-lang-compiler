@@ -1,10 +1,10 @@
 // Gorn (Go-like) string methods — the shared SSA string builtins (upper/lower/trim/find/replace/split)
 // exposed on Gorn's surface, so its stdlib breadth catches up. Verified on the interpreter and native
 // AOT (same B:: builtins as every language).
-use easy_lang_compiler::{basalt, ssa, ssa_native};
+use easy_lang_compiler::{lang0004, ssa, ssa_native};
 
 fn run_interp(src: &str) -> Vec<String> {
-    let p = basalt::to_ssa(src).expect("gorn lower");
+    let p = lang0004::to_ssa(src).expect("gorn lower");
     ssa::Interp::run_program(&p).expect("run")
 }
 
@@ -12,7 +12,7 @@ fn run_native(src: &str) -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = basalt::to_ssa(src).expect("gorn lower");
+    let p = lang0004::to_ssa(src).expect("gorn lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/gorn_str_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

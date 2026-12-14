@@ -6,13 +6,13 @@
 //   str-list tracking didn't propagate through Sorted/Reversed. It now does (element type is
 //   unchanged). NOTE: the native insertion sort still compares by the packed word (not lexicographic
 //   for strings), so string ORDER may differ from the interpreter; only printing/typing is asserted.
-use easy_lang_compiler::{jade, mini_ssa, ssa_native};
+use easy_lang_compiler::{lang0001, lang0005, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn kael_native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = jade::lower_ssa(src).expect("kael lower");
+    let p = lang0001::lower_ssa(src).expect("kael lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/kael_mapof_{}_{}_{}.elf", tag, n, std::process::id());
     std::fs::write(&path, &elf).unwrap();
@@ -25,7 +25,7 @@ fn kael_native(src: &str, tag: &str) -> String {
 fn gorn_native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = mini_ssa::golike_with_std(src).expect("gorn lower");
+    let p = lang0005::golike_with_std(src).expect("gorn lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/gorn_strsorted_{}_{}_{}.elf", tag, n, std::process::id());
     std::fs::write(&path, &elf).unwrap();
@@ -38,14 +38,14 @@ fn gorn_native(src: &str, tag: &str) -> String {
 #[test]
 fn map_of_pairs() {
     let src = "fun main() { val m = mapOf(1 to 10, 2 to 20)\nprintln(m[2]) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["20"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["20"]);
     assert_eq!(kael_native(src, "pair"), "20");
 }
 
 #[test]
 fn map_of_pairs_str_keys_print() {
     let src = "fun main() { val m = mapOf(\"a\" to 1, \"b\" to 2)\nprintln(m) }";
-    assert_eq!(jade::run(src).unwrap(), vec!["{a: 1, b: 2}"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["{a: 1, b: 2}"]);
     assert_eq!(kael_native(src, "print"), "{a: 1, b: 2}");
 }
 

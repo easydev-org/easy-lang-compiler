@@ -1,5 +1,5 @@
-use easy_lang_compiler::{flint_ssa, ssa::Interp};
-fn ret(src:&str)->i64{ let p=flint_ssa::lower_ssa(src).unwrap(); Interp::run_program_ret(&p).unwrap().1 }
+use easy_lang_compiler::{lang0000_ssa, ssa::Interp};
+fn ret(src:&str)->i64{ let p=lang0000_ssa::lower_ssa(src).unwrap(); Interp::run_program_ret(&p).unwrap().1 }
 #[test]
 fn flint_syscall_mmap() {
     let src = std::fs::read_to_string("examples/syscall.fl").unwrap();

@@ -5,13 +5,13 @@
 // All implemented as frontend SSA (single/elementAt via an index guard; sortedDescending as
 // Sorted + Reversed). Note: like `sorted()`, descending string sort relies on the same string-compare
 // path (out of scope for this fix; ints are covered).
-use easy_lang_compiler::{jade, ssa_native};
+use easy_lang_compiler::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = jade::lower_ssa(src).expect("kael lower");
+    let p = lang0001::lower_ssa(src).expect("kael lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/kael_single_{}_{}_{}.elf", tag, n, std::process::id());
     std::fs::write(&path, &elf).unwrap();
@@ -25,7 +25,7 @@ fn native(src: &str, tag: &str) -> String {
 fn single_and_single_or_null() {
     assert_eq!(native("fun main() { println([5].single()) }", "one"), "5");
     let src = "fun main() { println([5,6].singleOrNull()) }";
-    assert_eq!(jade::run(src).unwrap(), vec![""]);
+    assert_eq!(lang0001::run(src).unwrap(), vec![""]);
     assert_eq!(native(src, "many"), "0");
 }
 

@@ -80,7 +80,7 @@ pub fn id_from_legacy(name: &str) -> Option<&'static str> {
     })
 }
 
-/// Resolve *any* identifier (a `langNNNN` id, a legacy id like `"jade"`, or a display name like
+/// Resolve *any* identifier (a `langNNNN` id, a legacy id like `"lang0001"`, or a display name like
 /// `"Ruven"`) to the canonical `langNNNN` spec. The single entry point for name→id resolution.
 pub fn resolve(any: &str) -> Option<&'static LangSpec> {
     if let Some(s) = spec(any) { return Some(s); }

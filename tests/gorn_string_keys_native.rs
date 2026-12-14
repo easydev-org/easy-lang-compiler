@@ -4,13 +4,13 @@
 // (e.g. 90071992547409921) — the str-list inference for `Keys` compared the WRONG register: it
 // checked the DictSet RESULT register instead of the dict OPERAND (args[0]), so the "string-keyed"
 // test never fired for dicts built with DictSet. Fixed to compare `da.first() == dict`.
-use easy_lang_compiler::{mini_ssa, ssa_native};
+use easy_lang_compiler::{lang0005, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = mini_ssa::golike_with_std(src).expect("gorn lower");
+    let p = lang0005::golike_with_std(src).expect("gorn lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/gorn_strkeys_{}_{}_{}.elf", tag, n, std::process::id());
     std::fs::write(&path, &elf).unwrap();

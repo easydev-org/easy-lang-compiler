@@ -3,13 +3,13 @@
 // Was unimplemented (`match` was not even a keyword). Now parses `match subj { pat => expr, ... }`
 // and lowers to a nested if/else: the FIRST arm whose pattern equals the subject (or a `_`
 // wildcard) wins, writing through a result ref cell. Duplicate arms keep the first.
-use easy_lang_compiler::{graphite, ssa_native};
+use easy_lang_compiler::{lang0002, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = graphite::lower_ssa(src).expect("ruven lower");
+    let p = lang0002::lower_ssa(src).expect("ruven lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/ruven_match_{}_{}_{}.elf", tag, n, std::process::id());
     std::fs::write(&path, &elf).unwrap();
@@ -20,7 +20,7 @@ fn native(src: &str, tag: &str) -> String {
 }
 
 fn check(src: &str, tag: &str, expect: &str) {
-    assert_eq!(graphite::run(src).unwrap(), vec![expect], "interp {tag}");
+    assert_eq!(lang0002::run(src).unwrap(), vec![expect], "interp {tag}");
     assert_eq!(native(src, tag), expect, "native {tag}");
 }
 

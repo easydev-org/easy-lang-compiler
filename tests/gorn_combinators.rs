@@ -2,10 +2,10 @@
 // core languages, wired to the shared SSA builtins + inline loops so interpreter and native AOT
 // agree. (Gorn's untyped IR does not yet track list-of-list element types, so zip/enumerate results
 // are covered here via len(); reading a pair's inner element is a documented follow-up.)
-use easy_lang_compiler::{basalt, ssa, ssa_native};
+use easy_lang_compiler::{lang0004, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
-    let p = basalt::to_ssa(src).expect("gorn lower");
+    let p = lang0004::to_ssa(src).expect("gorn lower");
     ssa::Interp::run_program(&p).expect("run")
 }
 
@@ -13,7 +13,7 @@ fn native(src: &str) -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = basalt::to_ssa(src).expect("gorn lower");
+    let p = lang0004::to_ssa(src).expect("gorn lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/gorn_comb_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

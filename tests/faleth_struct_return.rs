@@ -5,18 +5,18 @@
 // `(reg, Struct, Vec::new())` — losing the field layout that `let q: P` had established, so `q.x`
 // could not resolve a field. Fix: assigning to an existing aggregate keeps its (kind, fields), only
 // refreshing the register.
-use easy_lang_compiler::{flint_ssa, ssa, ssa_native};
+use easy_lang_compiler::{lang0000_ssa, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp_ret(src: &str) -> (Vec<String>, i64) {
-    let p = flint_ssa::lower_ssa(src).expect("faleth lower");
+    let p = lang0000_ssa::lower_ssa(src).expect("faleth lower");
     ssa::Interp::run_program_ret(&p).expect("run")
 }
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = flint_ssa::lower_ssa(src).expect("faleth lower");
+    let p = lang0000_ssa::lower_ssa(src).expect("faleth lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/faleth_structret_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

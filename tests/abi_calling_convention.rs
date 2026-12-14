@@ -1,13 +1,13 @@
 // Calling-convention contract (docs/abi-v1.md §5): 64-bit SysV — scalars (i64/bool) by value in
 // registers, structs passed BY POINTER. This exercises a real multi-arg call + a struct-by-pointer
 // call through the native backend and asserts the numeric result (so a wrong convention would show).
-use easy_lang_compiler::{flint_ssa, ssa_native};
+use easy_lang_compiler::{lang0000_ssa, ssa_native};
 
 fn run_native(src: &str) -> i32 {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = flint_ssa::lower_ssa(src).expect("lower");
+    let p = lang0000_ssa::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/abi_cc_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

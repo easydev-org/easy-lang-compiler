@@ -5,13 +5,13 @@
 // `s[0]` indexing dereferenced a null pointer (SIGSEGV, empty output). Fix: `emit_list_sorted_native`
 // copies the input into a fresh heap list then insertion-sorts it ascending, so `s[0..]` indexes a
 // real sorted list. Works for Sylth (and Kael, whose `.sorted()` also reaches this builtin).
-use easy_lang_compiler::{jade, quartz, ssa_native};
+use easy_lang_compiler::{lang0001, lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = quartz::lower_ssa(src).expect("lower");
+    let p = lang0003::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/sorted_{}_{}_{}.elf", tag, n, elf.len());
     std::fs::write(&path, &elf).unwrap();
@@ -24,14 +24,14 @@ fn native(src: &str, tag: &str) -> String {
 #[test]
 fn sylth_sorted_prints_ascending_on_native() {
     let src = "func main() { let xs: [Int] = [3, 1, 2]; let s: [Int] = xs.sorted(); print(s[0]); print(s[1]); print(s[2]); }";
-    assert_eq!(quartz::run(src).unwrap()[0..3].to_vec(), vec!["1", "2", "3"]);
+    assert_eq!(lang0003::run(src).unwrap()[0..3].to_vec(), vec!["1", "2", "3"]);
     assert_eq!(native(src, "s"), "1,2,3");
 }
 
 #[test]
 fn sylth_sorted_handles_negatives() {
     let src = "func main() { let a: Int = 0 - 5; let xs: [Int] = [a, 9, 1]; let s: [Int] = xs.sorted(); print(s[0]); print(s[2]); }";
-    assert_eq!(quartz::run(src).unwrap()[0..2].to_vec(), vec!["-5", "9"]);
+    assert_eq!(lang0003::run(src).unwrap()[0..2].to_vec(), vec!["-5", "9"]);
     assert_eq!(native(src, "neg"), "-5,9");
 }
 
@@ -47,7 +47,7 @@ fn sylth_sorted_elements_via_loop() {
 fn kael_sorted_indexes_on_native() {
     let _p = format!("/tmp/sorted_kael_{}.elf", uniq_tmp());
     let src = "fun main() { val xs: [i64] = [3, 1, 2]\nval s = xs.sorted()\nprintln(s[0]); println(s[2]) }";
-    let p = jade::lower_ssa(src).expect("kael lower");
+    let p = lang0001::lower_ssa(src).expect("kael lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = &_p;
     std::fs::write(path, &elf).unwrap();

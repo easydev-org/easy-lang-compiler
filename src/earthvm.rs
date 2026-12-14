@@ -97,7 +97,7 @@ impl EarthVm {
         // Mode::Aot + basalt: emit a real release ELF now (the freestanding artifact),
         // independent of any registered interpreter frontend.
         if self.mode == Mode::Aot && lang == "basalt" {
-            let fl = crate::basalt::to_flint(source)?;
+            let fl = crate::lang0004::to_flint(source)?;
             let elf = crate::compile_source_for(&fl, easy_elf::Target::Linux)?;
             // Bookkeeping-only domain (no program body needed).
             let dom = self.rt.spawn(name, policy);
@@ -277,7 +277,7 @@ mod tests {
     #[test]
     fn hosts_multifunc_program() {
         let mut g = default_earthvm(1_000_000);
-        let prog = crate::mini_ssa::golike_with_std("func sq(x) { return x * x }\nfunc main() { print(sq(7) + sq(3)) }").unwrap();
+        let prog = crate::lang0005::golike_with_std("func sq(x) { return x * x }\nfunc main() { print(sq(7) + sq(3)) }").unwrap();
         let id = g.submit_program("golike", "p", prog);
         g.run().unwrap();
         assert_eq!(g.output(id), vec!["58".to_string()]);

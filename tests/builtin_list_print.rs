@@ -8,13 +8,13 @@
 // (empty). Fix: (a) remove that over-eager element seeding (a flat list's element is not a list), and
 // (b) use a PRINT-ONLY set (`builtin_list_regs`) so only Print treats builtin results as lists —
 // element access and Bin-Add semantics are untouched.
-use easy_lang_compiler::{quartz, ssa_native};
+use easy_lang_compiler::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = quartz::lower_ssa(src).expect("lower");
+    let p = lang0003::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/bprint_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
@@ -27,14 +27,14 @@ fn native(src: &str, tag: &str) -> String {
 #[test]
 fn sorted_result_prints_as_list() {
     let src = "func main() { let xs: [Int] = [3, 1, 2]; print(xs.sorted()); }";
-    assert_eq!(quartz::run(src).unwrap()[0], "[1, 2, 3]");
+    assert_eq!(lang0003::run(src).unwrap()[0], "[1, 2, 3]");
     assert_eq!(native(src, "s"), "[1, 2, 3]");
 }
 
 #[test]
 fn map_keys_and_values_print_as_lists() {
     let src = "func main() { let m: {Int: Int} = {1: 10, 2: 20}; print(m.keys()); print(m.values()); }";
-    let out = quartz::run(src).unwrap();
+    let out = lang0003::run(src).unwrap();
     assert_eq!(out[0], "[1, 2]");
     assert_eq!(out[1], "[10, 20]");
     assert_eq!(native(src, "kv"), "[1, 2],[10, 20]");

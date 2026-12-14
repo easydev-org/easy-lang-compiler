@@ -8,16 +8,16 @@ fn flint_abi(src: &str) -> LibraryAbi {
     library_abi(&easy_lang_compiler::frontend::parse(src).expect("flint parse"))
 }
 fn jade_abi(src: &str) -> LibraryAbi {
-    library_abi_from_surface(&easy_lang_compiler::jade::abi_surface(src).expect("jade surface"))
+    library_abi_from_surface(&easy_lang_compiler::lang0001::abi_surface(src).expect("jade surface"))
 }
 fn graphite_abi(src: &str) -> LibraryAbi {
-    library_abi_from_surface(&easy_lang_compiler::graphite::abi_surface(src).expect("graphite surface"))
+    library_abi_from_surface(&easy_lang_compiler::lang0002::abi_surface(src).expect("graphite surface"))
 }
 fn gorn_abi(src: &str) -> LibraryAbi {
-    library_abi_from_surface(&easy_lang_compiler::basalt::abi_surface(src).expect("gorn surface"))
+    library_abi_from_surface(&easy_lang_compiler::lang0004::abi_surface(src).expect("gorn surface"))
 }
 fn quartz_abi(src: &str) -> LibraryAbi {
-    library_abi_from_surface(&easy_lang_compiler::quartz::abi_surface(src).expect("quartz surface"))
+    library_abi_from_surface(&easy_lang_compiler::lang0003::abi_surface(src).expect("quartz surface"))
 }
 
 fn find<'a>(abi: &'a LibraryAbi, name: &str) -> &'a AbiFn {

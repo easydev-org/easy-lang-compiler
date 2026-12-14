@@ -8,13 +8,13 @@
 //  2. A LIST stored as a map value (`print(m[1])` for `{Int:[Int]}`) printed the raw pointer.
 //     Fix: a DictGet of a dict whose VALUES are lists is a list (print-only set), so it renders
 //     `[10, 20]`.
-use easy_lang_compiler::{quartz, ssa_native};
+use easy_lang_compiler::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = quartz::lower_ssa(src).expect("lower");
+    let p = lang0003::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/nest_ms_{}_{}_{}.elf_", tag, n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();
@@ -27,21 +27,21 @@ fn native(src: &str, tag: &str) -> String {
 #[test]
 fn struct_map_field_lookup_works() {
     let src = "struct P { var m: {Str: Int}; var n: Int; }\nfunc main() { var p: P = P(); p.m = {\"a\": 1, \"b\": 2}; p.n = 9; print(p.m[\"a\"]); print(p.n); }";
-    assert_eq!(quartz::run(src).unwrap()[0..2].to_vec(), vec!["1", "9"]);
+    assert_eq!(lang0003::run(src).unwrap()[0..2].to_vec(), vec!["1", "9"]);
     assert_eq!(native(src, "lookup"), "1,9");
 }
 
 #[test]
 fn struct_map_field_whole_prints_as_dict() {
     let src = "struct P { var m: {Str: Int}; }\nfunc main() { var p: P = P(); p.m = {\"a\": 1}; print(p.m); }";
-    assert_eq!(quartz::run(src).unwrap()[0], "{a: 1}");
+    assert_eq!(lang0003::run(src).unwrap()[0], "{a: 1}");
     assert_eq!(native(src, "whole"), "{a: 1}");
 }
 
 #[test]
 fn list_stored_as_map_value_prints_as_list() {
     let src = "func main() { let m: {Int: [Int]} = {1: [10, 20]}; print(m[1][0]); print(m[1]); }";
-    assert_eq!(quartz::run(src).unwrap()[0..2].to_vec(), vec!["10", "[10, 20]"]);
+    assert_eq!(lang0003::run(src).unwrap()[0..2].to_vec(), vec!["10", "[10, 20]"]);
     assert_eq!(native(src, "mval"), "10,[10, 20]");
 }
 

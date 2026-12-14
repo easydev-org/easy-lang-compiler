@@ -31,15 +31,14 @@
 //!     ret i64
 //! ```
 //!
-//! Importing languages resolve `module.func(...)` against the `fn` entries and use
-//! `struct` layouts from the shared ABI.
+//! Importing languages resolve `module.func(...)` against the `fn` entries and use //! `struct` layouts from the shared ABI.
 
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::flint_ty::{parse_ty_text, Ty, TyCtx, StructDef};
+use crate::lang0000_ty::{parse_ty_text, Ty, TyCtx, StructDef};
 use crate::frontend::{Block, Program};
 
 /// One exported function of a module.
@@ -73,7 +72,7 @@ pub struct ModuleIr {
     pub funcs: Vec<ModFn>,
 }
 
-fn ty_text(t: &Ty) -> String { crate::flint_ty::ty_text(t) }
+fn ty_text(t: &Ty) -> String { crate::lang0000_ty::ty_text(t) }
 
 impl ModuleIr {
     /// Build a module IR from a parsed program: exported structs + `export fn`s

@@ -156,7 +156,7 @@ impl crate::plugin::Language for WasmLangPlugin {
     }
     fn lower(&self, src: &str) -> Result<crate::ssa::Program, crate::plugin::LangError> {
         let ir_text = self.wasm.lower(src).map_err(|e| crate::plugin::LangError::new(crate::plugin::Phase::Lower, alloc::format!("{}", e)))?;
-        crate::mini_ssa::compile_program(&ir_text, &crate::mini_ssa::Dialect { print_kw: "print" })
+        crate::lang0005::compile_program(&ir_text, &crate::lang0005::Dialect { print_kw: "print" })
             .map_err(|e| crate::plugin::LangError::new(crate::plugin::Phase::Lower, e))
     }
 }

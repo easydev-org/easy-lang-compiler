@@ -5,18 +5,18 @@
 // `[T]` (no `; N`) this produced a zero-length array, so `let xs: [i64] = [1,2,3]` became `[]`
 // (interpreter) / garbage (native). Only `[T; N]` (with a size) should be zero-allocated; `[T]`
 // must fall through to parse its list-literal initializer.
-use easy_lang_compiler::{basalt, ssa, ssa_native};
+use easy_lang_compiler::{lang0004, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {
-    let p = basalt::to_ssa(src).expect("gorn lower");
+    let p = lang0004::to_ssa(src).expect("gorn lower");
     ssa::Interp::run_program(&p).expect("run")
 }
 
 fn native(src: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = basalt::to_ssa(src).expect("gorn lower");
+    let p = lang0004::to_ssa(src).expect("gorn lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
     let path = format!("/tmp/gorn_typed_list_{}_{}.elf_", n, uniq_tmp());
     std::fs::write(&path, &elf).unwrap();

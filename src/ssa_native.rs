@@ -1852,6 +1852,42 @@ fn emit_list_sum_native(fb: &mut FunctionBuilder, base: ir::Value) -> ir::Value 
     out
 }
 
+/// `any(list)` = 1 if any element is truthy (!=0); `all(list)` = 1 if every element is truthy.
+/// Truthiness on native (untyped i64) is `elem != 0` (matches the interpreter for int elements).
+fn emit_list_any_all_native(fb: &mut FunctionBuilder, base: ir::Value, is_all: bool) -> ir::Value {
+    let zero = fb.ins().iconst(types::I64, 0);
+    let one = fb.ins().iconst(types::I64, 1);
+    let len = fb.ins().load(types::I64, ir::MemFlags::new(), base, 0);
+    let st = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 16, 3));
+    let i_a = fb.ins().stack_addr(types::I64, st, 0);
+    let acc_a = fb.ins().iadd_imm(i_a, 8);
+    fb.ins().store(ir::MemFlags::new(), zero, i_a, 0);
+    // seed: any -> 0, all -> 1
+    let seed = if is_all { one } else { zero };
+    fb.ins().store(ir::MemFlags::new(), seed, acc_a, 0);
+    let hdr = fb.create_block(); let body = fb.create_block(); let exit = fb.create_block();
+    fb.ins().jump(hdr, &[]);
+    fb.switch_to_block(hdr);
+    let i = fb.ins().load(types::I64, ir::MemFlags::new(), i_a, 0);
+    let lt = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, i, len);
+    fb.ins().brif(lt, body, &[], exit, &[]);
+    fb.switch_to_block(body);
+    let off = fb.ins().imul_imm(i, 8);
+    let o16 = fb.ins().iadd_imm(off, 16);
+    let addr = fb.ins().iadd(base, o16);
+    let v = fb.ins().load(types::I64, ir::MemFlags::new(), addr, 0);
+    let nz = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, v, 0);
+    let bit = fb.ins().uextend(types::I64, nz);
+    let acc = fb.ins().load(types::I64, ir::MemFlags::new(), acc_a, 0);
+    let na = if is_all { fb.ins().band(acc, bit) } else { fb.ins().bor(acc, bit) };
+    fb.ins().store(ir::MemFlags::new(), na, acc_a, 0);
+    let ni = fb.ins().iadd_imm(i, 1);
+    fb.ins().store(ir::MemFlags::new(), ni, i_a, 0);
+    fb.ins().jump(hdr, &[]);
+    fb.switch_to_block(exit);
+    fb.ins().load(types::I64, ir::MemFlags::new(), acc_a, 0)
+}
+
 /// min/max over a list; empty -> 0.
 fn emit_list_minmax_native(fb: &mut FunctionBuilder, base: ir::Value, is_min: bool) -> ir::Value {
     let zero = fb.ins().iconst(types::I64, 0);
@@ -4319,6 +4355,12 @@ fn emit_builtin(
             } else if matches!(b, crate::ir::B::MaxList) && args.len()==1 {
                 let base = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_list_minmax_native(fb, base, false));
+            } else if matches!(b, crate::ir::B::Any) && args.len()==1 {
+                let base = get(reg_val, args[0])?;
+                reg_val.insert(*r, emit_list_any_all_native(fb, base, false));
+            } else if matches!(b, crate::ir::B::All) && args.len()==1 {
+                let base = get(reg_val, args[0])?;
+                reg_val.insert(*r, emit_list_any_all_native(fb, base, true));
             } else if matches!(b, crate::ir::B::Count) && args.len()==2 {
                 let base = get(reg_val, args[0])?; let val = get(reg_val, args[1])?;
                 reg_val.insert(*r, emit_list_count_native(fb, base, val));

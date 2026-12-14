@@ -641,8 +641,8 @@ jobs:
           cargo build --bin easyc
           cargo test --lib earthvm:: | grep -E "test result"
           ./target/debug/easyc --earthvm-demo | tee /tmp/earthvm.txt
-          grep -q "gorn5 (recv 41 +1): [\"42\"]" /tmp/earthvm.txt
-          grep -q "kael5 (100-1): [\"99\"]" /tmp/earthvm.txt
+          grep -q "gorn5 (recv 41 +1): \[\"42\"\]" /tmp/earthvm.txt
+          grep -q "kael5 (100-1): \[\"99\"\]" /tmp/earthvm.txt
           echo "OK: EarthVm hosts multiple languages; cross-language messaging on one VM"
 
 

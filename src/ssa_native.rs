@@ -4169,18 +4169,47 @@ fn emit_collop(
                     fb.ins().store(ir::MemFlags::new(), dv, out_a, 0);
                     fb.ins().jump(join, &[]);
                     fb.switch_to_block(lblk2);
+                    // Bounds-clamp: 0 <= idx < len, else yield 0 (interpreter yields Unit/null).
+                    let len = fb.ins().load(types::I64, ir::MemFlags::new(), base, 0);
+                    let z0 = fb.ins().iconst(types::I64, 0);
+                    let lo = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, idx, z0);
+                    let hi = fb.ins().icmp(ir::condcodes::IntCC::SignedGreaterThanOrEqual, idx, len);
+                    let oob = fb.ins().bor(lo, hi);
                     let bo = fb.ins().imul_imm(idx, 8);
                     let p16 = fb.ins().iadd_imm(bo, 16);
                     let addr = fb.ins().iadd(base, p16);
                     let lv = fb.ins().load(types::I64, ir::MemFlags::new(), addr, 0);
                     fb.ins().store(ir::MemFlags::new(), lv, out_a, 0);
+                    // if oob, overwrite with 0
+                    let ob = fb.create_block();
+                    let dn = fb.create_block();
+                    fb.ins().brif(oob, ob, &[], dn, &[]);
+                    fb.switch_to_block(ob);
+                    let zz = fb.ins().iconst(types::I64, 0);
+                    fb.ins().store(ir::MemFlags::new(), zz, out_a, 0);
+                    fb.ins().jump(dn, &[]);
+                    fb.switch_to_block(dn);
                     fb.ins().jump(join, &[]);
                     fb.switch_to_block(is_lst);
+                    // Bounds-clamp: 0 <= idx < len, else yield 0.
+                    let len2 = fb.ins().load(types::I64, ir::MemFlags::new(), base, 0);
+                    let zl = fb.ins().iconst(types::I64, 0);
+                    let lo2 = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, idx, zl);
+                    let hi2 = fb.ins().icmp(ir::condcodes::IntCC::SignedGreaterThanOrEqual, idx, len2);
+                    let oob2 = fb.ins().bor(lo2, hi2);
                     let bo2 = fb.ins().imul_imm(idx, 8);
                     let p162 = fb.ins().iadd_imm(bo2, 16);
                     let addr2 = fb.ins().iadd(base, p162);
                     let lv2 = fb.ins().load(types::I64, ir::MemFlags::new(), addr2, 0);
                     fb.ins().store(ir::MemFlags::new(), lv2, out_a, 0);
+                    let ob2 = fb.create_block();
+                    let dn2 = fb.create_block();
+                    fb.ins().brif(oob2, ob2, &[], dn2, &[]);
+                    fb.switch_to_block(ob2);
+                    let zz2 = fb.ins().iconst(types::I64, 0);
+                    fb.ins().store(ir::MemFlags::new(), zz2, out_a, 0);
+                    fb.ins().jump(dn2, &[]);
+                    fb.switch_to_block(dn2);
                     fb.ins().jump(join, &[]);
                     fb.switch_to_block(join);
                     let res = fb.ins().load(types::I64, ir::MemFlags::new(), out_a, 0);

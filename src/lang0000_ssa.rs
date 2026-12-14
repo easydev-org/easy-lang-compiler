@@ -861,110 +861,10 @@ fn lower_method(b: &mut Sb, rv: Reg, name: &str, args: &[Expr], cx: &mut Cx) -> 
     let v = {
             
             // partition(|x| pred) -> [matches, nonMatches] (2-element list of lists).
-            if name == "associateBy" || name == "associateWith" || name == "groupBy" {
-                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
-                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => unreachable!() };
-                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
-                    let zero = b.const_i64(0);
-                    let icell = b.ref_new(zero);
-                    let map = b.coll_op(crate::ssa::CollOp::NewDict, &[]);
-                    let list = rv;
-                    let pn = params.first().cloned().unwrap_or_else(|| String::from("__x"));
-                    let cx2 = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: cx.aggs.kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone(), loop_defer_bases: cx.loop_defer_bases.clone(), str_vars: cx.str_vars.clone(), str_fns: cx.str_fns.clone() };
-                    let body2 = body.clone();
-                    let nm = name.clone();
-                    b.while_loop(
-                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(SBin::Lt, i, len)) },
-                        |bb| {
-                            let i = bb.ref_get(icell);
-                            let elem = bb.coll_op(crate::ssa::CollOp::DictGet, &[list, i]);
-                            bb.define(&pn, elem);
-                            let mut cxi = Cx { fns: cx2.fns, structs: cx2.structs, aggs: Agg { kinds: cx2.aggs.kinds.clone() }, defer_stack: cx2.defer_stack.clone(), int_kind: cx2.int_kind.clone(), loop_defer_bases: cx2.loop_defer_bases.clone(), str_vars: cx2.str_vars.clone(), str_fns: cx2.str_fns.clone() };
-                            let r2 = lower_expr(bb, &body2, &mut cxi).map_err(crate::ssa::SsaError::Msg)?;
-                            if nm == "groupBy" {
-                                let fresh = bb.coll_op(crate::ssa::CollOp::NewList, &[]);
-                                let grp = bb.coll_op(crate::ssa::CollOp::DictGetOr, &[map, r2, fresh]);
-                                bb.builtin(B::Append, &[grp, elem], STy::Unit);
-                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, r2, grp]);
-                            } else if nm == "associateWith" {
-                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, elem, r2]);
-                            } else {
-                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, r2, elem]);
-                            }
-                            let one = bb.const_i64(1); let ni = bb.bin(SBin::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                        },
-                    ).map_err(|e| format!("{}", e))?;
-                    return Ok(map);
-                }
-                return Err("faleth ssa: associateBy/groupBy need a lambda".into());
-            }
-            if name == "partition" {
-                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
-                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => unreachable!() };
-                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
-                    let zero = b.const_i64(0);
-                    let icell = b.ref_new(zero);
-                    let yes = b.coll_op(crate::ssa::CollOp::NewList, &[]);
-                    let no = b.coll_op(crate::ssa::CollOp::NewList, &[]);
-                    let list = rv;
-                    let pn = params.first().cloned().unwrap_or_else(|| String::from("__x"));
-                    let cx2 = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: cx.aggs.kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone(), loop_defer_bases: cx.loop_defer_bases.clone(), str_vars: cx.str_vars.clone(), str_fns: cx.str_fns.clone() };
-                    let body2 = body.clone();
-                    b.while_loop(
-                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(SBin::Lt, i, len)) },
-                        |bb| {
-                            let i = bb.ref_get(icell);
-                            let elem = bb.coll_op(crate::ssa::CollOp::DictGet, &[list, i]);
-                            bb.define(&pn, elem);
-                            let mut cxi = Cx { fns: cx2.fns, structs: cx2.structs, aggs: Agg { kinds: cx2.aggs.kinds.clone() }, defer_stack: cx2.defer_stack.clone(), int_kind: cx2.int_kind.clone(), loop_defer_bases: cx2.loop_defer_bases.clone(), str_vars: cx2.str_vars.clone(), str_fns: cx2.str_fns.clone() };
-                            let res = lower_expr(bb, &body2, &mut cxi).map_err(crate::ssa::SsaError::Msg)?;
-                            bb.if_else(res,
-                                |c| { c.builtin(B::Append, &[yes, elem], STy::Unit); Ok(()) },
-                                |c| { c.builtin(B::Append, &[no, elem], STy::Unit); Ok(()) })?;
-                            let one = bb.const_i64(1); let ni = bb.bin(SBin::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                        },
-                    ).map_err(|e| format!("{}", e))?;
-                    return Ok(b.coll_op(crate::ssa::CollOp::NewList, &[yes, no]));
-                }
-                return Err("faleth ssa: partition needs a lambda".into());
-            }
+            if let Some(v) = f_assoc(b, rv, name, args, cx)? { return Ok(v); }
+            if let Some(v) = f_partition(b, rv, name, args, cx)? { return Ok(v); }
             // zipWith(other, |a, b| ..) -> [f(a_i, b_i)] up to the shorter length.
-            if name == "zipWith" {
-                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
-                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => unreachable!() };
-                    let other_ix = if li == 0 { 1 } else { 0 };
-                    let other = lower_expr(b, args.get(other_ix).ok_or("zipWith needs another list")?, cx)?;
-                    let la = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
-                    let lb = b.coll_op(crate::ssa::CollOp::Len, &[other]);
-                    let lt = b.bin(SBin::Lt, la, lb);
-                    let endc = b.ref_new(lb);
-                    b.if_else(lt, |c| { c.ref_set(endc, la); Ok(()) }, |c| { c.ref_set(endc, lb); Ok(()) }).map_err(|e| format!("{}", e))?;
-                    let end = b.ref_get(endc);
-                    let zero = b.const_i64(0);
-                    let icell = b.ref_new(zero);
-                    let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
-                    let a1 = rv; let b1 = other;
-                    let pa = params.first().cloned().unwrap_or_else(|| String::from("__a"));
-                    let pb = params.get(1).cloned().unwrap_or_else(|| String::from("__b"));
-                    let cx2 = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: cx.aggs.kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone(), loop_defer_bases: cx.loop_defer_bases.clone(), str_vars: cx.str_vars.clone(), str_fns: cx.str_fns.clone() };
-                    let body2 = body.clone();
-                    b.while_loop(
-                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(SBin::Lt, i, end)) },
-                        |bb| {
-                            let i = bb.ref_get(icell);
-                            let ea = bb.coll_op(crate::ssa::CollOp::DictGet, &[a1, i]);
-                            let eb = bb.coll_op(crate::ssa::CollOp::DictGet, &[b1, i]);
-                            bb.define(&pa, ea); bb.define(&pb, eb);
-                            let mut cxi = Cx { fns: cx2.fns, structs: cx2.structs, aggs: Agg { kinds: cx2.aggs.kinds.clone() }, defer_stack: cx2.defer_stack.clone(), int_kind: cx2.int_kind.clone(), loop_defer_bases: cx2.loop_defer_bases.clone(), str_vars: cx2.str_vars.clone(), str_fns: cx2.str_fns.clone() };
-                            let res = lower_expr(bb, &body2, &mut cxi).map_err(crate::ssa::SsaError::Msg)?;
-                            bb.builtin(B::Append, &[acc, res], STy::Unit);
-                            let one = bb.const_i64(1); let ni = bb.bin(SBin::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                        },
-                    ).map_err(|e| format!("{}", e))?;
-                    return Ok(acc);
-                }
-                return Err("faleth ssa: zipWith needs a lambda".into());
-            }
+            if let Some(v) = f_zipwith(b, rv, name, args, cx)? { return Ok(v); }
             // map/filter/fold take an inline lambda — expand as a loop (no closure runtime).
             let lam_ix = if matches!(name, "map" | "filter" | "fold" | "flatMap") {
                 args.iter().position(|a| matches!(a, Expr::Lambda(..)))
@@ -1117,4 +1017,125 @@ fn lower_method(b: &mut Sb, rv: Reg, name: &str, args: &[Expr], cx: &mut Cx) -> 
         
     };
     Ok(v)
+}
+
+/// A lower_method branch (name == "associateBy"), split out; returns None if not applicable.
+fn f_assoc(b: &mut Sb, rv: Reg, name: &str, args: &[Expr], cx: &mut Cx) -> Result<Option<Reg>, String> {
+    use crate::ir::B;
+            if name == "associateBy" || name == "associateWith" || name == "groupBy" {
+                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
+                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => unreachable!() };
+                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let map = b.coll_op(crate::ssa::CollOp::NewDict, &[]);
+                    let list = rv;
+                    let pn = params.first().cloned().unwrap_or_else(|| String::from("__x"));
+                    let cx2 = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: cx.aggs.kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone(), loop_defer_bases: cx.loop_defer_bases.clone(), str_vars: cx.str_vars.clone(), str_fns: cx.str_fns.clone() };
+                    let body2 = body.clone();
+                    let nm = name.clone();
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(SBin::Lt, i, len)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let elem = bb.coll_op(crate::ssa::CollOp::DictGet, &[list, i]);
+                            bb.define(&pn, elem);
+                            let mut cxi = Cx { fns: cx2.fns, structs: cx2.structs, aggs: Agg { kinds: cx2.aggs.kinds.clone() }, defer_stack: cx2.defer_stack.clone(), int_kind: cx2.int_kind.clone(), loop_defer_bases: cx2.loop_defer_bases.clone(), str_vars: cx2.str_vars.clone(), str_fns: cx2.str_fns.clone() };
+                            let r2 = lower_expr(bb, &body2, &mut cxi).map_err(crate::ssa::SsaError::Msg)?;
+                            if nm == "groupBy" {
+                                let fresh = bb.coll_op(crate::ssa::CollOp::NewList, &[]);
+                                let grp = bb.coll_op(crate::ssa::CollOp::DictGetOr, &[map, r2, fresh]);
+                                bb.builtin(B::Append, &[grp, elem], STy::Unit);
+                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, r2, grp]);
+                            } else if nm == "associateWith" {
+                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, elem, r2]);
+                            } else {
+                                bb.coll_op(crate::ssa::CollOp::DictSet, &[map, r2, elem]);
+                            }
+                            let one = bb.const_i64(1); let ni = bb.bin(SBin::Add, i, one); bb.ref_set(icell, ni); Ok(())
+                        },
+                    ).map_err(|e| format!("{}", e))?;
+                    return Ok(Some(map));
+                }
+                return Err("faleth ssa: associateBy/groupBy need a lambda".into());
+            }
+    Ok(None)
+}
+
+/// A lower_method branch (name == "partition"), split out; returns None if not applicable.
+fn f_partition(b: &mut Sb, rv: Reg, name: &str, args: &[Expr], cx: &mut Cx) -> Result<Option<Reg>, String> {
+    use crate::ir::B;
+            if name == "partition" {
+                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
+                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => unreachable!() };
+                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let yes = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let no = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let list = rv;
+                    let pn = params.first().cloned().unwrap_or_else(|| String::from("__x"));
+                    let cx2 = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: cx.aggs.kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone(), loop_defer_bases: cx.loop_defer_bases.clone(), str_vars: cx.str_vars.clone(), str_fns: cx.str_fns.clone() };
+                    let body2 = body.clone();
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(SBin::Lt, i, len)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let elem = bb.coll_op(crate::ssa::CollOp::DictGet, &[list, i]);
+                            bb.define(&pn, elem);
+                            let mut cxi = Cx { fns: cx2.fns, structs: cx2.structs, aggs: Agg { kinds: cx2.aggs.kinds.clone() }, defer_stack: cx2.defer_stack.clone(), int_kind: cx2.int_kind.clone(), loop_defer_bases: cx2.loop_defer_bases.clone(), str_vars: cx2.str_vars.clone(), str_fns: cx2.str_fns.clone() };
+                            let res = lower_expr(bb, &body2, &mut cxi).map_err(crate::ssa::SsaError::Msg)?;
+                            bb.if_else(res,
+                                |c| { c.builtin(B::Append, &[yes, elem], STy::Unit); Ok(()) },
+                                |c| { c.builtin(B::Append, &[no, elem], STy::Unit); Ok(()) })?;
+                            let one = bb.const_i64(1); let ni = bb.bin(SBin::Add, i, one); bb.ref_set(icell, ni); Ok(())
+                        },
+                    ).map_err(|e| format!("{}", e))?;
+                    return Ok(Some(b.coll_op(crate::ssa::CollOp::NewList, &[yes, no])));
+                }
+                return Err("faleth ssa: partition needs a lambda".into());
+            }
+    Ok(None)
+}
+
+/// A lower_method branch (name == "zipWith"), split out; returns None if not applicable.
+fn f_zipwith(b: &mut Sb, rv: Reg, name: &str, args: &[Expr], cx: &mut Cx) -> Result<Option<Reg>, String> {
+    use crate::ir::B;
+            if name == "zipWith" {
+                if let Some(li) = args.iter().position(|a| matches!(a, Expr::Lambda(..))) {
+                    let (params, body) = match &args[li] { Expr::Lambda(p, b2) => (p.clone(), (**b2).clone()), _ => unreachable!() };
+                    let other_ix = if li == 0 { 1 } else { 0 };
+                    let other = lower_expr(b, args.get(other_ix).ok_or("zipWith needs another list")?, cx)?;
+                    let la = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let lb = b.coll_op(crate::ssa::CollOp::Len, &[other]);
+                    let lt = b.bin(SBin::Lt, la, lb);
+                    let endc = b.ref_new(lb);
+                    b.if_else(lt, |c| { c.ref_set(endc, la); Ok(()) }, |c| { c.ref_set(endc, lb); Ok(()) }).map_err(|e| format!("{}", e))?;
+                    let end = b.ref_get(endc);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    let a1 = rv; let b1 = other;
+                    let pa = params.first().cloned().unwrap_or_else(|| String::from("__a"));
+                    let pb = params.get(1).cloned().unwrap_or_else(|| String::from("__b"));
+                    let cx2 = Cx { fns: cx.fns, structs: cx.structs, aggs: Agg { kinds: cx.aggs.kinds.clone() }, defer_stack: cx.defer_stack.clone(), int_kind: cx.int_kind.clone(), loop_defer_bases: cx.loop_defer_bases.clone(), str_vars: cx.str_vars.clone(), str_fns: cx.str_fns.clone() };
+                    let body2 = body.clone();
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(SBin::Lt, i, end)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let ea = bb.coll_op(crate::ssa::CollOp::DictGet, &[a1, i]);
+                            let eb = bb.coll_op(crate::ssa::CollOp::DictGet, &[b1, i]);
+                            bb.define(&pa, ea); bb.define(&pb, eb);
+                            let mut cxi = Cx { fns: cx2.fns, structs: cx2.structs, aggs: Agg { kinds: cx2.aggs.kinds.clone() }, defer_stack: cx2.defer_stack.clone(), int_kind: cx2.int_kind.clone(), loop_defer_bases: cx2.loop_defer_bases.clone(), str_vars: cx2.str_vars.clone(), str_fns: cx2.str_fns.clone() };
+                            let res = lower_expr(bb, &body2, &mut cxi).map_err(crate::ssa::SsaError::Msg)?;
+                            bb.builtin(B::Append, &[acc, res], STy::Unit);
+                            let one = bb.const_i64(1); let ni = bb.bin(SBin::Add, i, one); bb.ref_set(icell, ni); Ok(())
+                        },
+                    ).map_err(|e| format!("{}", e))?;
+                    return Ok(Some(acc));
+                }
+                return Err("faleth ssa: zipWith needs a lambda".into());
+            }
+    Ok(None)
 }

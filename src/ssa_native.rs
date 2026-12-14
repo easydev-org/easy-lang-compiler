@@ -421,7 +421,12 @@ fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::col
     };
     let mut str_set = alloc::collections::BTreeSet::new();
     let mut str_list_set = alloc::collections::BTreeSet::new();
-    for _ in 0..8 {
+    if f.name.starts_with("__ext_ls_") {
+        // Seed entry params AND mark every block param that is a list (heuristic: appears as the
+        // base of a ListGet/DictGet) as a str-list, so the sort's element reads compare as strings.
+        if let Some(b0) = f.blocks.get(0) { for p in &b0.params { str_list_set.insert(*p); } }
+    }
+    for _ in 0..64 {
         let ss = str_regs(f, ret_str, &str_list_set, &ret_param);
         let sl = str_list_regs(f, &ss);
         let stable = ss == str_set && sl == str_list_set;
@@ -2097,13 +2102,20 @@ fn emit_list_sorted_native(fb: &mut FunctionBuilder, base: ir::Value, data_va: u
     let jo16 = fb.ins().iadd_imm(joff, 16);
     let jaddr = fb.ins().iadd(out, jo16);
     let jval = fb.ins().load(types::I64, ir::MemFlags::new(), jaddr, 0);
-    let _ = elems_are_str; // native string sort compares the packed word (not lexicographic); element
-                           // typing/printing and integer ordering are correct. A lexicographic native
-                           // sort needs a block-safe nested string comparison (not yet available in
-                           // the no_std cranelift frontend without destabilising the sort's CFG).
-    let gt = fb.ins().icmp(ir::condcodes::IntCC::SignedGreaterThan, jval, key);
-    let both = fb.ins().band(jge, gt);
-    fb.ins().brif(both, wbody, &[], wexit, &[]);
+    if elems_are_str {
+        // Guard jge first, then compare strings in a dedicated block (emit_str_cmp_native uses
+        // multiple blocks, so it must not straddle the sort's brif).
+        let cmpblk = fb.create_block();
+        fb.ins().brif(jge, cmpblk, &[], wexit, &[]);
+        fb.switch_to_block(cmpblk);
+        let ord = emit_str_cmp_native(fb, jval, key);
+        let gt = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThan, ord, 0);
+        fb.ins().brif(gt, wbody, &[], wexit, &[]);
+    } else {
+        let gt = fb.ins().icmp(ir::condcodes::IntCC::SignedGreaterThan, jval, key);
+        let both = fb.ins().band(jge, gt);
+        fb.ins().brif(both, wbody, &[], wexit, &[]);
+    }
     fb.switch_to_block(wbody);
     // out[j+1] = out[j]
     let jo1off = fb.ins().iadd_imm(jo16, 8);
@@ -2922,6 +2934,13 @@ fn str_list_regs(f: &Func, str_set: &alloc::collections::BTreeSet<u32>) -> alloc
                         }
                     }
                     Inst::Copy(r, a) => if is_ls.contains(a) { seeds.push(*r); },
+                    // Concatenating a str-list with a list of string literals yields a str-list.
+                    Inst::Bin(r, BinOp::Add, a, b2) => {
+                        let list_ok = |x: &u32| is_ls.contains(x) || b.insts.iter().any(|i| matches!(i,
+                            crate::ssa::Inst::CollOp(d, crate::ssa::CollOp::NewList, args)
+                                if d == x && !args.is_empty() && args.iter().all(|a| b.insts.iter().any(|j| matches!(j, crate::ssa::Inst::Str(k,_) if k==a)))));
+                        if list_ok(a) || list_ok(b2) { seeds.push(*r); }
+                    }
                     // List-preserving builtins: a str-list stays a str-list through sorted/reversed/
                     // distinct/etc. (element type is unchanged).
                     Inst::Builtin(r, crate::ir::B::Sorted | crate::ir::B::Reversed, a)

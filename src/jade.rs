@@ -3119,6 +3119,32 @@ fun [i64].reversed() -> [i64] { var r: [i64] = []
     i = i - 1 }
   return r }
 fun [i64].asReversed() -> [i64] { return self.reversed() }
+fun [str].sorted() -> [str] { var r: [str] = []
+  for x in self { r = r + [x] }
+  var n = r.len()
+  var i = 1
+  while i < n { var j = i
+    while j > 0 && r[j-1] > r[j] { val tmp = r[j-1]
+      r[j-1] = r[j]
+      r[j] = tmp
+      j = j - 1 }
+    i = i + 1 }
+  return r }
+fun [str].reversed() -> [str] { var r: [str] = []
+  var i = self.len() - 1
+  while i >= 0 { r = r + [self[i]]
+    i = i - 1 }
+  return r }
+fun [str].sortedDescending() -> [str] { var r: [str] = []
+  for x in self { r = r + [x] }
+  var i = 1
+  while i < r.len() { var j = i
+    while j > 0 && r[j-1] < r[j] { val t = r[j-1]
+      r[j-1] = r[j]
+      r[j] = t
+      j = j - 1 }
+    i = i + 1 }
+  return r }
 fun abs(x: i64) -> i64 { if x < 0 { return 0 - x } else { return x } }
 fun min(a: i64, b: i64) -> i64 { if a < b { return a } else { return b } }
 fun max(a: i64, b: i64) -> i64 { if a > b { return a } else { return b } }
@@ -3326,7 +3352,7 @@ fn infer_recv_ty(e: &Expr, env: &BTreeMap<String, Ty>, structs: &BTreeMap<String
         Expr::Call(n, args) if n.starts_with("__ext_") => {
             let rest = &n["__ext_".len()..];
             let short = rest.splitn(2, '_').nth(1).unwrap_or(rest);
-            let list_ret = matches!(short, "reversed" | "sorted" | "distinct" | "take" | "drop");
+            let list_ret = matches!(short, "reversed" | "sorted" | "sortedDescending" | "asReversed" | "distinct" | "take" | "drop");
             if list_ret { Some(Ty::List(Box::new(Ty::Int))) }
             // Unknown user extension: if its receiver arg is a list, assume it returns a list of
             // the same element type (covers `[i64].srt() -> [i64]` style helpers).
@@ -3363,7 +3389,7 @@ fn infer_recv_ty(e: &Expr, env: &BTreeMap<String, Ty>, structs: &BTreeMap<String
                 };
             }
             if (m == "toString" || m == "to_string") { return Some(Ty::Str); }
-            let list_ret = matches!(m.as_str(), "map" | "filter" | "sorted" | "reversed" | "distinct" | "take" | "drop" | "flatMap");
+            let list_ret = matches!(m.as_str(), "map" | "filter" | "sorted" | "reversed" | "sortedDescending" | "asReversed" | "distinct" | "take" | "drop" | "flatMap");
             if list_ret {
                 Some(Ty::List(Box::new(Ty::Int)))
             } else if let Some(Ty::List(_t)) = infer_recv_ty(recv2, env, structs, gens) {
@@ -3463,7 +3489,15 @@ fn rewrite_ext_typed_expr(e: &mut Expr, env: &mut BTreeMap<String, Ty>, exts: &B
             } else {
                 for a in args.iter_mut() { rewrite_ext_typed_expr(a, env, exts, structs, gens); }
             }
-            if !is_builtin_method(mname) {
+            // `sorted`/`reversed`/`sortedDescending` on a LIST are lowered to the Sorted/Reversed
+            // builtins (which sort string element lists lexicographically on native), so do NOT
+            // rewrite them to their std extension loops.
+            // Keep the Sorted/Reversed BUILTIN only for STRING element lists (the std extension loops
+            // work for int lists on every backend, but lose their str-list type on native so the
+            // comparison falls back to packed integers). Int lists keep their extension (wasm-safe).
+            let keep_builtin_list_op = matches!(mname.as_str(), "sorted" | "reversed" | "asReversed" | "sortedDescending")
+                && matches!(infer_recv_ty(recv, env, structs, gens), Some(Ty::List(t)) if *t == Ty::Str);
+            if !is_builtin_method(mname) && !keep_builtin_list_op {
             if let Some(list) = exts.get(mname).cloned() {
                 let rt = infer_recv_ty(recv, env, structs, gens);
                 if let Some((_recv_ty, _, mangled)) = rt.as_ref().and_then(|t| pick_ext(list.as_slice(), t)) {
@@ -4348,9 +4382,16 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                 b.if_else(in_range, |c| { let e = c.coll_op(CollOp::ListGet, &[r, idx]); c.ref_set(out, e); Ok(()) }, |_| Ok(())).map_err(|e| format!("{}", e))?;
                 b.ref_get(out)
             } else if mname == "sortedDescending" {
-                // sort ascending then reverse (frontend SSA loops over the shared builtins).
+                // sort ascending then reverse; the native Sorted builtin sorts string lists
+                // lexicographically (dispatch by str_list tracking), so this covers [str] too.
                 let sorted = b.builtin(B::Sorted, &[r], STy::Unit);
                 b.builtin(B::Reversed, &[sorted], STy::Unit)
+            } else if mname == "sorted" {
+                // Use the Sorted builtin (handles both int and string element lists) instead of the
+                // std extension loop, whose accumulator lost its str-list type on native.
+                b.builtin(B::Sorted, &[r], STy::Unit)
+            } else if mname == "reversed" || mname == "asReversed" {
+                b.builtin(B::Reversed, &[r], STy::Unit)
             } else if mname == "first" || mname == "last" || mname == "second" || mname == "firstOrNull" || mname == "lastOrNull" {
                 // first()/last(): element at 0 / len-1, or null (0) when empty.
                 let len = b.coll_op(CollOp::Len, &[r]);

@@ -148,6 +148,8 @@ fn lex(src: &str) -> Result<Vec<T>, String> {
             o.push(if kw { T::Kw(w) } else { T::Id(w) }); continue;
         }
         let two = if i + 1 < b.len() { &src[i..i + 2] } else { "" };
+        if i + 2 < b.len() && &src[i..i + 3] == "..<" { o.push(T::Sym("..<".into())); i += 3; continue; }
+        if i + 2 < b.len() && &src[i..i + 3] == "..." { o.push(T::Sym("...".into())); i += 3; continue; }
         if two == ".." { o.push(T::Sym("..".into())); i += 2; continue; }
         if matches!(two, "->"|"=="|"!="|"<="|">="|"&&"|"||"|"<<"|">>") { o.push(T::Sym(two.to_string())); i += 2; continue; }
         o.push(T::Sym((c as char).to_string())); i += 1;
@@ -530,9 +532,14 @@ impl P {
                 let var = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("for var, got {:?}", o)) };
                 if !matches!(self.bump(), Some(T::Kw(x)) if x == "in") { return Err("expected `in` in for".into()); }
                 let first = self.parse_expr(cl, st)?;
-                if self.at("..") {
-                    self.bump();
-                    let hi = self.parse_expr(cl, st)?;
+                if self.at("..") || self.at("..<") || self.at("...") {
+                    let inclusive = self.at("...");
+                    self.bump(); // the range operator token
+                    let mut hi = self.parse_expr(cl, st)?;
+                    if inclusive {
+                        // Swift `a...b` is INCLUSIVE: iterate a..=b  -> represent as hi+1 exclusive.
+                        hi = Expr::Bin("+".into(), Box::new(hi), Box::new(Expr::Int(1)));
+                    }
                     self.eat("{")?; let body = self.parse_block(cl, st)?;
                     Ok(Some(Stmt::ForRange { var, lo: first, hi, body }))
                 } else {

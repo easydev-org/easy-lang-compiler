@@ -105,6 +105,7 @@ Defining mechanism: a real **ownership checker** rejects the classic memory erro
 | free `len(x)` / `str_len(x)` | ✔ | length of a string or a list, usable in expressions — `tests/ruven_len.rs` |
 | string **`starts_with`/`ends_with`/`contains`** (and camelCase aliases) | ✔ | substring predicates on native + interpreter via the shared builtins — `tests/ruven_string_predicates.rs` |
 | struct **field assignment** `p.x = v` | ✔ | `base.field = value;` on a `mut` struct binding (value semantics; reads and updates, incl. `p.x = p.x + k`); mutating through an immutable binding is rejected — `tests/ruven_field_assign.rs` |
+| **`match` expression** `match x { 1 => .., _ => .. }` | ✔ | literal / `_` wildcard arms, arm bodies are expressions, FIRST matching arm wins; lowers to a nested if/else through a result cell on interpreter + native — `tests/ruven_match.rs` |
 | **`unsafe` blocks** | ✘ | we do **not** transplant `unsafe` (interop goes through the typed ABI + a systems tier, not C-ABI UB) |
 | **trait/impl coherence, blanket impls, specialization** | ✘ | Rust's trait system tax; not transplanted into a core language |
 | **macro_rules! / procedural macros** | ✘ | compile-time build complexity; dropped |

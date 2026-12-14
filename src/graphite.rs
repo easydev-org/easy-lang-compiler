@@ -64,7 +64,12 @@ enum Expr {
     Borrow(String),     // &x  or  &base.field.path (path stored as "base.a.b")
     BorrowMut(String),  // &mut x or &mut base.field.path
     Deref(Box<Expr>),   // *r
+    /// `match subj { pat => body, ... }` — literal/`_` wildcard arms, evaluated as an expression.
+    Match(Box<Expr>, Vec<(Pat, Expr)>),
 }
+
+#[derive(Clone, Debug)]
+enum Pat { Lit(Expr), Wild }
 
 #[derive(Clone, Debug)]
 enum Stmt {
@@ -123,12 +128,12 @@ fn lex(src: &str) -> Result<Vec<T>, String> {
         if c.is_ascii_alphabetic() || c == b'_' {
             let s = i; while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
             let w = core::str::from_utf8(&b[s..i]).unwrap_or("").to_string();
-            let kw = matches!(w.as_str(), "fn"|"let"|"mut"|"return"|"if"|"else"|"while"|"true"|"false"|"drop"|"print"|"yield"|"async"|"await"|"struct"|"for"|"in"|"break"|"continue");
+            let kw = matches!(w.as_str(), "fn"|"let"|"mut"|"return"|"if"|"else"|"while"|"true"|"false"|"drop"|"print"|"yield"|"async"|"await"|"struct"|"for"|"in"|"break"|"continue"|"match");
             o.push(if kw { T::Kw(w) } else { T::Id(w) }); continue;
         }
         let two = if i + 1 < b.len() { &src[i..i + 2] } else { "" };
         if two == ".." { o.push(T::Sym("..".into())); i += 2; continue; }
-        if matches!(two, "->"|"=="|"!="|"<="|">="|"&&"|"||") { o.push(T::Sym(two.to_string())); i += 2; continue; }
+        if matches!(two, "->"|"=="|"!="|"<="|">="|"&&"|"||"|"=>") { o.push(T::Sym(two.to_string())); i += 2; continue; }
         o.push(T::Sym((c as char).to_string())); i += 1;
     }
     Ok(o)
@@ -394,6 +399,21 @@ impl P {
     }
     fn parse_primary(&mut self) -> Result<Expr, String> {
         match self.bump() {
+            Some(T::Kw(k)) if k == "match" => {
+                let subj = self.parse_expr()?;
+                self.eat("{")?;
+                let mut arms: Vec<(Pat, Expr)> = Vec::new();
+                while !self.at("}") {
+                    let pat = if matches!(self.peek(), Some(T::Id(w)) if w == "_") { self.bump(); Pat::Wild }
+                        else { Pat::Lit(self.parse_expr()?) };
+                    self.eat("=>")?;
+                    let body = self.parse_expr()?;
+                    arms.push((pat, body));
+                    if self.at(",") { self.bump(); }
+                }
+                self.eat("}")?;
+                Ok(Expr::Match(Box::new(subj), arms))
+            }
             Some(T::Num(n)) => Ok(Expr::Int(n)),
             Some(T::Str(s)) => Ok(Expr::Str(s)),
             Some(T::Kw(k)) if k == "true" => Ok(Expr::Bool(true)),
@@ -609,6 +629,15 @@ impl Ck {
 
     fn check_expr(&mut self, e: &Expr) -> Ty {
         match e {
+            Expr::Match(subj, arms) => {
+                let _ = self.check_expr(subj);
+                let mut t = Ty::Int;
+                for (pat, body) in arms {
+                    if let Pat::Lit(pe) = pat { let _ = self.check_expr(pe); }
+                    t = self.check_expr(body);
+                }
+                t
+            }
             Expr::Method(r, m, args) => {
                 let recv_ty = self.check_expr(r);
                 // map/filter/fold take a lambda: bind its params while checking the body.
@@ -972,6 +1001,7 @@ fn lower_to_flint(src: &str) -> Result<String, String> {
             Expr::Str(s) => { out.push('"'); out.push_str(s); out.push('"'); }
             Expr::Var(n) => out.push_str(n),
             Expr::Borrow(n) | Expr::BorrowMut(n) => { let base = split_path(n).0; out.push_str(base); } // erased (borrow -> base value)
+            Expr::Match(_, _) => out.push_str("0"), // legacy text path only; SSA lowers it structurally
             Expr::Deref(r) => ex(r, out),                            // erased
             Expr::Neg(x) => { out.push_str("(0 - "); ex(x, out); out.push(')'); }
             Expr::Bin(op, a, b) => { out.push('('); ex(a, out); out.push(' '); out.push_str(op); out.push(' '); ex(b, out); out.push(')'); }
@@ -1116,6 +1146,37 @@ use crate::ssa::{BinOp, FnBuilder as Sb, Program as SP, ProgramBuilder as SPB, R
 
 fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>, vars: &alloc::collections::BTreeMap<String, Reg>) -> Result<Reg, String> {
     Ok(match e {
+        Expr::Match(subj, arms) => {
+            // Subject evaluated once; FIRST matching arm wins (literal equality or `_` wildcard).
+            // Nested if/else: arm[i]'s else branch is arm[i+1]'s test. Result through a ref cell.
+            fn build(b: &mut Sb, sv: Reg, out: Reg, arms: &[(Pat, Expr)], i: usize,
+                     fns: &alloc::collections::BTreeMap<String, u16>,
+                     vars: &alloc::collections::BTreeMap<String, Reg>) -> Result<(), String> {
+                if i >= arms.len() { return Ok(()); }
+                let (pat, body) = &arms[i];
+                let body2 = body.clone();
+                let vars2 = vars.clone();
+                match pat {
+                    Pat::Wild => { let v = g_expr(b, &body2, fns, &vars2)?; b.ref_set(out, v); Ok(()) }
+                    Pat::Lit(pe) => {
+                        let pv = g_expr(b, pe, fns, vars)?;
+                        let c = b.bin(BinOp::Eq, sv, pv);
+                        let later = arms.to_vec();
+                        let fnsc = fns.clone();
+                        b.if_else(c,
+                            |cb| { let v = g_expr(cb, &body2, fns, &vars2).map_err(crate::ssa::SsaError::Msg)?; cb.ref_set(out, v); Ok(()) },
+                            |cb| { let vc = vars2.clone(); build(cb, sv, out, &later, i + 1, &fnsc, &vc).map_err(crate::ssa::SsaError::Msg) },
+                        ).map_err(|x| format!("{}", x))
+                    }
+                }
+            }
+            let sv = g_expr(b, subj, fns, vars)?;
+            let z0 = b.const_i64(0);
+            let out = b.ref_new(z0);
+            let arms2 = arms.to_vec();
+            build(b, sv, out, &arms2, 0, fns, vars)?;
+            b.ref_get(out)
+        }
         Expr::Int(i) => b.const_i64(*i),
         Expr::Bool(v) => b.const_bool(*v),
         Expr::Str(s) => b.const_str(s),

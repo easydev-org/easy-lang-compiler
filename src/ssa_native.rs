@@ -2046,6 +2046,40 @@ fn emit_list_indexof_native(fb: &mut FunctionBuilder, base: ir::Value, val: ir::
 }
 
 /// reversed(list) -> new list with elements in reverse order.
+/// `[start, start+1, .., end)` — the value of `B::Range(start, end)` (and `Range1(n)` = Range(0,n)).
+fn emit_range_native(fb: &mut FunctionBuilder, start: ir::Value, end: ir::Value, data_va: u64) -> ir::Value {
+    // len = end - start (clamped >= 0)
+    let raw = fb.ins().isub(end, start);
+    let zero = fb.ins().iconst(types::I64, 0);
+    let neg = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, raw, zero);
+    let len = fb.ins().select(neg, zero, raw);
+    let words = fb.ins().iadd_imm(len, 2);
+    let nbytes = fb.ins().imul_imm(words, 8);
+    let out = emit_str_alloc(fb, data_va, nbytes);
+    fb.ins().store(ir::MemFlags::new(), len, out, 0);
+    fb.ins().store(ir::MemFlags::new(), len, out, 8);
+    let st = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let i_a = fb.ins().stack_addr(types::I64, st, 0);
+    fb.ins().store(ir::MemFlags::new(), zero, i_a, 0);
+    let hdr = fb.create_block(); let body = fb.create_block(); let exit = fb.create_block();
+    fb.ins().jump(hdr, &[]);
+    fb.switch_to_block(hdr);
+    let i = fb.ins().load(types::I64, ir::MemFlags::new(), i_a, 0);
+    let lt = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, i, len);
+    fb.ins().brif(lt, body, &[], exit, &[]);
+    fb.switch_to_block(body);
+    let v = fb.ins().iadd(start, i);
+    let doff = fb.ins().imul_imm(i, 8);
+    let do16 = fb.ins().iadd_imm(doff, 16);
+    let daddr = fb.ins().iadd(out, do16);
+    fb.ins().store(ir::MemFlags::new(), v, daddr, 0);
+    let ni = fb.ins().iadd_imm(i, 1);
+    fb.ins().store(ir::MemFlags::new(), ni, i_a, 0);
+    fb.ins().jump(hdr, &[]);
+    fb.switch_to_block(exit);
+    out
+}
+
 fn emit_list_reverse_native(fb: &mut FunctionBuilder, base: ir::Value, data_va: u64) -> ir::Value {
     let len = fb.ins().load(types::I64, ir::MemFlags::new(), base, 0);
     // Allocate just enough: (len + 2) words, zero-initialised by the bump heap.
@@ -4383,6 +4417,12 @@ fn emit_builtin(
                 } else {
                     reg_val.insert(*r, emit_list_indexof_native(fb, base, val));
                 }
+            } else if matches!(b, crate::ir::B::Range) && args.len()==2 {
+                let a = get(reg_val, args[0])?; let z = get(reg_val, args[1])?;
+                reg_val.insert(*r, emit_range_native(fb, a, z, data_va));
+            } else if matches!(b, crate::ir::B::Range1) && args.len()==1 {
+                let z = get(reg_val, args[0])?; let zero = fb.ins().iconst(types::I64, 0);
+                reg_val.insert(*r, emit_range_native(fb, zero, z, data_va));
             } else if matches!(b, crate::ir::B::Reversed) && args.len()==1 {
                 let base = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_list_reverse_native(fb, base, data_va));

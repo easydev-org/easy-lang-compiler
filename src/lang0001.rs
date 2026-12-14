@@ -132,6 +132,8 @@ enum Expr {
     NamedArg(String, Box<Expr>),
     /// Type test: `expr is Type` (checks the runtime type tag).
     IsType(Box<Expr>, Ty),
+    /// `a..b` (Kotlin inclusive IntRange) as a first-class value; lowered to a list [a..=b].
+    Range(Box<Expr>, Box<Expr>),
 }
 
 #[derive(Clone, Debug)]
@@ -952,7 +954,7 @@ impl P {
                 }
                 if !self.at_kw("in") { return Err("expected `in` in for-loop".into()); }
                 self.bump();
-                let first = self.parse_expr()?;
+                let first = self.parse_or()?; // stop before `..` (the for-range operator, not Expr::Range)
                 // `a..b` (inclusive) / `a until b` (exclusive) / `a downTo b`, optional `step n`
                 let mut range: Option<(Expr, bool, bool)> = None; // (hi, inclusive, descending)
                 if self.at_sym("..") { self.bump(); let hi = self.parse_expr()?; range = Some((hi, true, false)); }
@@ -1067,6 +1069,8 @@ impl P {
     fn parse_expr(&mut self) -> Result<Expr, String> {
         let mut l = self.parse_or()?;
         while self.at_sym("?:") { self.bump(); let r = self.parse_or()?; l = Expr::Elvis(Box::new(l), Box::new(r)); }
+        // `a..b` (inclusive) as a first-class IntRange value.
+        if self.at_sym("..") { self.bump(); let hi = self.parse_or()?; return Ok(Expr::Range(Box::new(l), Box::new(hi))); }
         Ok(l)
     }
     fn parse_or(&mut self) -> Result<Expr, String> {
@@ -1320,11 +1324,13 @@ impl P {
                         // `in lo..hi -> body` / `in lo until hi -> body`: desugar to a range test
                         // against the subject: `subject >= lo && subject <= hi` (or `< hi`).
                         self.bump();
-                        let lo = self.parse_expr()?;
+                        // Parse bounds with parse_or so the range operator `..` isn't consumed as an
+                        // `Expr::Range` (we handle the range-ness here explicitly).
+                        let lo = self.parse_or()?;
                         let inclusive = if self.at_sym("..") { self.bump(); true }
                             else if self.at_kw("until") { self.bump(); false }
                             else { return Err("expected `..` or `until` after `in` in `when` arm".into()); };
-                        let hi = self.parse_expr()?;
+                        let hi = self.parse_or()?;
                         let ge = Expr::Bin(">=".to_string(), Box::new(subject.clone()), Box::new(lo));
                         let hi_cmp = if inclusive { "<=" } else { "<" };
                         let le = Expr::Bin(hi_cmp.to_string(), Box::new(subject.clone()), Box::new(hi));
@@ -1626,6 +1632,11 @@ impl Checker {
                     return Ty::Int;
                 }
                 self.check_expr(inner)
+            }
+            Expr::Range(lo, hi) => {
+                let lt = self.check_expr(lo); let ht = self.check_expr(hi);
+                if lt != Ty::Int || ht != Ty::Int { self.fail("range bounds must be i64".into()); }
+                Ty::List(Box::new(Ty::Int))
             }
             Expr::IsType(x, t) => {
                 self.check_expr(x);
@@ -4173,6 +4184,14 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                 } else { jssa_expr(b, inner, fns)? }
             } else { jssa_expr(b, inner, fns)? }
         }
+        Expr::Range(lo, hi) => {
+            // Kotlin inclusive `lo..hi` -> list [lo..=hi] = Range(lo, hi+1).
+            let a = jssa_expr(b, lo, fns)?;
+            let h = jssa_expr(b, hi, fns)?;
+            let one = b.const_i64(1);
+            let z = b.bin(BinOp::Add, h, one);
+            b.builtin(B::Range, &[a, z], STy::Unit)
+        }
         Expr::IsType(x, t) => {
             // Runtime type test: compare the value's `__type` tag (structs/enums) to the name,
             // or its `__enum` tag (enum instances) to the enum name.
@@ -4937,6 +4956,7 @@ fn lift_expr(e: &mut Expr, base: u16, env: &mut Vec<String>, lifted: &mut Vec<Fu
         Expr::Bin(_, a, b) => { lift_expr(a, base, env, lifted); lift_expr(b, base, env, lifted); }
         Expr::Neg(a) | Expr::Not(a) | Expr::Ok(a) | Expr::Err(a) | Expr::Try(a) | Expr::IsType(a, _) => lift_expr(a, base, env, lifted),
         Expr::Elvis(a, b) => { lift_expr(a, base, env, lifted); lift_expr(b, base, env, lifted); }
+        Expr::Range(a, b) => { lift_expr(a, base, env, lifted); lift_expr(b, base, env, lifted); }
         Expr::StmtBlock(st, t) => { lift_stmts(st, base, env, lifted); lift_expr(t, base, env, lifted); }
         Expr::Call(_, args) => { for a in args { lift_expr(a, base, env, lifted); } }
         Expr::Await(a) => lift_expr(a, base, env, lifted),

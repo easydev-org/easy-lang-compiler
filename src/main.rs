@@ -457,6 +457,18 @@ fn main() {
 
     // --ssa <lang> <file>: run a language through the canonical SSA pipeline (lower_ssa ->
     // ssa::Interp). This is the unified path every migrated language shares.
+    // --run-typed <langNNNN> <file>: run a language on its TYPED evaluator (e.g. the ARC
+    // `live=` beacon for lang0003, which the SSA interpreter does not emit).
+    if argv[0] == "--run-typed" {
+        let lang_raw = argv.get(1).cloned().unwrap_or_default();
+        let lang = easy_lang_compiler::plugin::resolve_lang(&lang_raw).map(|s| s.to_string()).unwrap_or(lang_raw);
+        let file = match argv.get(2) { Some(f) => f.clone(), None => { eprintln!("usage: easyc --run-typed <langNNNN> <file>"); std::process::exit(2); } };
+        let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
+        match easy_lang_compiler::plugin::builtin_by_name(&lang) {
+            Some(pl) => match pl.run_typed(&src) { Ok(lines) => { for l in lines { println!("{}", l); } std::process::exit(0); } Err(e) => { eprintln!("{}: {}", lang, e); std::process::exit(1); } },
+            None => { eprintln!("unknown language: {}", lang); std::process::exit(2); }
+        }
+    }
     if argv[0] == "--ssa" {
         // Languages are named by their magic family name (case-insensitive); the old short ids are
         // still accepted as aliases so existing scripts keep working.

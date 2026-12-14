@@ -76,7 +76,7 @@ Frontends emit ~68 distinct `ir::B` builtins. Coverage differs per backend:
 | backend | role | coverage |
 |---|---|---|
 | `ssa::Interp` (interpreter) | reference semantics | **full** (all emitted builtins) |
-| `ssa_native` (cranelift → ELF) | primary AOT | **full for the core surface**; a few exotic builtins fall back/err |
+| `ssa_native` (cranelift → ELF) | primary AOT | **full for the core surface**; an unimplemented builtin is a compile-time error, never a silent 0 (`Pow`/`FloorDiv`/`Abs`/`Min`/`Max` now implemented; `Format`/`TypeOf`/`DictUpdate`/`SetUnion`/`Replace3`/`Pop` reject) |
 
 > **Fixed (native i64 printer / `B::Str`):** two real native-AOT defects were found and fixed, each
 > pinned by a regression test:

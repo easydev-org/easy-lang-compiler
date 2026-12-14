@@ -359,9 +359,12 @@ multi-domain concurrency, and OTP-style supervision) is covered by
 - **Combinator coverage is near-, not full-, parity.** `associate` (pair-returning) and `sortedBy`
   (comparator / lazy sort) are Kael-only; the other four have everything else (map/filter/fold,
   flatten/chunked/flatMap, distinct/take/drop/zip/enumerate, windowed/zipWith, partition,
-  associateBy/associateWith/groupBy). The native fallback for unimplemented builtins returns 0;
-  set builtins, `Sorted`, `any`/`all` (no-lambda form), `Sum`/`Min`/`Max`/`Contains`/`IndexOf` are all
-  implemented on native now (a few exotic builtins like `Format`/`Pow` remain interpreter-only).
+  associateBy/associateWith/groupBy). `Pow`/`FloorDiv`/`Abs`/`Min`/`Max` are now implemented on
+  native; set builtins, `Sorted`, `any`/`all` (no-lambda form), `Sum`/`Min`/`Max`/`Contains`/`IndexOf`
+  are all implemented on native. A builtin with **no** native lowering (`Format`, `TypeOf`,
+  `DictUpdate`, `SetUnion`, `Replace3`, `Pop`, …) is now **rejected at compile time** with a clear
+  "not implemented on AOT" error — never silently returning a wrong 0 (the five core frontends only
+  emit builtins the native backend handles, so this guard never affects them).
 - **Per-language idiom polish** (naming, error messages) is uneven.
 - **Error-model parity is by-language, not universal.** `Result<T,E>`/`Option<T>` + `?` live in
   Kael, Ruven and Gorn; Sylth carries `T?` optionals but not `Result`/`?`; Faleth (systems tier) uses

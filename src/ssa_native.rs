@@ -4514,6 +4514,34 @@ fn emit_collop(
 
 /// Native lowering of `Inst::Builtin` — one arm of `emit_inst`, split out for readability.
 #[allow(clippy::too_many_arguments)]
+/// Integer power by repeated multiplication on a stack accumulator: result = base^exp for exp>=0,
+/// 1 for exp<=0 (matches the interpreter's `powi`). A loop, so the guard is a real runtime branch.
+fn emit_int_pow(fb: &mut FunctionBuilder, basev: ir::Value, expv: ir::Value) -> ir::Value {
+    let acc = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let acc_a = fb.ins().stack_addr(types::I64, acc, 0);
+    let one = fb.ins().iconst(types::I64, 1);
+    fb.ins().store(ir::MemFlags::new(), one, acc_a, 0);
+    let ic = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let ic_a = fb.ins().stack_addr(types::I64, ic, 0);
+    let zero = fb.ins().iconst(types::I64, 0);
+    fb.ins().store(ir::MemFlags::new(), zero, ic_a, 0);
+    let hdr = fb.create_block(); let body = fb.create_block(); let done = fb.create_block();
+    fb.ins().jump(hdr, &[]);
+    fb.switch_to_block(hdr);
+    let i = fb.ins().load(types::I64, ir::MemFlags::new(), ic_a, 0);
+    let more = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, i, expv);
+    fb.ins().brif(more, body, &[], done, &[]);
+    fb.switch_to_block(body);
+    let a = fb.ins().load(types::I64, ir::MemFlags::new(), acc_a, 0);
+    let na = fb.ins().imul(a, basev);
+    fb.ins().store(ir::MemFlags::new(), na, acc_a, 0);
+    let ni = fb.ins().iadd_imm(i, 1);
+    fb.ins().store(ir::MemFlags::new(), ni, ic_a, 0);
+    fb.ins().jump(hdr, &[]);
+    fb.switch_to_block(done);
+    fb.ins().load(types::I64, ir::MemFlags::new(), acc_a, 0)
+}
+
 fn emit_builtin(
     fb: &mut FunctionBuilder,
     reg_val: &mut BTreeMap<u32, ir::Value>,
@@ -4778,10 +4806,57 @@ fn emit_builtin(
                 let is_ok = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, tag, 1);
                 let sel = fb.ins().select(is_ok, payload, dflt);
                 reg_val.insert(*r, sel);
+            } else if matches!(b, crate::ir::B::Min) && args.len()==2 {
+                // min(a, b): integer compare (the family `min`/`max` also fold str via cmp_vals, but
+                // the core frontends use the 2-arg numeric form; str compare handled elsewhere).
+                let a = get(reg_val, args[0])?;
+                let bv = get(reg_val, args[1])?;
+                let lt = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, a, bv);
+                reg_val.insert(*r, fb.ins().select(lt, a, bv));
+            } else if matches!(b, crate::ir::B::Max) && args.len()==2 {
+                let a = get(reg_val, args[0])?;
+                let bv = get(reg_val, args[1])?;
+                let gt = fb.ins().icmp(ir::condcodes::IntCC::SignedGreaterThan, a, bv);
+                reg_val.insert(*r, fb.ins().select(gt, a, bv));
+            } else if matches!(b, crate::ir::B::Abs) && args.len()==1 {
+                // abs(x) = x < 0 ? -x : x
+                let v = get(reg_val, args[0])?;
+                let neg = fb.ins().ineg(v);
+                let is_neg = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedLessThan, v, 0);
+                let out = fb.ins().select(is_neg, neg, v);
+                reg_val.insert(*r, out);
+            } else if matches!(b, crate::ir::B::Pow) && args.len()==2 {
+                let basev = get(reg_val, args[0])?;
+                let expv = get(reg_val, args[1])?;
+                let out = emit_int_pow(fb, basev, expv);
+                reg_val.insert(*r, out);
+            } else if matches!(b, crate::ir::B::FloorDiv) && args.len()==2 {
+                // Python floor division: q = x / y; if (x%y != 0) && ((x<0) != (y<0)) { q -= 1 }.
+                // y == 0 yields 0 (native guards instead of trapping, like integer div-by-zero).
+                let x = get(reg_val, args[0])?;
+                let y = get(reg_val, args[1])?;
+                let q0 = fb.ins().sdiv(x, y);
+                let rr = fb.ins().srem(x, y);
+                let nz = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, rr, 0);
+                let xneg = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedLessThan, x, 0);
+                let yneg = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedLessThan, y, 0);
+                let diff = fb.ins().icmp(ir::condcodes::IntCC::NotEqual, xneg, yneg);
+                let adjust = fb.ins().band(nz, diff);
+                let one = fb.ins().iconst(types::I64, 1);
+                let dec = fb.ins().isub(q0, one);
+                let yzero = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, y, 0);
+                let zero = fb.ins().iconst(types::I64, 0);
+                let q1 = fb.ins().select(adjust, dec, q0);
+                let out = fb.ins().select(yzero, zero, q1);
+                reg_val.insert(*r, out);
             } else {
-                // other builtins not in the native subset — emit 0 (interpreter handles them).
-                let z = fb.ins().iconst(types::I64, 0);
-                reg_val.insert(*r, z);
+                // An unhandled builtin reaching the native backend would silently produce WRONG
+                // output (0) if we let it through. Fail the COMPILE instead: a feature the native
+                // backend does not support becomes a clear error, never a silent zero. (The five
+                // core frontends only emit builtins handled above; this guards probe languages and
+                // future features such as Format / DictUpdate / SetUnion.)
+                return Err(alloc::format!(
+                    "native backend: builtin {:?} is not implemented on AOT (would otherwise yield a wrong 0)", b));
             }
         
 

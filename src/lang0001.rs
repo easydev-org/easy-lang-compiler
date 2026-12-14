@@ -1620,7 +1620,22 @@ impl Checker {
     fn check_expr(&mut self, e: &Expr) -> Ty {
         match e {
             Expr::NamedArg(_, inner) => self.check_expr(inner),
-            // Explicit type args don't change checking; treat as a normal call.
+            // Explicit type args don't change checking in general, but collection constructors use
+            // them for the element/entry type of an EMPTY collection (`listOf<str>()`, `mapOf<k,v>()`).
+            Expr::CallTy(name, tys, args) if name == "listOf" || name == "mutableListOf" || name == "arrayListOf" || name == "listOfNotNull" || name == "setOf" || name == "mutableSetOf" || name == "hashSetOf" => {
+                let mut elem = tys.first().cloned().unwrap_or(Ty::Int);
+                for (i, a) in args.iter().enumerate() {
+                    let t = self.check_expr(a);
+                    if i == 0 { elem = t; }
+                    else if !self.assignable(&t, &elem) && !self.assignable(&elem, &t) { self.fail(format!("`{}` element types differ", name)); }
+                }
+                return Ty::List(Box::new(elem));
+            }
+            Expr::CallTy(name, tys, _args) if name == "mapOf" || name == "mutableMapOf" || name == "hashMapOf" => {
+                let kt = tys.first().cloned().unwrap_or(Ty::Int);
+                let vt = tys.get(1).cloned().unwrap_or(Ty::Int);
+                return Ty::Map(Box::new(kt), Box::new(vt));
+            }
             Expr::CallTy(name, _tys, args) => return self.check_expr(&Expr::Call(name.clone(), args.clone())),
             Expr::StmtBlock(st, t) => { self.check_stmts(st); self.check_expr(t) }
             Expr::TryCatch(texpr, evar, handler) => {
@@ -2439,6 +2454,20 @@ impl Checker {
                             let at = self.check_expr(&args[0]);
                             match &at { Ty::Fn(a, r) => { if **a != elem { self.fail(format!("`count` lambda must take `{}`", elem.show())); } if **r != Ty::Bool { self.fail("`count` lambda must return bool".into()); } } other => { self.fail(format!("`count` needs a lambda, got `{}`", other.show())); } }
                             return Ty::Int;
+                        }
+                        // Mutating methods (Kotlin MutableList). `add`/`append`/`add` return Unit;
+                        // `addAll` appends a list. These mutate the list in place.
+                        "add" | "append" | "push" => {
+                            if args.len() != 1 { self.fail(format!("`{}` takes 1 value", mname)); }
+                            let at = self.check_expr(&args[0]);
+                            if !self.assignable(&at, &elem) && !self.assignable(&elem, &at) { self.fail(format!("`{}` value `{}` vs element `{}`", mname, at.show(), elem.show())); }
+                            return Ty::Void;
+                        }
+                        "addAll" | "appendAll" => {
+                            if args.len() != 1 { self.fail(format!("`{}` takes 1 list", mname)); }
+                            let at = self.check_expr(&args[0]);
+                            match &at { Ty::List(e2) => { if !self.assignable(e2, &elem) && !self.assignable(&elem, e2) { self.fail("`addAll` element type mismatch".into()); } } other => { self.fail(format!("`{}` expects a list, got `{}`", mname, other.show())); } }
+                            return Ty::Void;
                         }
                         // Not a builtin list method: fall through to extension-function resolution
                         // below (e.g. prelude extensions like `sortedDescending`, `minBy`, `sumOf`).
@@ -3416,6 +3445,25 @@ fn infer_recv_ty(e: &Expr, env: &BTreeMap<String, Ty>, structs: &BTreeMap<String
         Expr::Call(n, args) if n == "listOf" || n == "mutableListOf" || n == "arrayListOf" || n == "listOfNotNull" => {
             let et = args.first().and_then(|a| infer_recv_ty(a, env, structs, gens)).unwrap_or(Ty::Int);
             Some(Ty::List(Box::new(et)))
+        }
+        // Explicit-type-arg constructor `listOf<T>()` / `mutableListOf<T>()` (an empty typed list):
+        // infer the element type from the explicit type argument, so `.size`/`.add`/etc. see a list.
+        Expr::CallTy(n, tys, args) if n == "listOf" || n == "mutableListOf" || n == "arrayListOf" || n == "listOfNotNull" => {
+            let et = args.first().and_then(|a| infer_recv_ty(a, env, structs, gens))
+                .or_else(|| tys.first().cloned())
+                .unwrap_or(Ty::Int);
+            Some(Ty::List(Box::new(et)))
+        }
+        Expr::CallTy(n, tys, args) if n == "setOf" || n == "mutableSetOf" || n == "hashSetOf" => {
+            let et = args.first().and_then(|a| infer_recv_ty(a, env, structs, gens))
+                .or_else(|| tys.first().cloned())
+                .unwrap_or(Ty::Int);
+            Some(Ty::List(Box::new(et)))
+        }
+        Expr::CallTy(n, tys, args) if n == "mapOf" || n == "mutableMapOf" || n == "hashMapOf" => {
+            let kt = tys.first().cloned().unwrap_or(Ty::Int);
+            let vt = tys.get(1).cloned().unwrap_or(Ty::Int);
+            Some(Ty::Map(Box::new(kt), Box::new(vt)))
         }
         Expr::StructLit(n, _) => Some(Ty::Struct(n.clone())),
         Expr::Call(n, _) if structs.contains_key(n) => Some(Ty::Struct(n.clone())),
@@ -5381,6 +5429,24 @@ fn jssa_method_expr(b: &mut Sb, recv: &Expr, mname: &str, args: &[Expr], fns: &a
                     move |br| { let n = br.const_null(); br.ref_set(out, n); Ok(()) },
                 ).map_err(|e| format!("{}", e))?;
                 return Ok(b.ref_get(out));
+            }
+            // Mutating list methods: `add(x)`/`append(x)` push one element in place (returns Unit);
+            // `addAll(xs)` appends each element of xs. The list cell is mutated by B::Append.
+            if mname == "add" || mname == "append" || mname == "push" {
+                let ev = jssa_expr(b, &args[0], fns)?;
+                b.builtin(B::Append, &[r, ev], STy::Unit);
+                return Ok(r);
+            }
+            if mname == "addAll" || mname == "appendAll" {
+                let lv = jssa_expr(b, &args[0], fns)?;
+                // for i in 0..len(lv) { append(r, lv[i]) }
+                let z0 = b.const_i64(0);
+                let ic = b.ref_new(z0);
+                b.while_loop(
+                    |c| { let i = c.ref_get(ic); let n = c.coll_op(CollOp::Len, &[lv]); Ok(c.bin(BinOp::Lt, i, n)) },
+                    |c| { let i = c.ref_get(ic); let e = c.coll_op(CollOp::ListGet, &[lv, i]); c.builtin(B::Append, &[r, e], STy::Unit); let one = c.const_i64(1); let ni = c.bin(BinOp::Add, i, one); c.ref_set(ic, ni); Ok(()) },
+                ).map_err(|e| format!("{}", e))?;
+                return Ok(r);
             }
             if mname == "toString" || mname == "to_string" { return Ok(b.builtin(B::Str, &[r], STy::Str)); }
             if mname == "to_int" { return Ok(b.builtin(B::StrToInt, &[r], STy::I64)); }

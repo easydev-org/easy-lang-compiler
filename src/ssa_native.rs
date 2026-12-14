@@ -4555,6 +4555,35 @@ fn emit_int_pow(fb: &mut FunctionBuilder, basev: ir::Value, expv: ir::Value) -> 
     fb.ins().load(types::I64, ir::MemFlags::new(), acc_a, 0)
 }
 
+/// Merge `other`'s (k,v) pairs into `dict` (update existing keys, append new ones). Order-preserving;
+/// used by DictUpdate. Both dicts use the [count@0][cap@8][k,v...] layout. v1 appends via the same
+/// dedup insert path as literal/set so repeated keys collapse.
+fn emit_dict_merge(fb: &mut FunctionBuilder, dict: ir::Value, other: ir::Value) {
+    let ocount = fb.ins().load(types::I64, ir::MemFlags::new(), other, 0);
+    let zero = fb.ins().iconst(types::I64, 0);
+    let ic = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let ic_a = fb.ins().stack_addr(types::I64, ic, 0);
+    fb.ins().store(ir::MemFlags::new(), zero, ic_a, 0);
+    let hdr = fb.create_block(); let body = fb.create_block(); let done = fb.create_block();
+    fb.ins().jump(hdr, &[]);
+    fb.switch_to_block(hdr);
+    let i = fb.ins().load(types::I64, ir::MemFlags::new(), ic_a, 0);
+    let lt = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, i, ocount);
+    fb.ins().brif(lt, body, &[], done, &[]);
+    fb.switch_to_block(body);
+    let off = fb.ins().imul_imm(i, 16);
+    let o16 = fb.ins().iadd_imm(off, 16);
+    let eaddr = fb.ins().iadd(other, o16);
+    let k = fb.ins().load(types::I64, ir::MemFlags::new(), eaddr, 0);
+    let vaddr = fb.ins().iadd_imm(eaddr, 8);
+    let v = fb.ins().load(types::I64, ir::MemFlags::new(), vaddr, 0);
+    emit_dict_insert(fb, dict, k, v);
+    let ni = fb.ins().iadd_imm(i, 1);
+    fb.ins().store(ir::MemFlags::new(), ni, ic_a, 0);
+    fb.ins().jump(hdr, &[]);
+    fb.switch_to_block(done);
+}
+
 fn emit_builtin(
     fb: &mut FunctionBuilder,
     reg_val: &mut BTreeMap<u32, ir::Value>,
@@ -4861,6 +4890,62 @@ fn emit_builtin(
                 let zero = fb.ins().iconst(types::I64, 0);
                 let q1 = fb.ins().select(adjust, dec, q0);
                 let out = fb.ins().select(yzero, zero, q1);
+                reg_val.insert(*r, out);
+            } else if matches!(b, crate::ir::B::Pop) && args.len()==1 {
+                // list.pop(): return the last element and shrink the list by one (mutates the cell).
+                let list = get(reg_val, args[0])?;
+                let count = fb.ins().load(types::I64, ir::MemFlags::new(), list, 0);
+                let zero = fb.ins().iconst(types::I64, 0);
+                let empty = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, count, 0);
+                let out_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+                let out_a = fb.ins().stack_addr(types::I64, out_slot, 0);
+                fb.ins().store(ir::MemFlags::new(), zero, out_a, 0);
+                let eb = fb.create_block(); let nb = fb.create_block(); let dn = fb.create_block();
+                fb.ins().brif(empty, eb, &[], nb, &[]);
+                fb.switch_to_block(eb);
+                fb.ins().jump(dn, &[]);
+                fb.switch_to_block(nb);
+                let one = fb.ins().iconst(types::I64, 1);
+                let lastidx = fb.ins().isub(count, one);
+                let off = fb.ins().imul_imm(lastidx, 8);
+                let o16 = fb.ins().iadd_imm(off, 16);
+                let eaddr = fb.ins().iadd(list, o16);
+                let elem = fb.ins().load(types::I64, ir::MemFlags::new(), eaddr, 0);
+                fb.ins().store(ir::MemFlags::new(), elem, out_a, 0);
+                let nc = fb.ins().isub(count, one);
+                fb.ins().store(ir::MemFlags::new(), nc, list, 0);
+                fb.ins().jump(dn, &[]);
+                fb.switch_to_block(dn);
+                reg_val.insert(*r, fb.ins().load(types::I64, ir::MemFlags::new(), out_a, 0));
+            } else if matches!(b, crate::ir::B::DictPop) && args.len()>=2 {
+                // dict.pop(key[, default]): look up the value, remove the key, return value or default.
+                let dict = get(reg_val, args[0])?;
+                let key = get(reg_val, args[1])?;
+                let dflt = if args.len() > 2 { get(reg_val, args[2])? } else { fb.ins().iconst(types::I64, 0) };
+                let v = emit_dict_lookup(fb, dict, key, dflt);
+                emit_dict_remove(fb, dict, key);
+                reg_val.insert(*r, v);
+            } else if matches!(b, crate::ir::B::SetDefault) && args.len()==3 {
+                // dict.setdefault(key, default): return existing value or the default (no insert,
+                // matching the interpreter's SetDefault).
+                let dict = get(reg_val, args[0])?;
+                let key = get(reg_val, args[1])?;
+                let dflt = get(reg_val, args[2])?;
+                reg_val.insert(*r, emit_dict_lookup(fb, dict, key, dflt));
+            } else if matches!(b, crate::ir::B::DictUpdate) && args.len()==2 {
+                // dict.update(other): merge other's (k,v) pairs into dict (update/append), return dict.
+                let dict = get(reg_val, args[0])?;
+                let other = get(reg_val, args[1])?;
+                emit_dict_merge(fb, dict, other);
+                reg_val.insert(*r, dict);
+            } else if matches!(b, crate::ir::B::Replace3) && args.len()==3 {
+                // 3-arg replace == 2-arg replace on native (the interpreter's Replace3 ignores the
+                // count arg too); reuse the existing Replace lowering via a builtin call.
+                let a = get(reg_val, args[0])?;
+                let b2 = get(reg_val, args[1])?;
+                let c2 = get(reg_val, args[2])?;
+                // fall through: emit Replace using the same helper as B::Replace below.
+                let out = emit_str_replace_native(fb, data_va, a, b2, c2);
                 reg_val.insert(*r, out);
             } else {
                 // An unhandled builtin reaching the native backend would silently produce WRONG

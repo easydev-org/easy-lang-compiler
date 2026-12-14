@@ -366,12 +366,16 @@ multi-domain concurrency, and OTP-style supervision) is covered by
   keyed sort over a Kotlin collection); the other four offer the value sort `sorted()`/`sort()`.
   This is the same "one paradigm, one answer" rule as the per-language error models — a Kael
   collection method is not forced onto a language whose data model lacks its prerequisite.
-  `Pow`/`FloorDiv`/`Abs`/`Min`/`Max` are now implemented on native; set builtins, `Sorted`,
-  `any`/`all` (no-lambda form), `Sum`/`Min`/`Max`/`Contains`/`IndexOf`
-  are all implemented on native. A builtin with **no** native lowering (`Format`, `TypeOf`,
-  `DictUpdate`, `SetUnion`, `Replace3`, `Pop`, …) is now **rejected at compile time** with a clear
-  "not implemented on AOT" error — never silently returning a wrong 0 (the five core frontends only
-  emit builtins the native backend handles, so this guard never affects them).
+  `Pow`/`FloorDiv`/`Abs`/`Min`/`Max`/`Pop`/`DictPop`/`SetDefault`/`DictUpdate`/`Replace3` are now
+  implemented on native; set builtins, `Sorted`, `any`/`all` (no-lambda form),
+  `Sum`/`Min`/`Max`/`Contains`/`IndexOf` are all implemented on native. A builtin with **no** native
+  lowering (`Format`, `TypeOf`, `SetUnion`/`SetIntersection`/`SetDifference`, `SetAdd`, `Expect`,
+  `Copy`-value, …) is **rejected at compile time** with a clear "not implemented on AOT" error —
+  never silently returning a wrong 0 (the five core frontends only emit builtins the native backend
+  handles, so this guard never affects them). The Opal probe language (`lang0006`) is an
+  *interpreter-only* frontend — its own native path is independently incomplete and untested, so the
+  mutating builtins above are validated by building IR directly (`tests/native_mutating_builtins.rs`),
+  which is exactly how the backend consumes them.
 - **Per-language idiom polish** (naming, error messages) is uneven.
 - **Error-model parity is by-language, not universal.** `Result<T,E>`/`Option<T>` + `?` live in
   Kael, Ruven and Gorn; Sylth carries `T?` optionals but not `Result`/`?`; Faleth (systems tier) uses

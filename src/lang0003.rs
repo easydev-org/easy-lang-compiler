@@ -55,6 +55,9 @@ struct ClassDef { name: String, fields: Vec<(String, Kind)>, methods: Vec<Method
 struct StructDef { name: String, fields: Vec<(String, Kind)> }
 
 #[derive(Clone, Debug)]
+struct EnumDef { name: String, variants: Vec<(String, Vec<Kind>)> }
+
+#[derive(Clone, Debug)]
 enum Expr {
     Int(i64), Bool(bool), Str(String),
     Var(String),
@@ -83,6 +86,8 @@ enum Expr {
     ToStr(Box<Expr>),
     /// `Int(str)` — string -> int.
     ToInt(Box<Expr>),
+    /// `Enum.Variant(args)` — an enum value (record `{__tag, __variant, p0..}`).
+    EnumLit(String, String, i64, Vec<Expr>),
 }
 
 #[derive(Clone, Debug)]
@@ -139,7 +144,7 @@ fn lex(src: &str) -> Result<Vec<T>, String> {
         if c.is_ascii_alphabetic() || c == b'_' {
             let s = i; while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
             let w = core::str::from_utf8(&b[s..i]).unwrap_or("").to_string();
-            let kw = matches!(w.as_str(), "class"|"struct"|"var"|"let"|"weak"|"func"|"return"|"if"|"else"|"while"|"switch"|"case"|"default"|"true"|"false"|"init"|"deinit"|"print"|"in"|"yield"|"async"|"await"|"for"|"actor"|"self"|"sync"|"break"|"continue");
+            let kw = matches!(w.as_str(), "class"|"struct"|"enum"|"case"|"var"|"let"|"weak"|"func"|"return"|"if"|"else"|"while"|"switch"|"case"|"default"|"true"|"false"|"init"|"deinit"|"print"|"in"|"yield"|"async"|"await"|"for"|"actor"|"self"|"sync"|"break"|"continue");
             o.push(if kw { T::Kw(w) } else { T::Id(w) }); continue;
         }
         let two = if i + 1 < b.len() { &src[i..i + 2] } else { "" };
@@ -171,7 +176,7 @@ fn split_interp(s: &str, cl: &[String], st: &[String]) -> Result<Vec<StrSeg>, St
             let inner = &s[start..j.min(s.len())];
             if !lit.is_empty() { segs.push(StrSeg::Lit(core::mem::take(&mut lit))); }
             let toks = lex(inner)?;
-            let mut sub = P { t: toks, i: 0, tparams: alloc::collections::BTreeSet::new() };
+            let mut sub = P { t: toks, i: 0, tparams: alloc::collections::BTreeSet::new(), enum_variants: alloc::collections::BTreeMap::new() };
             let e = sub.parse_expr(cl, st)?;
             segs.push(StrSeg::Expr(Box::new(e)));
             i = j + 1; // skip ')'
@@ -184,7 +189,7 @@ fn split_interp(s: &str, cl: &[String], st: &[String]) -> Result<Vec<StrSeg>, St
     Ok(segs)
 }
 
-struct P { t: Vec<T>, i: usize, tparams: alloc::collections::BTreeSet<alloc::string::String> }
+struct P { t: Vec<T>, i: usize, tparams: alloc::collections::BTreeSet<alloc::string::String>, enum_variants: alloc::collections::BTreeMap<String, Vec<String>> }
 impl P {
     /// Consume an optional `<T, U, ...>` type-parameter list; return the names (empty if none).
     fn parse_type_params(&mut self) -> Result<alloc::vec::Vec<alloc::string::String>, String> {
@@ -235,9 +240,18 @@ impl P {
     }
 }
 
-fn parse(src: &str) -> Result<(Vec<ClassDef>, Vec<StructDef>, Vec<Func>), String> {
+
+/// Find (enum name, ordinal) for a variant name across all prescanned enums (Swift `.Variant`).
+fn find_enum_variant(p: &P, vn: &str) -> Option<(String, i64)> {
+    for (ename, vs) in p.enum_variants.iter() {
+        if let Some(ix) = vs.iter().position(|v| v == vn) { return Some((ename.clone(), ix as i64)); }
+    }
+    None
+}
+
+fn parse(src: &str) -> Result<(Vec<ClassDef>, Vec<StructDef>, Vec<EnumDef>, Vec<Func>), String> {
     let toks = lex(src)?;
-    let mut p = P { t: toks, i: 0, tparams: alloc::collections::BTreeSet::new() };
+    let mut p = P { t: toks, i: 0, tparams: alloc::collections::BTreeSet::new(), enum_variants: alloc::collections::BTreeMap::new() };
 
     // Pass 0: pre-scan type names so fields/params can reference them.
     let mut class_names: Vec<String> = Vec::new();
@@ -251,6 +265,23 @@ fn parse(src: &str) -> Result<(Vec<ClassDef>, Vec<StructDef>, Vec<Func>), String
                         if k == "class" || k == "actor" { class_names.push(n.clone()); } else { struct_names.push(n.clone()); }
                     }
                 }
+                if k == "enum" && i + 1 < p.t.len() {
+                    if let T::Id(n) = &p.t[i + 1] {
+                        let ename = n.clone();
+                        struct_names.push(ename.clone());
+                        let mut names: Vec<String> = Vec::new();
+                        let mut j = i + 2;
+                        while j < p.t.len() {
+                            match &p.t[j] {
+                                T::Sym(x) if x == "}" => break,
+                                T::Kw(x) if x == "case" => { if let Some(T::Id(v)) = p.t.get(j + 1) { names.push(v.clone()); } }
+                                _ => {}
+                            }
+                            j += 1;
+                        }
+                        p.enum_variants.insert(ename, names);
+                    }
+                }
             }
             i += 1;
         }
@@ -258,10 +289,36 @@ fn parse(src: &str) -> Result<(Vec<ClassDef>, Vec<StructDef>, Vec<Func>), String
 
     let mut classes = Vec::new();
     let mut structs = Vec::new();
+    let mut enums: Vec<EnumDef> = Vec::new();
     let mut funcs = Vec::new();
 
     while p.peek().is_some() {
         match p.bump() {
+            Some(T::Kw(k)) if k == "enum" => {
+                // `enum E { case A, case B(Int), case C(Int, Int) }` (Swift form).
+                let name = match p.bump() { Some(T::Id(n)) => n, o => return Err(format!("enum name, got {:?}", o)) };
+                p.eat("{")?;
+                let mut variants: Vec<(String, Vec<Kind>)> = Vec::new();
+                while !p.at("}") {
+                    if matches!(p.peek(), Some(T::Kw(k)) if k == "case") { p.bump(); }
+                    if p.at("}") { break; }
+                    let vn = match p.bump() { Some(T::Id(v)) => v, o => return Err(format!("enum case, got {:?}", o)) };
+                    let mut tyk = Vec::new();
+                    if p.at("(") {
+                        p.bump();
+                        while !p.at(")") { tyk.push(p.parse_type(&class_names, &struct_names)?); if p.at(",") { p.bump(); } }
+                        p.eat(")")?;
+                    }
+                    variants.push((vn, tyk));
+                    if p.at(",") || p.at(";") { p.bump(); }
+                }
+                p.eat("}")?;
+                let nf = variants.iter().map(|(_, t)| t.len()).max().unwrap_or(0);
+                let mut fields: Vec<(String, Kind)> = alloc::vec![("__tag".to_string(), Kind::Int), ("__variant".to_string(), Kind::Str)];
+                for i in 0..nf { fields.push((alloc::format!("p{}", i), Kind::Int)); }
+                structs.push(StructDef { name: name.clone(), fields });
+                enums.push(EnumDef { name, variants });
+            }
             Some(T::Kw(k)) if k == "class" || k == "struct" || k == "actor" => {
                 let is_actor = k == "actor";
                 let is_class = k == "class" || is_actor; // actors are class-like (reference), with isolation
@@ -362,7 +419,7 @@ fn parse(src: &str) -> Result<(Vec<ClassDef>, Vec<StructDef>, Vec<Func>), String
             o => return Err(format!("unexpected at top level: {:?}", o)),
         }
     }
-    Ok((classes, structs, funcs))
+    Ok((classes, structs, enums, funcs))
 }
 
 impl P {
@@ -401,8 +458,10 @@ impl P {
             Some(T::Kw(k)) if k == "return" => { self.bump(); let e = self.parse_expr(cl, st)?; self.eat(";")?; Ok(Some(Stmt::Return(e))) }
             Some(T::Kw(k)) if k == "yield" => { self.bump(); let e = self.parse_expr(cl, st)?; self.eat(";")?; Ok(Some(Stmt::Yield(e))) }
             Some(T::Kw(k)) if k == "switch" => {
-                // `switch subj { case v1: ...; case v2: ...; default: ... }` — desugared to a chain of
-                // `if subj == v1 { } else if subj == v2 { } else { default }`. First match wins.
+                // `switch subj { case P: ...; ...; default: ... }` -> if/else chain. A case may be:
+                //   * an expression (int/str/bool literal)  -> `subj == P`
+                //   * an enum pattern `.Variant` / `.Variant(let x)` -> `subj.__tag == ord`, binding x
+                //     to the payload field `subj.p0`.
                 self.bump();
                 let subj = self.parse_expr(cl, st)?;
                 self.eat("{")?;
@@ -411,10 +470,34 @@ impl P {
                 while !self.at("}") {
                     if self.atkw("case") {
                         self.bump();
-                        // pattern may be an expression (int/str/bool literal or enum-ish)
-                        let pat = self.parse_expr(cl, st)?;
+                        // Enum pattern lead: `.Variant` (Swift) or `Enum.Variant`.
+                        let mut bindings: alloc::vec::Vec<Stmt> = alloc::vec::Vec::new();
+                        let pat = if self.at(".") {
+                            self.bump(); // .
+                            let vn = match self.bump() { Some(T::Id(v)) => v, o => return Err(format!("case variant, got {:?}", o)) };
+                            // find the enum whose variants include vn, get ordinal
+                            let (ename, ord) = find_enum_variant(self, &vn).ok_or_else(|| format!("unknown enum case `.{}`", vn))?;
+                            let tagf = Expr::Field(Box::new(subj.clone()), "__tag".to_string());
+                            let _ = &ename;
+                            if self.at("(") {
+                                self.bump(); let mut i = 0usize;
+                                while !self.at(")") {
+                                    // `let name` binding
+                                    if self.atkw("let") { self.bump(); }
+                                    if let Some(T::Id(bn)) = self.bump() { let pf = Expr::Field(Box::new(subj.clone()), alloc::format!("p{}", i)); bindings.push(Stmt::Var { name: bn, kind: Kind::Int, init: pf, weak: false }); }
+                                    i += 1;
+                                    if self.at(",") { self.bump(); }
+                                }
+                                self.eat(")")?;
+                            }
+                            Expr::Bin("==".into(), Box::new(tagf), Box::new(Expr::Int(ord))) // already a Bool condition
+                        } else {
+                            let p = self.parse_expr(cl, st)?;
+                            Expr::Bin("==".into(), Box::new(subj.clone()), Box::new(p)) // subj == literal
+                        };
                         self.eat(":")?;
                         let mut body = alloc::vec::Vec::new();
+                        body.extend(bindings);
                         while !self.atkw("case") && !self.atkw("default") && !self.at("}") {
                             if let Some(s) = self.parse_stmt(cl, st)? { body.push(s); }
                         }
@@ -427,13 +510,10 @@ impl P {
                     } else { self.bump(); }
                 }
                 self.eat("}")?;
-                // Build nested if-chain from the arms (reverse), innermost is default.
                 let mut else_body = default_body;
-                for (pat, body) in arms.into_iter().rev() {
-                    let c = Expr::Bin("==".into(), Box::new(subj.clone()), Box::new(pat));
-                    else_body = alloc::vec![Stmt::If { cond: c, then: body, els: else_body }];
+                for (cond, body) in arms.into_iter().rev() {
+                    else_body = alloc::vec![Stmt::If { cond, then: body, els: else_body }];
                 }
-                // If there were no arms, just emit the default as a scope.
                 Ok(Some(if else_body.len() == 1 { else_body.pop().unwrap() } else { Stmt::Scope(else_body) }))
             }
             Some(T::Kw(k)) if k == "if" => {
@@ -681,6 +761,17 @@ impl P {
             Some(T::Kw(k)) if k == "true" => Ok(Expr::Bool(true)),
             Some(T::Kw(k)) if k == "false" => Ok(Expr::Bool(false)),
             Some(T::Id(n)) => {
+                // Enum construction `E.Variant(args)` (n is an enum name, next is `.`).
+                if self.at(".") && self.enum_variants.contains_key(&n) {
+                    if let Some(T::Id(vn)) = self.t.get(self.i + 1).cloned() {
+                        self.bump(); // .
+                        self.bump(); // variant
+                        let ord = self.enum_variants.get(&n).and_then(|vs| vs.iter().position(|v| *v == vn)).unwrap_or(0) as i64;
+                        let mut args = Vec::new();
+                        if self.at("(") { self.bump(); while !self.at(")") { args.push(self.parse_expr(cl, st)?); if self.at(",") { self.bump(); } } self.eat(")")?; }
+                        return Ok(Expr::EnumLit(n, vn, ord, args));
+                    }
+                }
                 if self.at("(") {
                     self.bump(); let mut args = Vec::new();
                     while !self.at(")") { args.push(self.parse_expr(cl, st)?); if self.at(",") { self.bump(); } }
@@ -794,6 +885,10 @@ impl<'a> Ck<'a> {
             }
             Expr::ToStr(e) => { let _ = self.check_expr(e); Kind::Str }
             Expr::ToInt(e) => { let _ = self.check_expr(e); Kind::Int }
+            Expr::EnumLit(ename, _vname, _ord, args) => {
+                for a in args { let _ = self.check_expr(a); }
+                match self.structs.iter().position(|s| s.name == *ename) { Some(i) => Kind::Struct(i), None => Kind::Int }
+            }
             Expr::Int(_) => Kind::Int,
             Expr::Bool(_) => Kind::Bool,
             Expr::Str(_) => Kind::Str,
@@ -974,7 +1069,7 @@ impl<'a> Ck<'a> {
 }
 
 pub fn check(src: &str) -> Result<(), ArcErr> {
-    let (classes, structs, funcs) = parse(src).map_err(ArcErr)?;
+    let (classes, structs, enums, funcs) = parse(src).map_err(ArcErr)?;
     let mut sigs = BTreeMap::new();
     for f in &funcs { let ret = if f.is_gen { Kind::List(0) } else { f.ret }; sigs.insert(f.name.clone(), (f.params.iter().map(|(_, k)| *k).collect(), ret)); }
     for f in &funcs {
@@ -1055,6 +1150,16 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
         }
         Expr::ToStr(e) => { let (r, _) = q_expr(b, e, cx, vars)?; (b.builtin(crate::ir::B::Str, &[r], crate::ssa::Ty::Str), K::Str) }
         Expr::ToInt(e) => { let (r, _) = q_expr(b, e, cx, vars)?; (b.builtin(crate::ir::B::StrToInt, &[r], crate::ssa::Ty::I64), K::Int) }
+        Expr::EnumLit(ename, vname, ord, args) => {
+            let mut regs: alloc::vec::Vec<(String, Reg)> = alloc::vec::Vec::new();
+            regs.push(("__tag".to_string(), b.const_i64(*ord)));
+            regs.push(("__variant".to_string(), b.const_str(vname)));
+            for (i, a) in args.iter().enumerate() { let (r, _) = q_expr(b, a, cx, vars)?; regs.push((alloc::format!("p{}", i), r)); }
+            let refs: alloc::vec::Vec<(&str, Reg)> = regs.iter().map(|(k, r)| (k.as_str(), *r)).collect();
+            let rec = b.new_rec(&refs);
+            let ix = cx.structs.iter().position(|s| s.name == *ename).unwrap_or(0);
+            (b.ref_new(rec), K::Struct(ix))
+        }
         Expr::Int(i) => (b.const_i64(*i), K::Int),
         Expr::Bool(v) => (b.const_bool(*v), K::Int),
         Expr::Str(s) => (b.const_str(s), K::Str),
@@ -1479,7 +1584,7 @@ fn q_stmts(b: &mut Sb, stmts: &[Stmt], cx: &QCtx, vars: &mut alloc::collections:
 /// ARC `class` objects would cross as opaque handles in practice, so they are not exported here.
 pub fn abi_surface(src: &str) -> Result<crate::library::AbiSurface, String> {
     check(src).map_err(|e| format!("{}", e))?;
-    let (_classes, structs, funcs) = parse(src)?;
+    let (_classes, structs, _enums, funcs) = parse(src)?;
     // struct name list for Kind::Struct(i) -> name
     let struct_names: alloc::vec::Vec<String> = structs.iter().map(|s| s.name.clone()).collect();
     let mut env = crate::types::TypeEnv::new();
@@ -1653,7 +1758,7 @@ fn fix_field_assign(st: &mut Stmt, fields: &[String]) {
 
 pub fn lower_ssa(src: &str) -> Result<SP, String> {
     check(src).map_err(|e| format!("{}", e))?;
-    let (classes, structs, mut funcs) = parse(src)?;
+    let (classes, structs, enums, mut funcs) = parse(src)?;
     lift_methods(&classes, &mut funcs);
     let _closure_vars = lift_closures(&mut funcs);
     let mut order: alloc::vec::Vec<&Func> = funcs.iter().collect();

@@ -1179,65 +1179,7 @@ fn q_stmts(b: &mut Sb, stmts: &[Stmt], cx: &QCtx, vars: &mut alloc::collections:
     macro_rules! qf { ($e:expr) => { q_expr(b, $e, cx, vars).map_err(crate::ssa::SsaError::Msg)? }; }
     for s in stmts {
         match s {
-            Stmt::Var { name, init, weak, .. } => {
-                // A list/map literal whose CLASS-typed element is a fresh CALL RESULT owns that
-                // element's +1 (the callee transferred it) but the container only borrows. Lower such
-                // literals element-by-element and hoist each such element into a hidden local so the
-                // function-exit ARC release drops it (no leak) while the element stays alive for the
-                // field reads in between.
-                let (r, k) = if let Expr::ListLit(items) = init {
-                    let mut regs = alloc::vec::Vec::new();
-                    let mut tag = 0usize;
-                    let mut hoisted: alloc::vec::Vec<(String, Reg)> = alloc::vec::Vec::new();
-                    for (idx, it) in items.iter().enumerate() {
-                        let (ir, ik) = qf!(it);
-                        if idx == 0 { tag = match ik { K::Str => 2, K::Class(i) => 10 + i, K::Struct(i) => 100 + i, K::List(t) => 1000 + t, _ => 0 }; }
-                        if matches!(ik, K::Class(_)) && matches!(it, Expr::Call(_, _)) {
-                            let hid = alloc::format!("__tmp_obj_{}_{}", name, idx);
-                            hoisted.push((hid, ir));
-                        }
-                        regs.push(ir);
-                    }
-                    let lst = b.coll_op(crate::ssa::CollOp::NewList, &regs);
-                    for (hid, ir) in hoisted { vars.insert(hid, (ir, K::Class(0))); }
-                    (lst, K::List(tag))
-                } else {
-                    qf!(init)
-                };
-                // A struct value is cell-backed; copying it into a new var must copy the
-                // record (value semantics), not share the cell.
-                if let K::Struct(ix) = k {
-                    // Deep-copy the struct record: read each field and build a fresh record so the
-                    // copy is independent (value semantics) on every backend, not just the interp.
-                    let rec = b.ref_get(r);
-                    let fields = &cx.structs[ix].fields;
-                    let mut pairs: alloc::vec::Vec<(String, Reg)> = alloc::vec::Vec::new();
-                    for (fname, _) in fields { let v = b.field_get(rec, fname); pairs.push((fname.clone(), v)); }
-                    let refs: alloc::vec::Vec<(&str, Reg)> = pairs.iter().map(|(k, r)| (k.as_str(), *r)).collect();
-                    let nrec = b.new_rec(&refs);
-                    let fresh = b.ref_new(nrec);
-                    b.define(name, fresh);
-                    vars.insert(name.clone(), (fresh, K::Struct(ix)));
-                } else {
-                    // ARC: a class-typed ALIAS binding (`var b = a`) retains; a fresh allocation
-                    // (`var a = C()`) transfers its initial +1 to this binding, so it does not retain.
-                    // A `weak` binding NEVER retains (it must not keep the target alive).
-                    // The scope-exit release (below) balances exactly one strong binding.
-                    // A fresh allocation (`C()`) and a function-call RESULT already carry an owned +1
-                    // (the callee transfers ownership of a returned object); only an ALIAS of an
-                    // existing binding retains. So retain only for a plain variable alias.
-                    if matches!(k, K::Class(_)) && !*weak && !matches!(init, Expr::New(_)) && !matches!(init, Expr::Call(_, _)) {
-                        b.obj_retain(r);
-                    }
-                    // A `weak` binding never owns a fresh temporary (`weak var w = C()`): the
-                    // allocation's +1 has no strong holder, so drop it here -> w observes nil.
-                    if *weak && matches!(init, Expr::New(_)) {
-                        b.obj_release(r);
-                    }
-                    b.define(name, r);
-                    vars.insert(name.clone(), (r, k));
-                }
-            }
+            Stmt::Var { name, init, weak, .. } => q_stmt_var(b, name, init, *weak, cx, vars)?,
             Stmt::Assign(n, e) => {
                 let (r, k) = qf!(e);
                 // if assigning into an existing cell-backed struct, update the cell
@@ -2140,4 +2082,67 @@ fn q_zipwith(b: &mut Sb, rv: Reg, rk: K, m: &str, args: &[Expr], cx: &QCtx, vars
                 return Err("sylth: zipWith needs a lambda".into());
             }
     Ok(None)
+}
+
+/// Lower a Sylth `let`/`var` binding (split from `q_stmts`).
+fn q_stmt_var(b: &mut Sb, name: &str, init: &Expr, weak: bool, cx: &QCtx, vars: &mut alloc::collections::BTreeMap<String, (Reg, K)>) -> Result<(), crate::ssa::SsaError> {
+            // A list/map literal whose CLASS-typed element is a fresh CALL RESULT owns that
+            // element's +1 (the callee transferred it) but the container only borrows. Lower such
+            // literals element-by-element and hoist each such element into a hidden local so the
+            // function-exit ARC release drops it (no leak) while the element stays alive for the
+            // field reads in between.
+            let (r, k) = if let Expr::ListLit(items) = init {
+                let mut regs = alloc::vec::Vec::new();
+                let mut tag = 0usize;
+                let mut hoisted: alloc::vec::Vec<(String, Reg)> = alloc::vec::Vec::new();
+                for (idx, it) in items.iter().enumerate() {
+                    let (ir, ik) = q_expr(b, it, cx, vars).map_err(crate::ssa::SsaError::Msg)?;
+                    if idx == 0 { tag = match ik { K::Str => 2, K::Class(i) => 10 + i, K::Struct(i) => 100 + i, K::List(t) => 1000 + t, _ => 0 }; }
+                    if matches!(ik, K::Class(_)) && matches!(it, Expr::Call(_, _)) {
+                        let hid = alloc::format!("__tmp_obj_{}_{}", name, idx);
+                        hoisted.push((hid, ir));
+                    }
+                    regs.push(ir);
+                }
+                let lst = b.coll_op(crate::ssa::CollOp::NewList, &regs);
+                for (hid, ir) in hoisted { vars.insert(hid, (ir, K::Class(0))); }
+                (lst, K::List(tag))
+            } else {
+                q_expr(b, init, cx, vars).map_err(crate::ssa::SsaError::Msg)?
+            };
+            // A struct value is cell-backed; copying it into a new var must copy the
+            // record (value semantics), not share the cell.
+            if let K::Struct(ix) = k {
+                // Deep-copy the struct record: read each field and build a fresh record so the
+                // copy is independent (value semantics) on every backend, not just the interp.
+                let rec = b.ref_get(r);
+                let fields = &cx.structs[ix].fields;
+                let mut pairs: alloc::vec::Vec<(String, Reg)> = alloc::vec::Vec::new();
+                for (fname, _) in fields { let v = b.field_get(rec, fname); pairs.push((fname.clone(), v)); }
+                let refs: alloc::vec::Vec<(&str, Reg)> = pairs.iter().map(|(k, r)| (k.as_str(), *r)).collect();
+                let nrec = b.new_rec(&refs);
+                let fresh = b.ref_new(nrec);
+                b.define(name, fresh);
+                vars.insert(name.to_string(), (fresh, K::Struct(ix)));
+            } else {
+                // ARC: a class-typed ALIAS binding (`var b = a`) retains; a fresh allocation
+                // (`var a = C()`) transfers its initial +1 to this binding, so it does not retain.
+                // A `weak` binding NEVER retains (it must not keep the target alive).
+                // The scope-exit release (below) balances exactly one strong binding.
+                // A fresh allocation (`C()`) and a function-call RESULT already carry an owned +1
+                // (the callee transfers ownership of a returned object); only an ALIAS of an
+                // existing binding retains. So retain only for a plain variable alias.
+                if matches!(k, K::Class(_)) && !weak && !matches!(init, Expr::New(_)) && !matches!(init, Expr::Call(_, _)) {
+                    b.obj_retain(r);
+                }
+                // A `weak` binding never owns a fresh temporary (`weak var w = C()`): the
+                // allocation's +1 has no strong holder, so drop it here -> w observes nil.
+                if weak && matches!(init, Expr::New(_)) {
+                    b.obj_release(r);
+                }
+                b.define(name, r);
+                vars.insert(name.to_string(), (r, k));
+            }
+    Ok(())
+
 }

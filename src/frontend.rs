@@ -317,7 +317,7 @@ pub fn parse(src: &str) -> Result<Program, String> {
             p.eat(&Tok::Assign)?;
             let e = parse_expr(&mut p)?;
             p.eat(&Tok::Semi)?;
-            let v = const_eval(&e, &consts).ok_or_else(|| format!("faleth: const `{}` is not an integer constant expression", name))?;
+            let v = const_eval(&e, &consts).ok_or_else(|| alloc::format!("faleth: const `{}` is not an integer constant expression", name))?;
             consts.insert(name, v);
             continue;
         }
@@ -860,7 +860,10 @@ fn subst_block(b: &mut Block, consts: &BTreeMap<String, i64>) {
 }
 fn subst_stmt(s: &mut Stmt, consts: &BTreeMap<String, i64>) {
     match s {
-        Stmt::Let { init, .. } | Stmt::Assign { value: init, .. } | Stmt::Expr(init) | Stmt::Return(init) | Stmt::Yield(init) => subst_expr(init, consts),
+        Stmt::Let { init, .. } | Stmt::Assign { value: init, .. } | Stmt::Expr(init) | Stmt::Yield(init) => subst_expr(init, consts),
+        Stmt::Return(e) => { if let Some(e) = e { subst_expr(e, consts); } }
+        Stmt::FieldAssign { base, value, .. } => { subst_expr(base, consts); subst_expr(value, consts); }
+        Stmt::IndexAssign { base, idx, value } => { subst_expr(base, consts); subst_expr(idx, consts); subst_expr(value, consts); }
         Stmt::If { cond, then, els } => { subst_expr(cond, consts); subst_block(then, consts); if let Some(e) = els { subst_block(e, consts); } }
         Stmt::While { cond, body } => { subst_expr(cond, consts); subst_block(body, consts); }
         Stmt::Switch { subject, arms } => { subst_expr(subject, consts); for a in arms { subst_block(&mut a.body, consts); } }
@@ -878,7 +881,6 @@ fn subst_expr(e: &mut Expr, consts: &BTreeMap<String, i64>) {
         Expr::Unary { e: inner, .. } | Expr::AddrOf(inner) | Expr::Await(inner) => subst_expr(inner, consts),
         Expr::Field { base, .. } => subst_expr(base, consts),
         Expr::Index { base, idx } => { subst_expr(base, consts); subst_expr(idx, consts); }
-        Expr::Call { args, .. } | Expr::Method { args, recv: _, .. } if false => { for a in args { subst_expr(a, consts); } }
         Expr::Call { args, .. } => for a in args { subst_expr(a, consts); },
         Expr::Method { recv, args, .. } => { subst_expr(recv, consts); for a in args { subst_expr(a, consts); } }
         Expr::PathCall { args, .. } => for a in args { subst_expr(a, consts); },

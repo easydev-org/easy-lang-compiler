@@ -77,7 +77,12 @@ enum Expr {
     New(String),               // ClassName()
     StructNew(String),         // StructName()
     Call(String, Vec<Expr>),
+    /// A string with interpolation: literal text parts and `\(expr)` parts, concatenated.
+    Interp(Vec<StrSeg>),
 }
+
+#[derive(Clone, Debug)]
+enum StrSeg { Lit(String), Expr(Box<Expr>) }
 
 #[derive(Clone, Debug)]
 enum Stmt {
@@ -142,6 +147,38 @@ fn lex(src: &str) -> Result<Vec<T>, String> {
 }
 
 // ---------------- Parser ----------------
+
+
+/// Split an interpolated string `text\(expr)text...` into literal/expr segments. Each `\(..)` body
+/// is re-lexed and parsed as an expression in the current (cl/st) scope.
+fn split_interp(s: &str, cl: &[String], st: &[String]) -> Result<Vec<StrSeg>, String> {
+    let bytes = s.as_bytes();
+    let mut segs: Vec<StrSeg> = Vec::new();
+    let mut lit = String::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1] == b'(' {
+            // find matching close paren (depth-aware, respect nested parens)
+            let mut depth = 1; let mut j = i + 2; let start = j;
+            while j < bytes.len() && depth > 0 {
+                match bytes[j] { b'(' => depth += 1, b')' => depth -= 1, _ => {} }
+                if depth > 0 { j += 1; }
+            }
+            let inner = &s[start..j.min(s.len())];
+            if !lit.is_empty() { segs.push(StrSeg::Lit(core::mem::take(&mut lit))); }
+            let toks = lex(inner)?;
+            let mut sub = P { t: toks, i: 0, tparams: alloc::collections::BTreeSet::new() };
+            let e = sub.parse_expr(cl, st)?;
+            segs.push(StrSeg::Expr(Box::new(e)));
+            i = j + 1; // skip ')'
+        } else {
+            lit.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+    if !lit.is_empty() { segs.push(StrSeg::Lit(lit)); }
+    Ok(segs)
+}
 
 struct P { t: Vec<T>, i: usize, tparams: alloc::collections::BTreeSet<alloc::string::String> }
 impl P {
@@ -592,7 +629,14 @@ impl P {
     fn parse_primary(&mut self, cl: &[String], st: &[String]) -> Result<Expr, String> {
         match self.bump() {
             Some(T::Num(n)) => Ok(Expr::Int(n)),
-            Some(T::Str(s)) => Ok(Expr::Str(s)),
+            Some(T::Str(s)) => {
+                if s.contains("\\(") {
+                    // Swift string interpolation `"...\(expr)..."` -> concatenation of literal
+                    // segments and stringified expressions.
+                    let segs = split_interp(&s, cl, st)?;
+                    Ok(Expr::Interp(segs))
+                } else { Ok(Expr::Str(s)) }
+            }
             Some(T::Kw(k)) if k == "self" => Ok(Expr::Var("self".to_string())),
             Some(T::Kw(k)) if k == "true" => Ok(Expr::Bool(true)),
             Some(T::Kw(k)) if k == "false" => Ok(Expr::Bool(false)),
@@ -677,6 +721,7 @@ impl<'a> Ck<'a> {
     }
     fn check_expr(&mut self, e: &Expr) -> Kind {
         match e {
+            Expr::Interp(segs) => { for sg in segs { if let StrSeg::Expr(e) = sg { let _ = self.check_expr(e); } } Kind::Str }
             Expr::ListLit(items) => {
                 let mut tag = 0usize;
                 for (i, it) in items.iter().enumerate() { let k = self.check_expr(it); if i == 0 { tag = elem_tag(k); } }
@@ -953,6 +998,16 @@ struct QCtx<'a> {
 
 fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<String, (Reg, K)>) -> Result<(Reg, K), String> {
     Ok(match e {
+        Expr::Interp(segs) => {
+            let mut acc = b.const_str("");
+            for sg in segs {
+                match sg {
+                    StrSeg::Lit(t) => { let r = b.const_str(t); acc = crate::ssa::FnBuilder::bin(b, crate::ssa::BinOp::Add, acc, r); }
+                    StrSeg::Expr(e) => { let (r, _k) = q_expr(b, e, cx, vars)?; let s = b.builtin(crate::ir::B::Str, &[r], crate::ssa::Ty::Str); acc = crate::ssa::FnBuilder::bin(b, crate::ssa::BinOp::Add, acc, s); }
+                }
+            }
+            (acc, K::Str)
+        }
         Expr::Int(i) => (b.const_i64(*i), K::Int),
         Expr::Bool(v) => (b.const_bool(*v), K::Int),
         Expr::Str(s) => (b.const_str(s), K::Str),

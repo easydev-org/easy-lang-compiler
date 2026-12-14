@@ -3402,7 +3402,10 @@ fn infer_recv_ty(e: &Expr, env: &BTreeMap<String, Ty>, structs: &BTreeMap<String
         // chunked/windowed return a list of lists, so `.size` on the result is recognized.
         // sortedBy/sortedByDescending return a list of the receiver's element type.
         Expr::Method(recv2, m, _) if m == "onEach" || m == "distinctBy" || m == "also" => infer_recv_ty(recv2, env, structs, gens),
-        Expr::Method(recv2, m, _) if m == "sortedBy" || m == "sortedByDescending" || m == "sorted_by_descending" => {
+        Expr::Method(recv2, m, _) if m == "sortedBy" || m == "sortedByDescending" || m == "sorted_by_descending"
+            || m == "intersect" || m == "union" || m == "subtract" || m == "distinct" || m == "sorted"
+            || m == "sortedDescending" || m == "reversed" || m == "filter" || m == "filterNot"
+            || m == "take" || m == "drop" || m == "takeLast" || m == "dropLast" || m == "flatten" => {
             match infer_recv_ty(recv2, env, structs, gens) {
                 Some(Ty::List(t)) => Some(Ty::List(t)),
                 _ => Some(Ty::List(Box::new(Ty::Int))),

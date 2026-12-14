@@ -1107,8 +1107,8 @@ pub fn to_flint(src: &str) -> Result<String, String> {
 pub struct GraphiteLang;
 
 impl crate::plugin::Language for GraphiteLang {
+    fn id(&self) -> &'static str { "lang0002" }
     fn name(&self) -> &'static str { "graphite" }
-    fn ext(&self) -> &'static str { "gra" }
     fn runtime(&self) -> crate::plugin::RuntimeSpec {
         // No GC: ownership is discharged at compile time; native codegen.
         crate::plugin::RuntimeSpec { gc: crate::managed::GcPolicy::MarkSweep, kind: crate::plugin::ExecKind::NativeAot }
@@ -1446,27 +1446,7 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
                 "reverse" | "reversed" => b.builtin(B::Reversed, &[rv], STy::Unit),
                 "sorted" => b.builtin(B::Sorted, &[rv], STy::Unit),
                 "enumerate" => b.builtin(B::Enumerate, &[rv], STy::Unit),
-                "distinct" => {
-                    // distinct: keep the first occurrence of each element.
-                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
-                    let zero = b.const_i64(0);
-                    let icell = b.ref_new(zero);
-                    let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
-                    let list = rv;
-                    b.while_loop(
-                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
-                        |bb| {
-                            let i = bb.ref_get(icell);
-                            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
-                            let idx = bb.builtin(crate::ir::B::IndexOf, &[acc, elem], STy::I64);
-                            let z = bb.const_i64(0);
-                            let present = bb.bin(crate::ssa::BinOp::Ge, idx, z);
-                            bb.if_else(present, |_| Ok(()), |c| { c.builtin(crate::ir::B::Append, &[acc, elem], STy::Unit); Ok(()) })?;
-                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                        },
-                    ).map_err(|e| format!("{}", e))?;
-                    acc
-                }
+                "distinct" => b.emit_distinct(rv).map_err(|e| format!("{}", e))?,
                 "flatten" => {
                     // [[T]] -> [T]: concatenate each inner list.
                     let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);

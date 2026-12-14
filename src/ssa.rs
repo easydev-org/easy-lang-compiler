@@ -3147,6 +3147,62 @@ impl FnBuilder {
         Ok(self.ref_get(acc))
     }
 
+    /// `distinct()`: keep the first occurrence of each element (shared across frontends).
+    pub fn emit_distinct(&mut self, list: Reg) -> Result<Reg, SsaError> {
+        let len = self.coll_op(crate::ssa::CollOp::Len, &[list]);
+        let zero = self.const_i64(0);
+        let icell = self.ref_new(zero);
+        let acc = self.coll_op(crate::ssa::CollOp::NewList, &[]);
+        self.while_loop(
+            |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+            |bb| {
+                let i = bb.ref_get(icell);
+                let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
+                let idx = bb.builtin(crate::ir::B::IndexOf, &[acc, elem], Ty::I64);
+                let z = bb.const_i64(0);
+                let present = bb.bin(BinOp::Ge, idx, z);
+                bb.if_else(present, |_| Ok(()), |c| { c.builtin(crate::ir::B::Append, &[acc, elem], Ty::Unit); Ok(()) })?;
+                let one = bb.const_i64(1);
+                let ni = bb.bin(BinOp::Add, i, one);
+                bb.ref_set(icell, ni);
+                Ok(())
+            },
+        )?;
+        Ok(acc)
+    }
+
+    /// `distinctBy(f)`: keep the first element for each distinct key `f(x)` (shared). The key of
+    /// each kept element is stored (as a parallel list) and compared with `==`.
+    pub fn emit_distinct_by_with<FB>(&mut self, list: Reg, mut key: FB) -> Result<Reg, SsaError>
+    where FB: FnMut(&mut FnBuilder, Reg) -> Result<Reg, SsaError> {
+        let len = self.coll_op(crate::ssa::CollOp::Len, &[list]);
+        let zero = self.const_i64(0);
+        let icell = self.ref_new(zero);
+        let acc = self.coll_op(crate::ssa::CollOp::NewList, &[]);
+        let keys = self.coll_op(crate::ssa::CollOp::NewList, &[]);
+        self.while_loop(
+            |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+            |bb| {
+                let i = bb.ref_get(icell);
+                let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
+                let k = key(bb, elem)?;
+                let idx = bb.builtin(crate::ir::B::IndexOf, &[keys, k], Ty::I64);
+                let z = bb.const_i64(0);
+                let present = bb.bin(BinOp::Ge, idx, z);
+                bb.if_else(present, |_| Ok(()), |c| {
+                    c.builtin(crate::ir::B::Append, &[acc, elem], Ty::Unit);
+                    c.builtin(crate::ir::B::Append, &[keys, k], Ty::Unit);
+                    Ok(())
+                })?;
+                let one = bb.const_i64(1);
+                let ni = bb.bin(BinOp::Add, i, one);
+                bb.ref_set(icell, ni);
+                Ok(())
+            },
+        )?;
+        Ok(acc)
+    }
+
     /// Convenience wrappers for a closure VALUE (`clo`): adapt to the body-builder form.
     pub fn emit_map(&mut self, list: Reg, clo: Reg) -> Result<Reg, SsaError> {
         self.emit_map_with(list, |b, x| Ok(b.call_ind(clo, x)))

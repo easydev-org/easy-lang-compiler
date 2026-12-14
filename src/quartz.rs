@@ -918,7 +918,7 @@ pub fn run(src: &str) -> Result<Vec<String>, String> {
 }
 
 // Language plugin (see src/plugin.rs).
-crate::plugin_ssa_lang!(crate::quartz::lower_ssa, crate::quartz::check, crate::quartz::run, QuartzLang, "quartz", "qtz", crate::managed::GcPolicy::RefcountCycle);
+crate::plugin_ssa_lang!(crate::quartz::lower_ssa, crate::quartz::check, crate::quartz::run, QuartzLang, "quartz", "lang0003", "qtz", crate::managed::GcPolicy::RefcountCycle);
 
 // ---------------- Unified lowering: Quartz -> canonical SSA IR ----------------
 //
@@ -1319,26 +1319,7 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                 "reversed" | "reverse" => b.builtin(B::Reversed, &[rv], STy::Unit),
                 "enumerate" => b.builtin(B::Enumerate, &[rv], STy::Unit),
                 "zip" => b.builtin(B::Zip, &[rv, aregs[0]], STy::Unit),
-                "distinct" => {
-                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
-                    let zero = b.const_i64(0);
-                    let icell = b.ref_new(zero);
-                    let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
-                    let list = rv;
-                    b.while_loop(
-                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, len)) },
-                        |bb| {
-                            let i = bb.ref_get(icell);
-                            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
-                            let idx = bb.builtin(crate::ir::B::IndexOf, &[acc, elem], STy::I64);
-                            let z = bb.const_i64(0);
-                            let present = bb.bin(crate::ssa::BinOp::Ge, idx, z);
-                            bb.if_else(present, |_| Ok(()), |c| { c.builtin(crate::ir::B::Append, &[acc, elem], STy::Unit); Ok(()) })?;
-                            let one = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one); bb.ref_set(icell, ni); Ok(())
-                        },
-                    ).map_err(|e| format!("{}", e))?;
-                    acc
-                }
+                "distinct" => b.emit_distinct(rv).map_err(|e| format!("{}", e))?,
                 "flatten" => {
                     let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
                     let zero = b.const_i64(0);

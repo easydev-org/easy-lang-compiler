@@ -4058,8 +4058,8 @@ pub fn run(src: &str) -> Result<Vec<String>, String> {
 pub struct JadeLang;
 
 impl crate::plugin::Language for JadeLang {
+    fn id(&self) -> &'static str { "lang0001" }
     fn name(&self) -> &'static str { "jade" }
-    fn ext(&self) -> &'static str { "jad" }
     fn runtime(&self) -> crate::plugin::RuntimeSpec {
         crate::plugin::RuntimeSpec { gc: crate::managed::GcPolicy::MarkSweep, kind: crate::plugin::ExecKind::TypedEvaluator }
     }
@@ -5171,26 +5171,7 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                 return Ok(b.ref_get(accv));
             } else if mname == "distinctBy" {
                 let fv = jssa_expr(b, &args[0], fns)?;
-                let len = b.coll_op(CollOp::Len, &[r]);
-                let zero = b.const_i64(0);
-                let icell = b.ref_new(zero);
-                let acc = b.coll_op(CollOp::NewList, &[]);
-                let keys = b.coll_op(CollOp::NewList, &[]);
-                let list = r;
-                b.while_loop(
-                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
-                    |bb| {
-                        let i = bb.ref_get(icell);
-                        let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
-                        let key = bb.call_ind(fv, elem);
-                        let idx = bb.builtin(B::IndexOf, &[keys, key], STy::I64);
-                        let zero2 = bb.const_i64(0);
-                        let present = bb.bin(BinOp::Ge, idx, zero2);
-                        bb.if_else(present, |_| Ok(()), |c| { c.builtin(B::Append, &[acc, elem], STy::Unit); c.builtin(B::Append, &[keys, key], STy::Unit); Ok(()) })?;
-                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
-                        Ok(())
-                    }).map_err(|e| format!("{}", e))?;
-                return Ok(acc);
+                return b.emit_distinct_by_with(r, |bb, x| Ok(bb.call_ind(fv, x))).map_err(|e| format!("{}", e));
             } else if mname == "minByOrNull" || mname == "maxByOrNull" || mname == "minBy" || mname == "maxBy" {
                 // element whose key(lambda) is smallest/largest (0 when empty).
                 let fv = jssa_expr(b, &args[0], fns)?;
@@ -5258,26 +5239,7 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                 let b2 = if matches!(mname.as_str(), "minOrNull" | "min") { B::MinList } else { B::MaxList };
                 return Ok(b.builtin(b2, &[r], STy::I64));
             } else if mname == "distinct" {
-                let len = b.coll_op(CollOp::Len, &[r]);
-                let zero = b.const_i64(0);
-                let icell = b.ref_new(zero);
-                let acc = b.coll_op(CollOp::NewList, &[]);
-                let list = r;
-                b.while_loop(
-                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
-                    |bb| {
-                        let i = bb.ref_get(icell);
-                        let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
-                        let idx = bb.builtin(B::IndexOf, &[acc, elem], STy::I64);
-                        let zero = bb.const_i64(0);
-                        let present = bb.bin(BinOp::Ge, idx, zero);
-                        bb.if_else(present, |_| Ok(()), |c| { c.builtin(B::Append, &[acc, elem], STy::Unit); Ok(()) })?;
-                        let one = bb.const_i64(1);
-                        let ni = bb.bin(BinOp::Add, i, one);
-                        bb.ref_set(icell, ni);
-                        Ok(())
-                    }).map_err(|e| format!("{}", e))?;
-                acc
+                b.emit_distinct(r).map_err(|e| format!("{}", e))?
             } else if mname == "intersect" || mname == "union" || mname == "subtract" {
                 let other = jssa_expr(b, &args[0], fns)?;
                 let len = b.coll_op(CollOp::Len, &[r]);

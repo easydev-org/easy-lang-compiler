@@ -740,6 +740,21 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
                     }
                 }
             }
+            // `name: {K: V}` map type annotation — skip it (balanced `{...}`) and continue to the
+            // `= {literal}` initializer so the var is classified as a dict (like `[T]` is skipped).
+            if matches!(ci.peek(p), Some(Tk::Op(o)) if o == ":") && matches!(ci.peek(p + 1), Some(Tk::Op(o)) if o == "{") {
+                let mut q = p + 1;
+                let mut depth = 0i32;
+                while q < ci.toks.len() {
+                    match ci.peek(q) {
+                        Some(Tk::Op(o)) if o == "{" => depth += 1,
+                        Some(Tk::Op(o)) if o == "}" => { depth -= 1; if depth == 0 { q += 1; break; } }
+                        _ => {}
+                    }
+                    q += 1;
+                }
+                p = q;
+            }
             if matches!(ci.peek(p), Some(Tk::Op(o)) if o == "=") { p += 1; }
             // `let f = nameOfFunction` -> a first-class closure value (function pointer).
             if let Some(Tk::Id(fname)) = ci.peek(p).cloned() {

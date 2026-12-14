@@ -1451,6 +1451,35 @@ fn q_expr(b: &mut Sb, e: &Expr, cx: &QCtx, vars: &alloc::collections::BTreeMap<S
                         }).map_err(|e| format!("{}", e))?;
                     out
                 }
+                "dropFirst" | "dropLast" => {
+                    // dropFirst() -> all but the first; dropLast() -> all but the last.
+                    // Built with an Append loop (the native Slice op only handles strings).
+                    let len = b.coll_op(crate::ssa::CollOp::Len, &[rv]);
+                    let one = b.const_i64(1);
+                    let is_first = m == "dropFirst";
+                    let endc = b.ref_new(len);
+                    if !is_first {
+                        let lm1 = b.bin(crate::ssa::BinOp::Sub, len, one);
+                        let z = b.const_i64(0);
+                        let neg = b.bin(crate::ssa::BinOp::Lt, lm1, z);
+                        b.if_else(neg, |c| { c.ref_set(endc, z); Ok(()) }, |c| { c.ref_set(endc, lm1); Ok(()) }).map_err(|e| format!("{}", e))?;
+                    }
+                    let end = b.ref_get(endc);
+                    let start = if is_first { one } else { b.const_i64(0) };
+                    let list = rv;
+                    let icell = b.ref_new(start);
+                    let acc = b.coll_op(crate::ssa::CollOp::NewList, &[]);
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(crate::ssa::BinOp::Lt, i, end)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list, i]);
+                            bb.builtin(crate::ir::B::Append, &[acc, elem], STy::Unit);
+                            let one2 = bb.const_i64(1); let ni = bb.bin(crate::ssa::BinOp::Add, i, one2); bb.ref_set(icell, ni); Ok(())
+                        },
+                    ).map_err(|e| format!("{}", e))?;
+                    acc
+                }
                 "prefix" | "suffix" | "take" | "drop" | "skip" => {
                     // prefix/suffix are Swift aliases of take/ from-head / from-tail.
                     let n = aregs[0];

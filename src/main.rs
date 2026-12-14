@@ -62,27 +62,7 @@ fn main() {
     }
     // --surface-layout <ddl|proto|schema> <file> <type>: parse with the given
     // surface language and print the typed ABI layout (proves they share the IR).
-    if argv[0] == "--surface-layout" {
-        let (kind, file, tn) = match (argv.get(1), argv.get(2), argv.get(3)) {
-            (Some(a), Some(b), Some(c)) => (a.clone(), b.clone(), c.clone()),
-            _ => { eprintln!("usage: easyc --surface-layout <ddl|proto|schema> <file> <type>"); std::process::exit(2); }
-        };
-        let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1) });
-        let env = match kind.as_str() {
-            "ddl" => easy_lang_compiler::ddl::parse(&src),
-            "proto" => easy_lang_compiler::proto::parse(&src),
-            "schema" => easy_lang_compiler::schema::parse(&src),
-            other => { eprintln!("unknown surface: {}", other); std::process::exit(2); }
-        }.unwrap_or_else(|e| { eprintln!("parse: {}", e); std::process::exit(1) });
-        match easy_lang_compiler::abi::struct_layout(&env, &tn, &mut Vec::new()) {
-            Ok(sl) => {
-                println!("[{}] struct {}  size={} align={}", kind, tn, sl.layout.size, sl.layout.align);
-                for (f, off, t) in &sl.fields { println!("  +{:<3} {}: {}", off, f, easy_lang_compiler::types::type_name(t)); }
-            }
-            Err(e) => { eprintln!("layout error: {:?}", e); std::process::exit(1); }
-        }
-        return;
-    }
+    if argv[0] == "--surface-layout" { cmd_surface_layout(&argv); return; }
 
     // --abi-check-ownership <file.fl>: every export returning a heap buffer must have a paired free.
     if argv[0] == "--abi-check-ownership" {
@@ -495,53 +475,11 @@ fn main() {
 
     // --json-roundtrip <schema> <type>: demonstrate the SHARED, schema-driven JSON
     // codec (one implementation serves every language and every schema type).
-    if argv[0] == "--json-roundtrip" {
-        let (sp, tn) = match (argv.get(1), argv.get(2)) {
-            (Some(a), Some(b)) => (a.clone(), b.clone()),
-            _ => { eprintln!("usage: easyc --json-roundtrip <schema> <type>"); std::process::exit(2); }
-        };
-        let src = std::fs::read_to_string(&sp).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        let env = match easy_lang_compiler::schema::parse(&src) { Ok(e) => e, Err(e) => { eprintln!("schema: {}", e); std::process::exit(1); } };
-        let ty = easy_lang_compiler::types::Type::Named(tn.clone());
-        // Build a sample value of this type from its schema shape, then round-trip.
-        let v = match easy_lang_compiler::json::sample_value(&env, &ty) {
-            Ok(v) => v, Err(e) => { eprintln!("sample: {:?}", e); std::process::exit(1); }
-        };
-        let json = match easy_lang_compiler::json::to_string(&env, &ty, &v) { Ok(j) => j, Err(e) => { eprintln!("encode: {:?}", e); std::process::exit(1); } };
-        let back = match easy_lang_compiler::json::decode(&env, &ty, &json) { Ok(b) => b, Err(e) => { eprintln!("decode: {:?}", e); std::process::exit(1); } };
-        println!("type {}: {}", tn, json);
-        if back == v {
-            println!("OK: schema-driven JSON round-trip (structure decided once, shared by all languages)");
-        } else {
-            eprintln!("ERROR: round-trip mismatch"); std::process::exit(1);
-        }
-        return;
-    }
+    if argv[0] == "--json-roundtrip" { cmd_json_roundtrip(&argv); return; }
 
     // --check-version <deprecations-file> <at-version> [present-item,...]:
     // enforce the family version/deprecation policy (docs/family-charter.md §4).
-    if argv[0] == "--check-version" {
-        let (file, at) = match (argv.get(1), argv.get(2)) {
-            (Some(a), Some(b)) => (a.clone(), b.clone()),
-            _ => { eprintln!("usage: easyc --check-version <deprecations> <major.minor> [present,items]"); std::process::exit(2); }
-        };
-        let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        let deps = match easy_lang_compiler::version::parse_all(&src) {
-            Ok(d) => d, Err(e) => { eprintln!("parse: {}", e); std::process::exit(1); }
-        };
-        let at = match easy_lang_compiler::version::Version::parse(&at) {
-            Ok(v) => v, Err(e) => { eprintln!("version: {}", e); std::process::exit(1); }
-        };
-        let present: Vec<String> = argv.get(3).map(|s| s.split(',').filter(|x| !x.is_empty()).map(|x| x.to_string()).collect()).unwrap_or_default();
-        let problems = easy_lang_compiler::version::check(&deps, at, &present);
-        if problems.is_empty() {
-            println!("OK: {} deprecation(s) valid at {}.{} (window/window-length/removal)", deps.len(), at.major, at.minor);
-        } else {
-            for p in &problems { eprintln!("version error: {:?}", p); }
-            std::process::exit(1);
-        }
-        return;
-    }
+    if argv[0] == "--check-version" { cmd_check_version(&argv); return; }
 
     // --module-abi <file.fl> [name] [lang]: emit the LANGUAGE-NEUTRAL module IR
     // text (interface) that other easy-family languages import.
@@ -2419,3 +2357,68 @@ impl easy_lang_compiler::opal::Host for TcpHost {
 }
 
 thread_local! { static HOST_CONNS: std::cell::RefCell<Vec<Option<std::net::TcpStream>>> = std::cell::RefCell::new(Vec::new()); }
+
+/// CLI: --check-version
+fn cmd_check_version(argv: &[String]) {        let (file, at) = match (argv.get(1), argv.get(2)) {
+            (Some(a), Some(b)) => (a.clone(), b.clone()),
+            _ => { eprintln!("usage: easyc --check-version <deprecations> <major.minor> [present,items]"); std::process::exit(2); }
+        };
+        let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
+        let deps = match easy_lang_compiler::version::parse_all(&src) {
+            Ok(d) => d, Err(e) => { eprintln!("parse: {}", e); std::process::exit(1); }
+        };
+        let at = match easy_lang_compiler::version::Version::parse(&at) {
+            Ok(v) => v, Err(e) => { eprintln!("version: {}", e); std::process::exit(1); }
+        };
+        let present: Vec<String> = argv.get(3).map(|s| s.split(',').filter(|x| !x.is_empty()).map(|x| x.to_string()).collect()).unwrap_or_default();
+        let problems = easy_lang_compiler::version::check(&deps, at, &present);
+        if problems.is_empty() {
+            println!("OK: {} deprecation(s) valid at {}.{} (window/window-length/removal)", deps.len(), at.major, at.minor);
+        } else {
+            for p in &problems { eprintln!("version error: {:?}", p); }
+            std::process::exit(1);
+        }
+}
+
+/// CLI: --json-roundtrip
+fn cmd_json_roundtrip(argv: &[String]) {        let (sp, tn) = match (argv.get(1), argv.get(2)) {
+            (Some(a), Some(b)) => (a.clone(), b.clone()),
+            _ => { eprintln!("usage: easyc --json-roundtrip <schema> <type>"); std::process::exit(2); }
+        };
+        let src = std::fs::read_to_string(&sp).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
+        let env = match easy_lang_compiler::schema::parse(&src) { Ok(e) => e, Err(e) => { eprintln!("schema: {}", e); std::process::exit(1); } };
+        let ty = easy_lang_compiler::types::Type::Named(tn.clone());
+        // Build a sample value of this type from its schema shape, then round-trip.
+        let v = match easy_lang_compiler::json::sample_value(&env, &ty) {
+            Ok(v) => v, Err(e) => { eprintln!("sample: {:?}", e); std::process::exit(1); }
+        };
+        let json = match easy_lang_compiler::json::to_string(&env, &ty, &v) { Ok(j) => j, Err(e) => { eprintln!("encode: {:?}", e); std::process::exit(1); } };
+        let back = match easy_lang_compiler::json::decode(&env, &ty, &json) { Ok(b) => b, Err(e) => { eprintln!("decode: {:?}", e); std::process::exit(1); } };
+        println!("type {}: {}", tn, json);
+        if back == v {
+            println!("OK: schema-driven JSON round-trip (structure decided once, shared by all languages)");
+        } else {
+            eprintln!("ERROR: round-trip mismatch"); std::process::exit(1);
+        }
+}
+
+/// CLI: --surface-layout
+fn cmd_surface_layout(argv: &[String]) {        let (kind, file, tn) = match (argv.get(1), argv.get(2), argv.get(3)) {
+            (Some(a), Some(b), Some(c)) => (a.clone(), b.clone(), c.clone()),
+            _ => { eprintln!("usage: easyc --surface-layout <ddl|proto|schema> <file> <type>"); std::process::exit(2); }
+        };
+        let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1) });
+        let env = match kind.as_str() {
+            "ddl" => easy_lang_compiler::ddl::parse(&src),
+            "proto" => easy_lang_compiler::proto::parse(&src),
+            "schema" => easy_lang_compiler::schema::parse(&src),
+            other => { eprintln!("unknown surface: {}", other); std::process::exit(2); }
+        }.unwrap_or_else(|e| { eprintln!("parse: {}", e); std::process::exit(1) });
+        match easy_lang_compiler::abi::struct_layout(&env, &tn, &mut Vec::new()) {
+            Ok(sl) => {
+                println!("[{}] struct {}  size={} align={}", kind, tn, sl.layout.size, sl.layout.align);
+                for (f, off, t) in &sl.fields { println!("  +{:<3} {}: {}", off, f, easy_lang_compiler::types::type_name(t)); }
+            }
+            Err(e) => { eprintln!("layout error: {:?}", e); std::process::exit(1); }
+        }
+}

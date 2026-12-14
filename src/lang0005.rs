@@ -348,56 +348,7 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
         return Ok(q);
     }
     match ci.peek(p) {
-        Some(Tk::Id(w)) if w == "if" => {
-            let mut p = p + 1;
-            let (cond, np) = bool_expr(b, ci, p)?;
-            p = np;
-            p = ci.expect(p, "{")?;
-            // capture then-tokens & else-tokens as ranges by brace matching
-            let then_start = p;
-            let then_end = match_brace(&ci.toks, then_start)?;
-            // is there `else`?
-            let mut after = then_end + 1;
-            let mut else_range: Option<(usize, usize)> = None;
-            let mut else_if: Option<usize> = None;
-            if matches!(ci.peek(after), Some(Tk::Id(k)) if k == "else") {
-                after += 1;
-                if matches!(ci.peek(after), Some(Tk::Id(k)) if k == "if") {
-                    else_if = Some(after);
-                } else {
-                    let es = ci.expect(after, "{")?;
-                    let ee = match_brace(&ci.toks, es)?;
-                    else_range = Some((es, ee));
-                    after = ee + 1;
-                }
-            }
-            // We must lower the branches with the SAME token buffer; use a temporary Ci clone
-            // sharing fns/vars by cloning the token slice into each arm.
-            let base_toks = ci.toks.clone();
-            let then_toks = base_toks[then_start..then_end].to_vec();
-            let else_toks = else_range.map(|(s, e)| base_toks[s..e].to_vec());
-            let else_if_pos = else_if;
-            // snapshot vars for each arm
-            let vars_snap = ci.vars.clone();
-            let fns = ci.fns.clone();
-            let pk = ci.print_kw.clone();
-            let mut result: Result<(), String> = Ok(());
-            // We need two closures; but FnBuilder::if_else takes FnOnce each. Use a shared
-            // collected error via the closure return.
-            let mut then_ci = Ci { toks: then_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone(), defers: ci.defers.clone() };
-            // For else-if, lower the remainder after `else` as a nested if by capturing it.
-            let ei_toks = else_if_pos.map(|s| base_toks[s..].to_vec());
-            let mut else_ci = Ci {
-                toks: match &else_toks { Some(t) => t.clone(), None => ei_toks.clone().unwrap_or_default() },
-                fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone(), defers: ci.defers.clone(),
-            };
-            b.if_else(cond,
-                |bb| { let mut q = 0usize; while q < then_ci.toks.len() { q = stmt(bb, &mut then_ci, q).map_err(crate::ssa::SsaError::Msg)?; } Ok(()) },
-                |bb| { let mut q = 0usize; while q < else_ci.toks.len() { q = stmt(bb, &mut else_ci, q).map_err(crate::ssa::SsaError::Msg)?; } Ok(()) },
-            ).map_err(|e| alloc::format!("{}", e))?;
-            let _ = &mut result;
-            Ok(after)
-        }
+        Some(Tk::Id(w)) if w == "if" => go_stmt_if(b, ci, p),
         Some(Tk::Id(w)) if w == "defer" => {
             // `defer <stmt>`: capture ONE following statement (a call / method-call / expression —
             // the lexer drops newlines, so bound it structurally by balanced `(...)`), and run it LIFO
@@ -421,85 +372,7 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
         }
         Some(Tk::Id(w)) if w == "break" => { b.break_loop().map_err(|e| alloc::format!("{}", e))?; Ok(p + 1) }
         Some(Tk::Id(w)) if w == "continue" => { b.continue_loop().map_err(|e| alloc::format!("{}", e))?; Ok(p + 1) }
-        Some(Tk::Id(w)) if w == "switch" => {
-            // `switch scrut { case C: body... default: body }` — match on equality against each case,
-            // running exactly one body (NO fallthrough; a case body ends at the next `case`/`default`/`}`).
-            let mut q = p + 1;
-            // scrutinee tokens up to `{`
-            let scr_start = q;
-            while !matches!(ci.peek(q), Some(Tk::Op(o)) if o == "{") { if q >= ci.toks.len() { return Err("switch body expected".into()); } q += 1; }
-            let scr_toks = ci.toks[scr_start..q].to_vec();
-            let body_open = ci.expect(q, "{")?;
-            let body_close = match_brace(&ci.toks, body_open)?;
-            // Parse the arms: sequence of (label position, label kind, body token range).
-            // label kind: Case(tokens) or Default.
-            let mut pos = body_open;
-            let mut arms: alloc::vec::Vec<(Option<alloc::vec::Vec<Tk>>, alloc::vec::Vec<Tk>)> = alloc::vec::Vec::new();
-            let mut cur_label: Option<Option<alloc::vec::Vec<Tk>>> = None; // None = not started
-            let mut cur_body_start = body_open;
-            // helper to find the next top-level `{` after a case label (the body starts after `:` or `{`)
-            while pos < body_close {
-                match ci.peek(pos) {
-                    Some(Tk::Id(x)) if x == "case" || x == "default" => {
-                        // close the previous arm's body (from cur_body_start to pos)
-                        if let Some(lbl) = cur_label.take() {
-                            arms.push((lbl, ci.toks[cur_body_start..pos].to_vec()));
-                        }
-                        pos += 1;
-                        if x == "default" {
-                            cur_label = Some(None);
-                            // optional `:` after default
-                            if matches!(ci.peek(pos), Some(Tk::Op(o)) if o == ":") { pos += 1; }
-                            cur_body_start = pos;
-                        } else {
-                            // case <expr> :  (label expr tokens up to `:` or `{`)
-                            let lab_start = pos;
-                            while pos < body_close && !matches!(ci.peek(pos), Some(Tk::Op(o)) if o == ":" || o == "{") { pos += 1; }
-                            let lab_toks = ci.toks[lab_start..pos].to_vec();
-                            if matches!(ci.peek(pos), Some(Tk::Op(o)) if o == ":") { pos += 1; }
-                            cur_label = Some(Some(lab_toks));
-                            cur_body_start = pos;
-                        }
-                    }
-                    _ => { pos += 1; }
-                }
-            }
-            if let Some(lbl) = cur_label.take() { arms.push((lbl, ci.toks[cur_body_start..body_close].to_vec())); }
-
-            // Lower: evaluate scrutinee once, then chain if/else comparing against each case; default is
-            // the final else. Each body runs in its own Ci. `break` inside a switch exits the switch:
-            // we model it as a one-iteration while_loop wrapper so break_loop targets the switch.
-            let scr_r = { let mut sc = operand_ci(ci, scr_toks); let (r, _) = bool_expr(b, &mut sc, 0)?; r };
-            let fns = ci.fns.clone(); let pk = ci.print_kw.clone(); let vars_snap = ci.vars.clone();
-            // Pre-clone each body into a Ci (reused across the recursive lowering closure calls).
-            let mut bodies: alloc::vec::Vec<(Option<alloc::vec::Vec<Tk>>, Ci)> = alloc::vec::Vec::new();
-            for (lbl, body_toks) in arms.into_iter() {
-                let mut bc = Ci { toks: body_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone(), defers: ci.defers.clone() };
-                bodies.push((lbl, bc));
-            }
-            // Build a recursive chain. Index into bodies; the last `default` (label None) becomes the
-            // else of the deepest if; cases without a following default simply fall through to nil.
-            fn lower_switch(b: &mut FnBuilder, scr: Reg, bodies: &mut [(Option<alloc::vec::Vec<Tk>>, Ci)], fns: &BTreeMap<String,u16>) -> Result<(), String> {
-                if bodies.is_empty() { return Ok(()); }
-                let (first, rest) = bodies.split_first_mut().unwrap();
-                let (lbl, body_ci) = first;
-                match lbl.clone() {
-                    None => { // default: run it (and stop)
-                        let mut q = 0usize; while q < body_ci.toks.len() { q = stmt(b, body_ci, q)?; if q == 0 { break; } }
-                        Ok(())
-                    }
-                    Some(lab) => {
-                        let cond = { let mut lc = operand_ci(body_ci, lab); let (r, _) = bool_expr(b, &mut lc, 0)?; b.bin(BinOp::Eq, scr, r) };
-                        b.if_else(cond,
-                            |bb| { let mut q = 0usize; while q < body_ci.toks.len() { q = stmt(bb, body_ci, q).map_err(crate::ssa::SsaError::Msg)?; if q == 0 { break; } } Ok(()) },
-                            |eb| lower_switch(eb, scr, rest, fns).map_err(crate::ssa::SsaError::Msg),
-                        ).map_err(|e| alloc::format!("{}", e))
-                    }
-                }
-            }
-            lower_switch(b, scr_r, &mut bodies, &fns)?;
-            Ok(body_close + 1)
-        }
+        Some(Tk::Id(w)) if w == "switch" => go_stmt_switch(b, ci, p),
         Some(Tk::Id(w)) if w == "while" => {
             let p = p + 1;
             // extract condition tokens up to `{` and body to matching `}`
@@ -526,168 +399,7 @@ fn stmt(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
             ).map_err(|e| alloc::format!("{}", e))?;
             Ok(body_end + 1)
         }
-        Some(Tk::Id(w)) if w == "for" => {
-            // `for x in list { body }` (Go/for-each) vs C-style `for init; cond; post { }`.
-            {
-                let mut k = p + 1;
-                if matches!(ci.peek(k), Some(Tk::Id(x)) if x == "let" || x == "var" || x == "val") { k += 1; }
-                // Two-variable range: `for k, v in coll { .. }` (Go: key,value for maps; index,elem
-                // for lists). Detect `Id , Id in` before the single-variable form.
-                if matches!(ci.peek(k), Some(Tk::Id(_))) && matches!(ci.peek(k+1), Some(Tk::Op(o)) if o == ",") {
-                    if let (Some(Tk::Id(k1)), Some(Tk::Id(k2)), Some(Tk::Id(kw2))) = (ci.peek(k).cloned(), ci.peek(k+2).cloned(), ci.peek(k+3).cloned()) {
-                        if kw2 == "in" {
-                            let mut q = k + 4;
-                            let (coll_r, nq) = bool_expr(b, ci, q)?; q = nq;
-                            let body_start = ci.expect(q, "{")?;
-                            let body_end = match_brace(&ci.toks, body_start)?;
-                            let body_toks = ci.toks[body_start..body_end].to_vec();
-                            let is_dict = matches!(ci.vars.get(extract_root_name(ci, k + 4)), Some(Var::Dict));
-                            let len = b.coll_op(crate::ssa::CollOp::Len, &[coll_r]);
-                            let zero = b.const_i64(0);
-                            let icell = b.ref_new(zero);
-                            let mut body_ci = operand_ci(ci, body_toks);
-                            body_ci.vars.insert(k1.clone(), Var::Scalar);
-                            body_ci.vars.insert(k2.clone(), Var::Scalar);
-                            let c2 = coll_r;
-                            b.while_loop(
-                                |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
-                                |bb| {
-                                    let i = bb.ref_get(icell);
-                                    let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[c2, i]);
-                                    if is_dict {
-                                        // dict iteration yields (key, value): key by keys()[i], value by values()[i]
-                                        let ks = bb.builtin(crate::ir::B::Keys, &[c2], crate::ssa::Ty::Unit);
-                                        let vs = bb.builtin(crate::ir::B::Values, &[c2], crate::ssa::Ty::Unit);
-                                        let kk = bb.coll_op(crate::ssa::CollOp::ListGet, &[ks, i]);
-                                        let vv = bb.coll_op(crate::ssa::CollOp::ListGet, &[vs, i]);
-                                        bb.define(&k1, kk); bb.define(&k2, vv);
-                                    } else {
-                                        // list iteration yields (index, element)
-                                        bb.define(&k1, i); bb.define(&k2, elem);
-                                    }
-                                    let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
-                                    let mut q2 = 0usize;
-                                    while q2 < body_ci.toks.len() { q2 = stmt(bb, &mut body_ci, q2).map_err(crate::ssa::SsaError::Msg)?; }
-                                    Ok(())
-                                },
-                            ).map_err(|e| alloc::format!("{}", e))?;
-                            return Ok(body_end + 1);
-                        }
-                    }
-                }
-                if let (Some(Tk::Id(_v)), Some(Tk::Id(kw))) = (ci.peek(k).cloned(), ci.peek(k + 1).cloned()) {
-                    if kw == "in" {
-                        let vname = match ci.peek(k) { Some(Tk::Id(n)) => n.clone(), _ => unreachable!() };
-                        // Numeric range `for i in lo..hi { .. }` — detect a top-level `..` before `{`.
-                        {
-                            let mut scan = k + 2;
-                            let mut depth = 0i32;
-                            let mut range_pos: Option<usize> = None;
-                            while scan < ci.toks.len() {
-                                match ci.peek(scan) {
-                                    Some(Tk::Op(o)) if o == "{" => { if depth == 0 { break; } depth += 1; }
-                                    Some(Tk::Op(o)) if o == "[" || o == "(" => depth += 1,
-                                    Some(Tk::Op(o)) if o == "]" || o == ")" => depth -= 1,
-                                    Some(Tk::Op(o)) if o == ".." && depth == 0 => { range_pos = Some(scan); }
-                                    _ => {}
-                                }
-                                scan += 1;
-                            }
-                            if let Some(dp) = range_pos {
-                                let lo_toks = ci.toks[k + 2..dp].to_vec();
-                                let hi_toks = ci.toks[dp + 1..scan].to_vec();
-                                let body_start = ci.expect(scan, "{")?;
-                                let body_end = match_brace(&ci.toks, body_start)?;
-                                let body_toks = ci.toks[body_start..body_end].to_vec();
-                                let lo_r = { let mut lc = operand_ci(ci, lo_toks); let (r, _) = bool_expr(b, &mut lc, 0)?; r };
-                                let (hi_r, _) = { let mut hc = operand_ci(ci, hi_toks); bool_expr(b, &mut hc, 0)? };
-                                let icell = b.ref_new(lo_r);
-                                let mut body_ci = operand_ci(ci, body_toks);
-                                body_ci.vars.insert(vname.clone(), Var::Scalar);
-                                b.while_loop(
-                                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, hi_r)) },
-                                    |bb| {
-                                        let i = bb.ref_get(icell);
-                                        bb.define(&vname, i);
-                                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
-                                        let mut q = 0usize;
-                                        while q < body_ci.toks.len() { q = stmt(bb, &mut body_ci, q).map_err(crate::ssa::SsaError::Msg)?; }
-                                        Ok(())
-                                    },
-                                ).map_err(|e| alloc::format!("{}", e))?;
-                                return Ok(body_end + 1);
-                            }
-                        }
-                        // parse the list expression up to '{'
-                        let mut q = k + 2; // after `in`
-                        let (list_r, nq) = bool_expr(b, ci, q)?; q = nq;
-                        let body_start = ci.expect(q, "{")?;
-                        let body_end = match_brace(&ci.toks, body_start)?;
-                        let body_toks = ci.toks[body_start..body_end].to_vec();
-                        let len = b.coll_op(crate::ssa::CollOp::Len, &[list_r]);
-                        let zero = b.const_i64(0);
-                        let icell = b.ref_new(zero);
-                        let mut body_ci = operand_ci(ci, body_toks);
-                        body_ci.vars.insert(vname.clone(), Var::Scalar);
-                        b.while_loop(
-                            |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
-                            |bb| {
-                                let i = bb.ref_get(icell);
-                                let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list_r, i]);
-                                bb.define(&vname, elem);
-                                let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
-                                let mut q = 0usize;
-                                while q < body_ci.toks.len() { q = stmt(bb, &mut body_ci, q).map_err(crate::ssa::SsaError::Msg)?; }
-                                Ok(())
-                            },
-                        ).map_err(|e| alloc::format!("{}", e))?;
-                        return Ok(body_end + 1);
-                    }
-                }
-            }
-            // C-style: `for init; cond; post { body }`  (init: name := expr / = expr / let name = expr)
-            let mut p = p + 1;
-            let init_is_decl = matches!(ci.peek(p), Some(Tk::Id(k)) if k == "let" || k == "var" || k == "val");
-            let mp = if init_is_decl { p + 1 } else { p };
-            let iname = match ci.peek(mp) { Some(Tk::Id(n)) => n.clone(), _ => return Err("for init name expected".into()) };
-            p = mp + 2; // skip name and := or =
-            let (iv, nq) = bool_expr(b, ci, p)?; p = nq;
-            b.define(&iname, iv);
-            if !ci.vars.contains_key(&iname) { ci.vars.insert(iname.clone(), Var::Scalar); }
-            p = ci.expect(p, ";")?;
-            // cond tokens up to ';'
-            let mut q = p;
-            while !matches!(ci.peek(q), Some(Tk::Op(o)) if o == ";") { if q >= ci.toks.len() { return Err("for cond expected".into()); } q += 1; }
-            let cond_toks = ci.toks[p..q].to_vec();
-            p = q + 1; // skip ';'
-            // post tokens up to '{'
-            let mut r = p;
-            while !matches!(ci.peek(r), Some(Tk::Op(o)) if o == "{") { if r >= ci.toks.len() { return Err("for body expected".into()); } r += 1; }
-            let post_toks = ci.toks[p..r].to_vec();
-            let body_start = ci.expect(r, "{")?;
-            let body_end = match_brace(&ci.toks, body_start)?;
-            let body_toks = ci.toks[body_start..body_end].to_vec();
-            let vars_snap = ci.vars.clone();
-            let fns = ci.fns.clone(); let pk = ci.print_kw.clone();
-            let mut cond_ci = Ci { toks: cond_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone(), defers: ci.defers.clone() };
-            let mut body_ci = Ci { toks: body_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone(), defers: ci.defers.clone() };
-            let mut post_ci = Ci { toks: post_toks, fns, vars: vars_snap, print_kw: pk, gens: ci.gens.clone(), structs: ci.structs.clone(), defers: ci.defers.clone() };
-            // `for_loop` puts `post` in a dedicated latch block, so `continue` still runs it.
-            b.for_loop(
-                |bb| { let (c, _) = bool_expr(bb, &mut cond_ci, 0).map_err(crate::ssa::SsaError::Msg)?; Ok(c) },
-                |bb| {
-                    let mut q = 0usize;
-                    while q < post_ci.toks.len() { q = stmt(bb, &mut post_ci, q).map_err(crate::ssa::SsaError::Msg)?; }
-                    Ok(())
-                },
-                |bb| {
-                    let mut q = 0usize;
-                    while q < body_ci.toks.len() { q = stmt(bb, &mut body_ci, q).map_err(crate::ssa::SsaError::Msg)?; }
-                    Ok(())
-                },
-            ).map_err(|e| alloc::format!("{}", e))?;
-            Ok(body_end + 1)
-        }
+        Some(Tk::Id(w)) if w == "for" => go_stmt_for(b, ci, p),
         Some(Tk::Id(w)) if w.as_str() == ci.print_kw.trim() || w == "print" || w == "println" || w == "write" => {
             let mut p = p + 1;
             if matches!(ci.peek(p), Some(Tk::Op(o)) if o == "(") { p += 1; }
@@ -1990,4 +1702,301 @@ fn go_sorted(b: &mut FnBuilder, ci: &mut Ci, n: &str, m: &str, recv: Reg, mut q:
     q = ci.expect(q, ")")?;
     gen_sort_inplace(b, recv);
     return Ok(Some(chain_method(b, ci, recv, Var::List, q)?));
+}
+
+/// Parse a Gorn `for` statement (split from `stmt`).
+fn go_stmt_for(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
+        // `for x in list { body }` (Go/for-each) vs C-style `for init; cond; post { }`.
+        {
+            let mut k = p + 1;
+            if matches!(ci.peek(k), Some(Tk::Id(x)) if x == "let" || x == "var" || x == "val") { k += 1; }
+            // Two-variable range: `for k, v in coll { .. }` (Go: key,value for maps; index,elem
+            // for lists). Detect `Id , Id in` before the single-variable form.
+            if matches!(ci.peek(k), Some(Tk::Id(_))) && matches!(ci.peek(k+1), Some(Tk::Op(o)) if o == ",") {
+                if let (Some(Tk::Id(k1)), Some(Tk::Id(k2)), Some(Tk::Id(kw2))) = (ci.peek(k).cloned(), ci.peek(k+2).cloned(), ci.peek(k+3).cloned()) {
+                    if kw2 == "in" {
+                        let mut q = k + 4;
+                        let (coll_r, nq) = bool_expr(b, ci, q)?; q = nq;
+                        let body_start = ci.expect(q, "{")?;
+                        let body_end = match_brace(&ci.toks, body_start)?;
+                        let body_toks = ci.toks[body_start..body_end].to_vec();
+                        let is_dict = matches!(ci.vars.get(extract_root_name(ci, k + 4)), Some(Var::Dict));
+                        let len = b.coll_op(crate::ssa::CollOp::Len, &[coll_r]);
+                        let zero = b.const_i64(0);
+                        let icell = b.ref_new(zero);
+                        let mut body_ci = operand_ci(ci, body_toks);
+                        body_ci.vars.insert(k1.clone(), Var::Scalar);
+                        body_ci.vars.insert(k2.clone(), Var::Scalar);
+                        let c2 = coll_r;
+                        b.while_loop(
+                            |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                            |bb| {
+                                let i = bb.ref_get(icell);
+                                let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[c2, i]);
+                                if is_dict {
+                                    // dict iteration yields (key, value): key by keys()[i], value by values()[i]
+                                    let ks = bb.builtin(crate::ir::B::Keys, &[c2], crate::ssa::Ty::Unit);
+                                    let vs = bb.builtin(crate::ir::B::Values, &[c2], crate::ssa::Ty::Unit);
+                                    let kk = bb.coll_op(crate::ssa::CollOp::ListGet, &[ks, i]);
+                                    let vv = bb.coll_op(crate::ssa::CollOp::ListGet, &[vs, i]);
+                                    bb.define(&k1, kk); bb.define(&k2, vv);
+                                } else {
+                                    // list iteration yields (index, element)
+                                    bb.define(&k1, i); bb.define(&k2, elem);
+                                }
+                                let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                                let mut q2 = 0usize;
+                                while q2 < body_ci.toks.len() { q2 = stmt(bb, &mut body_ci, q2).map_err(crate::ssa::SsaError::Msg)?; }
+                                Ok(())
+                            },
+                        ).map_err(|e| alloc::format!("{}", e))?;
+                        return Ok(body_end + 1);
+                    }
+                }
+            }
+            if let (Some(Tk::Id(_v)), Some(Tk::Id(kw))) = (ci.peek(k).cloned(), ci.peek(k + 1).cloned()) {
+                if kw == "in" {
+                    let vname = match ci.peek(k) { Some(Tk::Id(n)) => n.clone(), _ => unreachable!() };
+                    // Numeric range `for i in lo..hi { .. }` — detect a top-level `..` before `{`.
+                    {
+                        let mut scan = k + 2;
+                        let mut depth = 0i32;
+                        let mut range_pos: Option<usize> = None;
+                        while scan < ci.toks.len() {
+                            match ci.peek(scan) {
+                                Some(Tk::Op(o)) if o == "{" => { if depth == 0 { break; } depth += 1; }
+                                Some(Tk::Op(o)) if o == "[" || o == "(" => depth += 1,
+                                Some(Tk::Op(o)) if o == "]" || o == ")" => depth -= 1,
+                                Some(Tk::Op(o)) if o == ".." && depth == 0 => { range_pos = Some(scan); }
+                                _ => {}
+                            }
+                            scan += 1;
+                        }
+                        if let Some(dp) = range_pos {
+                            let lo_toks = ci.toks[k + 2..dp].to_vec();
+                            let hi_toks = ci.toks[dp + 1..scan].to_vec();
+                            let body_start = ci.expect(scan, "{")?;
+                            let body_end = match_brace(&ci.toks, body_start)?;
+                            let body_toks = ci.toks[body_start..body_end].to_vec();
+                            let lo_r = { let mut lc = operand_ci(ci, lo_toks); let (r, _) = bool_expr(b, &mut lc, 0)?; r };
+                            let (hi_r, _) = { let mut hc = operand_ci(ci, hi_toks); bool_expr(b, &mut hc, 0)? };
+                            let icell = b.ref_new(lo_r);
+                            let mut body_ci = operand_ci(ci, body_toks);
+                            body_ci.vars.insert(vname.clone(), Var::Scalar);
+                            b.while_loop(
+                                |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, hi_r)) },
+                                |bb| {
+                                    let i = bb.ref_get(icell);
+                                    bb.define(&vname, i);
+                                    let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                                    let mut q = 0usize;
+                                    while q < body_ci.toks.len() { q = stmt(bb, &mut body_ci, q).map_err(crate::ssa::SsaError::Msg)?; }
+                                    Ok(())
+                                },
+                            ).map_err(|e| alloc::format!("{}", e))?;
+                            return Ok(body_end + 1);
+                        }
+                    }
+                    // parse the list expression up to '{'
+                    let mut q = k + 2; // after `in`
+                    let (list_r, nq) = bool_expr(b, ci, q)?; q = nq;
+                    let body_start = ci.expect(q, "{")?;
+                    let body_end = match_brace(&ci.toks, body_start)?;
+                    let body_toks = ci.toks[body_start..body_end].to_vec();
+                    let len = b.coll_op(crate::ssa::CollOp::Len, &[list_r]);
+                    let zero = b.const_i64(0);
+                    let icell = b.ref_new(zero);
+                    let mut body_ci = operand_ci(ci, body_toks);
+                    body_ci.vars.insert(vname.clone(), Var::Scalar);
+                    b.while_loop(
+                        |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                        |bb| {
+                            let i = bb.ref_get(icell);
+                            let elem = bb.coll_op(crate::ssa::CollOp::ListGet, &[list_r, i]);
+                            bb.define(&vname, elem);
+                            let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                            let mut q = 0usize;
+                            while q < body_ci.toks.len() { q = stmt(bb, &mut body_ci, q).map_err(crate::ssa::SsaError::Msg)?; }
+                            Ok(())
+                        },
+                    ).map_err(|e| alloc::format!("{}", e))?;
+                    return Ok(body_end + 1);
+                }
+            }
+        }
+        // C-style: `for init; cond; post { body }`  (init: name := expr / = expr / let name = expr)
+        let mut p = p + 1;
+        let init_is_decl = matches!(ci.peek(p), Some(Tk::Id(k)) if k == "let" || k == "var" || k == "val");
+        let mp = if init_is_decl { p + 1 } else { p };
+        let iname = match ci.peek(mp) { Some(Tk::Id(n)) => n.clone(), _ => return Err("for init name expected".into()) };
+        p = mp + 2; // skip name and := or =
+        let (iv, nq) = bool_expr(b, ci, p)?; p = nq;
+        b.define(&iname, iv);
+        if !ci.vars.contains_key(&iname) { ci.vars.insert(iname.clone(), Var::Scalar); }
+        p = ci.expect(p, ";")?;
+        // cond tokens up to ';'
+        let mut q = p;
+        while !matches!(ci.peek(q), Some(Tk::Op(o)) if o == ";") { if q >= ci.toks.len() { return Err("for cond expected".into()); } q += 1; }
+        let cond_toks = ci.toks[p..q].to_vec();
+        p = q + 1; // skip ';'
+        // post tokens up to '{'
+        let mut r = p;
+        while !matches!(ci.peek(r), Some(Tk::Op(o)) if o == "{") { if r >= ci.toks.len() { return Err("for body expected".into()); } r += 1; }
+        let post_toks = ci.toks[p..r].to_vec();
+        let body_start = ci.expect(r, "{")?;
+        let body_end = match_brace(&ci.toks, body_start)?;
+        let body_toks = ci.toks[body_start..body_end].to_vec();
+        let vars_snap = ci.vars.clone();
+        let fns = ci.fns.clone(); let pk = ci.print_kw.clone();
+        let mut cond_ci = Ci { toks: cond_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone(), defers: ci.defers.clone() };
+        let mut body_ci = Ci { toks: body_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone(), defers: ci.defers.clone() };
+        let mut post_ci = Ci { toks: post_toks, fns, vars: vars_snap, print_kw: pk, gens: ci.gens.clone(), structs: ci.structs.clone(), defers: ci.defers.clone() };
+        // `for_loop` puts `post` in a dedicated latch block, so `continue` still runs it.
+        b.for_loop(
+            |bb| { let (c, _) = bool_expr(bb, &mut cond_ci, 0).map_err(crate::ssa::SsaError::Msg)?; Ok(c) },
+            |bb| {
+                let mut q = 0usize;
+                while q < post_ci.toks.len() { q = stmt(bb, &mut post_ci, q).map_err(crate::ssa::SsaError::Msg)?; }
+                Ok(())
+            },
+            |bb| {
+                let mut q = 0usize;
+                while q < body_ci.toks.len() { q = stmt(bb, &mut body_ci, q).map_err(crate::ssa::SsaError::Msg)?; }
+                Ok(())
+            },
+        ).map_err(|e| alloc::format!("{}", e))?;
+        Ok(body_end + 1)
+}
+
+/// A Gorn statement arm (w == "if"), split from `stmt`.
+fn go_stmt_if(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
+        let mut p = p + 1;
+        let (cond, np) = bool_expr(b, ci, p)?;
+        p = np;
+        p = ci.expect(p, "{")?;
+        // capture then-tokens & else-tokens as ranges by brace matching
+        let then_start = p;
+        let then_end = match_brace(&ci.toks, then_start)?;
+        // is there `else`?
+        let mut after = then_end + 1;
+        let mut else_range: Option<(usize, usize)> = None;
+        let mut else_if: Option<usize> = None;
+        if matches!(ci.peek(after), Some(Tk::Id(k)) if k == "else") {
+            after += 1;
+            if matches!(ci.peek(after), Some(Tk::Id(k)) if k == "if") {
+                else_if = Some(after);
+            } else {
+                let es = ci.expect(after, "{")?;
+                let ee = match_brace(&ci.toks, es)?;
+                else_range = Some((es, ee));
+                after = ee + 1;
+            }
+        }
+        // We must lower the branches with the SAME token buffer; use a temporary Ci clone
+        // sharing fns/vars by cloning the token slice into each arm.
+        let base_toks = ci.toks.clone();
+        let then_toks = base_toks[then_start..then_end].to_vec();
+        let else_toks = else_range.map(|(s, e)| base_toks[s..e].to_vec());
+        let else_if_pos = else_if;
+        // snapshot vars for each arm
+        let vars_snap = ci.vars.clone();
+        let fns = ci.fns.clone();
+        let pk = ci.print_kw.clone();
+        let mut result: Result<(), String> = Ok(());
+        // We need two closures; but FnBuilder::if_else takes FnOnce each. Use a shared
+        // collected error via the closure return.
+        let mut then_ci = Ci { toks: then_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone(), defers: ci.defers.clone() };
+        // For else-if, lower the remainder after `else` as a nested if by capturing it.
+        let ei_toks = else_if_pos.map(|s| base_toks[s..].to_vec());
+        let mut else_ci = Ci {
+            toks: match &else_toks { Some(t) => t.clone(), None => ei_toks.clone().unwrap_or_default() },
+            fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone(), defers: ci.defers.clone(),
+        };
+        b.if_else(cond,
+            |bb| { let mut q = 0usize; while q < then_ci.toks.len() { q = stmt(bb, &mut then_ci, q).map_err(crate::ssa::SsaError::Msg)?; } Ok(()) },
+            |bb| { let mut q = 0usize; while q < else_ci.toks.len() { q = stmt(bb, &mut else_ci, q).map_err(crate::ssa::SsaError::Msg)?; } Ok(()) },
+        ).map_err(|e| alloc::format!("{}", e))?;
+        let _ = &mut result;
+        Ok(after)
+}
+
+/// A Gorn statement arm (w == "switch"), split from `stmt`.
+fn go_stmt_switch(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
+        // `switch scrut { case C: body... default: body }` — match on equality against each case,
+        // running exactly one body (NO fallthrough; a case body ends at the next `case`/`default`/`}`).
+        let mut q = p + 1;
+        // scrutinee tokens up to `{`
+        let scr_start = q;
+        while !matches!(ci.peek(q), Some(Tk::Op(o)) if o == "{") { if q >= ci.toks.len() { return Err("switch body expected".into()); } q += 1; }
+        let scr_toks = ci.toks[scr_start..q].to_vec();
+        let body_open = ci.expect(q, "{")?;
+        let body_close = match_brace(&ci.toks, body_open)?;
+        // Parse the arms: sequence of (label position, label kind, body token range).
+        // label kind: Case(tokens) or Default.
+        let mut pos = body_open;
+        let mut arms: alloc::vec::Vec<(Option<alloc::vec::Vec<Tk>>, alloc::vec::Vec<Tk>)> = alloc::vec::Vec::new();
+        let mut cur_label: Option<Option<alloc::vec::Vec<Tk>>> = None; // None = not started
+        let mut cur_body_start = body_open;
+        // helper to find the next top-level `{` after a case label (the body starts after `:` or `{`)
+        while pos < body_close {
+            match ci.peek(pos) {
+                Some(Tk::Id(x)) if x == "case" || x == "default" => {
+                    // close the previous arm's body (from cur_body_start to pos)
+                    if let Some(lbl) = cur_label.take() {
+                        arms.push((lbl, ci.toks[cur_body_start..pos].to_vec()));
+                    }
+                    pos += 1;
+                    if x == "default" {
+                        cur_label = Some(None);
+                        // optional `:` after default
+                        if matches!(ci.peek(pos), Some(Tk::Op(o)) if o == ":") { pos += 1; }
+                        cur_body_start = pos;
+                    } else {
+                        // case <expr> :  (label expr tokens up to `:` or `{`)
+                        let lab_start = pos;
+                        while pos < body_close && !matches!(ci.peek(pos), Some(Tk::Op(o)) if o == ":" || o == "{") { pos += 1; }
+                        let lab_toks = ci.toks[lab_start..pos].to_vec();
+                        if matches!(ci.peek(pos), Some(Tk::Op(o)) if o == ":") { pos += 1; }
+                        cur_label = Some(Some(lab_toks));
+                        cur_body_start = pos;
+                    }
+                }
+                _ => { pos += 1; }
+            }
+        }
+        if let Some(lbl) = cur_label.take() { arms.push((lbl, ci.toks[cur_body_start..body_close].to_vec())); }
+
+        // Lower: evaluate scrutinee once, then chain if/else comparing against each case; default is
+        // the final else. Each body runs in its own Ci. `break` inside a switch exits the switch:
+        // we model it as a one-iteration while_loop wrapper so break_loop targets the switch.
+        let scr_r = { let mut sc = operand_ci(ci, scr_toks); let (r, _) = bool_expr(b, &mut sc, 0)?; r };
+        let fns = ci.fns.clone(); let pk = ci.print_kw.clone(); let vars_snap = ci.vars.clone();
+        // Pre-clone each body into a Ci (reused across the recursive lowering closure calls).
+        let mut bodies: alloc::vec::Vec<(Option<alloc::vec::Vec<Tk>>, Ci)> = alloc::vec::Vec::new();
+        for (lbl, body_toks) in arms.into_iter() {
+            let mut bc = Ci { toks: body_toks, fns: fns.clone(), vars: vars_snap.clone(), print_kw: pk.clone(), gens: ci.gens.clone(), structs: ci.structs.clone(), defers: ci.defers.clone() };
+            bodies.push((lbl, bc));
+        }
+        // Build a recursive chain. Index into bodies; the last `default` (label None) becomes the
+        // else of the deepest if; cases without a following default simply fall through to nil.
+        fn lower_switch(b: &mut FnBuilder, scr: Reg, bodies: &mut [(Option<alloc::vec::Vec<Tk>>, Ci)], fns: &BTreeMap<String,u16>) -> Result<(), String> {
+            if bodies.is_empty() { return Ok(()); }
+            let (first, rest) = bodies.split_first_mut().unwrap();
+            let (lbl, body_ci) = first;
+            match lbl.clone() {
+                None => { // default: run it (and stop)
+                    let mut q = 0usize; while q < body_ci.toks.len() { q = stmt(b, body_ci, q)?; if q == 0 { break; } }
+                    Ok(())
+                }
+                Some(lab) => {
+                    let cond = { let mut lc = operand_ci(body_ci, lab); let (r, _) = bool_expr(b, &mut lc, 0)?; b.bin(BinOp::Eq, scr, r) };
+                    b.if_else(cond,
+                        |bb| { let mut q = 0usize; while q < body_ci.toks.len() { q = stmt(bb, body_ci, q).map_err(crate::ssa::SsaError::Msg)?; if q == 0 { break; } } Ok(()) },
+                        |eb| lower_switch(eb, scr, rest, fns).map_err(crate::ssa::SsaError::Msg),
+                    ).map_err(|e| alloc::format!("{}", e))
+                }
+            }
+        }
+        lower_switch(b, scr_r, &mut bodies, &fns)?;
+        Ok(body_close + 1)
 }

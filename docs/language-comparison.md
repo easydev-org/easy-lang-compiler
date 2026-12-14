@@ -374,6 +374,29 @@ multi-domain concurrency, and OTP-style supervision) is covered by
 - **`String(x)`/`Int(s)`-style conversions** exist where idiomatic (Kael `toString`/`toInt`, Ruven
   `to_string`, Sylth `String()`/`Int()`); Faleth/Gorn coerce via `str()`/parse helpers instead.
 
+### Maturity work landed recently (evidence, not assertion)
+
+These were real interp/native divergences (wrong native OUTPUT, not documented normalizations) and are
+now closed, each pinned by a discriminating interp==native regression:
+
+- **Gorn frontend** — `true`/`false` literals, `!`, `&&`/`||` short-circuit, Go-style typed params
+  (`func f(n int)`), `x := E`, `let x: i64 = E` all previously mis-compiled/failed on native.
+  `tests/gorn_boolean_logic.rs`, `tests/gorn_short_decl.rs`.
+- **Kael MutatingList** — `add`/`append`/`addAll` (Kotlin `MutableList`) did not exist; typed-empty
+  `listOf<T>()`/`mapOf<K,V>()` `.size` mis-typed. `tests/kael_mutable_list.rs`.
+- **Kael list-returning `.size`** — `xs.intersect(y).size`, `xs.distinct().size`, `xs.filter{}.size`,
+  etc. failed on the interpreter (worked on native). `tests/kael_list_result_size.rs`.
+- **Kael reified generics** — `x is T` on a type parameter (Kotlin/Native `reified`), inheritance-aware
+  `is`, primitive `is`. `tests/kael_reified_generics.rs`, `tests/kael_is_inheritance.rs`.
+- **Kael string-list provenance on native** — dynamically built string lists (add/addAll,
+  `map { it.toString() }`, function return/param, struct field, `chunked`/`flatten`/nested) now print
+  and join as text, not raw pointers; also fixed a real SEGFAULT on `str-list.filter { it.length }`.
+  `tests/kael_native_str_list.rs`, `tests/kael_str_list_paths.rs`.
+
+Kael reification limits are **Kotlin-faithful, not gaps**: nested type-argument tests
+(`x is List<Int>`) and `T::class` are intentionally absent because Kotlin erases nested type args
+(`x is List<*>` is the Kotlin spelling). See `docs/generics.md`.
+
 ---
 
 ## 12. Each language's DISTINCTIVE feature (and how it is guarded)

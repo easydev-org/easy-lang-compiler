@@ -306,7 +306,12 @@ pub fn compile_program_elf_for(p: &Program, target: easy_elf::Target) -> Result<
             // Closure values are heap blocks ([code_ptr][ncaps][caps...]) allocated from the object
             // heap, so a program that only creates/calls closures still needs the data segment.
             let has_closure = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::MakeClosure(..)))));
-            let need_data = has_gen || has_obj || has_mbox || has_list_alloc || has_any_str || has_closure;
+            // Result values (`Ok`/`Err`) are 2-word OBJECT-HEAP blocks (emit_obj_alloc), so a program
+            // that builds a Result but has no string/list/closure still needs the data segment —
+            // otherwise the object-heap write faults. (Found via the cross-language probe.)
+            let has_result_alloc = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
+                i, Inst::Builtin(_, crate::ir::B::OkNew | crate::ir::B::ErrNew, _)))));
+            let need_data = has_gen || has_obj || has_mbox || has_list_alloc || has_any_str || has_closure || has_result_alloc;
             let hdr = if need_data { HDR_WITH_DATA } else { HDR_PLAIN };
             let base = target.base() + hdr + STUB as u64;
             let data_va_aligned = target.base() + easy_elf::DATA_OFFSET;

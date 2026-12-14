@@ -20,7 +20,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Ty { Int, Bool, Str, List(Box<Ty>), Map(Box<Ty>, Box<Ty>), Struct(String), Ref(Box<Ty>), RefMut(Box<Ty>) }
+pub enum Ty { Int, Bool, Str, List(Box<Ty>), Map(Box<Ty>, Box<Ty>), Struct(String), Ref(Box<Ty>), RefMut(Box<Ty>), Result(Box<Ty>, Box<Ty>), Option(Box<Ty>) }
 impl Ty {
     fn show(&self) -> String {
         match self {
@@ -29,11 +29,13 @@ impl Ty {
             Ty::Map(k, v) => format!("{{{}: {}}}", k.show(), v.show()),
             Ty::Struct(n) => n.clone(),
             Ty::Ref(t) => format!("&{}", t.show()), Ty::RefMut(t) => format!("&mut {}", t.show()),
+            Ty::Result(a, b) => format!("Result<{}, {}>", a.show(), b.show()),
+            Ty::Option(t) => format!("Option<{}>", t.show()),
         }
     }
     /// Copy types (moved-by-copy) vs move types.
     fn is_copy(&self) -> bool { matches!(self, Ty::Int | Ty::Bool | Ty::Ref(_) | Ty::RefMut(_)) }
-    fn is_owned(&self) -> bool { matches!(self, Ty::Str | Ty::List(_) | Ty::Map(..)) }
+    fn is_owned(&self) -> bool { matches!(self, Ty::Str | Ty::List(_) | Ty::Map(..) | Ty::Result(..) | Ty::Option(_)) }
 }
 
 #[derive(Clone, Debug)]
@@ -66,6 +68,12 @@ enum Expr {
     Deref(Box<Expr>),   // *r
     /// `match subj { pat => body, ... }` — literal/`_` wildcard arms, evaluated as an expression.
     Match(Box<Expr>, Vec<(Pat, Expr)>),
+    /// `Ok(v)` / `Err(v)` — build a `Result` (the family error channel, `B::OkNew`/`B::ErrNew`).
+    Ok(Box<Expr>),
+    Err(Box<Expr>),
+    /// `Some(v)` / `None` — build an `Option` (a `Result`-like channel: `Some`=ok, `None`=empty).
+    SomeE(Box<Expr>),
+    NoneE,
 }
 
 #[derive(Clone, Debug)]
@@ -172,6 +180,16 @@ impl P {
             Some(T::Id(n)) if n == "i64" => Ok(Ty::Int),
             Some(T::Id(n)) if n == "bool" => Ok(Ty::Bool),
             Some(T::Id(n)) if n == "str" => Ok(Ty::Str),
+            Some(T::Id(n)) if n == "Result" && self.at("<") => {
+                self.bump(); // <
+                let a = self.parse_type()?; self.eat(",")?; let b = self.parse_type()?; self.eat(">")?;
+                Ok(Ty::Result(Box::new(a), Box::new(b)))
+            }
+            Some(T::Id(n)) if n == "Option" && self.at("<") => {
+                self.bump(); // <
+                let a = self.parse_type()?; self.eat(">")?;
+                Ok(Ty::Option(Box::new(a)))
+            }
             Some(T::Id(n)) => Ok(Ty::Struct(n)), // a user-declared struct name
             o => Err(format!("expected type, got {:?}", o)),
         }
@@ -418,6 +436,16 @@ impl P {
             Some(T::Str(s)) => Ok(Expr::Str(s)),
             Some(T::Kw(k)) if k == "true" => Ok(Expr::Bool(true)),
             Some(T::Kw(k)) if k == "false" => Ok(Expr::Bool(false)),
+            Some(T::Id(n)) if n == "Ok" && self.at("(") => {
+                self.bump(); let e = self.parse_expr()?; self.eat(")")?; Ok(Expr::Ok(Box::new(e)))
+            }
+            Some(T::Id(n)) if n == "Err" && self.at("(") => {
+                self.bump(); let e = self.parse_expr()?; self.eat(")")?; Ok(Expr::Err(Box::new(e)))
+            }
+            Some(T::Id(n)) if n == "Some" && self.at("(") => {
+                self.bump(); let e = self.parse_expr()?; self.eat(")")?; Ok(Expr::SomeE(Box::new(e)))
+            }
+            Some(T::Id(n)) if n == "None" && !self.at("(") => Ok(Expr::NoneE),
             Some(T::Id(n)) => {
                 if self.at("(") {
                     self.bump(); let mut args = Vec::new();
@@ -662,6 +690,21 @@ impl Ck {
                 for a in args { let _ = self.check_expr(a); }
                 // string methods: upper/lower/trim/replace return str; len/find/get return i64.
                 // collection: len/get/push/set are int-returning/void.
+                // Result/Option accessors: is* -> bool, unwrap -> payload type, unwrapOr -> payload.
+                let recv_ty2 = recv_ty.clone();
+                match m.as_str() {
+                    "isOk" | "isErr" | "isSome" | "isNone" => return Ty::Bool,
+                    "unwrap" | "expect" => return match &recv_ty2 {
+                        Ty::Result(o, _) | Ty::Option(o) => (**o).clone(),
+                        _ => Ty::Int,
+                    },
+                    "unwrapOr" | "okOr" | "unwrap_or" => return match &recv_ty2 {
+                        Ty::Result(o, _) | Ty::Option(o) => (**o).clone(),
+                        _ => Ty::Int,
+                    },
+                    "to_string" | "to_str" | "toString" => return Ty::Str,
+                    _ => {}
+                }
                 match m.as_str() {
                     // int-returning: length, search, numeric aggregates
                     "len" | "find" | "get" | "push" | "set" | "sum" | "first" | "last"
@@ -766,6 +809,10 @@ impl Ck {
                     _ => { self.fail(format!("field access `.{}` on non-struct", field)); Ty::Int }
                 }
             }
+            Expr::Ok(x) => { let t = self.check_expr(x); Ty::Result(Box::new(t), Box::new(Ty::Str)) }
+            Expr::Err(x) => { let t = self.check_expr(x); Ty::Result(Box::new(Ty::Int), Box::new(t)) }
+            Expr::SomeE(x) => { let t = self.check_expr(x); Ty::Option(Box::new(t)) }
+            Expr::NoneE => Ty::Option(Box::new(Ty::Int)),
             Expr::Int(_) => Ty::Int,
             Expr::Str(_) => Ty::Str,
             Expr::Bool(_) => Ty::Bool,
@@ -993,7 +1040,7 @@ pub fn run(src: &str) -> Result<Vec<String>, String> {
 /// heap string), `i64`/`bool` are native. Borrows `&x`/`&mut x`/`*r` are erased to `x`/`r`
 /// for codegen (ownership was already verified).
 fn lower_to_flint(src: &str) -> Result<String, String> {
-    fn ty_s(t: &Ty) -> &'static str { match t { Ty::Int => "i64", Ty::Bool => "bool", Ty::Str => "str", Ty::List(_) => "i64", Ty::Map(..) => "i64", Ty::Struct(_) => "i64", Ty::Ref(_) => "i64", Ty::RefMut(_) => "i64" } }
+    fn ty_s(t: &Ty) -> &'static str { match t { Ty::Int => "i64", Ty::Bool => "bool", Ty::Str => "str", Ty::List(_) => "i64", Ty::Map(..) => "i64", Ty::Struct(_) => "i64", Ty::Ref(_) => "i64", Ty::RefMut(_) => "i64", Ty::Result(_, _) => "i64", Ty::Option(_) => "i64" } }
     fn ex(e: &Expr, out: &mut String) {
         match e {
             Expr::Int(i) => out.push_str(&alloc::format!("{}", i)),
@@ -1002,6 +1049,10 @@ fn lower_to_flint(src: &str) -> Result<String, String> {
             Expr::Var(n) => out.push_str(n),
             Expr::Borrow(n) | Expr::BorrowMut(n) => { let base = split_path(n).0; out.push_str(base); } // erased (borrow -> base value)
             Expr::Match(_, _) => out.push_str("0"), // legacy text path only; SSA lowers it structurally
+            Expr::Ok(x) => { out.push_str("Ok("); ex(x, out); out.push(')'); }
+            Expr::Err(x) => { out.push_str("Err("); ex(x, out); out.push(')'); }
+            Expr::SomeE(x) => { out.push_str("Ok("); ex(x, out); out.push(')'); }
+            Expr::NoneE => out.push_str("Err(0)"),
             Expr::Deref(r) => ex(r, out),                            // erased
             Expr::Neg(x) => { out.push_str("(0 - "); ex(x, out); out.push(')'); }
             Expr::Bin(op, a, b) => { out.push('('); ex(a, out); out.push(' '); out.push_str(op); out.push(' '); ex(b, out); out.push(')'); }
@@ -1247,6 +1298,10 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
             }
             g_expr(b, inner, fns, vars)?
         }
+        Expr::Ok(x) => { let v = g_expr(b, x, fns, vars)?; b.builtin(crate::ir::B::OkNew, &[v], STy::Unit) }
+        Expr::Err(x) => { let v = g_expr(b, x, fns, vars)?; b.builtin(crate::ir::B::ErrNew, &[v], STy::Unit) }
+        Expr::SomeE(x) => { let v = g_expr(b, x, fns, vars)?; b.builtin(crate::ir::B::OkNew, &[v], STy::Unit) }
+        Expr::NoneE => { let v = b.const_null(); b.builtin(crate::ir::B::ErrNew, &[v], STy::Unit) }
         Expr::Method(r, m, args) => { let rv = g_expr(b, r, fns, vars)?; g_method(b, rv, m, args, fns, vars)? },
         Expr::Call(name, args) => {
             let mut regs = alloc::vec::Vec::new();
@@ -1410,6 +1465,7 @@ fn g_ty_to_shared(t: &Ty) -> (crate::types::Type, bool) {
         Ty::Struct(n) => (T::Named(n.clone()), false),
         Ty::Ref(i) => (g_ty_to_shared(i).0, true),
         Ty::RefMut(i) => (g_ty_to_shared(i).0, true),
+        Ty::Result(_, _) | Ty::Option(_) => (T::I64, false), // Result/Option cross as an i64 handle
     }
 }
 
@@ -1549,6 +1605,13 @@ fn g_method(b: &mut Sb, rv: Reg, m: &str, args: &[Expr], fns: &alloc::collection
             for a in args { if matches!(a, Expr::Lambda(..)) { continue; } aregs.push(g_expr(b, a, fns, vars)?); }
             use crate::ir::B;
             match m {
+                // Result/Option accessors (shared SSA builtins).
+                "isOk" => b.builtin(B::IsOk, &[rv], STy::Bool),
+                "isErr" => b.builtin(B::IsErr, &[rv], STy::Bool),
+                "isSome" => b.builtin(B::IsOk, &[rv], STy::Bool),
+                "isNone" => b.builtin(B::IsErr, &[rv], STy::Bool),
+                "unwrap" | "expect" => b.builtin(B::Unwrap, &[rv], STy::I64),
+                "unwrapOr" | "okOr" | "unwrap_or" => b.builtin(B::UnwrapOr, &[rv, aregs[0]], STy::I64),
                 // int/value -> string (Rust `to_string`); shared B::Str builtin.
                 "to_string" | "to_str" | "toString" => b.builtin(B::Str, &[rv], STy::Str),
                 "len" => b.coll_op(crate::ssa::CollOp::Len, &[rv]),

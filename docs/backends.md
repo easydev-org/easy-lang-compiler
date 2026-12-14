@@ -92,6 +92,10 @@ Frontends emit ~68 distinct `ir::B` builtins. Coverage differs per backend:
 >   `need_data` check omitted the data segment — but `emit_int_to_str` writes to the string heap at
 >   RUNTIME, so the binary **segfaulted**. Fixed by counting `B::Str` as needing the data segment.
 >   Same test file. (Also: Ruven gained a `to_string`/`to_str`/`toString` method mapping to `B::Str`.)
+> - **Missing data segment for `Result`-only programs.** `Ok`/`Err` build 2-word OBJECT-HEAP values
+>   (`emit_obj_alloc`), so a program that only builds a `Result` (no string/list/closure) also needed
+>   the data segment — same class of bug as the `B::Str` one above. Fixed by counting `OkNew`/`ErrNew`
+>   in `need_data`. Test: `tests/native_result_data_segment.rs`.
 | `ssa_wasm` (portable) | secondary, portability proof | **narrow** (see below) |
 
 **`ssa_wasm` supported:** integers/bools, arithmetic/logic/compare, strings

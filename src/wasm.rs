@@ -6,11 +6,11 @@
 //!
 //!   * it keeps the plugin **ABI** (all over linear memory, our own format — no C structs),
 //!   * it validates a `.wasm` module structurally (magic, version, the `easy_*` exports),
-//!   * `WasmPlugin::check/lower` delegate to the `wasmi` backend **when it is wired in**.
+//!   * `WasmPlugin::check/lower` **execute** the module via the vendored `wasmi` interpreter
+//!     (`src/wasm_engine.rs`), so a plugin's `easy_check`/`easy_lower` really run.
 //!
-//! Until `wasmi` is vendored (it is not in the current offline `vendor/`), loading still
-//! succeeds structurally so manifests/registry/`--plugins` keep working, but *executing* a
-//! plugin returns a clear, actionable [`ENGINE_UNAVAILABLE`] error rather than pretending.
+//! `wasmi` (2.x, `#![no_std]` + `alloc`) is vendored, so the whole compiler lib still builds for
+//! `wasm32` and `x86_64-none`. Structural validation still works without instantiating the module.
 //!
 //! ## Plugin ABI (unchanged; all over linear memory — our own format)
 //!   * `easy_abi() -> i32`                must return [`PLUGIN_ABI`]
@@ -97,7 +97,7 @@ pub fn validate_plugin(bytes: &[u8]) -> Result<Vec<String>, WasmError> {
 // ---------------- Plugin handle (execution delegates to wasmi) ----------------
 
 /// A structurally-validated wasm language plugin. `check`/`lower` run the module via the
-/// `wasmi` backend — which is **not yet wired** here, so they return [`ENGINE_UNAVAILABLE`].
+/// `wasmi` backend (`crate::wasm_engine`) — a real in-process interpreter.
 pub struct WasmPlugin {
     pub name: String,
     pub ext: String,
@@ -135,7 +135,7 @@ impl WasmPlugin {
 }
 
 /// A [`crate::plugin::Language`] backed by a wasm module. Structural load works now; execution
-/// needs the engine (see [`ENGINE_UNAVAILABLE`]). Its lowered IR (once the engine is wired)
+/// runs on the wired engine. Its lowered IR
 /// compiles through the normal shared pipeline.
 pub struct WasmLangPlugin {
     wasm: WasmPlugin,

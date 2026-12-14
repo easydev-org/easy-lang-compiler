@@ -474,7 +474,7 @@ mod wasm_host_tests {
     fn host_registers_wasm_plugin_from_manifest() {
         // A manifest whose entry is a .wasm file registers a structurally-validated wasm
         // plugin in the registry (same Language interface as a builtin). Execution requires
-        // the wasmi backend (not wired offline), so lower() reports the engine seam clearly.
+        // the wasmi engine is wired; this stub module is not real code, so lower() errors.
         fn stub() -> alloc::vec::Vec<u8> {
             fn uleb(mut v: u32, out: &mut alloc::vec::Vec<u8>) { loop { let mut b = (v & 0x7f) as u8; v >>= 7; if v != 0 { b |= 0x80; } out.push(b); if v == 0 { break; } } }
             let mut m = alloc::vec::Vec::new(); m.extend_from_slice(b"\0asm"); m.extend_from_slice(&[1,0,0,0]);

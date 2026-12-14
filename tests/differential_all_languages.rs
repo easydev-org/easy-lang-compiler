@@ -173,6 +173,129 @@ fn shape_while_sum(r: &mut Rng, l: L) -> Option<String> {
     Some(main_of(l, &body))
 }
 
+fn shape_sorted(r: &mut Rng, l: L) -> Option<String> {
+    let len = r.n(1, 5) as usize; let xs = r.list(-9, 9, len);
+    let lit: Vec<String> = xs.iter().map(|x| x.to_string()).collect();
+    let body = match l {
+        L::Faleth => return None, // no dynamic-list sort in the portable core
+        L::Kael => format!("println(listOf({}).sorted().joinToString(\",\"))", lit.join(",")),
+        L::Ruven => format!("let xs: [i64] = [{}]; print(xs.sorted()[0]);", lit.join(",")),
+        L::Sylth => format!("let xs: [Int] = [{}]; let s = xs.sorted(); print(s[0]);", lit.join(",")),
+        L::Gorn => format!("let xs = [{}]\nlet s = xs.sorted()\nprintln(s[0])", lit.join(",")),
+    };
+    Some(main_of(l, &body))
+}
+
+fn shape_distinct(r: &mut Rng, l: L) -> Option<String> {
+    // Duplicates guaranteed by drawing from a tiny range.
+    let len = r.n(2, 6) as usize; let xs = r.list(0, 2, len);
+    let lit: Vec<String> = xs.iter().map(|x| x.to_string()).collect();
+    let body = match l {
+        L::Faleth => return None,
+        L::Kael => format!("println(listOf({}).distinct().size)", lit.join(",")),
+        L::Ruven => format!("let xs: [i64] = [{}]; print(xs.distinct().len());", lit.join(",")),
+        L::Sylth => return None,
+        L::Gorn => format!("let xs = [{}]\nprintln(xs.distinct().len())", lit.join(",")),
+    };
+    Some(main_of(l, &body))
+}
+
+fn shape_filter(r: &mut Rng, l: L) -> Option<String> {
+    let len = r.n(1, 5) as usize; let xs = r.list(-9, 9, len);
+    let t = r.n(-8, 8);
+    let lit: Vec<String> = xs.iter().map(|x| x.to_string()).collect();
+    let body = match l {
+        L::Faleth => return None,
+        L::Kael => format!("println(listOf({}).filter {{ it > {t} }}.size)", lit.join(",")),
+        L::Ruven => format!("let xs: [i64] = [{}]; print(xs.filter(|x| x > {t}).len());", lit.join(",")),
+        L::Sylth => format!("let xs: [Int] = [{}]; print(xs.filter {{ x in x > {t} }}.count)", lit.join(",")),
+        L::Gorn => format!("let xs = [{}]\nprintln(xs.filter(|x| x > {t}).len())", lit.join(",")),
+    };
+    Some(main_of(l, &body))
+}
+
+fn shape_fold(r: &mut Rng, l: L) -> Option<String> {
+    let len = r.n(1, 5) as usize; let xs = r.list(-9, 9, len);
+    let init = r.n(-5, 5);
+    let lit: Vec<String> = xs.iter().map(|x| x.to_string()).collect();
+    let body = match l {
+        L::Faleth => return None,
+        L::Kael => format!("println(listOf({}).fold({init}) {{ a, b -> a + b }})", lit.join(",")),
+        L::Ruven => format!("let xs: [i64] = [{}]; print(xs.fold({init}, |a, b| a + b));", lit.join(",")),
+        L::Sylth => format!("let xs: [Int] = [{}]; print(xs.reduce({init}) {{ a, x in a + x }})", lit.join(",")),
+        L::Gorn => format!("let xs = [{}]\nprintln(xs.fold({init}, |a, b| a + b))", lit.join(",")),
+    };
+    Some(main_of(l, &body))
+}
+
+fn shape_index_of(r: &mut Rng, l: L) -> Option<String> {
+    let len = r.n(1, 5) as usize; let xs = r.list(0, 9, len);
+    let needle = r.n(0, 9);
+    let t = r.n(0, 9);
+    let _ = t;
+    let lit: Vec<String> = xs.iter().map(|x| x.to_string()).collect();
+    let body = match l {
+        L::Faleth => return None,
+        L::Kael => format!("println(listOf({}).indexOf({needle}))", lit.join(",")),
+        L::Ruven => return None,
+        L::Sylth => return None,
+        L::Gorn => format!("let xs = [{}]\nprintln(xs.indexOf({needle}))", lit.join(",")),
+    };
+    Some(main_of(l, &body))
+}
+
+fn shape_str_case(r: &mut Rng, l: L) -> Option<String> {
+    let a = r.n(0, 25);
+    let s = format!("{}abc", (b'a' + (a as u8) % 26) as char);
+    let body = match l {
+        L::Faleth => return None,
+        L::Kael => format!("println(\"{s}\".upper()); println(\"{s}\".lower())"),
+        L::Ruven => return None,
+        L::Sylth => format!("print(\"{s}\".upper()); print(\"{s}\".lower())"),
+        L::Gorn => format!("println(\"{s}\".upper())\nprintln(\"{s}\".lower())"),
+    };
+    Some(main_of(l, &body))
+}
+
+fn shape_reversed(r: &mut Rng, l: L) -> Option<String> {
+    let len = r.n(1, 5) as usize; let xs = r.list(-9, 9, len);
+    let lit: Vec<String> = xs.iter().map(|x| x.to_string()).collect();
+    let body = match l {
+        L::Faleth => return None,
+        L::Kael => format!("println(listOf({}).reversed().joinToString(\",\"))", lit.join(",")),
+        L::Ruven => format!("let xs: [i64] = [{}]; print(xs.reversed()[0]);", lit.join(",")),
+        L::Sylth => format!("let xs: [Int] = [{}]; let r = xs.reversed(); print(r[0]);", lit.join(",")),
+        L::Gorn => format!("let xs = [{}]\nlet r = xs.reversed()\nprintln(r[0])", lit.join(",")),
+    };
+    Some(main_of(l, &body))
+}
+
+fn shape_contains(r: &mut Rng, l: L) -> Option<String> {
+    let len = r.n(1, 5) as usize; let xs = r.list(0, 9, len);
+    let needle = r.n(0, 9);
+    let lit: Vec<String> = xs.iter().map(|x| x.to_string()).collect();
+    let body = match l {
+        L::Faleth => return None,
+        L::Kael => format!("println(listOf({}).contains({needle}))", lit.join(",")),
+        L::Ruven => return None,
+        L::Sylth => return None,
+        L::Gorn => format!("let xs = [{}]\nprintln(xs.contains({needle}))", lit.join(",")),
+    };
+    Some(main_of(l, &body))
+}
+
+fn shape_nested_sum(r: &mut Rng, l: L) -> Option<String> {
+    let a = r.n(0, 9); let b = r.n(0, 9); let c = r.n(0, 9); let d = r.n(0, 9);
+    let body = match l {
+        L::Faleth => return None,
+        L::Kael => format!("val m = listOf(listOf({a},{b}), listOf({c},{d}))\nprintln(m[0][0] + m[1][1])"),
+        L::Ruven => return None,
+        L::Sylth => format!("let m: [[Int]] = [[{a},{b}],[{c},{d}]]\nprint(m[0][0] + m[1][1])"),
+        L::Gorn => format!("let m = [[{a},{b}],[{c},{d}]]\nprintln(m[0][0] + m[1][1])"),
+    };
+    Some(main_of(l, &body))
+}
+
 fn main_of(l: L, body: &str) -> String {
     match l {
         L::Faleth => format!("fn main() -> i64 {{ {body} }}"),
@@ -192,6 +315,15 @@ const SHAPES: &[(&str, Shape)] = &[
     ("min_max", shape_min_max),
     ("neg_div", shape_neg_div),
     ("while_sum", shape_while_sum),
+    ("sorted", shape_sorted),
+    ("distinct", shape_distinct),
+    ("filter", shape_filter),
+    ("fold", shape_fold),
+    ("index_of", shape_index_of),
+    ("str_case", shape_str_case),
+    ("reversed", shape_reversed),
+    ("contains", shape_contains),
+    ("nested_sum", shape_nested_sum),
 ];
 
 #[test]

@@ -322,6 +322,7 @@ is backed by a `tests/*` regression.
 | structural combinators `flatten/chunked/flatMap` | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `windowed/zipWith/partition` | ✔ | ✔ | ✔ | ✔ | ✔ |
 | `associateBy/associateWith/groupBy` | ✔ | ✔ | ✔ | ✔ | ✔ |
+| `associate { k to v }` (ordered Pair form) | — | ✔ | — | — | — |
 | nested indexing `c[0][0]` | ✔ | ✔ | ✔ | ✔ | ✔ |
 | higher-order `map/filter/fold` (inline lambda) | ✔ | ✔ | ✔ | ✔ | ✔ |
 | maps `{k:v}` + `get/insert/keys/values` | ✔ | ✔ | ✔ | ✔ | (dict via vec/dict builtins) |
@@ -356,11 +357,17 @@ multi-domain concurrency, and OTP-style supervision) is covered by
 - **List operations are eager, not fused.** `xs.map(f).filter(g)` allocates a fresh list per step; the
   SSA has no optimisation passes, so there is no loop/map-filter fusion or intermediate-list elision.
   The merged `CollOp`/`B` IR makes a shared fusion pass feasible, but it is not written yet.
-- **Combinator coverage is near-, not full-, parity.** `associate` (pair-returning) and `sortedBy`
-  (comparator / lazy sort) are Kael-only; the other four have everything else (map/filter/fold,
-  flatten/chunked/flatMap, distinct/take/drop/zip/enumerate, windowed/zipWith, partition,
-  associateBy/associateWith/groupBy). `Pow`/`FloorDiv`/`Abs`/`Min`/`Max` are now implemented on
-  native; set builtins, `Sorted`, `any`/`all` (no-lambda form), `Sum`/`Min`/`Max`/`Contains`/`IndexOf`
+- **Combinator coverage differs by lineage (intentional, not a gap).** All five share the core
+  combinators (map/filter/fold, flatten/chunked/flatMap, distinct/take/drop/zip/enumerate,
+  windowed/zipWith/partition, associateBy/associateWith/groupBy). Two Kael-idiomatic forms stay
+  Kael-only **by design**, because they depend on Kotlin's data model that the other lineages do not
+  share: `associate { x -> k to v }` (needs a first-class ordered `Pair`, which Faleth/Ruven/Sylth/Gorn
+  do not have — they map with `associateBy`/`associateWith` instead) and `sortedBy { it.k }` (a lazy
+  keyed sort over a Kotlin collection); the other four offer the value sort `sorted()`/`sort()`.
+  This is the same "one paradigm, one answer" rule as the per-language error models — a Kael
+  collection method is not forced onto a language whose data model lacks its prerequisite.
+  `Pow`/`FloorDiv`/`Abs`/`Min`/`Max` are now implemented on native; set builtins, `Sorted`,
+  `any`/`all` (no-lambda form), `Sum`/`Min`/`Max`/`Contains`/`IndexOf`
   are all implemented on native. A builtin with **no** native lowering (`Format`, `TypeOf`,
   `DictUpdate`, `SetUnion`, `Replace3`, `Pop`, …) is now **rejected at compile time** with a clear
   "not implemented on AOT" error — never silently returning a wrong 0 (the five core frontends only

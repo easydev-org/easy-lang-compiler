@@ -1942,7 +1942,7 @@ fn q_method(b: &mut Sb, rv: Reg, rk: K, m: &str, args: &[Expr], cx: &QCtx, vars:
                 "keys" => b.builtin(B::Keys, &[rv], STy::Unit),
                 "values" => b.builtin(B::Values, &[rv], STy::Unit),
                 "containsKey" | "hasKey" => { let ks = b.builtin(B::Keys, &[rv], STy::Unit); b.builtin(B::Contains, &[ks, aregs[0]], STy::Bool) }
-                "push" => { b.builtin(B::Append, &[rv, aregs[0]], STy::Unit); rv }
+                "push" | "append" => { b.builtin(B::Append, &[rv, aregs[0]], STy::Unit); rv }
                 "first" => { let z = b.const_i64(0); b.coll_op(crate::ssa::CollOp::ListGet, &[rv, z]) }
                 "last" => { let ln = b.coll_op(crate::ssa::CollOp::Len, &[rv]); let one = b.const_i64(1); let ix = b.bin(crate::ssa::BinOp::Sub, ln, one); b.coll_op(crate::ssa::CollOp::ListGet, &[rv, ix]) }
                 "sum" => b.builtin(B::Sum, &[rv], STy::I64),

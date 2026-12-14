@@ -153,7 +153,7 @@ fn lex(src: &str) -> Result<Vec<T>, String> {
         if c.is_ascii_alphabetic() || c == b'_' {
             let s = i; while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
             let w = core::str::from_utf8(&b[s..i]).unwrap_or("").to_string();
-            let kw = matches!(w.as_str(), "fn"|"let"|"mut"|"return"|"if"|"else"|"while"|"loop"|"true"|"false"|"drop"|"print"|"yield"|"async"|"await"|"struct"|"enum"|"for"|"in"|"break"|"continue"|"match");
+            let kw = matches!(w.as_str(), "fn"|"let"|"mut"|"return"|"if"|"else"|"while"|"loop"|"true"|"false"|"drop"|"print"|"yield"|"async"|"await"|"struct"|"enum"|"impl"|"for"|"in"|"break"|"continue"|"match");
             o.push(if kw { T::Kw(w) } else { T::Id(w) }); continue;
         }
         let two = if i + 1 < b.len() { &src[i..i + 2] } else { "" };
@@ -292,6 +292,42 @@ impl P {
                     let body = self.parse_block()?;
                     let is_gen = body.iter().any(stmt_has_yield);
                     funcs.push(Func { name, params, ret, body, is_gen, is_async: false });
+                }
+                Some(T::Kw(k)) if k == "impl" => {
+                    // `impl Type { fn m(&self, args..) -> T { .. } }` — methods are lowered to
+                    // top-level functions `Type__m(self, args..)`; call sites `x.m(a)` are rewritten
+                    // to `Type__m(x, a)` by the `desugar_methods` pass (using declared var types).
+                    let tyname = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("impl type, got {:?}", o)) };
+                    self.eat("{")?;
+                    while !self.at("}") {
+                        if !matches!(self.peek(), Some(T::Kw(f)) if f == "fn") { return Err(format!("expected `fn` in impl, got {:?}", self.peek())); }
+                        self.bump(); // fn
+                        let mname = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("method name, got {:?}", o)) };
+                        self.eat("(")?;
+                        let mut params: Vec<(String, Ty)> = Vec::new();
+                        let mut seen_self = false;
+                        while !self.at(")") {
+                            // optional `&self` / `&mut self` / `self`
+                            let is_self = matches!(self.peek(), Some(T::Id(x)) if x == "self") || self.at("&");
+                            if is_self {
+                                if self.at("&") { self.bump(); if matches!(self.peek(), Some(T::Kw(m)) if m == "mut") { self.bump(); } }
+                                if matches!(self.bump(), Some(T::Id(x)) if x == "self") { params.push(("self".to_string(), Ty::Struct(tyname.clone()))); seen_self = true; }
+                                if self.at(",") { self.bump(); }
+                                continue;
+                            }
+                            let pn = match self.bump() { Some(T::Id(n)) => n, o => return Err(format!("param, got {:?}", o)) };
+                            self.eat(":")?; let pt = self.parse_type()?; params.push((pn, pt));
+                            if self.at(",") { self.bump(); }
+                        }
+                        self.eat(")")?;
+                        let _ = seen_self;
+                        let ret = if self.at("->") { self.bump(); self.parse_type()? } else { Ty::Int };
+                        self.eat("{")?;
+                        let body = self.parse_block()?;
+                        let is_gen = body.iter().any(stmt_has_yield);
+                        funcs.push(Func { name: alloc::format!("{}__{}", tyname, mname), params, ret, body, is_gen, is_async: false });
+                    }
+                    self.eat("}")?;
                 }
                 o => return Err(format!("unexpected at top level: {:?}", o)),
             }
@@ -1813,10 +1849,79 @@ fn lift_closures(funcs: &mut alloc::vec::Vec<Func>) -> alloc::collections::BTree
     clos
 }
 
+
+/// Rewrite `recv.method(args)` -> `Type__method(recv, args)` when `recv`'s declared type is a struct
+/// that has that method (from an `impl` block, lowered to `Type__method`). Tracks `let x: T` types
+/// in a block scope; nested blocks inherit. Purely syntactic (types come from the `let` annotations,
+/// which Ruven requires).
+fn desugar_methods(funcs: &mut [Func]) {
+    use alloc::collections::BTreeMap;
+    // Which (type, method) pairs exist as `Type__method` functions.
+    let methods: alloc::collections::BTreeSet<(String, String)> = funcs.iter().filter_map(|f| {
+        let (t, m) = f.name.split_once("__")?;
+        Some((t.to_string(), m.to_string()))
+    }).collect();
+    if methods.is_empty() { return; }
+    for f in funcs.iter_mut() {
+        let mut env: BTreeMap<String, Ty> = BTreeMap::new();
+        // params are typed
+        for (n, t) in &f.params { env.insert(n.clone(), t.clone()); }
+        fix_block(&mut f.body, &mut env, &methods);
+    }
+}
+
+fn fix_block(stmts: &mut [Stmt], env: &mut alloc::collections::BTreeMap<String, Ty>, methods: &alloc::collections::BTreeSet<(String, String)>) {
+    for s in stmts.iter_mut() {
+        match s {
+            Stmt::Let { name, ty, init, .. } => { fix_expr(init, env, methods); env.insert(name.clone(), ty.clone()); }
+            Stmt::Assign(_, e) | Stmt::Return(e) | Stmt::Print(e) | Stmt::Expr(e) | Stmt::Yield(e) => fix_expr(e, env, methods),
+            Stmt::Expr(e) => fix_expr(e, env, methods),
+            Stmt::If { cond, then, els } => { fix_expr(cond, env, methods); let mut e2 = env.clone(); fix_block(then, &mut e2, methods); let mut e3 = env.clone(); fix_block(els, &mut e3, methods); }
+            Stmt::While { cond, body } => { fix_expr(cond, env, methods); let mut e = env.clone(); fix_block(body, &mut e, methods); }
+            Stmt::ForRange { lo, hi, body, .. } => { fix_expr(lo, env, methods); fix_expr(hi, env, methods); let mut e = env.clone(); fix_block(body, &mut e, methods); }
+            Stmt::ForIn { list, body, .. } => { fix_expr(list, env, methods); let mut e = env.clone(); fix_block(body, &mut e, methods); }
+            Stmt::Block(b) => { let mut e = env.clone(); fix_block(b, &mut e, methods); }
+            _ => {}
+        }
+    }
+}
+
+fn fix_expr(e: &mut Expr, env: &alloc::collections::BTreeMap<String, Ty>, methods: &alloc::collections::BTreeSet<(String, String)>) {
+    // Recurse first.
+    match e {
+        Expr::Method(r, m, args) => {
+            fix_expr(r, env, methods);
+            for a in args.iter_mut() { fix_expr(a, env, methods); }
+            // If recv is a var of a struct type that has this method, rewrite to Type__m(recv, ..).
+            if let Expr::Var(v) = &**r {
+                if let Some(Ty::Struct(t)) = env.get(v) {
+                    if methods.contains(&(t.clone(), m.clone())) {
+                        let mut newargs = alloc::vec![Expr::Var(v.clone())];
+                        newargs.extend(args.iter().cloned());
+                        *e = Expr::Call(alloc::format!("{}__{}", t, m), newargs);
+                    }
+                }
+            }
+        }
+        Expr::Bin(_, a, b) => { fix_expr(a, env, methods); fix_expr(b, env, methods); }
+        Expr::Neg(a) | Expr::Await(a) | Expr::Deref(a) => fix_expr(a, env, methods),
+        Expr::Field(b, _) => fix_expr(b, env, methods),
+        Expr::Index(a, b) => { fix_expr(a, env, methods); fix_expr(b, env, methods); }
+        Expr::Call(_, args) => for a in args.iter_mut() { fix_expr(a, env, methods); },
+        Expr::ListLit(xs) => for x in xs.iter_mut() { fix_expr(x, env, methods); },
+        Expr::MapLit(kv) => for (k, v) in kv.iter_mut() { fix_expr(k, env, methods); fix_expr(v, env, methods); },
+        Expr::StructLit(_, fs) => for (_, v) in fs.iter_mut() { fix_expr(v, env, methods); },
+        Expr::Ok(a) | Expr::Err(a) | Expr::SomeE(a) | Expr::Try(a) => fix_expr(a, env, methods),
+        _ => {}
+    }
+}
+
 pub fn lower_ssa(src: &str) -> Result<SP, String> {
     check(src).map_err(|e| format!("{}", e))?;
     let mut p = P { t: lex(src)?, i: 0, structs: alloc::collections::BTreeMap::new(), enums: alloc::collections::BTreeMap::new() };
     let mut funcs = p.parse_program()?;
+    // Struct methods (`impl Type { fn m(&self) }`) -> `Type__m(self)` calls.
+    desugar_methods(&mut funcs);
     // First-class closures: lift `let f = |x| ..` to a top-level fn; `f(..)` becomes an indirect call.
     let closure_vars = lift_closures(&mut funcs);
     let mut order: alloc::vec::Vec<&Func> = funcs.iter().collect();

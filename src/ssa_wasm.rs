@@ -1156,182 +1156,7 @@ fn emit_inst(out: &mut Vec<u8>, l: &Layout, f: &Func, ins: &Inst, clo: &mut allo
         Inst::LocalSet(_, _, _) => {}
         Inst::CtxSwitch(_, _) => {}
         Inst::MemStore(_, _) => {}
-        Inst::CollOp(r, op, args) => {
-            use crate::ssa::CollOp;
-            match op {
-                CollOp::NewDict => {
-                    const CAP: i32 = 4096;
-                    let size = ((CAP*2 + 2) * 8) as i32;
-                    let npairs = (args.len()/2) as i64;
-                    out.push(OP_GLOBAL_GET); uleb(out, 0); out.push(OP_I64_EXTEND_I32_U); lset(out, lreg(l, *r));
-                    // count
-                    lget(out, lreg(l, *r)); out.push(OP_I32_WRAP_I64); i64c(out, npairs); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 0);
-                    // cap
-                    lget(out, lreg(l, *r)); out.push(OP_I32_WRAP_I64); i64c(out, CAP as i64); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 8);
-                    // pairs from 16
-                    for (i,a) in args.iter().enumerate() {
-                        lget(out, lreg(l, *r)); out.push(OP_I32_WRAP_I64);
-                        lget(out, lreg(l, *a)); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, (16 + i*8) as u64);
-                    }
-                    out.push(OP_GLOBAL_GET); uleb(out, 0); out.push(OP_I32_CONST); sleb(out, size as i64); out.push(OP_I32_ADD); out.push(OP_GLOBAL_SET); uleb(out, 0);
-                }
-                CollOp::DictSet if l.dict_set.contains(&args[0]) => {
-                    let dict = args[0]; let key = args[1]; let val = args[2];
-                    // hit flag = 0
-                    i32c(out, (DICT_SCRATCH + 8) as i32); i64c(out, 0); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 0);
-                    i32c(out, 0); lset(out, l.pc);
-                    out.push(OP_BLOCK); out.push(BLOCK_EMPTY);
-                    out.push(OP_LOOP); out.push(BLOCK_EMPTY);
-                    lget(out, l.pc); out.push(OP_I64_EXTEND_I32_U);
-                    lget(out, lreg(l, dict)); out.push(OP_I32_WRAP_I64); out.push(OP_I64_LOAD); uleb(out, 3); uleb(out, 0);
-                    out.push(OP_I64_GE_S); out.push(OP_BR_IF); uleb(out, 1);
-                    // if k==key { v=val; flag=1 }
-                    push_entry_addr(out, l, dict, 0); out.push(OP_I64_LOAD); uleb(out, 3); uleb(out, 0);
-                    lget(out, lreg(l, key)); out.push(OP_I64_EQ);
-                    out.push(OP_IF); out.push(BLOCK_EMPTY);
-                    push_entry_addr(out, l, dict, 8); lget(out, lreg(l, val)); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 0);
-                    i32c(out, (DICT_SCRATCH + 8) as i32); i64c(out, 1); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 0);
-                    out.push(OP_END);
-                    lget(out, l.pc); out.push(OP_I32_CONST); sleb(out, 1); out.push(OP_I32_ADD); lset(out, l.pc);
-                    out.push(OP_BR); uleb(out, 0);
-                    out.push(OP_END); out.push(OP_END);
-                    // if flag==0 append at dict+16+count*16
-                    i32c(out, (DICT_SCRATCH+8) as i32); out.push(OP_I64_LOAD); uleb(out, 3); uleb(out, 0); out.push(OP_I64_EQZ);
-                    out.push(OP_IF); out.push(BLOCK_EMPTY);
-                    // addr_k = dict+16+count*16
-                    lget(out, lreg(l, dict)); out.push(OP_I32_WRAP_I64);
-                    lget(out, lreg(l, dict)); out.push(OP_I32_WRAP_I64); out.push(OP_I64_LOAD); uleb(out, 3); uleb(out, 0); // count
-                    i64c(out, 16); out.push(OP_I64_MUL); i64c(out, 16); out.push(OP_I64_ADD); out.push(OP_I32_WRAP_I64); out.push(OP_I32_ADD);
-                    lget(out, lreg(l, key)); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 0);
-                    // addr_v = same + 8
-                    lget(out, lreg(l, dict)); out.push(OP_I32_WRAP_I64);
-                    lget(out, lreg(l, dict)); out.push(OP_I32_WRAP_I64); out.push(OP_I64_LOAD); uleb(out, 3); uleb(out, 0);
-                    i64c(out, 16); out.push(OP_I64_MUL); i64c(out, 24); out.push(OP_I64_ADD); out.push(OP_I32_WRAP_I64); out.push(OP_I32_ADD);
-                    lget(out, lreg(l, val)); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 0);
-                    // count++
-                    lget(out, lreg(l, dict)); out.push(OP_I32_WRAP_I64);
-                    lget(out, lreg(l, dict)); out.push(OP_I32_WRAP_I64); out.push(OP_I64_LOAD); uleb(out, 3); uleb(out, 0);
-                    i64c(out, 1); out.push(OP_I64_ADD); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 0);
-                    out.push(OP_END);
-                    lget(out, lreg(l, dict)); lset(out, lreg(l, *r));
-                }
-                CollOp::DictSet => {
-                    // list index-set: list[idx]=v
-                    lget(out, lreg(l, args[0])); out.push(OP_I32_WRAP_I64);
-                    lget(out, lreg(l, args[1])); i64c(out, 8); out.push(OP_I64_MUL); i64c(out, 16); out.push(OP_I64_ADD); out.push(OP_I32_WRAP_I64); out.push(OP_I32_ADD);
-                    lget(out, lreg(l, args[2])); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 0);
-                    lget(out, lreg(l, args[0])); lset(out, lreg(l, *r));
-                }
-                CollOp::DictGetOr => {
-                    emit_dict_lookup_wasm(out, l, args[0], args[1], args[2], *r);
-                }
-                CollOp::NewList => {
-                    // list = [len@0][cap@8][elements from 16]; bump-allocate (CAP+2) words.
-                    const CAP: i32 = 4096;
-                    let size = ((CAP + 2) * 8) as i32;
-                    // base = sp; sp += size
-                    out.push(OP_GLOBAL_GET); uleb(out, 0);          // [sp] (i32)
-                    out.push(OP_I64_EXTEND_I32_U);                 // widen to i64
-                    lset(out, lreg(l, *r));                         // save base in r (i64)
-                    // store len = nargs at base+0
-                    lget(out, lreg(l, *r));
-                    out.push(OP_I32_WRAP_I64);
-                    i64c(out, args.len() as i64); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 0);
-                    // store cap at base+8
-                    lget(out, lreg(l, *r));
-                    out.push(OP_I32_WRAP_I64);
-                    i64c(out, CAP as i64); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 8);
-                    // elements from 16
-                    for (i, a) in args.iter().enumerate() {
-                        lget(out, lreg(l, *r)); out.push(OP_I32_WRAP_I64);
-                        lget(out, lreg(l, *a)); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, (16 + i*8) as u64);
-                    }
-                    // sp += size
-                    out.push(OP_GLOBAL_GET); uleb(out, 0);
-                    out.push(OP_I32_CONST); sleb(out, size as i64);
-                    out.push(OP_I32_ADD);
-                    out.push(OP_GLOBAL_SET); uleb(out, 0);
-                }
-                CollOp::Len => {
-                    if l.str_set.contains(&args[0]) {
-                        // string length = low 32 bits of packed value
-                        lget(out, lreg(l, args[0])); i64c(out, 0xffff_ffff); out.push(OP_I64_AND);
-                        lset(out, lreg(l, *r));
-                    } else {
-                        lget(out, lreg(l, args[0])); out.push(OP_I32_WRAP_I64);
-                        out.push(OP_I64_LOAD); uleb(out, 3); uleb(out, 0);
-                        lset(out, lreg(l, *r));
-                    }
-                }
-                CollOp::DictGet if l.dict_set.contains(&args[0]) => {
-                    // dict lookup with default 0
-                    // need a reg holding 0: use r as scratch? emit lookup writes dst=r; default via a 0 const local is
-                    // required — synthesize by storing 0 to DICT_SCRATCH then scanning. Simplest: use dflt=r after
-                    // setting r=0.
-                    i64c(out, 0); lset(out, lreg(l, *r));
-                    emit_dict_lookup_wasm(out, l, args[0], args[1], *r, *r);
-                }
-                CollOp::ListGet | CollOp::DictGet if l.str_set.contains(&args[0]) => {
-                    // s[i] -> byte at ptr+i (i64)
-                    lget(out, lreg(l, args[0])); i64c(out, 32); out.push(OP_I64_SHR_U); out.push(OP_I32_WRAP_I64); // ptr
-                    lget(out, lreg(l, args[1])); out.push(OP_I32_WRAP_I64); // i
-                    out.push(OP_I32_ADD); out.push(OP_I32_LOAD8_U); uleb(out,0); uleb(out,0);
-                    out.push(OP_I64_EXTEND_I32_U);
-                    lset(out, lreg(l, *r));
-                }
-                CollOp::ListGet | CollOp::DictGet => {
-                    lget(out, lreg(l, args[0])); out.push(OP_I32_WRAP_I64); // base
-                    lget(out, lreg(l, args[1]));                            // idx (i64)
-                    i64c(out, 8); out.push(OP_I64_MUL);                     // idx*8
-                    i64c(out, 16); out.push(OP_I64_ADD);                    // +16
-                    out.push(OP_I32_WRAP_I64);                              // offset i32
-                    out.push(OP_I32_ADD);                                   // addr
-                    out.push(OP_I64_LOAD); uleb(out, 3); uleb(out, 0);
-                    lset(out, lreg(l, *r));
-                }
-                CollOp::Slice if l.str_set.contains(&args[0]) => {
-                    // substring: ptr=vals[0]>>32; start=args[1]; end=args[2]; newlen=end-start.
-                    // scratch: +0 ptr, +8 start, +16 end, +24 newptr(dst), +32 i
-                    unpack_str(out, l, args[0], 0);
-                    i32c(out, (DICT_SCRATCH+8) as i32); lget(out, lreg(l, args[1])); out.push(OP_I64_STORE); uleb(out,3); uleb(out,0);
-                    i32c(out, (DICT_SCRATCH+16) as i32); lget(out, lreg(l, args[2])); out.push(OP_I64_STORE); uleb(out,3); uleb(out,0);
-                    // dst = sp
-                    i32c(out, (DICT_SCRATCH+24) as i32); out.push(OP_GLOBAL_GET); uleb(out,0); out.push(OP_I64_EXTEND_I32_U); out.push(OP_I64_STORE); uleb(out,3); uleb(out,0);
-                    // i = start
-                    lget(out, lreg(l, args[1])); out.push(OP_I32_WRAP_I64); lset(out, l.pc);
-                    out.push(OP_BLOCK); out.push(BLOCK_EMPTY); out.push(OP_LOOP); out.push(BLOCK_EMPTY);
-                    // if i >= end break
-                    lget(out, l.pc); out.push(OP_I64_EXTEND_I32_U);
-                    i32c(out, (DICT_SCRATCH+16) as i32); out.push(OP_I64_LOAD); uleb(out,3); uleb(out,0);
-                    out.push(OP_I64_GE_S); out.push(OP_BR_IF); uleb(out,1);
-                    // dst byte addr = dst + (i - start)
-                    i32c(out, (DICT_SCRATCH+24) as i32); out.push(OP_I64_LOAD); uleb(out,3); uleb(out,0); out.push(OP_I32_WRAP_I64);
-                    lget(out, l.pc);
-                    i32c(out, (DICT_SCRATCH+8) as i32); out.push(OP_I64_LOAD); uleb(out,3); uleb(out,0); out.push(OP_I32_WRAP_I64);
-                    out.push(OP_I32_SUB); out.push(OP_I32_ADD);
-                    // value = load8u(ptr + i)
-                    i32c(out, (DICT_SCRATCH+0) as i32); out.push(OP_I64_LOAD); uleb(out,3); uleb(out,0); out.push(OP_I32_WRAP_I64);
-                    lget(out, l.pc); out.push(OP_I32_ADD); out.push(OP_I32_LOAD8_U); uleb(out,0); uleb(out,0);
-                    out.push(OP_I32_STORE8); uleb(out,0); uleb(out,0);
-                    lget(out, l.pc); out.push(OP_I32_CONST); sleb(out,1); out.push(OP_I32_ADD); lset(out, l.pc);
-                    out.push(OP_BR); uleb(out,0);
-                    out.push(OP_END); out.push(OP_END);
-                    // result = (dst<<32) | (end-start)
-                    i32c(out, (DICT_SCRATCH+24) as i32); out.push(OP_I64_LOAD); uleb(out,3); uleb(out,0); i64c(out, 32); out.push(OP_I64_SHL);
-                    i32c(out, (DICT_SCRATCH+16) as i32); out.push(OP_I64_LOAD); uleb(out,3); uleb(out,0);
-                    i32c(out, (DICT_SCRATCH+8) as i32); out.push(OP_I64_LOAD); uleb(out,3); uleb(out,0);
-                    out.push(OP_I64_SUB); out.push(OP_I64_OR);
-                    lset(out, lreg(l, *r));
-                    // sp += newlen
-                    out.push(OP_GLOBAL_GET); uleb(out,0);
-                    i32c(out, (DICT_SCRATCH+16) as i32); out.push(OP_I64_LOAD); uleb(out,3); uleb(out,0);
-                    i32c(out, (DICT_SCRATCH+8) as i32); out.push(OP_I64_LOAD); uleb(out,3); uleb(out,0);
-                    out.push(OP_I64_SUB); out.push(OP_I32_WRAP_I64);
-                    out.push(OP_I32_ADD); out.push(OP_GLOBAL_SET); uleb(out,0);
-                }
-                _ => { i64c(out, 0); lset(out, lreg(l, *r)); }
-            }
-        }
+        Inst::CollOp(r, op, args) => emit_collop(out, l, r, op, args),
         Inst::GenNew(r, fidx, args) => {
             // Per-instance block from the bump heap. Layout: [count@0][cursor@8][values from 16].
             // The block pointer is the handle (in r) and is pushed on the active-pointer stack so
@@ -1835,3 +1660,182 @@ const _: Option<Ty> = None;
 const _: u8 = OP_DROP;
 const _: u8 = OP_I32_ADD;
 const _: u8 = OP_I32_SUB;
+
+/// WASM lowering of `Inst::CollOp` (split from `emit_inst`). `r` receives the result register.
+fn emit_collop(out: &mut Vec<u8>, l: &Layout, r: &u32, op: &crate::ssa::CollOp, args: &[u32]) {
+            use crate::ssa::CollOp;
+            match op {
+                CollOp::NewDict => {
+                    const CAP: i32 = 4096;
+                    let size = ((CAP*2 + 2) * 8) as i32;
+                    let npairs = (args.len()/2) as i64;
+                    out.push(OP_GLOBAL_GET); uleb(out, 0); out.push(OP_I64_EXTEND_I32_U); lset(out, lreg(l, *r));
+                    // count
+                    lget(out, lreg(l, *r)); out.push(OP_I32_WRAP_I64); i64c(out, npairs); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 0);
+                    // cap
+                    lget(out, lreg(l, *r)); out.push(OP_I32_WRAP_I64); i64c(out, CAP as i64); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 8);
+                    // pairs from 16
+                    for (i,a) in args.iter().enumerate() {
+                        lget(out, lreg(l, *r)); out.push(OP_I32_WRAP_I64);
+                        lget(out, lreg(l, *a)); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, (16 + i*8) as u64);
+                    }
+                    out.push(OP_GLOBAL_GET); uleb(out, 0); out.push(OP_I32_CONST); sleb(out, size as i64); out.push(OP_I32_ADD); out.push(OP_GLOBAL_SET); uleb(out, 0);
+                }
+                CollOp::DictSet if l.dict_set.contains(&args[0]) => {
+                    let dict = args[0]; let key = args[1]; let val = args[2];
+                    // hit flag = 0
+                    i32c(out, (DICT_SCRATCH + 8) as i32); i64c(out, 0); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 0);
+                    i32c(out, 0); lset(out, l.pc);
+                    out.push(OP_BLOCK); out.push(BLOCK_EMPTY);
+                    out.push(OP_LOOP); out.push(BLOCK_EMPTY);
+                    lget(out, l.pc); out.push(OP_I64_EXTEND_I32_U);
+                    lget(out, lreg(l, dict)); out.push(OP_I32_WRAP_I64); out.push(OP_I64_LOAD); uleb(out, 3); uleb(out, 0);
+                    out.push(OP_I64_GE_S); out.push(OP_BR_IF); uleb(out, 1);
+                    // if k==key { v=val; flag=1 }
+                    push_entry_addr(out, l, dict, 0); out.push(OP_I64_LOAD); uleb(out, 3); uleb(out, 0);
+                    lget(out, lreg(l, key)); out.push(OP_I64_EQ);
+                    out.push(OP_IF); out.push(BLOCK_EMPTY);
+                    push_entry_addr(out, l, dict, 8); lget(out, lreg(l, val)); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 0);
+                    i32c(out, (DICT_SCRATCH + 8) as i32); i64c(out, 1); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 0);
+                    out.push(OP_END);
+                    lget(out, l.pc); out.push(OP_I32_CONST); sleb(out, 1); out.push(OP_I32_ADD); lset(out, l.pc);
+                    out.push(OP_BR); uleb(out, 0);
+                    out.push(OP_END); out.push(OP_END);
+                    // if flag==0 append at dict+16+count*16
+                    i32c(out, (DICT_SCRATCH+8) as i32); out.push(OP_I64_LOAD); uleb(out, 3); uleb(out, 0); out.push(OP_I64_EQZ);
+                    out.push(OP_IF); out.push(BLOCK_EMPTY);
+                    // addr_k = dict+16+count*16
+                    lget(out, lreg(l, dict)); out.push(OP_I32_WRAP_I64);
+                    lget(out, lreg(l, dict)); out.push(OP_I32_WRAP_I64); out.push(OP_I64_LOAD); uleb(out, 3); uleb(out, 0); // count
+                    i64c(out, 16); out.push(OP_I64_MUL); i64c(out, 16); out.push(OP_I64_ADD); out.push(OP_I32_WRAP_I64); out.push(OP_I32_ADD);
+                    lget(out, lreg(l, key)); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 0);
+                    // addr_v = same + 8
+                    lget(out, lreg(l, dict)); out.push(OP_I32_WRAP_I64);
+                    lget(out, lreg(l, dict)); out.push(OP_I32_WRAP_I64); out.push(OP_I64_LOAD); uleb(out, 3); uleb(out, 0);
+                    i64c(out, 16); out.push(OP_I64_MUL); i64c(out, 24); out.push(OP_I64_ADD); out.push(OP_I32_WRAP_I64); out.push(OP_I32_ADD);
+                    lget(out, lreg(l, val)); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 0);
+                    // count++
+                    lget(out, lreg(l, dict)); out.push(OP_I32_WRAP_I64);
+                    lget(out, lreg(l, dict)); out.push(OP_I32_WRAP_I64); out.push(OP_I64_LOAD); uleb(out, 3); uleb(out, 0);
+                    i64c(out, 1); out.push(OP_I64_ADD); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 0);
+                    out.push(OP_END);
+                    lget(out, lreg(l, dict)); lset(out, lreg(l, *r));
+                }
+                CollOp::DictSet => {
+                    // list index-set: list[idx]=v
+                    lget(out, lreg(l, args[0])); out.push(OP_I32_WRAP_I64);
+                    lget(out, lreg(l, args[1])); i64c(out, 8); out.push(OP_I64_MUL); i64c(out, 16); out.push(OP_I64_ADD); out.push(OP_I32_WRAP_I64); out.push(OP_I32_ADD);
+                    lget(out, lreg(l, args[2])); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 0);
+                    lget(out, lreg(l, args[0])); lset(out, lreg(l, *r));
+                }
+                CollOp::DictGetOr => {
+                    emit_dict_lookup_wasm(out, l, args[0], args[1], args[2], *r);
+                }
+                CollOp::NewList => {
+                    // list = [len@0][cap@8][elements from 16]; bump-allocate (CAP+2) words.
+                    const CAP: i32 = 4096;
+                    let size = ((CAP + 2) * 8) as i32;
+                    // base = sp; sp += size
+                    out.push(OP_GLOBAL_GET); uleb(out, 0);          // [sp] (i32)
+                    out.push(OP_I64_EXTEND_I32_U);                 // widen to i64
+                    lset(out, lreg(l, *r));                         // save base in r (i64)
+                    // store len = nargs at base+0
+                    lget(out, lreg(l, *r));
+                    out.push(OP_I32_WRAP_I64);
+                    i64c(out, args.len() as i64); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 0);
+                    // store cap at base+8
+                    lget(out, lreg(l, *r));
+                    out.push(OP_I32_WRAP_I64);
+                    i64c(out, CAP as i64); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 8);
+                    // elements from 16
+                    for (i, a) in args.iter().enumerate() {
+                        lget(out, lreg(l, *r)); out.push(OP_I32_WRAP_I64);
+                        lget(out, lreg(l, *a)); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, (16 + i*8) as u64);
+                    }
+                    // sp += size
+                    out.push(OP_GLOBAL_GET); uleb(out, 0);
+                    out.push(OP_I32_CONST); sleb(out, size as i64);
+                    out.push(OP_I32_ADD);
+                    out.push(OP_GLOBAL_SET); uleb(out, 0);
+                }
+                CollOp::Len => {
+                    if l.str_set.contains(&args[0]) {
+                        // string length = low 32 bits of packed value
+                        lget(out, lreg(l, args[0])); i64c(out, 0xffff_ffff); out.push(OP_I64_AND);
+                        lset(out, lreg(l, *r));
+                    } else {
+                        lget(out, lreg(l, args[0])); out.push(OP_I32_WRAP_I64);
+                        out.push(OP_I64_LOAD); uleb(out, 3); uleb(out, 0);
+                        lset(out, lreg(l, *r));
+                    }
+                }
+                CollOp::DictGet if l.dict_set.contains(&args[0]) => {
+                    // dict lookup with default 0
+                    // need a reg holding 0: use r as scratch? emit lookup writes dst=r; default via a 0 const local is
+                    // required — synthesize by storing 0 to DICT_SCRATCH then scanning. Simplest: use dflt=r after
+                    // setting r=0.
+                    i64c(out, 0); lset(out, lreg(l, *r));
+                    emit_dict_lookup_wasm(out, l, args[0], args[1], *r, *r);
+                }
+                CollOp::ListGet | CollOp::DictGet if l.str_set.contains(&args[0]) => {
+                    // s[i] -> byte at ptr+i (i64)
+                    lget(out, lreg(l, args[0])); i64c(out, 32); out.push(OP_I64_SHR_U); out.push(OP_I32_WRAP_I64); // ptr
+                    lget(out, lreg(l, args[1])); out.push(OP_I32_WRAP_I64); // i
+                    out.push(OP_I32_ADD); out.push(OP_I32_LOAD8_U); uleb(out,0); uleb(out,0);
+                    out.push(OP_I64_EXTEND_I32_U);
+                    lset(out, lreg(l, *r));
+                }
+                CollOp::ListGet | CollOp::DictGet => {
+                    lget(out, lreg(l, args[0])); out.push(OP_I32_WRAP_I64); // base
+                    lget(out, lreg(l, args[1]));                            // idx (i64)
+                    i64c(out, 8); out.push(OP_I64_MUL);                     // idx*8
+                    i64c(out, 16); out.push(OP_I64_ADD);                    // +16
+                    out.push(OP_I32_WRAP_I64);                              // offset i32
+                    out.push(OP_I32_ADD);                                   // addr
+                    out.push(OP_I64_LOAD); uleb(out, 3); uleb(out, 0);
+                    lset(out, lreg(l, *r));
+                }
+                CollOp::Slice if l.str_set.contains(&args[0]) => {
+                    // substring: ptr=vals[0]>>32; start=args[1]; end=args[2]; newlen=end-start.
+                    // scratch: +0 ptr, +8 start, +16 end, +24 newptr(dst), +32 i
+                    unpack_str(out, l, args[0], 0);
+                    i32c(out, (DICT_SCRATCH+8) as i32); lget(out, lreg(l, args[1])); out.push(OP_I64_STORE); uleb(out,3); uleb(out,0);
+                    i32c(out, (DICT_SCRATCH+16) as i32); lget(out, lreg(l, args[2])); out.push(OP_I64_STORE); uleb(out,3); uleb(out,0);
+                    // dst = sp
+                    i32c(out, (DICT_SCRATCH+24) as i32); out.push(OP_GLOBAL_GET); uleb(out,0); out.push(OP_I64_EXTEND_I32_U); out.push(OP_I64_STORE); uleb(out,3); uleb(out,0);
+                    // i = start
+                    lget(out, lreg(l, args[1])); out.push(OP_I32_WRAP_I64); lset(out, l.pc);
+                    out.push(OP_BLOCK); out.push(BLOCK_EMPTY); out.push(OP_LOOP); out.push(BLOCK_EMPTY);
+                    // if i >= end break
+                    lget(out, l.pc); out.push(OP_I64_EXTEND_I32_U);
+                    i32c(out, (DICT_SCRATCH+16) as i32); out.push(OP_I64_LOAD); uleb(out,3); uleb(out,0);
+                    out.push(OP_I64_GE_S); out.push(OP_BR_IF); uleb(out,1);
+                    // dst byte addr = dst + (i - start)
+                    i32c(out, (DICT_SCRATCH+24) as i32); out.push(OP_I64_LOAD); uleb(out,3); uleb(out,0); out.push(OP_I32_WRAP_I64);
+                    lget(out, l.pc);
+                    i32c(out, (DICT_SCRATCH+8) as i32); out.push(OP_I64_LOAD); uleb(out,3); uleb(out,0); out.push(OP_I32_WRAP_I64);
+                    out.push(OP_I32_SUB); out.push(OP_I32_ADD);
+                    // value = load8u(ptr + i)
+                    i32c(out, (DICT_SCRATCH+0) as i32); out.push(OP_I64_LOAD); uleb(out,3); uleb(out,0); out.push(OP_I32_WRAP_I64);
+                    lget(out, l.pc); out.push(OP_I32_ADD); out.push(OP_I32_LOAD8_U); uleb(out,0); uleb(out,0);
+                    out.push(OP_I32_STORE8); uleb(out,0); uleb(out,0);
+                    lget(out, l.pc); out.push(OP_I32_CONST); sleb(out,1); out.push(OP_I32_ADD); lset(out, l.pc);
+                    out.push(OP_BR); uleb(out,0);
+                    out.push(OP_END); out.push(OP_END);
+                    // result = (dst<<32) | (end-start)
+                    i32c(out, (DICT_SCRATCH+24) as i32); out.push(OP_I64_LOAD); uleb(out,3); uleb(out,0); i64c(out, 32); out.push(OP_I64_SHL);
+                    i32c(out, (DICT_SCRATCH+16) as i32); out.push(OP_I64_LOAD); uleb(out,3); uleb(out,0);
+                    i32c(out, (DICT_SCRATCH+8) as i32); out.push(OP_I64_LOAD); uleb(out,3); uleb(out,0);
+                    out.push(OP_I64_SUB); out.push(OP_I64_OR);
+                    lset(out, lreg(l, *r));
+                    // sp += newlen
+                    out.push(OP_GLOBAL_GET); uleb(out,0);
+                    i32c(out, (DICT_SCRATCH+16) as i32); out.push(OP_I64_LOAD); uleb(out,3); uleb(out,0);
+                    i32c(out, (DICT_SCRATCH+8) as i32); out.push(OP_I64_LOAD); uleb(out,3); uleb(out,0);
+                    out.push(OP_I64_SUB); out.push(OP_I32_WRAP_I64);
+                    out.push(OP_I32_ADD); out.push(OP_GLOBAL_SET); uleb(out,0);
+                }
+                _ => { i64c(out, 0); lset(out, lreg(l, *r)); }
+            }
+        
+}

@@ -657,7 +657,7 @@ jobs:
       - name: AOT runs a real frontend program (locals in the JIT)
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
-          cargo test --test flint_ssa_native | grep -E "test result"
+          cargo test --test lang0000_ssa_native | grep -E "test result"
           echo "OK: real program -> SSA -> native machine code -> output"
 
 

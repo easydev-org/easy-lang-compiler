@@ -1861,91 +1861,7 @@ impl Checker {
                 let ret = self.check_string_method(mname, args);
                 Ty::Nullable(Box::new(ret))
             }
-            Expr::When(subj, arms) => {
-                let st = self.check_expr(subj);
-                let mut result: Option<Ty> = None;
-                // sealed exhaustiveness: gather the tested subtypes, and whether an `else` exists.
-                let mut covered: alloc::vec::Vec<String> = alloc::vec::Vec::new();
-                let mut has_else = false;
-                for (cond, body) in arms {
-                    match cond {
-                        Some(c) => {
-                            if let Expr::IsType(_, Ty::Struct(tn)) = c {
-                                // type-test arm: `is Sub`; validate the type name exists.
-                                if !self.structs.contains_key(tn) && !self.enums.contains_key(tn) {
-                                    self.fail(format!("`is` unknown type `{}`", tn));
-                                }
-                                covered.push(tn.clone());
-                            } else {
-                                let ct = self.check_expr(c);
-                                let is_guard = matches!(c, Expr::Bin(op, _, _) if matches!(op.as_str(), "&&"|"||"|"<"|">"|"<="|">="|"=="|"!="))
-                                    || matches!(c, Expr::Bool(_) | Expr::Not(_));
-                                if is_guard {
-                                    if ct != Ty::Bool { self.fail("`when` arm guard must be a Bool condition".into()); }
-                                } else if !self.assignable(&ct, &st) && !self.assignable(&st, &ct) {
-                                    self.fail(format!("`when` arm value `{}` cannot match subject `{}`", ct.show(), st.show()));
-                                }
-                            }
-                        }
-                        None => has_else = true,
-                    }
-                    // Type-test narrowing: inside an `is Sub -> body` arm, the subject (when it is a
-                    // simple variable) is known to be `Sub`, so its fields are accessible.
-                    let mut narrowed: Option<(String, Ty)> = None;
-                    if let (Expr::Var(vn), Some(Expr::IsType(_, Ty::Struct(tn)))) = (&**subj, cond) {
-                        if let Some(old) = self.vars.get(vn).cloned() {
-                            self.vars.insert(vn.clone(), (Ty::Struct(tn.clone()), old.1));
-                            narrowed = Some((vn.clone(), old.0));
-                        }
-                    }
-                    let bt = self.check_expr(body);
-                    if let Some((vn, old)) = narrowed {
-                        let m = self.vars.get(&vn).map(|x| x.1).unwrap_or(false);
-                        self.vars.insert(vn, (old, m));
-                    }
-                    match &result {
-                        None => result = Some(bt),
-                        Some(rt) => {
-                            if self.assignable(&bt, rt) { }
-                            else if self.assignable(rt, &bt) { result = Some(bt); }
-                            else { self.fail(format!("`when` arms have incompatible types `{}` vs `{}`", rt.show(), bt.show())); }
-                        }
-                    }
-                }
-                // Exhaustiveness (when there is no `else`):
-                //  - sealed: every descendant must be covered by an `is` arm.
-                //  - enum: every variant must be covered by a `Color.VARIANT` arm.
-                if !has_else {
-                    // Determine whether the subject is an exhaustively-checkable type (sealed or enum).
-                    let is_checkable = matches!(&st, Ty::Struct(sn) if self.sealed.contains_key(sn) || self.enums.contains_key(sn));
-                    if !is_checkable {
-                        self.fail("`when`-expression needs an `else` arm".into());
-                    }
-                    if let Ty::Struct(sn) = &st {
-                        if let Some(desc) = self.sealed.get(sn).cloned() {
-                            for d in &desc {
-                                if !covered.contains(d) {
-                                    self.fail(format!("non-exhaustive `when` on sealed `{}`: missing `is {}` (add it or an `else`)", sn, d));
-                                }
-                            }
-                        }
-                        if let Some((_, vs)) = self.enums.get(sn).cloned() {
-                            let mut vcovered: alloc::vec::Vec<String> = alloc::vec::Vec::new();
-                            for (cond, _) in arms {
-                                if let Some(Expr::Field(recv, var)) = cond {
-                                    if let Expr::Var(en) = &**recv { if en == sn { vcovered.push(var.clone()); } }
-                                }
-                            }
-                            for (v, _) in vs.iter() {
-                                if !vcovered.contains(v) {
-                                    self.fail(format!("non-exhaustive `when` on enum `{}`: missing `{}.{}` (add it or an `else`)", sn, sn, v));
-                                }
-                            }
-                        }
-                    }
-                }
-                result.unwrap_or(Ty::Void)
-            }
+            Expr::When(subj, arms) => self.check_when(subj, arms),
             Expr::WhenCond(arms, els) => {
                 let mut result: Option<Ty> = None;
                 let mut consider = |ck: &mut Checker, bt: Ty, result: &mut Option<Ty>| {
@@ -2015,78 +1931,7 @@ impl Checker {
                 }
                 ret
             }
-            Expr::Field(recv, fname) => {
-                // Enum variant literal: `Color.RED` (recv is a bare enum name).
-                if let Expr::Var(n) = &**recv {
-                    if let Some((_params, vs)) = self.enums.get(n).cloned() {
-                        if !vs.iter().any(|(v, _)| v == fname) { self.fail(format!("enum `{}` has no variant `{}`", n, fname)); }
-                        return Ty::Struct(n.clone());
-                    }
-                }
-                let rt = self.check_expr(recv);
-                // Destructuring component: `__compN` -> the Nth component of the receiver.
-                if let Some(idx) = fname.strip_prefix("__comp").and_then(|x| x.parse::<usize>().ok()) {
-                    return match &rt {
-                        Ty::Pair(a, b) => if idx == 0 { *a.clone() } else { *b.clone() },
-                        Ty::List(t) => *t.clone(),
-                        Ty::Struct(sn) => {
-                            let flds = self.structs.get(sn).cloned().unwrap_or_default();
-                            match flds.get(idx) { Some((_, t)) => t.clone(), None => { self.fail(format!("destructuring `{}` has no component {}", sn, idx)); Ty::Int } }
-                        }
-                        other => { self.fail(format!("cannot destructure `{}`", other.show())); Ty::Int }
-                    };
-                }
-                match rt {
-                    Ty::Map(k, v) => match fname.as_str() {
-                        "keys" => Ty::List(k),
-                        "values" => Ty::List(v),
-                        // Kotlin-style properties on a map.
-                        "size" | "count" => Ty::Int,
-                        "isEmpty" | "isNotEmpty" => Ty::Bool,
-                        other => { self.fail(format!("map has no field `{}` (use keys/values/size/isEmpty)", other)); Ty::Int }
-                    },
-                    Ty::Pair(a, b) => match fname.as_str() {
-                        "first" => *a,
-                        "second" => *b,
-                        other => { self.fail(format!("pair has no field `{}` (use first/second)", other)); Ty::Int }
-                    },
-                    // Enum instance members: .name (str) / .ordinal (i64) / constructor params.
-                    Ty::Struct(sname) if self.enums.contains_key(&sname) => {
-                        match fname.as_str() {
-                            "name" => Ty::Str,
-                            "ordinal" => Ty::Int,
-                            other => {
-                                let params = self.enums.get(&sname).map(|(p, _)| p.clone()).unwrap_or_default();
-                                match params.iter().find(|(n, _)| n == other).map(|(_, t)| t.clone()) {
-                                    Some(t) => t,
-                                    None => { self.fail(format!("enum `{}` has no property `{}`", sname, other)); Ty::Int }
-                                }
-                            }
-                        }
-                    }
-                    Ty::Struct(sname) => {
-                        if fname == "__type" { Ty::Str } // hidden runtime type tag
-                        else { match self.structs.get(&sname).and_then(|fs| fs.iter().find(|(n, _)| n == fname)).cloned() {
-                            Some((_, fty)) => fty,
-                            None => { self.fail(format!("struct `{}` has no field `{}`", sname, fname)); Ty::Int }
-                        } }
-                    },
-                    // Kotlin-style properties on lists.
-                    Ty::List(t) => match fname.as_str() {
-                        "size" | "count" => Ty::Int,
-                        "isEmpty" | "isNotEmpty" => Ty::Bool,
-                        // Kotlin Pair-like element accessors (used by partition): first/second/last.
-                        "first" | "last" | "second" => *t.clone(),
-                        other => { self.fail(format!("list has no field `{}` (use size/isEmpty, or a method)", other)); Ty::Int }
-                    },
-                    Ty::Str => match fname.as_str() {
-                        "length" => Ty::Int,
-                        "isEmpty" | "isNotEmpty" => Ty::Bool,
-                        other => { self.fail(format!("str has no field `{}`", other)); Ty::Int }
-                    },
-                    other => { self.fail(format!("field access on non-struct `{}`", other.show())); Ty::Int }
-                }
-            }
+            Expr::Field(recv, fname) => self.check_field(recv, fname),
             Expr::EnumLit(ename, _, _, _, _) => Ty::Struct(ename.clone()),
             Expr::ClosureFn(..) => Ty::Fn(Box::new(Ty::Int), Box::new(Ty::Int)),
             Expr::Lambda(params, body) => {
@@ -2686,6 +2531,167 @@ impl Checker {
             
         };
         v
+    }
+
+    /// Type-check an `Expr::When` expression (split from `check_expr`).
+    fn check_when(&mut self, subj: &Expr, arms: &[(Option<Expr>, Expr)]) -> Ty {
+                let st = self.check_expr(subj);
+                let mut result: Option<Ty> = None;
+                // sealed exhaustiveness: gather the tested subtypes, and whether an `else` exists.
+                let mut covered: alloc::vec::Vec<String> = alloc::vec::Vec::new();
+                let mut has_else = false;
+                for (cond, body) in arms {
+                    match cond {
+                        Some(c) => {
+                            if let Expr::IsType(_, Ty::Struct(tn)) = c {
+                                // type-test arm: `is Sub`; validate the type name exists.
+                                if !self.structs.contains_key(tn) && !self.enums.contains_key(tn) {
+                                    self.fail(format!("`is` unknown type `{}`", tn));
+                                }
+                                covered.push(tn.clone());
+                            } else {
+                                let ct = self.check_expr(c);
+                                let is_guard = matches!(c, Expr::Bin(op, _, _) if matches!(op.as_str(), "&&"|"||"|"<"|">"|"<="|">="|"=="|"!="))
+                                    || matches!(c, Expr::Bool(_) | Expr::Not(_));
+                                if is_guard {
+                                    if ct != Ty::Bool { self.fail("`when` arm guard must be a Bool condition".into()); }
+                                } else if !self.assignable(&ct, &st) && !self.assignable(&st, &ct) {
+                                    self.fail(format!("`when` arm value `{}` cannot match subject `{}`", ct.show(), st.show()));
+                                }
+                            }
+                        }
+                        None => has_else = true,
+                    }
+                    // Type-test narrowing: inside an `is Sub -> body` arm, the subject (when it is a
+                    // simple variable) is known to be `Sub`, so its fields are accessible.
+                    let mut narrowed: Option<(String, Ty)> = None;
+                    if let (Expr::Var(vn), Some(Expr::IsType(_, Ty::Struct(tn)))) = (subj, cond) {
+                        if let Some(old) = self.vars.get(vn).cloned() {
+                            self.vars.insert(vn.clone(), (Ty::Struct(tn.clone()), old.1));
+                            narrowed = Some((vn.clone(), old.0));
+                        }
+                    }
+                    let bt = self.check_expr(body);
+                    if let Some((vn, old)) = narrowed {
+                        let m = self.vars.get(&vn).map(|x| x.1).unwrap_or(false);
+                        self.vars.insert(vn, (old, m));
+                    }
+                    match &result {
+                        None => result = Some(bt),
+                        Some(rt) => {
+                            if self.assignable(&bt, rt) { }
+                            else if self.assignable(rt, &bt) { result = Some(bt); }
+                            else { self.fail(format!("`when` arms have incompatible types `{}` vs `{}`", rt.show(), bt.show())); }
+                        }
+                    }
+                }
+                // Exhaustiveness (when there is no `else`):
+                //  - sealed: every descendant must be covered by an `is` arm.
+                //  - enum: every variant must be covered by a `Color.VARIANT` arm.
+                if !has_else {
+                    // Determine whether the subject is an exhaustively-checkable type (sealed or enum).
+                    let is_checkable = matches!(&st, Ty::Struct(sn) if self.sealed.contains_key(sn) || self.enums.contains_key(sn));
+                    if !is_checkable {
+                        self.fail("`when`-expression needs an `else` arm".into());
+                    }
+                    if let Ty::Struct(sn) = &st {
+                        if let Some(desc) = self.sealed.get(sn).cloned() {
+                            for d in &desc {
+                                if !covered.contains(d) {
+                                    self.fail(format!("non-exhaustive `when` on sealed `{}`: missing `is {}` (add it or an `else`)", sn, d));
+                                }
+                            }
+                        }
+                        if let Some((_, vs)) = self.enums.get(sn).cloned() {
+                            let mut vcovered: alloc::vec::Vec<String> = alloc::vec::Vec::new();
+                            for (cond, _) in arms {
+                                if let Some(Expr::Field(recv, var)) = cond {
+                                    if let Expr::Var(en) = &**recv { if en == sn { vcovered.push(var.clone()); } }
+                                }
+                            }
+                            for (v, _) in vs.iter() {
+                                if !vcovered.contains(v) {
+                                    self.fail(format!("non-exhaustive `when` on enum `{}`: missing `{}.{}` (add it or an `else`)", sn, sn, v));
+                                }
+                            }
+                        }
+                    }
+                }
+                result.unwrap_or(Ty::Void)
+    }
+
+    /// Type-check an `Expr::Field` expression (split from `check_expr`).
+    fn check_field(&mut self, recv: &Expr, fname: &str) -> Ty {
+                // Enum variant literal: `Color.RED` (recv is a bare enum name).
+                if let Expr::Var(n) = recv {
+                    if let Some((_params, vs)) = self.enums.get(n).cloned() {
+                        if !vs.iter().any(|(v, _)| v == fname) { self.fail(format!("enum `{}` has no variant `{}`", n, fname)); }
+                        return Ty::Struct(n.clone());
+                    }
+                }
+                let rt = self.check_expr(recv);
+                // Destructuring component: `__compN` -> the Nth component of the receiver.
+                if let Some(idx) = fname.strip_prefix("__comp").and_then(|x| x.parse::<usize>().ok()) {
+                    return match &rt {
+                        Ty::Pair(a, b) => if idx == 0 { *a.clone() } else { *b.clone() },
+                        Ty::List(t) => *t.clone(),
+                        Ty::Struct(sn) => {
+                            let flds = self.structs.get(sn).cloned().unwrap_or_default();
+                            match flds.get(idx) { Some((_, t)) => t.clone(), None => { self.fail(format!("destructuring `{}` has no component {}", sn, idx)); Ty::Int } }
+                        }
+                        other => { self.fail(format!("cannot destructure `{}`", other.show())); Ty::Int }
+                    };
+                }
+                match rt {
+                    Ty::Map(k, v) => match fname {
+                        "keys" => Ty::List(k),
+                        "values" => Ty::List(v),
+                        // Kotlin-style properties on a map.
+                        "size" | "count" => Ty::Int,
+                        "isEmpty" | "isNotEmpty" => Ty::Bool,
+                        other => { self.fail(format!("map has no field `{}` (use keys/values/size/isEmpty)", other)); Ty::Int }
+                    },
+                    Ty::Pair(a, b) => match fname {
+                        "first" => *a,
+                        "second" => *b,
+                        other => { self.fail(format!("pair has no field `{}` (use first/second)", other)); Ty::Int }
+                    },
+                    // Enum instance members: .name (str) / .ordinal (i64) / constructor params.
+                    Ty::Struct(sname) if self.enums.contains_key(&sname) => {
+                        match fname {
+                            "name" => Ty::Str,
+                            "ordinal" => Ty::Int,
+                            other => {
+                                let params = self.enums.get(&sname).map(|(p, _)| p.clone()).unwrap_or_default();
+                                match params.iter().find(|(n, _)| n == other).map(|(_, t)| t.clone()) {
+                                    Some(t) => t,
+                                    None => { self.fail(format!("enum `{}` has no property `{}`", sname, other)); Ty::Int }
+                                }
+                            }
+                        }
+                    }
+                    Ty::Struct(sname) => {
+                        if fname == "__type" { Ty::Str } // hidden runtime type tag
+                        else { match self.structs.get(&sname).and_then(|fs| fs.iter().find(|(n, _)| n == fname)).cloned() {
+                            Some((_, fty)) => fty,
+                            None => { self.fail(format!("struct `{}` has no field `{}`", sname, fname)); Ty::Int }
+                        } }
+                    },
+                    // Kotlin-style properties on lists.
+                    Ty::List(t) => match fname {
+                        "size" | "count" => Ty::Int,
+                        "isEmpty" | "isNotEmpty" => Ty::Bool,
+                        // Kotlin Pair-like element accessors (used by partition): first/second/last.
+                        "first" | "last" | "second" => *t.clone(),
+                        other => { self.fail(format!("list has no field `{}` (use size/isEmpty, or a method)", other)); Ty::Int }
+                    },
+                    Ty::Str => match fname {
+                        "length" => Ty::Int,
+                        "isEmpty" | "isNotEmpty" => Ty::Bool,
+                        other => { self.fail(format!("str has no field `{}`", other)); Ty::Int }
+                    },
+                    other => { self.fail(format!("field access on non-struct `{}`", other.show())); Ty::Int }
+                }
     }
 }
 

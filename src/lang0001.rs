@@ -4194,13 +4194,30 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
             b.builtin(B::Range, &[a, z], STy::Unit)
         }
         Expr::IsType(x, t) => {
-            // Runtime type test: compare the value's `__type` tag (structs/enums) to the name,
-            // or its `__enum` tag (enum instances) to the enum name.
+            // Runtime type test. `x is T` is true when the value's runtime tag names `T` itself
+            // or any transitive subtype of `T` (Kotlin/Native semantics: a subclass IS-A parent).
+            // The old form compared only for exact equality, so `Dot is Circle` / `Circle is Shape`
+            // wrongly returned false. We OR the exact match with membership in T's descendant set
+            // (when the frontend supplied one).
             let r = jssa_expr(b, x, fns)?;
             let want = match t { Ty::Struct(n) => n.clone(), other => other.show() };
             let tag = b.const_str(&want);
             let ty = b.field_get(r, "__type");
-            b.bin(BinOp::Eq, ty, tag)
+            let exact = b.bin(BinOp::Eq, ty, tag);
+            let subs = b.subtypes.get(&want).cloned().unwrap_or_default();
+            if subs.is_empty() {
+                exact
+            } else {
+                // fold: exact || tag == sub1 || tag == sub2 ...
+                let mut acc = exact;
+                let ty2 = b.field_get(r, "__type");
+                for s in &subs {
+                    let st = b.const_str(s);
+                    let eq = b.bin(BinOp::Eq, ty2, st);
+                    acc = b.bin(BinOp::Or, acc, eq);
+                }
+                acc
+            }
         }
         Expr::Int(i) => b.const_i64(*i),
         Expr::Str(s) => b.const_str(s),
@@ -4796,10 +4813,29 @@ pub fn lower_ssa(src: &str) -> Result<SP, String> {
     // Set of generator function indices (a call to one collects its yields into a list).
     let gens: alloc::collections::BTreeSet<u16> = order.iter().enumerate().filter(|(_, f)| f.is_gen).map(|(i, _)| i as u16).collect();
     let mut pb = SPB::new();
+    // Type -> {itself} ∪ {all transitive subtypes}, for Kotlin/Native `is` semantics (a subclass
+    // satisfies `is Parent`). Built once from the inheritance map and shared by every function.
+    let subtypes: BTreeMap<String, Vec<String>> = {
+        let mut m: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut names: Vec<String> = parents.keys().cloned().collect();
+        for p in parents.values() { if !names.contains(p) { names.push(p.clone()); } }
+        for n in &names {
+            let mut set: Vec<String> = alloc::vec![n.clone()];
+            for other in &names {
+                let chain = struct_chain(other, &parents);
+                if chain.len() > 1 && chain.iter().skip(1).any(|a| a == n) && !set.contains(other) {
+                    set.push(other.clone());
+                }
+            }
+            if set.len() > 1 { m.insert(n.clone(), set); }
+        }
+        m
+    };
     for f in &order {
         let params: Vec<(&str, STy)> = f.params.iter().map(|(n, t)| (n.as_str(), jsty(t))).collect();
         let mut b = Sb::new(&f.name, &params);
         b.gens = gens.clone();
+        b.subtypes = subtypes.clone();
         jssa_stmts(&mut b, &f.body, &idx).map_err(|e| format!("{}", e))?;
         pb.add(b.finish());
     }
@@ -4831,11 +4867,23 @@ fn jssa_when(
             Ok(())
         }
         Some(c) => {
-            // `when (x) { is T -> ... }` — a type-test arm: compare subj.__type to "T".
+            // `when (x) { is T -> ... }` — a type-test arm: true when subj.__type == "T" or names
+            // a transitive subtype of T (Kotlin/Native: subclass IS-A parent).
             let eq = if let Expr::IsType(_, Ty::Struct(tn)) = c {
                 let tag = b.const_str(tn);
                 let ty = b.field_get(subj, "__type");
-                b.bin(BinOp::Eq, ty, tag)
+                let exact = b.bin(BinOp::Eq, ty, tag);
+                let subs = b.subtypes.get(tn).cloned().unwrap_or_default();
+                let mut acc = exact;
+                if !subs.is_empty() {
+                    let ty2 = b.field_get(subj, "__type");
+                    for s in &subs {
+                        let st = b.const_str(s);
+                        let e = b.bin(BinOp::Eq, ty2, st);
+                        acc = b.bin(BinOp::Or, acc, e);
+                    }
+                }
+                acc
             } else {
                 // A boolean guard condition (e.g. a desugared `in lo..hi` -> `subj>=lo && subj<=hi`,
                 // or any comparison/logical expr) is used directly as the arm condition; otherwise

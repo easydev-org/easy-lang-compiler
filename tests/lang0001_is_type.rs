@@ -20,10 +20,11 @@ fn is_with_not_and_if() {
 
 #[test]
 fn is_through_interface_typed_value() {
-    // past a common parent: the runtime type tag still reflects the concrete struct
+    // Kotlin/Native semantics: a Dog IS-A its parent Animal, so both checks are true.
+    // (This previously asserted `d is Animal == false`, encoding the exact-equality bug;
+    //  `is` must respect the inheritance chain.)
     let src = "struct Animal { n: i64 }\nstruct Dog : Animal { a: i64 }\nfun main() { val d: Dog = Dog { n: 1, a: 2 }\nprint(d is Dog)\nprint(d is Animal) }";
-    // d is a Dog record with __type "Dog"
-    assert_eq!(lang0001::run(src).unwrap(), vec!["true", "false"]);
+    assert_eq!(lang0001::run(src).unwrap(), vec!["true", "true"]);
 }
 
 #[test]

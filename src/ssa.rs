@@ -2503,6 +2503,10 @@ pub struct FnBuilder {
     loops: Vec<(BlockId, BlockId, Vec<(String, Ty)>)>,
     /// Indices of generator functions (callers collect yields into a list).
     pub gens: alloc::collections::BTreeSet<u16>,
+    /// Type-name -> the set of concrete type names that satisfy `is <type>` (the type itself
+    /// plus all of its transitive subtypes). Populated by frontends that have inheritance (Kael);
+    /// empty elsewhere. Used to lower a runtime type test into membership over the descendant set.
+    pub subtypes: BTreeMap<String, Vec<String>>,
 }
 
 impl FnBuilder {
@@ -2518,7 +2522,7 @@ impl FnBuilder {
             env.insert(String::from(*pname), r);
         }
         let blocks = alloc::vec![Block { params: pregs, insts: Vec::new(), term: Term::Halt }];
-        FnBuilder { name: String::from(name), types, blocks, cur: 0, env, terminated: false, loops: Vec::new(), gens: alloc::collections::BTreeSet::new() }
+        FnBuilder { name: String::from(name), types, blocks, cur: 0, env, terminated: false, loops: Vec::new(), gens: alloc::collections::BTreeSet::new(), subtypes: BTreeMap::new() }
     }
 
     fn fresh(&mut self, ty: Ty) -> Reg {

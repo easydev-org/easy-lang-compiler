@@ -504,7 +504,8 @@ fn main() {
     // compile it with the pluggable WASM backend (no cranelift) into a portable `.wasm`
     // module. Proves the IR is backend-independent (same IR as the native path).
     if argv[0] == "--wasm" {
-        let lang = argv.get(1).cloned().unwrap_or_default();
+        let lang_raw = argv.get(1).cloned().unwrap_or_default();
+        let lang = easy_lang_compiler::plugin::resolve_lang(&lang_raw).map(|s| s.to_string()).unwrap_or(lang_raw);
         let file = match argv.get(2) { Some(f) => f.clone(), None => { eprintln!("usage: easyc --wasm <lang> <file> [-o out.wasm]"); std::process::exit(2); } };
         let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
         let ssa: Result<easy_lang_compiler::ssa::Program, String> = match easy_lang_compiler::plugin::builtin_by_name(lang.as_str()) {

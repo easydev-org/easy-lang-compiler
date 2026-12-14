@@ -131,7 +131,7 @@ jobs:
           /tmp/fact.elf; f=$?; echo "fact exit=$f (expect 42)"
           set -e
           test "$l" = "10" && test "$f" = "42"
-          echo "OK: Flint M1 (vars/while/calls/if) runs natively"
+          echo "OK: lang0000 M1 (vars/while/calls/if) runs natively"
 
       - name: M2 language (structs, ref params, auto-deref) compiles and runs
         run: |
@@ -145,9 +145,9 @@ jobs:
           /tmp/a2.elf; a=$?; echo "accum exit=$a (expect 105)"
           set -e
           test "$s" = "40" && test "$a" = "105"
-          echo "OK: Flint M2 structs + ref + auto-deref run natively"
+          echo "OK: lang0000 M2 structs + ref + auto-deref run natively"
 
-      - name: Flint library ABI + zero-overhead static link
+      - name: lang0000 library ABI + zero-overhead static link
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo build --bin easyc
@@ -198,7 +198,7 @@ jobs:
           test "$la" = "0" && test "$lr" = "201" && test "$ll" = "2"
           echo "OK: defer frees deterministically (0 leak); without defer the leak shows (2)"
 
-      - name: syscall intrinsic (mmap + munmap from Flint)
+      - name: syscall intrinsic (mmap + munmap from lang0000)
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo build --bin easyc
@@ -206,7 +206,7 @@ jobs:
           chmod +x /tmp/sc.elf
           set +e; /tmp/sc.elf; r=$?; set -e
           echo "mmap+munmap exit=$r (expect 0)"; test "$r" = "0"
-          echo "OK: Flint issues mmap/munmap syscalls"
+          echo "OK: lang0000 issues mmap/munmap syscalls"
 
       - name: Static escape checks (reject refs to locals escaping the frame)
         run: |
@@ -349,7 +349,7 @@ jobs:
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo build --bin easyc
-          # Flint uses a schema type WITHOUT a local struct
+          # lang0000 uses a schema type WITHOUT a local struct
           ./target/debug/easyc examples/schema_types.fl --schema examples/point.schema -o /tmp/st.elf --target linux
           chmod +x /tmp/st.elf
           set +e; /tmp/st.elf; r=$?; set -e
@@ -371,7 +371,7 @@ jobs:
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo build --bin easyc
-          # schema-provided generic templates, instantiated by Flint (no local struct)
+          # schema-provided generic templates, instantiated by lang0000 (no local struct)
           ./target/debug/easyc examples/schema_generics.fl --schema examples/generic_data.schema -o /tmp/sg.elf --target linux
           chmod +x /tmp/sg.elf
           set +e; /tmp/sg.elf; r=$?; set -e
@@ -447,11 +447,11 @@ jobs:
           echo "OK: same interface speaks binary OR JSON; JSON produced/consumed only at the stub boundary (no generated code, no local bindings)"
 
 
-      - name: Basalt (Go-like, runtime in-binary) + Opal (Python-like VM) + network IDL
+      - name: lang0004 (Go-like, runtime in-binary) + Opal (Python-like VM) + network IDL
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo build --bin easyc
-          # Basalt: lowers to Flint + runtime prelude, compiled into one image
+          # lang0004: lowers to lang0000 + runtime prelude, compiled into one image
           ./target/debug/easyc --gorn examples/sum.bas -o /tmp/sum.elf --target linux
           chmod +x /tmp/sum.elf
           set +e; /tmp/sum.elf; b=$?; set -e
@@ -460,7 +460,7 @@ jobs:
           ./target/debug/easyc --opal examples/fizz.op | grep -qx 120 && echo "opal fizz OK"
           # Network IDL: all four RPC kinds classified
           ./target/debug/easyc --net-idl examples/users.proto | grep -q "chat \[bidi\]"
-          echo "OK: Basalt (runtime compiled in) + Opal (bytecode VM) + network proto IDL"
+          echo "OK: lang0004 (runtime compiled in) + Opal (bytecode VM) + network proto IDL"
 
 
       - name: Opal dynamic object model (str/list/dict, reference semantics)
@@ -490,7 +490,7 @@ jobs:
           echo "OK: func_addr Abs8 reloc fixed; ctx_switch runs two fibers over mmap stacks"
 
 
-      - name: Basalt goroutines (go f() -> cooperative fiber scheduler)
+      - name: lang0004 goroutines (go f() -> cooperative fiber scheduler)
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo build --bin easyc
@@ -501,7 +501,7 @@ jobs:
           echo "OK: go f() spawns fibers; rt_run drives them round-robin over mmap stacks"
 
 
-      - name: Networking — TCP framing (Flint) + HTTP/1.1 adapter
+      - name: Networking — TCP framing (lang0000) + HTTP/1.1 adapter
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo build --bin easyc
@@ -533,7 +533,7 @@ jobs:
           echo "OK: NetClient by-name + serve_http over a real TCP socket, both directions"
 
 
-      - name: Cross-language interop over TCP (Flint server; Opal + Basalt clients)
+      - name: Cross-language interop over TCP (lang0000 server; Opal + lang0004 clients)
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo build --bin easyc
@@ -554,9 +554,9 @@ jobs:
           O=$(run_client $B --opal examples/interop/client.op 2>/dev/null | tr -d '\n')
           run_client /tmp/it_b.elf; BC=$?
           set -e
-          echo "Opal client got [$O] (expect 5); Basalt client exit $BC (expect 53)"
+          echo "Opal client got [$O] (expect 5); lang0004 client exit $BC (expect 53)"
           test "$O" = "5" && test "$BC" = "53"
-          echo "OK: Flint server, Opal + Basalt clients interoperate over one TCP protocol"
+          echo "OK: lang0000 server, Opal + lang0004 clients interoperate over one TCP protocol"
 
 
       - name: Opal async/await (functions + cooperative scheduler)
@@ -736,7 +736,7 @@ jobs:
           echo "OK: abs/min/max/gcd/pow/fib/clamp are in-language stdlib, AOT-compiled"
 
 
-      - name: Stdlib written once in Flint, reused by another language (Basalt)
+      - name: Stdlib written once in lang0000, reused by another language (lang0004)
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo build --bin easyc
@@ -746,7 +746,7 @@ jobs:
           set +e; /tmp/f.elf; F=$?; /tmp/b.elf; B=$?; set -e
           echo "lang0000=$F (249) lang0004=$B (167)"
           test "$F" = "249" && test "$B" = "167"
-          echo "OK: one Flint-written hashmap, reused by Flint AND Basalt unchanged"
+          echo "OK: one lang0000-written hashmap, reused by lang0000 AND lang0004 unchanged"
 
 
       - name: Array-based stdlib (sorted/summed in-language, AOT)
@@ -854,7 +854,7 @@ jobs:
           echo "OK: EarthVm runs multiple languages + opal as domains on one Nodule"
 
 
-      - name: Basalt managed (GC) Vec vs Flint no-GC value Vec — two tiers, two impls
+      - name: lang0004 managed (GC) Vec vs lang0000 no-GC value Vec — two tiers, two impls
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo test --bin easyc gorn_managed_vec_and_gc -- --exact
@@ -868,10 +868,10 @@ jobs:
           set +e; /tmp/fv.elf; F=$?; set -e
           echo "lang0004(managed)=$B lang0000(no-gc)=$F"
           test "$B" = "15" && test "$F" = "31"
-          echo "OK: Basalt managed Vec (GC in-binary) and Flint value Vec (no-GC) both work"
+          echo "OK: lang0004 managed Vec (GC in-binary) and lang0000 value Vec (no-GC) both work"
 
 
-      - name: Basalt managed String + auto-GC + cross-domain object messaging
+      - name: lang0004 managed String + auto-GC + cross-domain object messaging
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo test --bin easyc gorn_managed_string_and_autogc -- --exact
@@ -886,7 +886,7 @@ jobs:
           echo "OK: managed String, auto-GC roots, and cross-domain deep-copy messaging"
 
 
-      - name: Basalt GC free-list reuse + Opal cross-domain messaging + Basalt on shared JIT
+      - name: lang0004 GC free-list reuse + Opal cross-domain messaging + lang0004 on shared JIT
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo test --lib opal::tests::cross_domain_send_recv -- --exact
@@ -897,10 +897,10 @@ jobs:
           chmod +x /tmp/st.elf
           set +e; /tmp/st.elf; S=$?; set -e
           test "$S" = "3"
-          # Basalt IR subset on the shared int63 JIT (native)
+          # lang0004 IR subset on the shared int63 JIT (native)
           ./target/debug/easyc --gorn-jit examples/gorn_jit.bas > /tmp/bj.out 2>/tmp/bj.err
           grep -qx 45 /tmp/bj.out && grep -q "\[aot\]" /tmp/bj.err
-          echo "OK: free-list reuse, Opal cross-domain copy, Basalt-on-shared-JIT"
+          echo "OK: free-list reuse, Opal cross-domain copy, lang0004-on-shared-JIT"
 
 
       - name: Opal heap strings + growable HashMap + Result channel
@@ -921,7 +921,7 @@ jobs:
           echo "OK: Opal heap strings, growable map, Result channel"
 
 
-      - name: Basalt Result + Flint Vec<String> + unified GC stats
+      - name: lang0004 Result + lang0000 Vec<String> + unified GC stats
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo test --bin easyc gorn_result_channel -- --exact
@@ -934,10 +934,10 @@ jobs:
           grep -q "policy=" /tmp/gs.out && grep -q "alloc=" /tmp/gs.out
           echo "gorn_result=$B"
           test "$B" = "15"
-          echo "OK: Basalt Result, Flint Vec<String>, unified GC stats"
+          echo "OK: lang0004 Result, lang0000 Vec<String>, unified GC stats"
 
 
-      - name: GC stats on normal paths + Basalt counters + String map
+      - name: GC stats on normal paths + lang0004 counters + String map
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo test --bin easyc faleth_string_map -- --exact
@@ -954,10 +954,10 @@ jobs:
           chmod +x /tmp/sm.elf; set +e; /tmp/sm.elf; S=$?; set -e
           echo "gorn_stats=$B strmap=$S"
           test "$B" = "15" && test "$S" = "200"
-          echo "OK: gc stats on paths, Basalt counters, String map"
+          echo "OK: gc stats on paths, lang0004 counters, String map"
 
 
-      - name: GC stats on all run paths + shared-arena strings + Basalt container facade
+      - name: GC stats on all run paths + shared-arena strings + lang0004 container facade
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo test --bin easyc gorn_container_facade -- --exact
@@ -968,14 +968,14 @@ jobs:
           printf 'let xs = [1,2,3]\nprint(len(xs))\n' > /tmp/o.op
           EASYC_GC_STATS=1 ./target/debug/easyc --opal /tmp/o.op 2>/tmp/o.err >/dev/null
           grep -q "\[gc\]" /tmp/o.err
-          # Basalt container facade end-to-end
+          # lang0004 container facade end-to-end
           ./target/debug/easyc --gorn examples/gorn_hashmap.bas --import std/hashmap.fl --import std/gorn_containers.fl -o /tmp/bh.elf --target linux
           chmod +x /tmp/bh.elf; set +e; /tmp/bh.elf; B=$?; set -e
           test "$B" = "7"
-          echo "OK: gc stats everywhere, shared-arena strings, Basalt container facade"
+          echo "OK: gc stats everywhere, shared-arena strings, lang0004 container facade"
 
 
-      - name: Basalt string-map + Result facades (over shared Flint cores)
+      - name: lang0004 string-map + Result facades (over shared lang0000 cores)
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo test --bin easyc gorn_strmap_and_result_facades -- --exact
@@ -987,7 +987,7 @@ jobs:
           chmod +x /tmp/rf.elf; set +e; /tmp/rf.elf; R=$?; set -e
           echo "strmap=$S result_facade=$R"
           test "$S" = "7" && test "$R" = "31"
-          echo "OK: Basalt string map + Result facades"
+          echo "OK: lang0004 string map + Result facades"
 
 
       - name: Opal runs on the shared IR/JIT (unified engine, VM fallback)
@@ -1004,12 +1004,12 @@ jobs:
           echo "OK: Opal loop runs on SSA ([aot]); fact=120"
 
 
-      - name: EarthVm Mode wiring (Jit runs native; Aot emits a runnable Basalt ELF)
+      - name: EarthVm Mode wiring (Jit runs native; Aot emits a runnable lang0004 ELF)
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo test --lib earthvm::tests::mode_ -- --nocapture
           cargo test --test earthvm_ssa | grep -E "test result"
-          echo "OK: EarthVm runs domains on the SSA pipeline; Mode::Aot emits a runnable Basalt ELF"
+          echo "OK: EarthVm runs domains on the SSA pipeline; Mode::Aot emits a runnable lang0004 ELF"
 
       - name: Interop capability protocol (zero-copy refs, capability views)
         run: |
@@ -1018,20 +1018,20 @@ jobs:
           cargo test --lib opal::tests::opal_list_crosses_domain_zero_copy_via_caps -- --exact
           echo "OK: heap objects cross domains as zero-copy refs, read via as_seq/as_map/as_int/... (no deep copy)"
 
-      - name: Basalt is the go-like language (merged), runs on shared IR + AOT
+      - name: lang0004 is the go-like language (merged), runs on shared IR + AOT
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo test --lib earthvm::tests::gorn_runs_on_shared_ir_tier -- --exact
           cargo test --bin easyc gorn_merged_into_earthvm_ir_tier -- --exact
           printf 'func sq(x) { return x * x }\nfunc main() { print(sq(7) + sq(3)) }\n' > /tmp/bs.bas
           ./target/debug/easyc --run lang0004 /tmp/bs.bas 2>/dev/null | grep -qx 58
-          echo "OK: Basalt (go-like) runs via --run on the shared JIT tier (58)"
+          echo "OK: lang0004 (go-like) runs via --run on the shared JIT tier (58)"
 
       - name: Unified runtime contract (one tag table across both GC instances)
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo test --lib managed::tests::one_tag_table_for_all_runtime_instances -- --exact
-          echo "OK: hosted Nodule + freestanding Basalt MANAGED_RT share managed::tags (VEC=0x56, STR=0x53, ...)"
+          echo "OK: hosted Nodule + freestanding lang0004 MANAGED_RT share managed::tags (VEC=0x56, STR=0x53, ...)"
 
       - name: Opal->IR lowering covers strings + len + logic (VM is rarer fallback)
         run: |
@@ -1083,29 +1083,29 @@ jobs:
           cargo test --bin easyc all_fifteen_languages_run -- --exact
           echo "OK: lang0000/lang0004/lang0006 + lang0001/lang0003/lang0011/lang0002/lang0007/lang0013/lang0014/lang0008/lang0009/lang0012/lang0015/lang0010"
 
-      - name: Jade real type system (static typing, T? nullability, Result + ?)
+      - name: lang0001 real type system (static typing, T? nullability, Result + ?)
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo test --bin easyc kael_typed_semantics -- --exact
           printf 'fun main() { val x: i64 = 1 + true\nprint(x) }\n' > /tmp/bad.jad
           if ./target/debug/easyc --kael /tmp/bad.jad 2>/dev/null; then echo "FAIL: type error not rejected"; exit 1; fi
-          echo "OK: Jade rejects ill-typed programs and propagates Result via ?"
+          echo "OK: lang0001 rejects ill-typed programs and propagates Result via ?"
 
-      - name: Graphite real ownership/borrow checker
+      - name: lang0002 real ownership/borrow checker
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo test --bin easyc ruven_ownership_semantics -- --exact
           printf 'fn main() { let a: str = \"hi\"; let b: str = a; print(a); }\n' > /tmp/bad.gra
           if ./target/debug/easyc --ruven /tmp/bad.gra 2>/dev/null; then echo "FAIL: use-after-move not rejected"; exit 1; fi
-          echo "OK: Graphite rejects use-after-move / borrow conflicts, runs valid moves"
+          echo "OK: lang0002 rejects use-after-move / borrow conflicts, runs valid moves"
 
-      - name: Quartz real ARC (refcount + deinit + value structs)
+      - name: lang0003 real ARC (refcount + deinit + value structs)
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo test --bin easyc sylth_arc_semantics -- --exact
           printf 'class Box { var v: Int\n}\nfunc main() { var a: Box = Box(); a.v = 7; print(a.v); }\n' > /tmp/q.qtz
           ./target/debug/easyc --sylth /tmp/q.qtz | grep -qx "live=0"
-          echo "OK: Quartz refcounts class instances to deinit (live=0), value structs, weak checks"
+          echo "OK: lang0003 refcounts class instances to deinit (live=0), value structs, weak checks"
 
       - name: Diamond type classes + laziness
         run: |
@@ -1201,7 +1201,7 @@ jobs:
           cargo test --lib earthvm::plugin_tests -- --exact
           ./target/debug/easyc --plugins | grep -q lang0001
           ./target/debug/easyc --plugins | grep -q lang0002
-          echo "OK: Jade + Graphite are Language-trait plugins driven by the core registry"
+          echo "OK: lang0001 + lang0002 are Language-trait plugins driven by the core registry"
 
       - name: All 12 languages are Language-trait plugins; manifests load from plugins/
         run: |
@@ -1210,7 +1210,7 @@ jobs:
           cargo test --lib plugin::tests -- --exact
           ./target/debug/easyc --plugins | grep -q "from plugins/"
           ./target/debug/easyc --plugins | grep -q lang0002
-          echo "OK: 12 language plugins registered; plugin.toml manifests discovered"
+          echo "OK: language plugins registered; plugin.toml manifests discovered"
 
       - name: WASM language plugins (self-contained interpreter + adapter)
         run: |

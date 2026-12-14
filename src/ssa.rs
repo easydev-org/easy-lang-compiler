@@ -1613,138 +1613,7 @@ impl Interp {
                 };
                 self.set(regs, *r, out)
             }
-            Inst::CollOp(r, op, args) => {
-                use crate::ssa::CollOp::*;
-                // Lists/dicts are cell-backed (identity) so in-place set is observable.
-                let out = match op {
-                    NewList => {
-                        let mut v = alloc::vec::Vec::with_capacity(args.len());
-                        for a in args { v.push(self.get(regs, *a)?.clone()); }
-                        self.cells.push(SVal::List(v));
-                        SVal::Cell(self.cells.len() - 1)
-                    }
-                    Concat => {
-                        let resolve = |this: &Self, v: &SVal| -> SVal { match v { SVal::Cell(i) => this.cells.get(*i).cloned().unwrap_or(SVal::Unit), o => o.clone() } };
-                        let av = self.get(regs, args[0])?.clone();
-                        let bv = self.get(regs, args[1])?.clone();
-                        let a = resolve(self, &av); let b = resolve(self, &bv);
-                        let mut v: alloc::vec::Vec<SVal> = match a { SVal::List(l) | SVal::Tuple(l) => l, _ => alloc::vec::Vec::new() };
-                        match b { SVal::List(l) | SVal::Tuple(l) => v.extend(l), SVal::Unit => {}, other => v.push(other) }
-                        self.cells.push(SVal::List(v));
-                        SVal::Cell(self.cells.len() - 1)
-                    }
-                    NewDict => {
-                        let mut d: alloc::vec::Vec<(SVal, SVal)> = alloc::vec::Vec::new();
-                        let mut i = 0;
-                        while i + 1 < args.len() {
-                            let k = self.get(regs, args[i])?.clone();
-                            let v = self.get(regs, args[i + 1])?.clone();
-                            match d.iter_mut().find(|(kk, _)| *kk == k) { Some(slot) => slot.1 = v, None => d.push((k, v)) }
-                            i += 2;
-                        }
-                        self.cells.push(SVal::Dict(d));
-                        SVal::Cell(self.cells.len() - 1)
-                    }
-                    ListGet => {
-                        let cv = self.get(regs, args[0])?.clone();
-                        let kv = self.get(regs, args[1])?.clone();
-                        let coll = match cv { SVal::Cell(i) => self.cells.get(i).cloned().unwrap_or(SVal::Unit), o => o };
-                        match coll {
-                            SVal::List(v) | SVal::Tuple(v) => {
-                                let idx = match kv { SVal::Int(i) => i, _ => -1 };
-                                if idx >= 0 { v.get(idx as usize).cloned().unwrap_or(SVal::Unit) } else { SVal::Unit }
-                            }
-                            SVal::Dict(d) => d.iter().find(|(kk, _)| *kk == kv).map(|(_, v)| v.clone()).unwrap_or(SVal::Unit),
-                            // String receiver: index -> one-character string (matches `.chars()`).
-                            SVal::Str(st) => match kv { SVal::Int(i) if i >= 0 => st.chars().nth(i as usize).map(|c| SVal::Str(c.to_string())).unwrap_or(SVal::Unit), _ => SVal::Unit },
-                            _ => SVal::Unit,
-                        }
-                    }
-                    DictGet => {
-                        let cv = self.get(regs, args[0])?.clone();
-                        let k = self.get(regs, args[1])?.clone();
-                        let coll = match cv { SVal::Cell(i) => self.cells.get(i).cloned().unwrap_or(SVal::Unit), o => o };
-                        match coll {
-                            SVal::Dict(d) => d.iter().find(|(kk, _)| *kk == k).map(|(_, v)| v.clone()).unwrap_or(SVal::Unit),
-                            SVal::List(l) => match k { SVal::Int(i) => { let i = i as usize; l.get(i).cloned().unwrap_or(SVal::Unit) } _ => SVal::Unit },
-                            SVal::Str(s) => match k { SVal::Int(i) => { let i = i as usize; s.chars().nth(i).map(|c| SVal::Str(c.to_string())).unwrap_or(SVal::Unit) } _ => SVal::Unit },
-                            _ => SVal::Unit,
-                        }
-                    }
-                    DictSet => {
-                        let cv = self.get(regs, args[0])?.clone();
-                        let k = self.get(regs, args[1])?.clone();
-                        let v = self.get(regs, args[2])?.clone();
-                        if let SVal::Cell(i) = cv {
-                            if let Some(slot) = self.cells.get_mut(i) {
-                                match slot {
-                                    SVal::Dict(d) => match d.iter_mut().find(|(kk, _)| *kk == k) { Some(s) => s.1 = v, None => d.push((k, v)) },
-                                    SVal::List(l) => { if let SVal::Int(idx) = k { let idx = idx as usize; if idx < l.len() { l[idx] = v; } else { l.push(v); } } }
-                                    _ => {}
-                                }
-                            }
-                        }
-                        cv
-                    }
-                    DictRemove => {
-                        let cv = self.get(regs, args[0])?.clone();
-                        let k = self.get(regs, args[1])?.clone();
-                        if let SVal::Cell(i) = &cv {
-                            if let Some(SVal::Dict(d)) = self.cells.get_mut(*i) {
-                                if let Some(pos) = d.iter().position(|(kk, _)| cmp_vals(kk, &k) == core::cmp::Ordering::Equal) { d.remove(pos); }
-                            }
-                        }
-                        cv
-                    }
-                    Len => {
-                        let cv = self.get(regs, args[0])?.clone();
-                        let coll = match cv { SVal::Cell(i) => self.cells.get(i).cloned().unwrap_or(SVal::Unit), o => o };
-                        let n = match coll { SVal::List(v) | SVal::Tuple(v) => v.len(), SVal::Dict(d) => d.len(), SVal::Str(s) => s.chars().count(), SVal::Vec(v) => v.len(), _ => 0 };
-                        SVal::Int(n as i64)
-                    }
-                    Slice => {
-                        let cv = self.get(regs, args[0])?.clone();
-                        let start = self.get(regs, args[1])?.as_int()?;
-                        let end = self.get(regs, args[2])?.as_int()?;
-                        let coll = match cv { SVal::Cell(i) => self.cells.get(i).cloned().unwrap_or(SVal::Unit), o => o };
-                        match coll {
-                            SVal::List(v) => {
-                                let n = v.len() as i64;
-                                let (mut s0, mut e0) = (start, end);
-                                if s0 < 0 { s0 += n; } if e0 < 0 { e0 += n; }
-                                let s0 = s0.max(0) as usize;
-                                let e0 = e0.clamp(0, n) as usize;
-                                let sub = if s0 <= e0 { v[s0.min(v.len())..e0.min(v.len())].to_vec() } else { alloc::vec::Vec::new() };
-                                self.cells.push(SVal::List(sub));
-                                SVal::Cell(self.cells.len() - 1)
-                            }
-                            SVal::Str(st) => {
-                                let chars: alloc::vec::Vec<char> = st.chars().collect();
-                                let n = chars.len() as i64;
-                                let (mut s0, mut e0) = (start, end);
-                                if s0 < 0 { s0 += n; } if e0 < 0 { e0 += n; }
-                                let s0 = s0.max(0) as usize;
-                                let e0 = e0.clamp(0, n) as usize;
-                                let sub: String = if s0 <= e0 { chars[s0.min(chars.len())..e0.min(chars.len())].iter().collect() } else { String::new() };
-                                SVal::Str(sub)
-                            }
-                            _ => SVal::Unit,
-                        }
-                    }
-                    DictGetOr => {
-                        let cv = self.get(regs, args[0])?.clone();
-                        let k = self.get(regs, args[1])?.clone();
-                        let dflt = self.get(regs, args[2])?.clone();
-                        let coll = match cv { SVal::Cell(i) => self.cells.get(i).cloned().unwrap_or(SVal::Unit), o => o };
-                        match coll {
-                            SVal::Dict(d) => d.iter().find(|(kk, _)| *kk == k).map(|(_, v)| v.clone()).unwrap_or(dflt),
-                            SVal::List(v) => match k { SVal::Int(i) if i >= 0 => v.get(i as usize).cloned().unwrap_or(dflt), _ => dflt },
-                            _ => dflt,
-                        }
-                    }
-                };
-                self.set(regs, *r, out)
-            }
+            Inst::CollOp(r, op, args) => self.exec_collop(regs, *r, op, args),
             Inst::GenNew(r, fidx, args) => {
                 let mut vals = Vec::with_capacity(args.len());
                 for a in args { vals.push(self.get(regs, *a)?.clone()); }
@@ -2009,6 +1878,140 @@ impl Interp {
                 self.set(regs, *r, out)
             }
         }
+    }
+
+    /// Interpreter for `Inst::CollOp` (split from `exec_inst` for readability).
+    fn exec_collop(&mut self, regs: &mut [SVal], r: u32, op: &CollOp, args: &[u32]) -> Result<(), SsaError> {
+        use crate::ssa::CollOp::*;
+        // Lists/dicts are cell-backed (identity) so in-place set is observable.
+        let out = match op {
+                    NewList => {
+                        let mut v = alloc::vec::Vec::with_capacity(args.len());
+                        for a in args { v.push(self.get(regs, *a)?.clone()); }
+                        self.cells.push(SVal::List(v));
+                        SVal::Cell(self.cells.len() - 1)
+                    }
+                    Concat => {
+                        let resolve = |this: &Self, v: &SVal| -> SVal { match v { SVal::Cell(i) => this.cells.get(*i).cloned().unwrap_or(SVal::Unit), o => o.clone() } };
+                        let av = self.get(regs, args[0])?.clone();
+                        let bv = self.get(regs, args[1])?.clone();
+                        let a = resolve(self, &av); let b = resolve(self, &bv);
+                        let mut v: alloc::vec::Vec<SVal> = match a { SVal::List(l) | SVal::Tuple(l) => l, _ => alloc::vec::Vec::new() };
+                        match b { SVal::List(l) | SVal::Tuple(l) => v.extend(l), SVal::Unit => {}, other => v.push(other) }
+                        self.cells.push(SVal::List(v));
+                        SVal::Cell(self.cells.len() - 1)
+                    }
+                    NewDict => {
+                        let mut d: alloc::vec::Vec<(SVal, SVal)> = alloc::vec::Vec::new();
+                        let mut i = 0;
+                        while i + 1 < args.len() {
+                            let k = self.get(regs, args[i])?.clone();
+                            let v = self.get(regs, args[i + 1])?.clone();
+                            match d.iter_mut().find(|(kk, _)| *kk == k) { Some(slot) => slot.1 = v, None => d.push((k, v)) }
+                            i += 2;
+                        }
+                        self.cells.push(SVal::Dict(d));
+                        SVal::Cell(self.cells.len() - 1)
+                    }
+                    ListGet => {
+                        let cv = self.get(regs, args[0])?.clone();
+                        let kv = self.get(regs, args[1])?.clone();
+                        let coll = match cv { SVal::Cell(i) => self.cells.get(i).cloned().unwrap_or(SVal::Unit), o => o };
+                        match coll {
+                            SVal::List(v) | SVal::Tuple(v) => {
+                                let idx = match kv { SVal::Int(i) => i, _ => -1 };
+                                if idx >= 0 { v.get(idx as usize).cloned().unwrap_or(SVal::Unit) } else { SVal::Unit }
+                            }
+                            SVal::Dict(d) => d.iter().find(|(kk, _)| *kk == kv).map(|(_, v)| v.clone()).unwrap_or(SVal::Unit),
+                            // String receiver: index -> one-character string (matches `.chars()`).
+                            SVal::Str(st) => match kv { SVal::Int(i) if i >= 0 => st.chars().nth(i as usize).map(|c| SVal::Str(c.to_string())).unwrap_or(SVal::Unit), _ => SVal::Unit },
+                            _ => SVal::Unit,
+                        }
+                    }
+                    DictGet => {
+                        let cv = self.get(regs, args[0])?.clone();
+                        let k = self.get(regs, args[1])?.clone();
+                        let coll = match cv { SVal::Cell(i) => self.cells.get(i).cloned().unwrap_or(SVal::Unit), o => o };
+                        match coll {
+                            SVal::Dict(d) => d.iter().find(|(kk, _)| *kk == k).map(|(_, v)| v.clone()).unwrap_or(SVal::Unit),
+                            SVal::List(l) => match k { SVal::Int(i) => { let i = i as usize; l.get(i).cloned().unwrap_or(SVal::Unit) } _ => SVal::Unit },
+                            SVal::Str(s) => match k { SVal::Int(i) => { let i = i as usize; s.chars().nth(i).map(|c| SVal::Str(c.to_string())).unwrap_or(SVal::Unit) } _ => SVal::Unit },
+                            _ => SVal::Unit,
+                        }
+                    }
+                    DictSet => {
+                        let cv = self.get(regs, args[0])?.clone();
+                        let k = self.get(regs, args[1])?.clone();
+                        let v = self.get(regs, args[2])?.clone();
+                        if let SVal::Cell(i) = cv {
+                            if let Some(slot) = self.cells.get_mut(i) {
+                                match slot {
+                                    SVal::Dict(d) => match d.iter_mut().find(|(kk, _)| *kk == k) { Some(s) => s.1 = v, None => d.push((k, v)) },
+                                    SVal::List(l) => { if let SVal::Int(idx) = k { let idx = idx as usize; if idx < l.len() { l[idx] = v; } else { l.push(v); } } }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        cv
+                    }
+                    DictRemove => {
+                        let cv = self.get(regs, args[0])?.clone();
+                        let k = self.get(regs, args[1])?.clone();
+                        if let SVal::Cell(i) = &cv {
+                            if let Some(SVal::Dict(d)) = self.cells.get_mut(*i) {
+                                if let Some(pos) = d.iter().position(|(kk, _)| cmp_vals(kk, &k) == core::cmp::Ordering::Equal) { d.remove(pos); }
+                            }
+                        }
+                        cv
+                    }
+                    Len => {
+                        let cv = self.get(regs, args[0])?.clone();
+                        let coll = match cv { SVal::Cell(i) => self.cells.get(i).cloned().unwrap_or(SVal::Unit), o => o };
+                        let n = match coll { SVal::List(v) | SVal::Tuple(v) => v.len(), SVal::Dict(d) => d.len(), SVal::Str(s) => s.chars().count(), SVal::Vec(v) => v.len(), _ => 0 };
+                        SVal::Int(n as i64)
+                    }
+                    Slice => {
+                        let cv = self.get(regs, args[0])?.clone();
+                        let start = self.get(regs, args[1])?.as_int()?;
+                        let end = self.get(regs, args[2])?.as_int()?;
+                        let coll = match cv { SVal::Cell(i) => self.cells.get(i).cloned().unwrap_or(SVal::Unit), o => o };
+                        match coll {
+                            SVal::List(v) => {
+                                let n = v.len() as i64;
+                                let (mut s0, mut e0) = (start, end);
+                                if s0 < 0 { s0 += n; } if e0 < 0 { e0 += n; }
+                                let s0 = s0.max(0) as usize;
+                                let e0 = e0.clamp(0, n) as usize;
+                                let sub = if s0 <= e0 { v[s0.min(v.len())..e0.min(v.len())].to_vec() } else { alloc::vec::Vec::new() };
+                                self.cells.push(SVal::List(sub));
+                                SVal::Cell(self.cells.len() - 1)
+                            }
+                            SVal::Str(st) => {
+                                let chars: alloc::vec::Vec<char> = st.chars().collect();
+                                let n = chars.len() as i64;
+                                let (mut s0, mut e0) = (start, end);
+                                if s0 < 0 { s0 += n; } if e0 < 0 { e0 += n; }
+                                let s0 = s0.max(0) as usize;
+                                let e0 = e0.clamp(0, n) as usize;
+                                let sub: String = if s0 <= e0 { chars[s0.min(chars.len())..e0.min(chars.len())].iter().collect() } else { String::new() };
+                                SVal::Str(sub)
+                            }
+                            _ => SVal::Unit,
+                        }
+                    }
+                    DictGetOr => {
+                        let cv = self.get(regs, args[0])?.clone();
+                        let k = self.get(regs, args[1])?.clone();
+                        let dflt = self.get(regs, args[2])?.clone();
+                        let coll = match cv { SVal::Cell(i) => self.cells.get(i).cloned().unwrap_or(SVal::Unit), o => o };
+                        match coll {
+                            SVal::Dict(d) => d.iter().find(|(kk, _)| *kk == k).map(|(_, v)| v.clone()).unwrap_or(dflt),
+                            SVal::List(v) => match k { SVal::Int(i) if i >= 0 => v.get(i as usize).cloned().unwrap_or(dflt), _ => dflt },
+                            _ => dflt,
+                        }
+                    }
+        };
+        self.set(regs, r, out)
     }
 }
 
@@ -3748,3 +3751,4 @@ fn v_to_sval(v: crate::nodule::V) -> SVal {
         _ => SVal::Int(0),
     }
 }
+

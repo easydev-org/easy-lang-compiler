@@ -70,6 +70,7 @@ enum Expr {
 enum Stmt {
     Let { name: String, mutable: bool, ty: Ty, init: Expr },
     Assign(String, Expr),
+    FieldAssign(String, String, Expr), // base.field = value
     Drop(String),
     Return(Expr),
     Print(Expr),
@@ -302,6 +303,16 @@ impl P {
                     self.bump(); self.bump();
                     let e = self.parse_expr()?; self.eat(";")?;
                     Ok(Some(Stmt::Assign(n, e)))
+                } else if matches!(self.t.get(self.i + 1), Some(T::Sym(x)) if x == ".")
+                    && matches!(self.t.get(self.i + 2), Some(T::Id(_)))
+                    && matches!(self.t.get(self.i + 3), Some(T::Sym(x)) if x == "=") {
+                    // `base.field = value;`
+                    self.bump(); // base
+                    self.bump(); // .
+                    let field = match self.bump() { Some(T::Id(f)) => f, o => return Err(format!("field name, got {:?}", o)) };
+                    self.bump(); // =
+                    let e = self.parse_expr()?; self.eat(";")?;
+                    Ok(Some(Stmt::FieldAssign(n, field, e)))
                 } else {
                     let e = self.parse_expr()?; self.eat(";")?;
                     Ok(Some(Stmt::Expr(e)))
@@ -832,6 +843,13 @@ impl Ck {
                     None => self.fail(format!("assignment to unknown `{}`", name)),
                 }
             }
+            Stmt::FieldAssign(base, _field, e) => {
+                let _ = self.check_expr(e);
+                match self.vars.get(base).cloned() {
+                    Some(v) => { if !v.mutable { self.fail(format!("cannot mutate field of immutable `{}`", base)); } }
+                    None => self.fail(format!("assignment to unknown `{}`", base)),
+                }
+            }
             Stmt::Drop(name) => {
                 if let Some(v) = self.vars.get(name).cloned() {
                     if !v.loans.is_empty() { self.fail(format!("cannot drop `{}` while borrowed", name)); }
@@ -997,6 +1015,7 @@ fn lower_to_flint(src: &str) -> Result<String, String> {
         match s {
             Stmt::Let { name, ty, init, .. } => { out.push_str(&pad); out.push_str("let "); out.push_str(name); out.push_str(": "); out.push_str(ty_s(ty)); out.push_str(" = "); ex(init, out); out.push_str(";\n"); }
             Stmt::Assign(n, e) => { out.push_str(&pad); out.push_str(n); out.push_str(" = "); ex(e, out); out.push_str(";\n"); }
+            Stmt::FieldAssign(n, f, e) => { out.push_str(&pad); out.push_str(n); out.push_str("."); out.push_str(f); out.push_str(" = "); ex(e, out); out.push_str(";\n"); }
             Stmt::Drop(_n) => { /* erased: ownership already proven; no explicit free in Flint core */ }
             Stmt::Return(e) => { out.push_str(&pad); out.push_str("return "); ex(e, out); out.push_str(";\n"); }
             // `print(x)` lowers to returning-side-effect: we accumulate into `__out` local
@@ -1601,6 +1620,15 @@ fn g_stmts(b: &mut Sb, stmts: &[Stmt], fns: &alloc::collections::BTreeMap<String
         match s {
             Stmt::Let { name, init, .. } => { let r = gf!(init); b.define(name, r); vars.insert(name.clone(), r); }
             Stmt::Assign(n, e) => { let r = gf!(e); b.define(n, r); vars.insert(n.clone(), r); }
+            Stmt::FieldAssign(base, field, e) => {
+                // The struct variable holds a record base pointer directly (not a cell); field_get
+                // reads it directly, so field_set writes the same base and we rebind the var.
+                let val = gf!(e);
+                let rec = b.load(base).map_err(|x| alloc::format!("{}", x))?;
+                let nrec = b.field_set(rec, field, val);
+                b.define(base, nrec);
+                vars.insert(base.clone(), nrec);
+            }
             Stmt::Drop(_n) => { /* ownership is static; no runtime effect */ }
             Stmt::Print(e) => { let r = gf!(e); b.print(r); }
             Stmt::Return(e) => { let r = gf!(e); b.ret(r); }

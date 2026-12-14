@@ -20,7 +20,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Ty { Int, Bool, Str, List(Box<Ty>), Map(Box<Ty>, Box<Ty>), Struct(String), Ref(Box<Ty>), RefMut(Box<Ty>), Result(Box<Ty>, Box<Ty>), Option(Box<Ty>) }
+pub enum Ty { Int, Bool, Str, List(Box<Ty>), Map(Box<Ty>, Box<Ty>), Struct(String), Ref(Box<Ty>), RefMut(Box<Ty>), Result(Box<Ty>, Box<Ty>), Option(Box<Ty>), Tuple(Vec<Ty>) }
 impl Ty {
     fn show(&self) -> String {
         match self {
@@ -31,11 +31,12 @@ impl Ty {
             Ty::Ref(t) => format!("&{}", t.show()), Ty::RefMut(t) => format!("&mut {}", t.show()),
             Ty::Result(a, b) => format!("Result<{}, {}>", a.show(), b.show()),
             Ty::Option(t) => format!("Option<{}>", t.show()),
+            Ty::Tuple(ts) => { let mut s = String::from("("); for (i, t) in ts.iter().enumerate() { if i > 0 { s.push_str(", "); } s.push_str(&t.show()); } s.push(')'); s }
         }
     }
     /// Copy types (moved-by-copy) vs move types.
     fn is_copy(&self) -> bool { matches!(self, Ty::Int | Ty::Bool | Ty::Ref(_) | Ty::RefMut(_)) }
-    fn is_owned(&self) -> bool { matches!(self, Ty::Str | Ty::List(_) | Ty::Map(..) | Ty::Result(..) | Ty::Option(_)) }
+    fn is_owned(&self) -> bool { matches!(self, Ty::Str | Ty::List(_) | Ty::Map(..) | Ty::Result(..) | Ty::Option(_) | Ty::Tuple(_)) }
 }
 
 #[derive(Clone, Debug)]
@@ -80,6 +81,8 @@ enum Expr {
     /// A block used as an expression (`{ stmts; last }`), yielding the value of a trailing
     /// `expr;`-less statement or 0. Used by if-let desugaring.
     Block(Vec<Stmt>),
+    /// `(a, b, ..)` — a tuple value (lowered to a list; `.0`/`.1` read elements).
+    Tuple(Vec<Expr>),
 }
 
 #[derive(Clone, Debug)]
@@ -88,6 +91,8 @@ enum Pat { Lit(Expr), Wild, Ok(String), Err(String), Some(String), NoneE }
 #[derive(Clone, Debug)]
 enum Stmt {
     Let { name: String, mutable: bool, ty: Ty, init: Expr },
+    /// `let (a, b, ..) = expr;` — bind tuple elements (value of a list) to names.
+    LetTuple { names: Vec<String>, init: Expr },
     Assign(String, Expr),
     FieldAssign(String, String, Expr), // base.field = value
     Drop(String),
@@ -182,6 +187,14 @@ impl P {
             self.eat("}")?;
             return Ok(Ty::Map(Box::new(k), Box::new(v)));
         }
+        if self.at("(") {
+            self.bump();
+            let mut ts = Vec::new();
+            while !self.at(")") { ts.push(self.parse_type()?); if self.at(",") { self.bump(); } }
+            self.eat(")")?;
+            if ts.len() == 1 { return Ok(ts.pop().unwrap()); }
+            return Ok(Ty::Tuple(ts));
+        }
         match self.bump() {
             Some(T::Id(n)) if n == "i64" => Ok(Ty::Int),
             Some(T::Id(n)) if n == "bool" => Ok(Ty::Bool),
@@ -269,6 +282,18 @@ impl P {
 
     fn parse_stmt(&mut self) -> Result<Option<Stmt>, String> {
         match self.peek().cloned() {
+            Some(T::Kw(k)) if k == "let" && matches!(self.t.get(self.i + 1), Some(T::Sym(s)) if s == "(") => {
+                // Tuple destructuring: `let (a, b, ..) = expr;` -> a hidden tuple var + element binds.
+                self.bump(); // let
+                self.bump(); // (
+                let mut names = Vec::new();
+                while !self.at(")") { match self.bump() { Some(T::Id(n)) => names.push(n), o => return Err(format!("tuple binding name, got {:?}", o)) } if self.at(",") { self.bump(); } }
+                self.eat(")")?;
+                self.eat("=")?;
+                let init = self.parse_expr()?;
+                self.eat(";")?;
+                Ok(Some(Stmt::LetTuple { names, init }))
+            }
             Some(T::Kw(k)) if k == "let" => {
                 self.bump();
                 let mutable = if matches!(self.peek(), Some(T::Kw(m)) if m == "mut") { self.bump(); true } else { false };
@@ -440,7 +465,12 @@ impl P {
         loop {
             if self.at(".") {
                 self.bump();
-                let m = match self.bump() { Some(T::Id(m)) => m, o => return Err(format!("method name, got {:?}", o)) };
+                let m = match self.bump() {
+                    Some(T::Id(m)) => m,
+                    // `.0` / `.1` / ... — tuple element access (numeric field name).
+                    Some(T::Num(n)) => alloc::format!("{}", n),
+                    o => return Err(format!("method name, got {:?}", o)),
+                };
                 if self.at("(") {
                     self.bump();
                     let mut args = Vec::new();
@@ -532,7 +562,15 @@ impl P {
                     Ok(Expr::StructLit(n, fields))
                 } else { Ok(Expr::Var(n)) }
             }
-            Some(T::Sym(s)) if s == "(" => { let e = self.parse_expr()?; self.eat(")")?; Ok(e) }
+            Some(T::Sym(s)) if s == "(" => {
+                let first = self.parse_expr()?;
+                if self.at(",") {
+                    let mut items = alloc::vec![first];
+                    while self.at(",") { self.bump(); if self.at(")") { break; } items.push(self.parse_expr()?); }
+                    self.eat(")")?;
+                    Ok(Expr::Tuple(items))
+                } else { self.eat(")")?; Ok(first) }
+            }
             Some(T::Sym(s)) if s == "[" => {
                 let mut items = Vec::new();
                 while !self.at("]") { items.push(self.parse_expr()?); if self.at(",") { self.bump(); } }
@@ -916,6 +954,7 @@ impl Ck {
             Expr::Err(x) => { let t = self.check_expr(x); Ty::Result(Box::new(Ty::Int), Box::new(t)) }
             Expr::SomeE(x) => { let t = self.check_expr(x); Ty::Option(Box::new(t)) }
             Expr::NoneE => Ty::Option(Box::new(Ty::Int)),
+            Expr::Tuple(items) => Ty::Tuple(items.iter().map(|e| self.check_expr(e)).collect()),
             Expr::Int(_) => Ty::Int,
             Expr::Str(_) => Ty::Str,
             Expr::Bool(_) => Ty::Bool,
@@ -999,6 +1038,10 @@ impl Ck {
 
     fn check_stmt(&mut self, s: &Stmt) {
         match s {
+            Stmt::LetTuple { names, init } => {
+                let _ = self.check_expr(init);
+                for n in names { self.vars.insert(n.clone(), VarInfo::new(Ty::Int, false)); self.locals.insert(n.clone()); }
+            }
             Stmt::Let { name, mutable, ty, init } => {
                 let it = self.check_expr(init);
                 // move semantics: `let b: str = a` moves a
@@ -1143,7 +1186,7 @@ pub fn run(src: &str) -> Result<Vec<String>, String> {
 /// heap string), `i64`/`bool` are native. Borrows `&x`/`&mut x`/`*r` are erased to `x`/`r`
 /// for codegen (ownership was already verified).
 fn lower_to_flint(src: &str) -> Result<String, String> {
-    fn ty_s(t: &Ty) -> &'static str { match t { Ty::Int => "i64", Ty::Bool => "bool", Ty::Str => "str", Ty::List(_) => "i64", Ty::Map(..) => "i64", Ty::Struct(_) => "i64", Ty::Ref(_) => "i64", Ty::RefMut(_) => "i64", Ty::Result(_, _) => "i64", Ty::Option(_) => "i64" } }
+    fn ty_s(t: &Ty) -> &'static str { match t { Ty::Int => "i64", Ty::Bool => "bool", Ty::Str => "str", Ty::List(_) => "i64", Ty::Map(..) => "i64", Ty::Struct(_) => "i64", Ty::Ref(_) => "i64", Ty::RefMut(_) => "i64", Ty::Result(_, _) => "i64", Ty::Option(_) => "i64", Ty::Tuple(_) => "i64" } }
     fn ex(e: &Expr, out: &mut String) {
         match e {
             Expr::Int(i) => out.push_str(&alloc::format!("{}", i)),
@@ -1153,6 +1196,7 @@ fn lower_to_flint(src: &str) -> Result<String, String> {
             Expr::Borrow(n) | Expr::BorrowMut(n) => { let base = split_path(n).0; out.push_str(base); } // erased (borrow -> base value)
             Expr::Match(_, _) => out.push_str("0"), // legacy text path only; SSA lowers it structurally
             Expr::Block(_) => out.push_str("0"), // legacy text path only
+            Expr::Tuple(items) => { out.push('('); for (i, it) in items.iter().enumerate() { if i > 0 { out.push_str(", "); } ex(it, out); } out.push(')'); }
             Expr::Ok(x) => { out.push_str("Ok("); ex(x, out); out.push(')'); }
             Expr::Err(x) => { out.push_str("Err("); ex(x, out); out.push(')'); }
             Expr::SomeE(x) => { out.push_str("Ok("); ex(x, out); out.push(')'); }
@@ -1203,6 +1247,7 @@ fn lower_to_flint(src: &str) -> Result<String, String> {
         let pad: alloc::string::String = core::iter::repeat(' ').take(ind).collect();
         match s {
             Stmt::Let { name, ty, init, .. } => { out.push_str(&pad); out.push_str("let "); out.push_str(name); out.push_str(": "); out.push_str(ty_s(ty)); out.push_str(" = "); ex(init, out); out.push_str(";\n"); }
+            Stmt::LetTuple { init, .. } => { let _ = ex; ex(init, out); out.push_str(";\n"); }
             Stmt::Assign(n, e) => { out.push_str(&pad); out.push_str(n); out.push_str(" = "); ex(e, out); out.push_str(";\n"); }
             Stmt::FieldAssign(n, f, e) => { out.push_str(&pad); out.push_str(n); out.push_str("."); out.push_str(f); out.push_str(" = "); ex(e, out); out.push_str(";\n"); }
             Stmt::Drop(_n) => { /* erased: ownership already proven; no explicit free in Flint core */ }
@@ -1364,6 +1409,11 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
         Expr::Int(i) => b.const_i64(*i),
         Expr::Bool(v) => b.const_bool(*v),
         Expr::Str(s) => b.const_str(s),
+        Expr::Tuple(items) => {
+            let mut regs = alloc::vec::Vec::new();
+            for it in items { regs.push(g_expr(b, it, fns, vars)?); }
+            b.coll_op(crate::ssa::CollOp::NewList, &regs)
+        }
         Expr::ListLit(items) => {
             let mut regs = alloc::vec::Vec::new();
             for it in items { regs.push(g_expr(b, it, fns, vars)?); }
@@ -1419,7 +1469,14 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
             let refs: alloc::vec::Vec<(&str, Reg)> = regs.iter().map(|(k, r)| (k.as_str(), *r)).collect();
             b.new_rec(&refs)
         }
-        Expr::Field(base, field) => { let br = g_expr(b, base, fns, vars)?; b.field_get(br, field) }
+        Expr::Field(base, field) => {
+            let br = g_expr(b, base, fns, vars)?;
+            if let Ok(ix) = field.parse::<i64>() {
+                // Tuple element access `t.0` / `t.1` -> list element read.
+                let iv = b.const_i64(ix);
+                b.coll_op(crate::ssa::CollOp::ListGet, &[br, iv])
+            } else { b.field_get(br, field) }
+        }
         Expr::Await(inner) => {
             // `await f(args)` -> spawn f(args) as a task, then await its result.
             if let Expr::Call(name, args) = &**inner {
@@ -1517,6 +1574,14 @@ fn g_stmts(b: &mut Sb, stmts: &[Stmt], fns: &alloc::collections::BTreeMap<String
     for s in stmts {
         match s {
             Stmt::Let { name, init, .. } => { let r = gf!(init); b.define(name, r); vars.insert(name.clone(), r); }
+            Stmt::LetTuple { names, init } => {
+                let r = gf!(init);
+                for (i, nm) in names.iter().enumerate() {
+                    let iv = b.const_i64(i as i64);
+                    let el = b.coll_op(crate::ssa::CollOp::ListGet, &[r, iv]);
+                    b.define(nm, el); vars.insert(nm.clone(), el);
+                }
+            }
             Stmt::Assign(n, e) => { let r = gf!(e); b.define(n, r); vars.insert(n.clone(), r); }
             Stmt::FieldAssign(base, field, e) => {
                 // The struct variable holds a record base pointer directly (not a cell); field_get
@@ -1624,7 +1689,7 @@ fn g_ty_to_shared(t: &Ty) -> (crate::types::Type, bool) {
         Ty::Struct(n) => (T::Named(n.clone()), false),
         Ty::Ref(i) => (g_ty_to_shared(i).0, true),
         Ty::RefMut(i) => (g_ty_to_shared(i).0, true),
-        Ty::Result(_, _) | Ty::Option(_) => (T::I64, false), // Result/Option cross as an i64 handle
+        Ty::Result(_, _) | Ty::Option(_) | Ty::Tuple(_) => (T::I64, false), // Result/Option/Tuple cross as an i64 handle
     }
 }
 

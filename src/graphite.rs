@@ -1002,7 +1002,10 @@ fn lower_to_flint(src: &str) -> Result<String, String> {
                 let fname = match m.as_str() {
                     "upper" | "uppercase" => "str_upper", "lower" | "lowercase" => "str_lower",
                     "trim" => "str_trim", "len" => "str_len", "find" => "str_find",
-                    "replace" => "str_replace", other => other,
+                    "replace" => "str_replace",
+                    "starts_with" | "startsWith" => "str_starts_with",
+                    "ends_with" | "endsWith" => "str_ends_with",
+                    "contains" => "str_contains", other => other,
                 };
                 out.push_str(fname); out.push('('); ex(r, out);
                 for a in args { out.push_str(", "); ex(a, out); }
@@ -1559,6 +1562,9 @@ fn g_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u16>,
                 "lower" | "lowercase" => b.builtin(B::Lower, &[rv], STy::Str),
                 "trim" => b.builtin(B::Strip, &[rv], STy::Str),
                 "find" => b.builtin(B::Find, &[rv, aregs[0]], STy::I64),
+                "starts_with" | "startsWith" => b.builtin(B::StartsWith, &[rv, aregs[0]], STy::Bool),
+                "ends_with" | "endsWith" => b.builtin(B::EndsWith, &[rv, aregs[0]], STy::Bool),
+                "contains" => b.builtin(B::Contains, &[rv, aregs[0]], STy::Bool),
                 "replace" => b.builtin(B::Replace, &[rv, aregs[0], aregs[1]], STy::Str),
                 "split" => b.builtin(B::Split, &[rv, aregs[0]], STy::Unit),
                 other => return Err(format!("graphite: unknown method `{}`", other)),

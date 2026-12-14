@@ -103,6 +103,7 @@ Defining mechanism: a real **ownership checker** rejects the classic memory erro
 | lifetimes / borrow regions | ✔ (lexical to block end) | simple & sound; no annotation burden yet |
 | loop `break` / `continue` | ✔ | in `while` and `for .. in lo..hi`; `break` exits the innermost loop, `continue` skips to the next iteration — `tests/ruven_break_continue.rs` |
 | free `len(x)` / `str_len(x)` | ✔ | length of a string or a list, usable in expressions — `tests/ruven_len.rs` |
+| string **`starts_with`/`ends_with`/`contains`** (and camelCase aliases) | ✔ | substring predicates on native + interpreter via the shared builtins — `tests/ruven_string_predicates.rs` |
 | struct **field assignment** `p.x = v` | ✔ | `base.field = value;` on a `mut` struct binding (value semantics; reads and updates, incl. `p.x = p.x + k`); mutating through an immutable binding is rejected — `tests/ruven_field_assign.rs` |
 | **`unsafe` blocks** | ✘ | we do **not** transplant `unsafe` (interop goes through the typed ABI + a systems tier, not C-ABI UB) |
 | **trait/impl coherence, blanket impls, specialization** | ✘ | Rust's trait system tax; not transplanted into a core language |

@@ -2074,6 +2074,7 @@ impl Checker {
                         "sumOf" => { if args.len() != 1 { self.fail("`sumOf(lambda)` takes 1 lambda".into()); } let at = self.check_expr(&args[0]); if let Ty::Fn(_, r) = &at { if !self.assignable(r, &Ty::Int) && !self.assignable(&Ty::Int, r) { self.fail("`sumOf` lambda must return an int".into()); } } return Ty::Int; }
                         "distinctBy" => { if args.len() != 1 { self.fail("`distinctBy(lambda)` takes 1 lambda".into()); } let _ = self.check_expr(&args[0]); return Ty::List(Box::new(elem)); }
                         "indexOf" => { if args.len() != 1 { self.fail("`indexOf(x)` takes 1 arg".into()); } let at = self.check_expr(&args[0]); if !self.assignable(&at, &elem) { self.fail(format!("`indexOf` arg `{}` vs [{}]", at.show(), elem.show())); } return Ty::Int; }
+                        "indexOfFirst" | "indexOfLast" => { if args.len() != 1 { self.fail(format!("`{}` takes 1 lambda", mname)); } let _ = self.check_expr(&args[0]); return Ty::Int; }
                         "lastIndexOf" => { if args.len() != 1 { self.fail("`lastIndexOf(x)` takes 1 arg".into()); } let _ = self.check_expr(&args[0]); return Ty::Int; }
                         "getOrNull" => { if args.len() != 1 { self.fail("`getOrNull(i)` takes 1 arg".into()); } let at = self.check_expr(&args[0]); if at != Ty::Int { self.fail("`getOrNull` index must be i64".into()); } return Ty::Nullable(Box::new(elem)); }
                         "intersect" | "union" | "subtract" => { if args.len() != 1 { self.fail("`{}` takes 1 list".into()); } let _ = self.check_expr(&args[0]); return Ty::List(Box::new(elem)); }
@@ -5186,6 +5187,36 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
             } else if mname == "lastIndexOf" {
                 let a = jssa_expr(b, &args[0], fns)?;
                 b.builtin(B::LastIndex, &[r, a], STy::I64)
+            } else if mname == "indexOfFirst" || mname == "indexOfLast" {
+                // first/last index where the predicate holds, else -1.
+                let fv = jssa_expr(b, &args[0], fns)?;
+                let len = b.coll_op(CollOp::Len, &[r]);
+                let zero = b.const_i64(0);
+                let icell = b.ref_new(zero);
+                let m1 = b.const_i64(-1);
+                let out = b.ref_new(m1);
+                let list = r;
+                let is_last = mname == "indexOfLast";
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+                    |bb| {
+                        let i = bb.ref_get(icell);
+                        let e = bb.coll_op(CollOp::ListGet, &[list, i]);
+                        let pred = bb.call_ind(fv, e);
+                        if is_last {
+                            // overwrite: the last match wins
+                            bb.if_else(pred, |c| { c.ref_set(out, i); Ok(()) }, |_| Ok(()))?;
+                        } else {
+                            // only set while still unset: the first match wins
+                            let cur = bb.ref_get(out);
+                            let unset = { let mm = bb.const_i64(-1); bb.bin(BinOp::Eq, cur, mm) };
+                            let hit = bb.bin(BinOp::And, unset, pred);
+                            bb.if_else(hit, |c| { c.ref_set(out, i); Ok(()) }, |_| Ok(()))?;
+                        }
+                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                        Ok(())
+                    }).map_err(|e| format!("{}", e))?;
+                b.ref_get(out)
             } else if mname == "indexOf" {
                 let a = jssa_expr(b, &args[0], fns)?;
                 b.builtin(B::IndexOf, &[r, a], STy::I64)

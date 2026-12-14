@@ -2092,6 +2092,7 @@ impl Checker {
                             else { self.fail("`sortedBy` needs a lambda".into()); }
                             return Ty::List(Box::new(elem.clone()));
                         }
+                        "sortedWith" => { if args.len() != 1 { self.fail("`sortedWith(cmp)` takes 1 comparator".into()); } let _ = self.check_expr(&args[0]); return Ty::List(Box::new(elem)); }
                         "sortedByDescending" | "sorted_by_descending" => {
                             if args.len() != 1 { self.fail("`sortedByDescending(f)` takes 1 lambda".into()); }
                             let at = self.check_expr(&args[0]);
@@ -4589,6 +4590,63 @@ fn jssa_expr(b: &mut Sb, e: &Expr, fns: &alloc::collections::BTreeMap<String, u1
                         Ok(())
                     }).map_err(|e| format!("{}", e))?;
                 acc
+            } else if mname == "sortedWith" {
+                // stable insertion sort with a 2-arg comparator (a,b)->int; swap while cmp(a,b) > 0.
+                let fv = jssa_expr(b, &args[0], fns)?;
+                let n = b.coll_op(CollOp::Len, &[r]);
+                let zero = b.const_i64(0);
+                let arr = b.coll_op(CollOp::NewList, &[]);
+                let list = r;
+                let ic = b.ref_new(zero);
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(ic); Ok(bb.bin(BinOp::Lt, i, n)) },
+                    |bb| { let i = bb.ref_get(ic); let e = bb.coll_op(CollOp::ListGet, &[list, i]); bb.builtin(B::Append, &[arr, e], STy::Unit); let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(ic, ni); Ok(()) },
+                ).map_err(|e| format!("{}", e))?;
+                let one = b.const_i64(1);
+                let icell = b.ref_new(one);
+                b.while_loop(
+                    |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, n)) },
+                    |bb| {
+                        let i = bb.ref_get(icell);
+                        let jc = bb.ref_new(i);
+                        bb.while_loop(
+                            |c| {
+                                let j = c.ref_get(jc);
+                                let z = c.const_i64(0);
+                                let gt0 = c.bin(BinOp::Gt, j, z);
+                                let false0 = c.const_bool(false);
+                                let cmp_out = c.ref_new(false0);
+                                c.if_else(gt0,
+                                    |d| {
+                                        let j2 = d.ref_get(jc);
+                                        let one = d.const_i64(1);
+                                        let jm1 = d.bin(BinOp::Sub, j2, one);
+                                        let a = d.coll_op(CollOp::ListGet, &[arr, jm1]);
+                                        let bv = d.coll_op(CollOp::ListGet, &[arr, j2]);
+                                        let cmp = d.call_ind2(fv, a, bv);
+                                        let z2 = d.const_i64(0);
+                                        let gtv = d.bin(BinOp::Gt, cmp, z2);
+                                        d.ref_set(cmp_out, gtv);
+                                        Ok(())
+                                    },
+                                    |d| { let f = d.const_bool(false); d.ref_set(cmp_out, f); Ok(()) })?;
+                                Ok(c.ref_get(cmp_out))
+                            },
+                            |c| {
+                                let j = c.ref_get(jc);
+                                let one = c.const_i64(1);
+                                let jm1 = c.bin(BinOp::Sub, j, one);
+                                let a = c.coll_op(CollOp::ListGet, &[arr, jm1]);
+                                let bbv = c.coll_op(CollOp::ListGet, &[arr, j]);
+                                c.coll_op(CollOp::DictSet, &[arr, jm1, bbv]);
+                                c.coll_op(CollOp::DictSet, &[arr, j, a]);
+                                c.ref_set(jc, jm1);
+                                Ok(())
+                            })?;
+                        let one = bb.const_i64(1); let ni = bb.bin(BinOp::Add, i, one); bb.ref_set(icell, ni);
+                        Ok(())
+                    }).map_err(|e| format!("{}", e))?;
+                arr
             } else if mname == "sortedBy" || mname == "sortedByDescending" || mname == "sorted_by_descending" {
                 // Copy into a fresh list, then stable-ish insertion sort by key(x). The key lambda is
                 // the inline-lambda reg fv, so CallInd stays statically resolvable on AOT/wasm.

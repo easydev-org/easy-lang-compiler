@@ -121,35 +121,7 @@ fn main() {
 
     // --abi-check <descriptor> <host-major>: verify a library descriptor's ABI version is
     // compatible with the host's (same data-layout MAJOR). Prints OK / rejects.
-    if argv[0] == "--abi-check" {
-        // host version argument is "MAJOR" or "MAJOR.MINOR" (default minor = 0).
-        let (path, host_major, host_minor) = match (argv.get(1), argv.get(2)) {
-            (Some(a), Some(v)) => {
-                let (maj, min) = match v.split_once('.') {
-                    Some((a, b)) => (a.parse::<u32>().ok(), b.parse::<u32>().ok()),
-                    None => (v.parse::<u32>().ok(), Some(0)),
-                };
-                match (maj, min) {
-                    (Some(maj), Some(min)) => (a, maj, min),
-                    _ => { eprintln!("usage: easyc --abi-check <descriptor.txt> <host-major[.minor]>"); std::process::exit(2); }
-                }
-            }
-            _ => { eprintln!("usage: easyc --abi-check <descriptor.txt> <host-major[.minor]>"); std::process::exit(2); }
-        };
-        let desc = std::fs::read_to_string(path).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        let (lib_major, lib_minor) = match easy_lang_compiler::library::parse_descriptor_version(&desc) {
-            Some(v) => v,
-            None => { eprintln!("REJECT: descriptor has no abi_version line"); std::process::exit(4); }
-        };
-        // Build a host view of the library's ABI version and run the same rule the runtime uses.
-        let mut abi_view = easy_lang_compiler::library::library_abi(&easy_lang_compiler::frontend::Program { funcs: Vec::new(), structs: Vec::new(), entry_off: 0 });
-        abi_view.major = lib_major; abi_view.minor = lib_minor;
-        match abi_view.check_compatible(host_major, host_minor) {
-            Ok(()) => println!("OK: library abi {}.{} compatible with host {}.{}", lib_major, lib_minor, host_major, host_minor),
-            Err(e) => { eprintln!("REJECT: {:?}", e); std::process::exit(3); }
-        }
-        return;
-    }
+    if argv[0] == "--abi-check" { cmd_abi_check(&argv); return; }
 
     // --lib-abi <file.fl> [name]: print the typed-ABI descriptor of exported fns.
     if argv[0] == "--lib-abi" {
@@ -165,33 +137,7 @@ fn main() {
     }
 
     // --layout <schema> <type>: print the schema-derived typed ABI layout.
-    if argv[0] == "--layout" {
-        let (sp, tn) = match (argv.get(1), argv.get(2)) {
-            (Some(a), Some(b)) => (a, b),
-            _ => { eprintln!("usage: easyc --layout <schema> <type>"); std::process::exit(2); }
-        };
-        let src = std::fs::read_to_string(sp).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1) });
-        let env = easy_lang_compiler::schema::parse(&src).unwrap_or_else(|e| { eprintln!("schema: {}", e); std::process::exit(1) });
-        if let Some(easy_lang_compiler::types::TypeDef::Struct { fields, .. }) = env.get(tn) {
-            match easy_lang_compiler::abi::struct_layout(&env, tn, &mut Vec::new()) {
-                Ok(sl) => {
-                    println!("struct {}  size={} align={}", tn, sl.layout.size, sl.layout.align);
-                    for (f, off, t) in &sl.fields {
-                        println!("  +{:<3} {}: {}", off, f, easy_lang_compiler::types::type_name(t));
-                    }
-                }
-                Err(e) => { eprintln!("layout error: {:?}", e); std::process::exit(1); }
-            }
-            let _ = fields;
-        } else {
-            // non-struct: just print size/align
-            match easy_lang_compiler::abi::layout_of(&env, &easy_lang_compiler::types::Type::Named(tn.to_string())) {
-                Ok(l) => println!("{tn}  size={} align={}", l.size, l.align),
-                Err(e) => { eprintln!("layout error: {:?}", e); std::process::exit(1); }
-            }
-        }
-        return;
-    }
+    if argv[0] == "--layout" { cmd_layout(&argv); return; }
 
     // --manifest <schema>: emit the language-neutral interface manifest (WIT-style).
     if argv[0] == "--manifest" {
@@ -203,53 +149,10 @@ fn main() {
     }
 
     // --check-calls <schema> <iface>: type-check `recv.method(args)` calls.
-    if argv[0] == "--check-calls" {
-        let (sp, iname, file) = match (argv.get(1), argv.get(2), argv.get(3)) {
-            (Some(a), Some(b), Some(c)) => (a, b, c),
-            _ => { eprintln!("usage: easyc --check-calls <schema> <iface> <file.fl>"); std::process::exit(2); }
-        };
-        let schema_src = std::fs::read_to_string(sp).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1) });
-        let env = easy_lang_compiler::schema::parse(&schema_src).unwrap_or_else(|e| { eprintln!("schema: {}", e); std::process::exit(1) });
-        let prog = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1) });
-        // derive bindings from `let <name>: <Iface>` let-annotations matching iface
-        let binds: Vec<(String, String)> = easy_lang_compiler::interop::scan_lets(&prog)
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|l| match l.ty { easy_lang_compiler::types::Type::Named(n) if &n == iname => Some((l.name, n)), _ => None })
-            .collect();
-        match easy_lang_compiler::callcheck::check_calls(&env, &binds, &prog) {
-            Ok(calls) => {
-                println!("OK: {} call(s) type-checked against interface {}", calls.len(), iname);
-                for c in &calls { println!("  {}.{}({} arg(s))", c.recv, c.method, c.args.len()); }
-            }
-            Err(e) => { eprintln!("call type error: {:?}", e); std::process::exit(1); }
-        }
-        return;
-    }
+    if argv[0] == "--check-calls" { cmd_check_calls(&argv); return; }
 
     // --gen-stubs <schema> <interface>: print the generated stub surface.
-    if argv[0] == "--gen-stubs" {
-        let (sp, iname) = match (argv.get(1), argv.get(2)) {
-            (Some(a), Some(b)) => (a, b),
-            _ => { eprintln!("usage: easyc --gen-stubs <schema> <interface>"); std::process::exit(2); }
-        };
-        let schema_src = std::fs::read_to_string(sp).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1) });
-        let env = easy_lang_compiler::schema::parse(&schema_src).unwrap_or_else(|e| { eprintln!("schema: {}", e); std::process::exit(1) });
-        match easy_lang_compiler::stub::Interface::new(&env, iname) {
-            Ok(i) => {
-                println!("// generated client+server stubs for interface `{}` ({} methods)", iname, i.methods.len());
-                for (id, m) in i.methods.iter().enumerate() {
-                    let params: Vec<String> = m.params.iter().map(|(n,t)| format!("{}: {}", n, easy_lang_compiler::types::type_name(t))).collect();
-                    let ret = m.ret.as_ref().map(|t| easy_lang_compiler::types::type_name(t)).unwrap_or_else(|| "()".into());
-                    println!("//   {id}: {}({}) -> {}", m.name, params.join(", "), ret);
-                }
-                println!("// client: iface.client_encode(method_id, args) -> bytes; send over transport");
-                println!("// server: serve_one(&iface, &mut handler, req) -> reply bytes");
-            }
-            Err(e) => { eprintln!("stub error: {:?}", e); std::process::exit(1); }
-        }
-        return;
-    }
+    if argv[0] == "--gen-stubs" { cmd_gen_stubs(&argv); return; }
 
     // --check-conformance <schema>: enforce the family invariants (Result-not-throw,
     // strong typed boundary, async/generics expressible). docs/family-charter.md §7.
@@ -308,41 +211,7 @@ fn main() {
     // --gorn <file.bas> [-o out] [--target linux]: compile Basalt (Go-like) by
     // lowering to Flint + the runtime prelude, then the shared backend. The runtime
     // is compiled INTO the produced binary (no interpreter, no dynamic lib).
-    if argv[0] == "--gorn" {
-        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --gorn <file.bas> [-o out] [--target linux]"); std::process::exit(2); } };
-        let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        let mut out: Option<String> = None;
-        let mut target = easy_elf::Target::Easyos;
-        let mut imports: Vec<String> = Vec::new();
-        let mut j = 2;
-        while j < argv.len() {
-            match argv[j].as_str() {
-                "-o" => { out = argv.get(j + 1).cloned(); j += 2; }
-                "--import" => { imports.push(argv.get(j + 1).cloned().unwrap_or_default()); j += 2; }
-                "--target" => { target = if argv.get(j + 1).map(|s| s == "linux").unwrap_or(false) { easy_elf::Target::Linux } else { easy_elf::Target::Easyos }; j += 2; }
-                other => { eprintln!("unknown arg: {}", other); std::process::exit(2); }
-            }
-        }
-        let faleth_src = match easy_lang_compiler::lang0004::to_flint(&src) { Ok(f) => f, Err(e) => { eprintln!("lang0004: {}", e); std::process::exit(1); } };
-        let out = out.unwrap_or_else(|| format!("{}.elf", file.strip_suffix(".bas").unwrap_or(file)));
-        let result = if imports.is_empty() {
-            easy_lang_compiler::compile_source_for(&faleth_src, target)
-        } else {
-            let mut sources = Vec::new();
-            for ip in &imports {
-                match std::fs::read_to_string(ip) {
-                    Ok(s2) => { let name = std::path::Path::new(ip).file_stem().and_then(|s| s.to_str()).unwrap_or("m").to_string(); sources.push((name, s2)); }
-                    Err(e) => { eprintln!("import read ({}): {}", ip, e); std::process::exit(1); }
-                }
-            }
-            easy_lang_compiler::compile_source_with_modules(&faleth_src, &sources, target)
-        };
-        match result {
-            Ok(elf) => { if let Err(e) = std::fs::write(&out, &elf) { eprintln!("write: {}", e); std::process::exit(1); } println!("compiled {} -> {} ({} bytes, runtime included)", file, out, elf.len()); }
-            Err(e) => { eprintln!("compile error: {}", e); std::process::exit(1); }
-        }
-        return;
-    }
+    if argv[0] == "--gorn" { cmd_gorn(&argv); return; }
     // --gorn-jit <file.bas>: run the IR-compatible Basalt subset on the SHARED int63
     // JIT (the same engine the compiled frontends use), instead of the Flint AOT path.
     if argv[0] == "--gorn-jit" {
@@ -370,90 +239,11 @@ fn main() {
         return;
     }
 
-    // A real TCP host for Opal scripts (its stdlib networking), used by --opal.
-    struct TcpHost;
-    impl easy_lang_compiler::opal::Host for TcpHost {
-        fn net_connect(&mut self, port: i64) -> i64 {
-            use std::io::Write;
-            match std::net::TcpStream::connect(("127.0.0.1", port as u16)) {
-                Ok(mut s) => { let _ = s.write_all(b""); /* keep stream in a table */ HOST_CONNS.with(|c| { let mut v = c.borrow_mut(); v.push(Some(s)); (v.len() - 1) as i64 }) }
-                Err(_) => -1,
-            }
-        }
-        fn net_send(&mut self, fd: i64, msg: &str) -> i64 {
-            use std::io::Write;
-            HOST_CONNS.with(|c| {
-                let mut v = c.borrow_mut();
-                if let Some(Some(s)) = v.get_mut(fd as usize) {
-                    match s.write_all(msg.as_bytes()).and_then(|_| s.write_all(b"\n")) { Ok(_) => msg.len() as i64, Err(_) => -1 }
-                } else { -1 }
-            })
-        }
-        fn net_recv_line(&mut self, fd: i64) -> String {
-            use std::io::{BufRead, BufReader};
-            HOST_CONNS.with(|c| {
-                let v = c.borrow();
-                if let Some(Some(s)) = v.get(fd as usize) {
-                    if let Ok(clone) = s.try_clone() {
-                        let mut line = String::new();
-                        let _ = BufReader::new(clone).read_line(&mut line);
-                        return line.trim_end_matches('\n').to_string();
-                    }
-                }
-                String::new()
-            })
-        }
-        fn net_close(&mut self, fd: i64) -> i64 {
-            HOST_CONNS.with(|c| { let mut v = c.borrow_mut(); if (fd as usize) < v.len() { v[fd as usize] = None; } 0 })
-        }
-        fn net_try_recv_line(&mut self, fd: i64) -> Option<String> {
-            use std::io::Read;
-            HOST_CONNS.with(|c| {
-                let v = c.borrow();
-                if let Some(Some(s)) = v.get(fd as usize) {
-                    if let Ok(mut clone) = s.try_clone() {
-                        let _ = clone.set_nonblocking(true);
-                        let mut buf = [0u8; 1];
-                        let mut line = String::new();
-                        loop {
-                            match clone.read(&mut buf) {
-                                Ok(0) => break,             // EOF → return what we have
-                                Ok(_) => { if buf[0] == b'\n' { return Some(line); } line.push(buf[0] as char); }
-                                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                                Err(_) => break,
-                            }
-                        }
-                        if !line.is_empty() { Some(line) } else { None }
-                    } else { None }
-                } else { None }
-            })
-        }
-    }
-    thread_local! { static HOST_CONNS: std::cell::RefCell<Vec<Option<std::net::TcpStream>>> = std::cell::RefCell::new(Vec::new()); }
+
 
     // --run <lang> <file>: compile `<file>` in language `<lang>` (gorn5/kael5/
     // dorn5) and run it on the shared runtime (interpreter over Nodule services).
-    if argv[0] == "--run" {
-        // --run executes a language on the shared runtime.
-        // them for this path (normal compile/ssa of core languages is unaffected).
-        // Accept a family name (case-insensitive) or the legacy short id.
-        let raw = argv.get(1).cloned().unwrap_or_default();
-        let lang = easy_lang_compiler::plugin::resolve_lang(&raw).unwrap_or_else(|| { eprintln!("--run: unknown language `{}` — core names: Faleth|Kael|Ruven|Sylth|Gorn", raw); std::process::exit(2); }).to_string();
-        eprintln!("[{}]", easy_lang_compiler::plugin::display_name(&lang));
-        let file = match argv.get(2) { Some(f) => f.clone(), None => { eprintln!("usage: easyc --run <name> <file>"); std::process::exit(2); } };
-        let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        // EVERY language lowers directly to SSA via its canonical frontend (no stack IR,
-        // no per-language conversion). Opal falls back to its runtime only for the
-        // generator/async/network subset that has no SSA model.
-        let ssa = match easy_lang_compiler::plugin::builtin_by_name(lang.as_str()) {
-            Some(p) => match p.lower_ssa(&src) { Ok(prog) => prog, Err(e) => { eprintln!("compile error: {}", e); std::process::exit(1); } },
-            None => { eprintln!("unknown language: {}", lang); std::process::exit(2); }
-        };
-        match easy_lang_compiler::ssa::Interp::run_program(&ssa) {
-            Ok(lines) => { eprintln!("[aot] (ssa)"); for l in lines { println!("{}", l); } std::process::exit(0); }
-            Err(e) => { eprintln!("runtime error: {}", e); std::process::exit(1); }
-        }
-    }
+    if argv[0] == "--run" { cmd_run(&argv); return; }
 
     // --ssa <lang> <file>: run a language through the canonical SSA pipeline (lower_ssa ->
     // ssa::Interp). This is the unified path every migrated language shares.
@@ -469,73 +259,12 @@ fn main() {
             None => { eprintln!("unknown language: {}", lang); std::process::exit(2); }
         }
     }
-    if argv[0] == "--ssa" {
-        // Languages are named by their magic family name (case-insensitive); the old short ids are
-        // still accepted as aliases so existing scripts keep working.
-        let raw = argv.get(1).cloned().unwrap_or_default();
-        let lang = easy_lang_compiler::plugin::resolve_lang(&raw).unwrap_or_else(|| { eprintln!("--ssa: unknown language `{}` — core names: Faleth|Kael|Ruven|Sylth|Gorn (+ frozen probe names)", raw); std::process::exit(2); }).to_string();
-        let file = match argv.get(2) { Some(f) => f.clone(), None => { eprintln!("usage: easyc --ssa <name> <file>"); std::process::exit(2); } };
-        let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        // Enable legacy probes when a (non-core) probe name/alias is requested.
-        let prog = match easy_lang_compiler::plugin::builtin_by_name(lang.as_str()) {
-            Some(pl) => pl.lower_ssa(&src).map_err(|e| format!("{}", e)),
-            None => { eprintln!("--ssa: unknown language `{}`", raw); std::process::exit(2); }
-        };
-        let mut prog = match prog { Ok(p) => p, Err(e) => { eprintln!("{}: {}", easy_lang_compiler::plugin::lang_label(&lang), e); std::process::exit(1); } };
-        // --import <file.fl> ... : link Flint-written modules into this program at the SSA
-        // level (generic "any language reuses the Flint stdlib"). name = file stem.
-        for j in 3..argv.len() {
-            if argv[j].as_str() == "--import" {
-                if let Some(imp) = argv.get(j + 1) {
-                    let msrc = match std::fs::read_to_string(imp) { Ok(x) => x, Err(e) => { eprintln!("import read ({}): {}", imp, e); std::process::exit(1); } };
-                    let name = std::path::Path::new(imp).file_stem().and_then(|s| s.to_str()).unwrap_or("m").to_string();
-                    let module = match easy_lang_compiler::lang0000_ssa::lower_ssa(&msrc) { Ok(p) => p, Err(e) => { eprintln!("import lower ({}): {}", imp, e); std::process::exit(1); } };
-                    if let Err(e) = prog.link(&format!("{}_", name), module) { eprintln!("link ({}): {}", imp, e); std::process::exit(1); }
-                }
-            }
-        }
-        let ran = if lang == "lang0011" {
-            easy_lang_compiler::ssa::Interp::run_event_loop(&prog)
-        } else {
-            easy_lang_compiler::ssa::Interp::run_program_full(&prog)
-        };
-        match ran {
-            Ok(it) => {
-                // Show the magic-ore display name alongside the stable id (e.g. "Emberhore Flint (faleth)").
-                eprintln!("[{}]", easy_lang_compiler::plugin::display_name(lang.as_str()));
-                for l in &it.output { println!("{}", l); }
-                if lang == "lang0003" { println!("live={}", it.live_objects()); }
-                if lang == "lang0011" { println!("young={} old={}", it.young_live(), it.old_live()); }
-                std::process::exit(0);
-            }
-            Err(e) => { eprintln!("runtime: {}", e); std::process::exit(1); }
-        }
-    }
+    if argv[0] == "--ssa" { cmd_ssa(&argv); return; }
 
     // --wasm <lang> <file> [-o out.wasm]: lower a program to the shared stack IR, then
     // compile it with the pluggable WASM backend (no cranelift) into a portable `.wasm`
     // module. Proves the IR is backend-independent (same IR as the native path).
-    if argv[0] == "--wasm" {
-        let lang_raw = argv.get(1).cloned().unwrap_or_default();
-        let lang = easy_lang_compiler::plugin::resolve_lang(&lang_raw).map(|s| s.to_string()).unwrap_or(lang_raw);
-        let file = match argv.get(2) { Some(f) => f.clone(), None => { eprintln!("usage: easyc --wasm <lang> <file> [-o out.wasm]"); std::process::exit(2); } };
-        let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        let ssa: Result<easy_lang_compiler::ssa::Program, String> = match easy_lang_compiler::plugin::builtin_by_name(lang.as_str()) {
-            Some(pl) => pl.lower_ssa(&src).map_err(|e| format!("{}", e)),
-            None => { eprintln!("unknown language: {}", lang); std::process::exit(2); }
-        };
-        let prog = match ssa { Ok(p) => p, Err(e) => { eprintln!("compile error: {}", e); std::process::exit(1); } };
-        let bytes = match easy_lang_compiler::target::compile_to(&prog, easy_lang_compiler::target::Output::Wasm) {
-            Ok(b) => b,
-            Err(e) => { eprintln!("wasm backend: {}", e); std::process::exit(1); }
-        };
-        let out = if let Some(pos) = argv.iter().position(|a| a == "-o") {
-            argv.get(pos + 1).cloned().unwrap_or_else(|| "out.wasm".to_string())
-        } else { "out.wasm".to_string() };
-        if let Err(e) = std::fs::write(&out, &bytes) { eprintln!("write {}: {}", out, e); std::process::exit(1); }
-        eprintln!("[wasm] wrote {} ({} bytes)", out, bytes.len());
-        std::process::exit(0);
-    }
+    if argv[0] == "--wasm" { cmd_wasm(&argv); return; }
 
     // --earthvm-demo: the EXTERNAL heavy VM hosting multiple language frontends as a
     // service (connect-once, run-many), distinct from the embedded Nodule.
@@ -557,91 +286,11 @@ fn main() {
 
     // --plugins: list the loaded language plugins (the Language-trait registry) with their
     // runtime profile, proving each language is a self-contained unit the core drives.
-    if argv[0] == "--plugins" {
-        // Build the registry from the on-disk manifests if present (proves "install = drop a
-        // manifest in plugins/"), else fall back to the built-in registry.
-        let mut host = None;
-        if let Ok(rd) = std::fs::read_dir("plugins") {
-            let mut files: Vec<(String, String)> = Vec::new();
-            for ent in rd.flatten() {
-                let p = ent.path().join("plugin.toml");
-                if let Ok(text) = std::fs::read_to_string(&p) { files.push((p.to_string_lossy().into_owned(), text)); }
-            }
-            if !files.is_empty() {
-                match easy_lang_compiler::plugin::PluginHost::from_manifests(&files) {
-                    Ok(h) => host = Some(h),
-                    Err(e) => eprintln!("manifest error: {}", e),
-                }
-            }
-        }
-        match host {
-            Some(h) => {
-                // Load any wasm plugin bytes referenced by a manifest with entry = *.wasm.
-                let mut wasm_bytes: Vec<(String, Vec<u8>)> = Vec::new();
-                for m in &h.manifests {
-                    if m.entry.ends_with(".wasm") {
-                        let path = format!("plugins/{}/{}", m.name, m.entry);
-                        match std::fs::read(&path) { Ok(b) => wasm_bytes.push((m.name.clone(), b)), Err(e) => eprintln!("wasm {}: {}", path, e) }
-                    }
-                }
-                let mut reg = easy_lang_compiler::plugin::Registry::new();
-                h.register_all(&mut reg, &wasm_bytes);
-                println!("language plugins from plugins/ ({}); wasm engine: {}", reg.count(), easy_lang_compiler::wasm::ENGINE);
-                for n in reg.names() {
-                    let l = reg.get(&n).unwrap(); let r = l.runtime();
-                    let m = h.find(&n).map(|m| m.entry.as_str()).unwrap_or("?");
-                    println!("  {:<10} .{}  gc={}  kind={:?}  entry={}", l.name(), l.ext(), r.gc.name(), r.kind, m);
-                }
-            }
-            None => {
-                let g = easy_lang_compiler::earthvm::default_earthvm(1_000_000);
-                println!("language plugins builtin ({}):", g.plugins.count());
-                for n in g.plugins.names() { let l = g.plugins.get(&n).unwrap(); let r = l.runtime(); println!("  {:<10} .{}  gc={}  kind={:?}", l.name(), l.ext(), r.gc.name(), r.kind); }
-            }
-        }
-        return;
-    }
+    if argv[0] == "--plugins" { cmd_plugins(&argv); return; }
 
     // --plugin-run <name> <file>: run via any registered plugin (builtin or WASM): check ->
     // lower to shared IR -> run on the shared interpreter. Proves the plugin ABI end to end.
-    if argv[0] == "--plugin-run" {
-        let name = argv.get(1).cloned().unwrap_or_default();
-        let file = match argv.get(2) { Some(f) => f.clone(), None => { eprintln!("usage: easyc --plugin-run <name> <file>"); std::process::exit(2); } };
-        let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        // Build registry from plugins/ (manifests + wasm bytes) if present.
-        let mut reg = easy_lang_compiler::plugin::Registry::new();
-        let mut loaded_from_disk = false;
-        if let Ok(rd) = std::fs::read_dir("plugins") {
-            let mut files = Vec::new();
-            for ent in rd.flatten() {
-                let p = ent.path().join("plugin.toml");
-                if let Ok(text) = std::fs::read_to_string(&p) { files.push((p.to_string_lossy().into_owned(), text)); }
-            }
-            if !files.is_empty() {
-                if let Ok(h) = easy_lang_compiler::plugin::PluginHost::from_manifests(&files) {
-                    let mut wasm = Vec::new();
-                    for m in &h.manifests { if m.entry.ends_with(".wasm") { if let Ok(b) = std::fs::read(format!("plugins/{}/{}", m.name, m.entry)) { wasm.push((m.name.clone(), b)); } } }
-                    h.register_all(&mut reg, &wasm);
-                    loaded_from_disk = true;
-                }
-            }
-        }
-        if !loaded_from_disk { let g = easy_lang_compiler::earthvm::default_earthvm(1_000_000); for n in g.plugins.names() { if let Some(p) = easy_lang_compiler::plugin::builtin_by_name(&n) { reg.add(p); } } }
-        let plugin = match reg.get(&name) { Some(p) => p, None => { eprintln!("no plugin `{}`", name); std::process::exit(2); } };
-        if let Err(e) = plugin.check(&src) { eprintln!("{} rejected: {}", name, e); std::process::exit(1); }
-        // Prefer the canonical SSA pipeline; fall back to the legacy stack IR, then run_typed.
-        if let Ok(ssa) = plugin.lower_ssa(&src) {
-            match easy_lang_compiler::ssa::Interp::run_program(&ssa) {
-                Ok(lines) => { eprintln!("[plugin {} -> ssa]", name); for l in lines { println!("{}", l); } std::process::exit(0); }
-                Err(e) => { eprintln!("runtime: {}", e); std::process::exit(1); }
-            }
-        }
-        // No SSA lowering: typed plugins fall back to their own evaluator.
-        match plugin.run_typed(&src) {
-            Ok(lines) => { for l in lines { println!("{}", l); } std::process::exit(0); }
-            Err(e) => { eprintln!("{}: {}", name, e); std::process::exit(1); }
-        }
-    }
+    if argv[0] == "--plugin-run" { cmd_plugin_run(&argv); return; }
 
     // --plugin-new <name>: scaffold a new WASM language plugin (SDK template + manifest) under
     // plugins/<name>/. Gives authors a ready-to-build starting point.
@@ -723,31 +372,7 @@ fn main() {
     }
 
     // --opal <file.op>: run an Opal (Python-like, bytecode-interpreted) script.
-    if argv[0] == "--opal" {
-        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --opal <file.op>"); std::process::exit(2); } };
-        let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        // Unified SSA pipeline: lower the Opal bytecode DIRECTLY to SSA and run on the SSA
-        // interpreter. The scalar / control-flow / container subset covers ordinary scripts;
-        // generators / async / network (which need suspendable continuations + a TCP host)
-        // make `to_ssa` return `Err`, and we fall back to Opal's own runtime below.
-        if let Ok(ssa) = easy_lang_compiler::opal::to_ssa(&src) {
-            if let Ok(lines) = easy_lang_compiler::ssa::Interp::run_program(&ssa) {
-                eprintln!("[aot] (ssa)");
-                for line in lines { println!("{}", line); }
-                if std::env::var_os("EASYC_GC_STATS").is_some() {
-                    eprintln!("[gc] opal ssa: collected (shared runtime)");
-                }
-                std::process::exit(0);
-            }
-        }
-        // Container/network programs: Opal runs them on its own runtime (shared Nodule heap
-        // + TCP host). Non-network programs already ran on the SSA pipeline above.
-        let mut host = TcpHost;
-        match easy_lang_compiler::opal::run_with_host_nodule(&src, 50_000_000, &mut host) {
-            Ok((o, nod, _d)) => { for line in &o.stdout { println!("{}", line); } maybe_print_gc_stats(&nod); std::process::exit((o.exit & 0xff) as i32); }
-            Err(e) => { eprintln!("opal error: {:?}", e); std::process::exit(1); }
-        }
-    }
+    if argv[0] == "--opal" { cmd_opal(&argv); return; }
     // --kael <file.kael> [--import lib] [-o out] [--target linux]: compile a Kael (Kotlin-like) program
     // to a native ELF, optionally linking exported functions from other core languages (their SSA is
     // linked in via `Program::link`, so a Kael app can call a Faleth/Ruven/... `export fn`).
@@ -840,86 +465,23 @@ fn main() {
         }
     }
     // --diamond <file.dia>: run Diamond (type classes + lazy evaluation).
-    if argv[0] == "--diamond" {
-        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --diamond <file.dia>"); std::process::exit(2); } };
-        let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        match easy_lang_compiler::diamond::run(&src) {
-            Ok(lines) => { for l in lines { println!("{}", l); } std::process::exit(0); }
-            Err(e) => { eprintln!("diamond error: {}", e); std::process::exit(1); }
-        }
-    }
+    if argv[0] == "--diamond" { run_script_lang(&argv, "--diamond", "diamond", "dia"); }
     // --amber <file.amb>: run Amber (event loop + microtasks + generational GC).
-    if argv[0] == "--amber" {
-        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --amber <file.amb>"); std::process::exit(2); } };
-        let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        match easy_lang_compiler::amber::run(&src) {
-            Ok(lines) => { for l in lines { println!("{}", l); } std::process::exit(0); }
-            Err(e) => { eprintln!("amber error: {}", e); std::process::exit(1); }
-        }
-    }
+    if argv[0] == "--amber" { run_script_lang(&argv, "--amber", "amber", "amb"); }
     // --fluorite <file.flu>: run Fluorite (algebraic effects + handlers + resume).
-    if argv[0] == "--fluorite" {
-        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --fluorite <file.flu>"); std::process::exit(2); } };
-        let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        match easy_lang_compiler::fluorite::run(&src) {
-            Ok(lines) => { for l in lines { println!("{}", l); } std::process::exit(0); }
-            Err(e) => { eprintln!("fluorite error: {}", e); std::process::exit(1); }
-        }
-    }
+    if argv[0] == "--fluorite" { run_script_lang(&argv, "--fluorite", "fluorite", "flu"); }
     // --onyx <file.onyx>: run Onyx (isolate actors + supervision + selective receive).
-    if argv[0] == "--onyx" {
-        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --onyx <file.onyx>"); std::process::exit(2); } };
-        let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        match easy_lang_compiler::onyx::run(&src) {
-            Ok(lines) => { for l in lines { println!("{}", l); } std::process::exit(0); }
-            Err(e) => { eprintln!("onyx error: {}", e); std::process::exit(1); }
-        }
-    }
+    if argv[0] == "--onyx" { run_script_lang(&argv, "--onyx", "onyx", "onyx"); }
     // --tourmaline <file.tou>: run Tourmaline (n-dim arrays + broadcast + multiple dispatch).
-    if argv[0] == "--tourmaline" {
-        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --tourmaline <file.tou>"); std::process::exit(2); } };
-        let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        match easy_lang_compiler::tourmaline::run(&src) {
-            Ok(lines) => { for l in lines { println!("{}", l); } std::process::exit(0); }
-            Err(e) => { eprintln!("tourmaline error: {}", e); std::process::exit(1); }
-        }
-    }
+    if argv[0] == "--tourmaline" { run_script_lang(&argv, "--tourmaline", "tourmaline", "tou"); }
     // --slate <file.slt>: run Slate (persistent immutable structures + STM transactions).
-    if argv[0] == "--slate" {
-        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --slate <file.slt>"); std::process::exit(2); } };
-        let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        match easy_lang_compiler::slate::run(&src) {
-            Ok(lines) => { for l in lines { println!("{}", l); } std::process::exit(0); }
-            Err(e) => { eprintln!("slate error: {}", e); std::process::exit(1); }
-        }
-    }
+    if argv[0] == "--slate" { run_script_lang(&argv, "--slate", "slate", "slt"); }
     // --mica <file.mic>: run Mica (structural + gradual typing).
-    if argv[0] == "--mica" {
-        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --mica <file.mic>"); std::process::exit(2); } };
-        let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        match easy_lang_compiler::mica::run(&src) {
-            Ok(lines) => { for l in lines { println!("{}", l); } std::process::exit(0); }
-            Err(e) => { eprintln!("mica error: {}", e); std::process::exit(1); }
-        }
-    }
+    if argv[0] == "--mica" { run_script_lang(&argv, "--mica", "mica", "mic"); }
     // --spinel <file.spn>: run Spinel (implicit/`given` type-class resolution).
-    if argv[0] == "--spinel" {
-        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --spinel <file.spn>"); std::process::exit(2); } };
-        let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        match easy_lang_compiler::spinel::run(&src) {
-            Ok(lines) => { for l in lines { println!("{}", l); } std::process::exit(0); }
-            Err(e) => { eprintln!("spinel error: {}", e); std::process::exit(1); }
-        }
-    }
+    if argv[0] == "--spinel" { run_script_lang(&argv, "--spinel", "spinel", "spn"); }
     // --obsidian <file.obs>: run Obsidian (Hindley-Milner inference + modules/functors).
-    if argv[0] == "--obsidian" {
-        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --obsidian <file.obs>"); std::process::exit(2); } };
-        let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        match easy_lang_compiler::obsidian::run(&src) {
-            Ok(lines) => { for l in lines { println!("{}", l); } std::process::exit(0); }
-            Err(e) => { eprintln!("obsidian error: {}", e); std::process::exit(1); }
-        }
-    }
+    if argv[0] == "--obsidian" { run_script_lang(&argv, "--obsidian", "obsidian", "obs"); }
     // --opal-bc <file.op>: print the Opal bytecode (disassembly).
     if argv[0] == "--opal-bc" {
         let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --opal-bc <file.op>"); std::process::exit(2); } };
@@ -1142,6 +704,372 @@ fn main() {
         Err(e) => { eprintln!("compile error: {}", e); std::process::exit(1); }
     }
 }
+/// CLI: --gorn
+fn cmd_gorn(argv: &[String]) {
+        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --gorn <file.bas> [-o out] [--target linux]"); std::process::exit(2); } };
+        let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
+        let mut out: Option<String> = None;
+        let mut target = easy_elf::Target::Easyos;
+        let mut imports: Vec<String> = Vec::new();
+        let mut j = 2;
+        while j < argv.len() {
+            match argv[j].as_str() {
+                "-o" => { out = argv.get(j + 1).cloned(); j += 2; }
+                "--import" => { imports.push(argv.get(j + 1).cloned().unwrap_or_default()); j += 2; }
+                "--target" => { target = if argv.get(j + 1).map(|s| s == "linux").unwrap_or(false) { easy_elf::Target::Linux } else { easy_elf::Target::Easyos }; j += 2; }
+                other => { eprintln!("unknown arg: {}", other); std::process::exit(2); }
+            }
+        }
+        let faleth_src = match easy_lang_compiler::lang0004::to_flint(&src) { Ok(f) => f, Err(e) => { eprintln!("lang0004: {}", e); std::process::exit(1); } };
+        let out = out.unwrap_or_else(|| format!("{}.elf", file.strip_suffix(".bas").unwrap_or(file)));
+        let result = if imports.is_empty() {
+            easy_lang_compiler::compile_source_for(&faleth_src, target)
+        } else {
+            let mut sources = Vec::new();
+            for ip in &imports {
+                match std::fs::read_to_string(ip) {
+                    Ok(s2) => { let name = std::path::Path::new(ip).file_stem().and_then(|s| s.to_str()).unwrap_or("m").to_string(); sources.push((name, s2)); }
+                    Err(e) => { eprintln!("import read ({}): {}", ip, e); std::process::exit(1); }
+                }
+            }
+            easy_lang_compiler::compile_source_with_modules(&faleth_src, &sources, target)
+        };
+        match result {
+            Ok(elf) => { if let Err(e) = std::fs::write(&out, &elf) { eprintln!("write: {}", e); std::process::exit(1); } println!("compiled {} -> {} ({} bytes, runtime included)", file, out, elf.len()); }
+            Err(e) => { eprintln!("compile error: {}", e); std::process::exit(1); }
+        }
+}
+
+/// CLI: --ssa
+fn cmd_ssa(argv: &[String]) {
+        // Languages are named by their magic family name (case-insensitive); the old short ids are
+        // still accepted as aliases so existing scripts keep working.
+        let raw = argv.get(1).cloned().unwrap_or_default();
+        let lang = easy_lang_compiler::plugin::resolve_lang(&raw).unwrap_or_else(|| { eprintln!("--ssa: unknown language `{}` — core names: Faleth|Kael|Ruven|Sylth|Gorn (+ frozen probe names)", raw); std::process::exit(2); }).to_string();
+        let file = match argv.get(2) { Some(f) => f.clone(), None => { eprintln!("usage: easyc --ssa <name> <file>"); std::process::exit(2); } };
+        let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
+        // Enable legacy probes when a (non-core) probe name/alias is requested.
+        let prog = match easy_lang_compiler::plugin::builtin_by_name(lang.as_str()) {
+            Some(pl) => pl.lower_ssa(&src).map_err(|e| format!("{}", e)),
+            None => { eprintln!("--ssa: unknown language `{}`", raw); std::process::exit(2); }
+        };
+        let mut prog = match prog { Ok(p) => p, Err(e) => { eprintln!("{}: {}", easy_lang_compiler::plugin::lang_label(&lang), e); std::process::exit(1); } };
+        // --import <file.fl> ... : link Flint-written modules into this program at the SSA
+        // level (generic "any language reuses the Flint stdlib"). name = file stem.
+        for j in 3..argv.len() {
+            if argv[j].as_str() == "--import" {
+                if let Some(imp) = argv.get(j + 1) {
+                    let msrc = match std::fs::read_to_string(imp) { Ok(x) => x, Err(e) => { eprintln!("import read ({}): {}", imp, e); std::process::exit(1); } };
+                    let name = std::path::Path::new(imp).file_stem().and_then(|s| s.to_str()).unwrap_or("m").to_string();
+                    let module = match easy_lang_compiler::lang0000_ssa::lower_ssa(&msrc) { Ok(p) => p, Err(e) => { eprintln!("import lower ({}): {}", imp, e); std::process::exit(1); } };
+                    if let Err(e) = prog.link(&format!("{}_", name), module) { eprintln!("link ({}): {}", imp, e); std::process::exit(1); }
+                }
+            }
+        }
+        let ran = if lang == "lang0011" {
+            easy_lang_compiler::ssa::Interp::run_event_loop(&prog)
+        } else {
+            easy_lang_compiler::ssa::Interp::run_program_full(&prog)
+        };
+        match ran {
+            Ok(it) => {
+                // Show the magic-ore display name alongside the stable id (e.g. "Emberhore Flint (faleth)").
+                eprintln!("[{}]", easy_lang_compiler::plugin::display_name(lang.as_str()));
+                for l in &it.output { println!("{}", l); }
+                if lang == "lang0003" { println!("live={}", it.live_objects()); }
+                if lang == "lang0011" { println!("young={} old={}", it.young_live(), it.old_live()); }
+                std::process::exit(0);
+            }
+            Err(e) => { eprintln!("runtime: {}", e); std::process::exit(1); }
+        }
+    }
+
+/// CLI: --plugin-run
+fn cmd_plugin_run(argv: &[String]) {
+        let name = argv.get(1).cloned().unwrap_or_default();
+        let file = match argv.get(2) { Some(f) => f.clone(), None => { eprintln!("usage: easyc --plugin-run <name> <file>"); std::process::exit(2); } };
+        let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
+        // Build registry from plugins/ (manifests + wasm bytes) if present.
+        let mut reg = easy_lang_compiler::plugin::Registry::new();
+        let mut loaded_from_disk = false;
+        if let Ok(rd) = std::fs::read_dir("plugins") {
+            let mut files = Vec::new();
+            for ent in rd.flatten() {
+                let p = ent.path().join("plugin.toml");
+                if let Ok(text) = std::fs::read_to_string(&p) { files.push((p.to_string_lossy().into_owned(), text)); }
+            }
+            if !files.is_empty() {
+                if let Ok(h) = easy_lang_compiler::plugin::PluginHost::from_manifests(&files) {
+                    let mut wasm = Vec::new();
+                    for m in &h.manifests { if m.entry.ends_with(".wasm") { if let Ok(b) = std::fs::read(format!("plugins/{}/{}", m.name, m.entry)) { wasm.push((m.name.clone(), b)); } } }
+                    h.register_all(&mut reg, &wasm);
+                    loaded_from_disk = true;
+                }
+            }
+        }
+        if !loaded_from_disk { let g = easy_lang_compiler::earthvm::default_earthvm(1_000_000); for n in g.plugins.names() { if let Some(p) = easy_lang_compiler::plugin::builtin_by_name(&n) { reg.add(p); } } }
+        let plugin = match reg.get(&name) { Some(p) => p, None => { eprintln!("no plugin `{}`", name); std::process::exit(2); } };
+        if let Err(e) = plugin.check(&src) { eprintln!("{} rejected: {}", name, e); std::process::exit(1); }
+        // Prefer the canonical SSA pipeline; fall back to the legacy stack IR, then run_typed.
+        if let Ok(ssa) = plugin.lower_ssa(&src) {
+            match easy_lang_compiler::ssa::Interp::run_program(&ssa) {
+                Ok(lines) => { eprintln!("[plugin {} -> ssa]", name); for l in lines { println!("{}", l); } std::process::exit(0); }
+                Err(e) => { eprintln!("runtime: {}", e); std::process::exit(1); }
+            }
+        }
+        // No SSA lowering: typed plugins fall back to their own evaluator.
+        match plugin.run_typed(&src) {
+            Ok(lines) => { for l in lines { println!("{}", l); } std::process::exit(0); }
+            Err(e) => { eprintln!("{}: {}", name, e); std::process::exit(1); }
+        }
+    }
+
+/// CLI: --wasm
+fn cmd_wasm(argv: &[String]) {
+        let lang_raw = argv.get(1).cloned().unwrap_or_default();
+        let lang = easy_lang_compiler::plugin::resolve_lang(&lang_raw).map(|s| s.to_string()).unwrap_or(lang_raw);
+        let file = match argv.get(2) { Some(f) => f.clone(), None => { eprintln!("usage: easyc --wasm <lang> <file> [-o out.wasm]"); std::process::exit(2); } };
+        let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
+        let ssa: Result<easy_lang_compiler::ssa::Program, String> = match easy_lang_compiler::plugin::builtin_by_name(lang.as_str()) {
+            Some(pl) => pl.lower_ssa(&src).map_err(|e| format!("{}", e)),
+            None => { eprintln!("unknown language: {}", lang); std::process::exit(2); }
+        };
+        let prog = match ssa { Ok(p) => p, Err(e) => { eprintln!("compile error: {}", e); std::process::exit(1); } };
+        let bytes = match easy_lang_compiler::target::compile_to(&prog, easy_lang_compiler::target::Output::Wasm) {
+            Ok(b) => b,
+            Err(e) => { eprintln!("wasm backend: {}", e); std::process::exit(1); }
+        };
+        let out = if let Some(pos) = argv.iter().position(|a| a == "-o") {
+            argv.get(pos + 1).cloned().unwrap_or_else(|| "out.wasm".to_string())
+        } else { "out.wasm".to_string() };
+        if let Err(e) = std::fs::write(&out, &bytes) { eprintln!("write {}: {}", out, e); std::process::exit(1); }
+        eprintln!("[wasm] wrote {} ({} bytes)", out, bytes.len());
+        std::process::exit(0);
+    }
+
+/// CLI: --run
+fn cmd_run(argv: &[String]) {
+        // --run executes a language on the shared runtime.
+        // them for this path (normal compile/ssa of core languages is unaffected).
+        // Accept a family name (case-insensitive) or the legacy short id.
+        let raw = argv.get(1).cloned().unwrap_or_default();
+        let lang = easy_lang_compiler::plugin::resolve_lang(&raw).unwrap_or_else(|| { eprintln!("--run: unknown language `{}` — core names: Faleth|Kael|Ruven|Sylth|Gorn", raw); std::process::exit(2); }).to_string();
+        eprintln!("[{}]", easy_lang_compiler::plugin::display_name(&lang));
+        let file = match argv.get(2) { Some(f) => f.clone(), None => { eprintln!("usage: easyc --run <name> <file>"); std::process::exit(2); } };
+        let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
+        // EVERY language lowers directly to SSA via its canonical frontend (no stack IR,
+        // no per-language conversion). Opal falls back to its runtime only for the
+        // generator/async/network subset that has no SSA model.
+        let ssa = match easy_lang_compiler::plugin::builtin_by_name(lang.as_str()) {
+            Some(p) => match p.lower_ssa(&src) { Ok(prog) => prog, Err(e) => { eprintln!("compile error: {}", e); std::process::exit(1); } },
+            None => { eprintln!("unknown language: {}", lang); std::process::exit(2); }
+        };
+        match easy_lang_compiler::ssa::Interp::run_program(&ssa) {
+            Ok(lines) => { eprintln!("[aot] (ssa)"); for l in lines { println!("{}", l); } std::process::exit(0); }
+            Err(e) => { eprintln!("runtime error: {}", e); std::process::exit(1); }
+        }
+    }
+
+/// CLI: --opal
+fn cmd_opal(argv: &[String]) {
+        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --opal <file.op>"); std::process::exit(2); } };
+        let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
+        // Unified SSA pipeline: lower the Opal bytecode DIRECTLY to SSA and run on the SSA
+        // interpreter. The scalar / control-flow / container subset covers ordinary scripts;
+        // generators / async / network (which need suspendable continuations + a TCP host)
+        // make `to_ssa` return `Err`, and we fall back to Opal's own runtime below.
+        if let Ok(ssa) = easy_lang_compiler::opal::to_ssa(&src) {
+            if let Ok(lines) = easy_lang_compiler::ssa::Interp::run_program(&ssa) {
+                eprintln!("[aot] (ssa)");
+                for line in lines { println!("{}", line); }
+                if std::env::var_os("EASYC_GC_STATS").is_some() {
+                    eprintln!("[gc] opal ssa: collected (shared runtime)");
+                }
+                std::process::exit(0);
+            }
+        }
+        // Container/network programs: Opal runs them on its own runtime (shared Nodule heap
+        // + TCP host). Non-network programs already ran on the SSA pipeline above.
+        let mut host = TcpHost;
+        match easy_lang_compiler::opal::run_with_host_nodule(&src, 50_000_000, &mut host) {
+            Ok((o, nod, _d)) => { for line in &o.stdout { println!("{}", line); } maybe_print_gc_stats(&nod); std::process::exit((o.exit & 0xff) as i32); }
+            Err(e) => { eprintln!("opal error: {:?}", e); std::process::exit(1); }
+        }
+    }
+
+/// CLI: --abi-check
+fn cmd_abi_check(argv: &[String]) {
+        // host version argument is "MAJOR" or "MAJOR.MINOR" (default minor = 0).
+        let (path, host_major, host_minor) = match (argv.get(1), argv.get(2)) {
+            (Some(a), Some(v)) => {
+                let (maj, min) = match v.split_once('.') {
+                    Some((a, b)) => (a.parse::<u32>().ok(), b.parse::<u32>().ok()),
+                    None => (v.parse::<u32>().ok(), Some(0)),
+                };
+                match (maj, min) {
+                    (Some(maj), Some(min)) => (a, maj, min),
+                    _ => { eprintln!("usage: easyc --abi-check <descriptor.txt> <host-major[.minor]>"); std::process::exit(2); }
+                }
+            }
+            _ => { eprintln!("usage: easyc --abi-check <descriptor.txt> <host-major[.minor]>"); std::process::exit(2); }
+        };
+        let desc = std::fs::read_to_string(path).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
+        let (lib_major, lib_minor) = match easy_lang_compiler::library::parse_descriptor_version(&desc) {
+            Some(v) => v,
+            None => { eprintln!("REJECT: descriptor has no abi_version line"); std::process::exit(4); }
+        };
+        // Build a host view of the library's ABI version and run the same rule the runtime uses.
+        let mut abi_view = easy_lang_compiler::library::library_abi(&easy_lang_compiler::frontend::Program { funcs: Vec::new(), structs: Vec::new(), entry_off: 0 });
+        abi_view.major = lib_major; abi_view.minor = lib_minor;
+        match abi_view.check_compatible(host_major, host_minor) {
+            Ok(()) => println!("OK: library abi {}.{} compatible with host {}.{}", lib_major, lib_minor, host_major, host_minor),
+            Err(e) => { eprintln!("REJECT: {:?}", e); std::process::exit(3); }
+        }
+}
+
+/// CLI: --layout
+fn cmd_layout(argv: &[String]) {
+        let (sp, tn) = match (argv.get(1), argv.get(2)) {
+            (Some(a), Some(b)) => (a, b),
+            _ => { eprintln!("usage: easyc --layout <schema> <type>"); std::process::exit(2); }
+        };
+        let src = std::fs::read_to_string(sp).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1) });
+        let env = easy_lang_compiler::schema::parse(&src).unwrap_or_else(|e| { eprintln!("schema: {}", e); std::process::exit(1) });
+        if let Some(easy_lang_compiler::types::TypeDef::Struct { fields, .. }) = env.get(tn) {
+            match easy_lang_compiler::abi::struct_layout(&env, tn, &mut Vec::new()) {
+                Ok(sl) => {
+                    println!("struct {}  size={} align={}", tn, sl.layout.size, sl.layout.align);
+                    for (f, off, t) in &sl.fields {
+                        println!("  +{:<3} {}: {}", off, f, easy_lang_compiler::types::type_name(t));
+                    }
+                }
+                Err(e) => { eprintln!("layout error: {:?}", e); std::process::exit(1); }
+            }
+            let _ = fields;
+        } else {
+            // non-struct: just print size/align
+            match easy_lang_compiler::abi::layout_of(&env, &easy_lang_compiler::types::Type::Named(tn.to_string())) {
+                Ok(l) => println!("{tn}  size={} align={}", l.size, l.align),
+                Err(e) => { eprintln!("layout error: {:?}", e); std::process::exit(1); }
+            }
+        }
+}
+
+/// CLI: --check-calls
+fn cmd_check_calls(argv: &[String]) {
+        let (sp, iname, file) = match (argv.get(1), argv.get(2), argv.get(3)) {
+            (Some(a), Some(b), Some(c)) => (a, b, c),
+            _ => { eprintln!("usage: easyc --check-calls <schema> <iface> <file.fl>"); std::process::exit(2); }
+        };
+        let schema_src = std::fs::read_to_string(sp).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1) });
+        let env = easy_lang_compiler::schema::parse(&schema_src).unwrap_or_else(|e| { eprintln!("schema: {}", e); std::process::exit(1) });
+        let prog = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1) });
+        // derive bindings from `let <name>: <Iface>` let-annotations matching iface
+        let binds: Vec<(String, String)> = easy_lang_compiler::interop::scan_lets(&prog)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|l| match l.ty { easy_lang_compiler::types::Type::Named(n) if &n == iname => Some((l.name, n)), _ => None })
+            .collect();
+        match easy_lang_compiler::callcheck::check_calls(&env, &binds, &prog) {
+            Ok(calls) => {
+                println!("OK: {} call(s) type-checked against interface {}", calls.len(), iname);
+                for c in &calls { println!("  {}.{}({} arg(s))", c.recv, c.method, c.args.len()); }
+            }
+            Err(e) => { eprintln!("call type error: {:?}", e); std::process::exit(1); }
+        }
+}
+
+/// CLI: --gen-stubs
+fn cmd_gen_stubs(argv: &[String]) {
+        let (sp, iname) = match (argv.get(1), argv.get(2)) {
+            (Some(a), Some(b)) => (a, b),
+            _ => { eprintln!("usage: easyc --gen-stubs <schema> <interface>"); std::process::exit(2); }
+        };
+        let schema_src = std::fs::read_to_string(sp).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1) });
+        let env = easy_lang_compiler::schema::parse(&schema_src).unwrap_or_else(|e| { eprintln!("schema: {}", e); std::process::exit(1) });
+        match easy_lang_compiler::stub::Interface::new(&env, iname) {
+            Ok(i) => {
+                println!("// generated client+server stubs for interface `{}` ({} methods)", iname, i.methods.len());
+                for (id, m) in i.methods.iter().enumerate() {
+                    let params: Vec<String> = m.params.iter().map(|(n,t)| format!("{}: {}", n, easy_lang_compiler::types::type_name(t))).collect();
+                    let ret = m.ret.as_ref().map(|t| easy_lang_compiler::types::type_name(t)).unwrap_or_else(|| "()".into());
+                    println!("//   {id}: {}({}) -> {}", m.name, params.join(", "), ret);
+                }
+                println!("// client: iface.client_encode(method_id, args) -> bytes; send over transport");
+                println!("// server: serve_one(&iface, &mut handler, req) -> reply bytes");
+            }
+            Err(e) => { eprintln!("stub error: {:?}", e); std::process::exit(1); }
+        }
+}
+
+/// CLI: --plugins
+fn cmd_plugins(argv: &[String]) {
+        // Build the registry from the on-disk manifests if present (proves "install = drop a
+        // manifest in plugins/"), else fall back to the built-in registry.
+        let mut host = None;
+        if let Ok(rd) = std::fs::read_dir("plugins") {
+            let mut files: Vec<(String, String)> = Vec::new();
+            for ent in rd.flatten() {
+                let p = ent.path().join("plugin.toml");
+                if let Ok(text) = std::fs::read_to_string(&p) { files.push((p.to_string_lossy().into_owned(), text)); }
+            }
+            if !files.is_empty() {
+                match easy_lang_compiler::plugin::PluginHost::from_manifests(&files) {
+                    Ok(h) => host = Some(h),
+                    Err(e) => eprintln!("manifest error: {}", e),
+                }
+            }
+        }
+        match host {
+            Some(h) => {
+                // Load any wasm plugin bytes referenced by a manifest with entry = *.wasm.
+                let mut wasm_bytes: Vec<(String, Vec<u8>)> = Vec::new();
+                for m in &h.manifests {
+                    if m.entry.ends_with(".wasm") {
+                        let path = format!("plugins/{}/{}", m.name, m.entry);
+                        match std::fs::read(&path) { Ok(b) => wasm_bytes.push((m.name.clone(), b)), Err(e) => eprintln!("wasm {}: {}", path, e) }
+                    }
+                }
+                let mut reg = easy_lang_compiler::plugin::Registry::new();
+                h.register_all(&mut reg, &wasm_bytes);
+                println!("language plugins from plugins/ ({}); wasm engine: {}", reg.count(), easy_lang_compiler::wasm::ENGINE);
+                for n in reg.names() {
+                    let l = reg.get(&n).unwrap(); let r = l.runtime();
+                    let m = h.find(&n).map(|m| m.entry.as_str()).unwrap_or("?");
+                    println!("  {:<10} .{}  gc={}  kind={:?}  entry={}", l.name(), l.ext(), r.gc.name(), r.kind, m);
+                }
+            }
+            None => {
+                let g = easy_lang_compiler::earthvm::default_earthvm(1_000_000);
+                println!("language plugins builtin ({}):", g.plugins.count());
+                for n in g.plugins.names() { let l = g.plugins.get(&n).unwrap(); let r = l.runtime(); println!("  {:<10} .{}  gc={}  kind={:?}", l.name(), l.ext(), r.gc.name(), r.kind); }
+            }
+        }
+}
+
+/// Shared driver for the docs-only family scripts: `easyc --<flag> <file.ext>` reads the file, runs
+/// the module's `run`, prints its lines, and exits. Collapses nine identical CLI blocks into one.
+fn run_script_lang(argv: &[String], flag: &str, modname: &str, ext: &str) {
+    let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc {} <file.{}>", flag, ext); std::process::exit(2); } };
+    let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
+    let res = match modname {
+        "diamond" => easy_lang_compiler::diamond::run(&src),
+        "amber" => easy_lang_compiler::amber::run(&src),
+        "fluorite" => easy_lang_compiler::fluorite::run(&src),
+        "onyx" => easy_lang_compiler::onyx::run(&src),
+        "tourmaline" => easy_lang_compiler::tourmaline::run(&src),
+        "slate" => easy_lang_compiler::slate::run(&src),
+        "mica" => easy_lang_compiler::mica::run(&src),
+        "spinel" => easy_lang_compiler::spinel::run(&src),
+        "obsidian" => easy_lang_compiler::obsidian::run(&src),
+        _ => { eprintln!("internal: unknown script language {}", modname); std::process::exit(1); }
+    };
+    match res {
+        Ok(lines) => { for l in lines { println!("{}", l); } std::process::exit(0); }
+        Err(e) => { eprintln!("{} error: {}", modname, e); std::process::exit(1); }
+    }
+}
+
 
 /// Print per-domain GC stats if `EASYC_GC_STATS` is set (any non-empty value).
 fn maybe_print_gc_stats(nod: &easy_lang_compiler::nodule::Nodule) {
@@ -2428,3 +2356,66 @@ mod wasm_plugin_bin_tests {
         assert!(format!("{}", e).contains("wasmi"), "engine error is actionable: {}", e);
     }
 }
+
+// A real TCP host for Opal scripts (its stdlib networking), used by --opal.
+// A real TCP host for Opal scripts (its stdlib networking), used by --opal.
+struct TcpHost;
+impl easy_lang_compiler::opal::Host for TcpHost {
+    fn net_connect(&mut self, port: i64) -> i64 {
+        use std::io::Write;
+        match std::net::TcpStream::connect(("127.0.0.1", port as u16)) {
+            Ok(mut s) => { let _ = s.write_all(b""); /* keep stream in a table */ HOST_CONNS.with(|c| { let mut v = c.borrow_mut(); v.push(Some(s)); (v.len() - 1) as i64 }) }
+            Err(_) => -1,
+        }
+    }
+    fn net_send(&mut self, fd: i64, msg: &str) -> i64 {
+        use std::io::Write;
+        HOST_CONNS.with(|c| {
+            let mut v = c.borrow_mut();
+            if let Some(Some(s)) = v.get_mut(fd as usize) {
+                match s.write_all(msg.as_bytes()).and_then(|_| s.write_all(b"\n")) { Ok(_) => msg.len() as i64, Err(_) => -1 }
+            } else { -1 }
+        })
+    }
+    fn net_recv_line(&mut self, fd: i64) -> String {
+        use std::io::{BufRead, BufReader};
+        HOST_CONNS.with(|c| {
+            let v = c.borrow();
+            if let Some(Some(s)) = v.get(fd as usize) {
+                if let Ok(clone) = s.try_clone() {
+                    let mut line = String::new();
+                    let _ = BufReader::new(clone).read_line(&mut line);
+                    return line.trim_end_matches('\n').to_string();
+                }
+            }
+            String::new()
+        })
+    }
+    fn net_close(&mut self, fd: i64) -> i64 {
+        HOST_CONNS.with(|c| { let mut v = c.borrow_mut(); if (fd as usize) < v.len() { v[fd as usize] = None; } 0 })
+    }
+    fn net_try_recv_line(&mut self, fd: i64) -> Option<String> {
+        use std::io::Read;
+        HOST_CONNS.with(|c| {
+            let v = c.borrow();
+            if let Some(Some(s)) = v.get(fd as usize) {
+                if let Ok(mut clone) = s.try_clone() {
+                    let _ = clone.set_nonblocking(true);
+                    let mut buf = [0u8; 1];
+                    let mut line = String::new();
+                    loop {
+                        match clone.read(&mut buf) {
+                            Ok(0) => break,             // EOF → return what we have
+                            Ok(_) => { if buf[0] == b'\n' { return Some(line); } line.push(buf[0] as char); }
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                            Err(_) => break,
+                        }
+                    }
+                    if !line.is_empty() { Some(line) } else { None }
+                } else { None }
+            } else { None }
+        })
+    }
+}
+
+thread_local! { static HOST_CONNS: std::cell::RefCell<Vec<Option<std::net::TcpStream>>> = std::cell::RefCell::new(Vec::new()); }

@@ -619,139 +619,7 @@ fn stmt(p: &mut Parser, c: &mut Compiler) -> Result<(), OpalError> {
             patch_all(c, &end);
             Ok(())
         }
-        Some(Tok::For) => {
-            // for VAR in range(a[,b]) { body }   or   for VAR in listexpr { body }
-            p.i += 1;
-            let var = match p.bump() { Some(Tok::Ident(s)) => s, o => return Err(OpalError::Parse(format!("for: variable, got {:?}", o))) };
-            // optional second target for `for k, v in d.items()` (destructure each pair)
-            let var2: Option<String> = if matches!(p.peek(), Some(Tok::Comma)) {
-                p.i += 1;
-                match p.bump() { Some(Tok::Ident(s)) => Some(s), o => return Err(OpalError::Parse(format!("for: second variable, got {:?}", o))) }
-            } else { None };
-            p.eat(&Tok::In)?;
-            // Is it range(...)?
-            let is_range = matches!(p.peek(), Some(Tok::Ident(n)) if n == "range") && var2.is_none();
-            if is_range {
-                let vslot = c.declare(&var);
-                let etmp = c.declare("__for_end");
-                p.i += 1; p.eat(&Tok::LParen)?;
-                expr(p, c)?;
-                let has_two = matches!(p.peek(), Some(Tok::Comma));
-                if has_two {
-                    p.i += 1; expr(p, c)?; p.eat(&Tok::RParen)?;
-                    c.emit(Instr::Store(etmp));
-                    c.emit(Instr::Store(vslot));
-                } else {
-                    p.eat(&Tok::RParen)?;
-                    c.emit(Instr::Store(etmp));
-                    c.emit(Instr::PushInt(0)); c.emit(Instr::Store(vslot));
-                }
-                let head = c.code.len() as u32;
-                c.emit(Instr::Load(vslot));
-                c.emit(Instr::Load(etmp));
-                c.emit(Instr::Lt);
-                let jz = c.emit(Instr::Jz(0));
-                c.loops.push((Vec::new(), Vec::new(), 0));
-                c.push_scope(); p.eat(&Tok::LBrace)?;
-                while p.peek() != Some(&Tok::RBrace) { stmt(p, c)?; }
-                p.eat(&Tok::RBrace)?; c.pop_scope();
-                let inc_pc = c.code.len() as u32;
-                c.emit(Instr::Load(vslot)); c.emit(Instr::PushInt(1)); c.emit(Instr::Add); c.emit(Instr::Store(vslot));
-                c.emit(Instr::Jmp(head));
-                let else_start = c.code.len() as u32;
-                if let Some(Tok::Else) = p.peek() {
-                    p.i += 1;
-                    c.push_scope(); p.eat(&Tok::LBrace)?;
-                    while p.peek() != Some(&Tok::RBrace) { stmt(p, c)?; }
-                    p.eat(&Tok::RBrace)?; c.pop_scope();
-                }
-                let end = c.code.len() as u32;
-                let (breaks, conts, _) = c.loops.pop().unwrap();
-                for j in breaks { if let Instr::Jmp(t) = &mut c.code[j] { *t = end; } }
-                for j in conts { if let Instr::Jmp(t) = &mut c.code[j] { *t = inc_pc; } }
-                if let Instr::Jz(t) = &mut c.code[jz] { *t = else_start; }
-                Ok(())
-            } else {
-                // Is the iterable a generator call `genname(...)`? Then iterate lazily.
-                let is_gen_iter = matches!(p.peek(), Some(Tok::Ident(n)) if c.protos.get(*c.fns.get(n).unwrap_or(&u16::MAX) as usize).map(|pp| pp.is_gen).unwrap_or(false))
-                    && matches!(p.t.get(p.i + 1), Some(Tok::LParen));
-                if is_gen_iter {
-                    // g = genname(args); loop { (v, ok)=GenNext(g); if !ok break; VAR=v; body }
-                    let gslot = c.declare("__for_gen");
-                    expr(p, c)?; c.emit(Instr::Store(gslot));
-                    let vslot = c.declare(&var);
-                    let okslot = c.declare("__for_genok");
-                    let head = c.code.len() as u32;
-                    c.emit(Instr::Load(gslot)); c.emit(Instr::GenNext);   // value, ok
-                    c.emit(Instr::Store(okslot));                          // pop ok -> value on stack
-                    c.emit(Instr::Store(vslot));                           // pop value -> var
-                    c.emit(Instr::Load(okslot));
-                    let jz = c.emit(Instr::Jz(0));
-                    c.loops.push((Vec::new(), Vec::new(), 0));
-                    c.push_scope(); p.eat(&Tok::LBrace)?;
-                    while p.peek() != Some(&Tok::RBrace) { stmt(p, c)?; }
-                    p.eat(&Tok::RBrace)?; c.pop_scope();
-                    let inc_pc = c.code.len() as u32;
-                    c.emit(Instr::Jmp(head));
-                    let else_start = c.code.len() as u32;
-                    if let Some(Tok::Else) = p.peek() {
-                        p.i += 1;
-                        c.push_scope(); p.eat(&Tok::LBrace)?;
-                        while p.peek() != Some(&Tok::RBrace) { stmt(p, c)?; }
-                        p.eat(&Tok::RBrace)?; c.pop_scope();
-                    }
-                    let end = c.code.len() as u32;
-                    let (breaks, conts, _) = c.loops.pop().unwrap();
-                    for j in breaks { if let Instr::Jmp(t) = &mut c.code[j] { *t = end; } }
-                    for j in conts { if let Instr::Jmp(t) = &mut c.code[j] { *t = inc_pc; } }
-                    if let Instr::Jz(t) = &mut c.code[jz] { *t = else_start; }
-                    return Ok(());
-                }
-                // for VAR in <listexpr>: iterate elements
-                let lslot = c.declare("__for_list");
-                let islot = c.declare("__for_i");
-                expr(p, c)?; c.emit(Instr::Store(lslot));
-                c.emit(Instr::PushInt(0)); c.emit(Instr::Store(islot));
-                let vslot = c.declare(&var);
-                let v2slot = var2.as_ref().map(|n| c.declare(n));
-                let head = c.code.len() as u32;
-                // i < len(list)
-                c.emit(Instr::Load(islot));
-                c.emit(Instr::Load(lslot)); c.emit(Instr::Call(OpalBuiltin::Len));
-                c.emit(Instr::Lt);
-                let jz = c.emit(Instr::Jz(0));
-                if let Some(v2) = v2slot {
-                    // destructure: pair = list[i]; var = pair[0]; var2 = pair[1]
-                    let pslot = c.declare("__for_pair");
-                    c.emit(Instr::Load(lslot)); c.emit(Instr::Load(islot)); c.emit(Instr::IndexGet); c.emit(Instr::Store(pslot));
-                    c.emit(Instr::Load(pslot)); c.emit(Instr::PushInt(0)); c.emit(Instr::IndexGet); c.emit(Instr::Store(vslot));
-                    c.emit(Instr::Load(pslot)); c.emit(Instr::PushInt(1)); c.emit(Instr::IndexGet); c.emit(Instr::Store(v2));
-                } else {
-                    // var = list[i]
-                    c.emit(Instr::Load(lslot)); c.emit(Instr::Load(islot)); c.emit(Instr::IndexGet); c.emit(Instr::Store(vslot));
-                }
-                c.loops.push((Vec::new(), Vec::new(), 0));
-                c.push_scope(); p.eat(&Tok::LBrace)?;
-                while p.peek() != Some(&Tok::RBrace) { stmt(p, c)?; }
-                p.eat(&Tok::RBrace)?; c.pop_scope();
-                let inc_pc = c.code.len() as u32;
-                c.emit(Instr::Load(islot)); c.emit(Instr::PushInt(1)); c.emit(Instr::Add); c.emit(Instr::Store(islot));
-                c.emit(Instr::Jmp(head));
-                let else_start = c.code.len() as u32;
-                if let Some(Tok::Else) = p.peek() {
-                    p.i += 1;
-                    c.push_scope(); p.eat(&Tok::LBrace)?;
-                    while p.peek() != Some(&Tok::RBrace) { stmt(p, c)?; }
-                    p.eat(&Tok::RBrace)?; c.pop_scope();
-                }
-                let end = c.code.len() as u32;
-                let (breaks, conts, _) = c.loops.pop().unwrap();
-                for j in breaks { if let Instr::Jmp(t) = &mut c.code[j] { *t = end; } }
-                for j in conts { if let Instr::Jmp(t) = &mut c.code[j] { *t = inc_pc; } }
-                if let Instr::Jz(t) = &mut c.code[jz] { *t = else_start; }
-                Ok(())
-            }
-        }
+        Some(Tok::For) => opal_stmt_for(p, c),
         Some(Tok::Break) => {
             p.i += 1;
             let j = c.emit(Instr::Jmp(0));
@@ -2135,4 +2003,139 @@ mod tests {
     }
 
     #[test] fn div_by_zero() { assert!(matches!(run("print(1 / 0)", 1000), Err(OpalError::Runtime(_)))); }
+}
+
+/// An Opal statement arm (Tok::For), split from `stmt`.
+fn opal_stmt_for(p: &mut Parser, c: &mut Compiler) -> Result<(), OpalError> {
+        // for VAR in range(a[,b]) { body }   or   for VAR in listexpr { body }
+        p.i += 1;
+        let var = match p.bump() { Some(Tok::Ident(s)) => s, o => return Err(OpalError::Parse(format!("for: variable, got {:?}", o))) };
+        // optional second target for `for k, v in d.items()` (destructure each pair)
+        let var2: Option<String> = if matches!(p.peek(), Some(Tok::Comma)) {
+            p.i += 1;
+            match p.bump() { Some(Tok::Ident(s)) => Some(s), o => return Err(OpalError::Parse(format!("for: second variable, got {:?}", o))) }
+        } else { None };
+        p.eat(&Tok::In)?;
+        // Is it range(...)?
+        let is_range = matches!(p.peek(), Some(Tok::Ident(n)) if n == "range") && var2.is_none();
+        if is_range {
+            let vslot = c.declare(&var);
+            let etmp = c.declare("__for_end");
+            p.i += 1; p.eat(&Tok::LParen)?;
+            expr(p, c)?;
+            let has_two = matches!(p.peek(), Some(Tok::Comma));
+            if has_two {
+                p.i += 1; expr(p, c)?; p.eat(&Tok::RParen)?;
+                c.emit(Instr::Store(etmp));
+                c.emit(Instr::Store(vslot));
+            } else {
+                p.eat(&Tok::RParen)?;
+                c.emit(Instr::Store(etmp));
+                c.emit(Instr::PushInt(0)); c.emit(Instr::Store(vslot));
+            }
+            let head = c.code.len() as u32;
+            c.emit(Instr::Load(vslot));
+            c.emit(Instr::Load(etmp));
+            c.emit(Instr::Lt);
+            let jz = c.emit(Instr::Jz(0));
+            c.loops.push((Vec::new(), Vec::new(), 0));
+            c.push_scope(); p.eat(&Tok::LBrace)?;
+            while p.peek() != Some(&Tok::RBrace) { stmt(p, c)?; }
+            p.eat(&Tok::RBrace)?; c.pop_scope();
+            let inc_pc = c.code.len() as u32;
+            c.emit(Instr::Load(vslot)); c.emit(Instr::PushInt(1)); c.emit(Instr::Add); c.emit(Instr::Store(vslot));
+            c.emit(Instr::Jmp(head));
+            let else_start = c.code.len() as u32;
+            if let Some(Tok::Else) = p.peek() {
+                p.i += 1;
+                c.push_scope(); p.eat(&Tok::LBrace)?;
+                while p.peek() != Some(&Tok::RBrace) { stmt(p, c)?; }
+                p.eat(&Tok::RBrace)?; c.pop_scope();
+            }
+            let end = c.code.len() as u32;
+            let (breaks, conts, _) = c.loops.pop().unwrap();
+            for j in breaks { if let Instr::Jmp(t) = &mut c.code[j] { *t = end; } }
+            for j in conts { if let Instr::Jmp(t) = &mut c.code[j] { *t = inc_pc; } }
+            if let Instr::Jz(t) = &mut c.code[jz] { *t = else_start; }
+            Ok(())
+        } else {
+            // Is the iterable a generator call `genname(...)`? Then iterate lazily.
+            let is_gen_iter = matches!(p.peek(), Some(Tok::Ident(n)) if c.protos.get(*c.fns.get(n).unwrap_or(&u16::MAX) as usize).map(|pp| pp.is_gen).unwrap_or(false))
+                && matches!(p.t.get(p.i + 1), Some(Tok::LParen));
+            if is_gen_iter {
+                // g = genname(args); loop { (v, ok)=GenNext(g); if !ok break; VAR=v; body }
+                let gslot = c.declare("__for_gen");
+                expr(p, c)?; c.emit(Instr::Store(gslot));
+                let vslot = c.declare(&var);
+                let okslot = c.declare("__for_genok");
+                let head = c.code.len() as u32;
+                c.emit(Instr::Load(gslot)); c.emit(Instr::GenNext);   // value, ok
+                c.emit(Instr::Store(okslot));                          // pop ok -> value on stack
+                c.emit(Instr::Store(vslot));                           // pop value -> var
+                c.emit(Instr::Load(okslot));
+                let jz = c.emit(Instr::Jz(0));
+                c.loops.push((Vec::new(), Vec::new(), 0));
+                c.push_scope(); p.eat(&Tok::LBrace)?;
+                while p.peek() != Some(&Tok::RBrace) { stmt(p, c)?; }
+                p.eat(&Tok::RBrace)?; c.pop_scope();
+                let inc_pc = c.code.len() as u32;
+                c.emit(Instr::Jmp(head));
+                let else_start = c.code.len() as u32;
+                if let Some(Tok::Else) = p.peek() {
+                    p.i += 1;
+                    c.push_scope(); p.eat(&Tok::LBrace)?;
+                    while p.peek() != Some(&Tok::RBrace) { stmt(p, c)?; }
+                    p.eat(&Tok::RBrace)?; c.pop_scope();
+                }
+                let end = c.code.len() as u32;
+                let (breaks, conts, _) = c.loops.pop().unwrap();
+                for j in breaks { if let Instr::Jmp(t) = &mut c.code[j] { *t = end; } }
+                for j in conts { if let Instr::Jmp(t) = &mut c.code[j] { *t = inc_pc; } }
+                if let Instr::Jz(t) = &mut c.code[jz] { *t = else_start; }
+                return Ok(());
+            }
+            // for VAR in <listexpr>: iterate elements
+            let lslot = c.declare("__for_list");
+            let islot = c.declare("__for_i");
+            expr(p, c)?; c.emit(Instr::Store(lslot));
+            c.emit(Instr::PushInt(0)); c.emit(Instr::Store(islot));
+            let vslot = c.declare(&var);
+            let v2slot = var2.as_ref().map(|n| c.declare(n));
+            let head = c.code.len() as u32;
+            // i < len(list)
+            c.emit(Instr::Load(islot));
+            c.emit(Instr::Load(lslot)); c.emit(Instr::Call(OpalBuiltin::Len));
+            c.emit(Instr::Lt);
+            let jz = c.emit(Instr::Jz(0));
+            if let Some(v2) = v2slot {
+                // destructure: pair = list[i]; var = pair[0]; var2 = pair[1]
+                let pslot = c.declare("__for_pair");
+                c.emit(Instr::Load(lslot)); c.emit(Instr::Load(islot)); c.emit(Instr::IndexGet); c.emit(Instr::Store(pslot));
+                c.emit(Instr::Load(pslot)); c.emit(Instr::PushInt(0)); c.emit(Instr::IndexGet); c.emit(Instr::Store(vslot));
+                c.emit(Instr::Load(pslot)); c.emit(Instr::PushInt(1)); c.emit(Instr::IndexGet); c.emit(Instr::Store(v2));
+            } else {
+                // var = list[i]
+                c.emit(Instr::Load(lslot)); c.emit(Instr::Load(islot)); c.emit(Instr::IndexGet); c.emit(Instr::Store(vslot));
+            }
+            c.loops.push((Vec::new(), Vec::new(), 0));
+            c.push_scope(); p.eat(&Tok::LBrace)?;
+            while p.peek() != Some(&Tok::RBrace) { stmt(p, c)?; }
+            p.eat(&Tok::RBrace)?; c.pop_scope();
+            let inc_pc = c.code.len() as u32;
+            c.emit(Instr::Load(islot)); c.emit(Instr::PushInt(1)); c.emit(Instr::Add); c.emit(Instr::Store(islot));
+            c.emit(Instr::Jmp(head));
+            let else_start = c.code.len() as u32;
+            if let Some(Tok::Else) = p.peek() {
+                p.i += 1;
+                c.push_scope(); p.eat(&Tok::LBrace)?;
+                while p.peek() != Some(&Tok::RBrace) { stmt(p, c)?; }
+                p.eat(&Tok::RBrace)?; c.pop_scope();
+            }
+            let end = c.code.len() as u32;
+            let (breaks, conts, _) = c.loops.pop().unwrap();
+            for j in breaks { if let Instr::Jmp(t) = &mut c.code[j] { *t = end; } }
+            for j in conts { if let Instr::Jmp(t) = &mut c.code[j] { *t = inc_pc; } }
+            if let Instr::Jz(t) = &mut c.code[jz] { *t = else_start; }
+            Ok(())
+        }
 }

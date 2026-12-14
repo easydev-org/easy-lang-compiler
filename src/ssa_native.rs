@@ -2354,6 +2354,20 @@ fn emit_str_split_native(fb: &mut FunctionBuilder, data_va: u64, hay: ir::Value,
     let seg_a = fb.ins().iadd_imm(i_a, 8);
     fb.ins().store(ir::MemFlags::new(), zero, i_a, 0);
     fb.ins().store(ir::MemFlags::new(), zero, seg_a, 0);
+    // Empty separator: the splitting loop below would never advance (i += 0) and spin forever.
+    // Guard: return [hay] (the whole string as one element). (Interpreter treats "" as chars;
+    // that richer form is interp-only — see docs/backends.md.)
+    let empty_sep = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, sl, 0);
+    let nonempty = fb.create_block();
+    let empty_case = fb.create_block();
+    fb.ins().brif(empty_sep, empty_case, &[], nonempty, &[]);
+    fb.switch_to_block(empty_case);
+    emit_split_push(fb, list, hp, seg_a, hl);
+    let ret0 = list;
+    // fallthrough: store nothing more; jump straight out via a dedicated exit block below.
+    let empty_exit = fb.create_block();
+    fb.ins().jump(empty_exit, &[]);
+    fb.switch_to_block(nonempty);
     let hdr = fb.create_block();
     let check_sep = fb.create_block();
     let do_match = fb.create_block();
@@ -2400,6 +2414,9 @@ fn emit_str_split_native(fb: &mut FunctionBuilder, data_va: u64, hay: ir::Value,
     emit_split_push(fb, list, hp, seg_a, hl2);
     fb.ins().jump(exit, &[]);
     fb.switch_to_block(exit);
+    fb.ins().jump(empty_exit, &[]);
+    fb.switch_to_block(empty_exit);
+    let _ = ret0;
     list
 }
 

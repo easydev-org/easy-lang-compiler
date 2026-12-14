@@ -105,6 +105,9 @@ builtins it implements (`Append`/`Contains`/`Find`/`IndexOf`/`Split`/`Lower`/`Up
 work.
 
 **`ssa_wasm` known limits (by design, documented not silent):**
+- **`s.split("")`**: the interpreter yields one 1-char string per character; native yields a single
+  element holding the whole string (a raw UTF-8 char splitter is not implemented on native). Neither
+  crashes; for character iteration prefer `s.chars()`-free forms like indexing `s[i]`.
 - **Whole-container printing is NOT supported** — the wasm printer emits only packed strings and
   integers, so printing a whole LIST/DICT value yields its raw address. (Read elements via `xs[i]`
   or `.len()` instead; that data is correct.)

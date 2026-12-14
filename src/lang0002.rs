@@ -161,7 +161,7 @@ fn lex(src: &str) -> Result<Vec<T>, String> {
         let two = if i + 1 < b.len() { &src[i..i + 2] } else { "" };
         if two == ".." { o.push(T::Sym("..".into())); i += 2; continue; }
         if two == "::" { o.push(T::Sym("::".into())); i += 2; continue; }
-        if matches!(two, "->"|"=="|"!="|"<="|">="|"&&"|"||"|"=>") { o.push(T::Sym(two.to_string())); i += 2; continue; }
+        if matches!(two, "->"|"=="|"!="|"<="|">="|"&&"|"||"|"=>"|"+="|"-="|"*="|"/="|"%=") { o.push(T::Sym(two.to_string())); i += 2; continue; }
         o.push(T::Sym((c as char).to_string())); i += 1;
     }
     Ok(o)
@@ -454,11 +454,19 @@ impl P {
             }
             Some(T::Id(n)) => {
                 // `name = expr;` assignment vs a bare expression statement (`xs.push(3);`).
-                let is_assign = matches!(self.t.get(self.i + 1), Some(T::Sym(s)) if s == "=");
+                let next = self.t.get(self.i + 1).cloned();
+                let is_assign = matches!(&next, Some(T::Sym(s)) if s == "=");
+                let compound_op = match &next { Some(T::Sym(s)) if matches!(s.as_str(), "+="|"-="|"*="|"/="|"%=") => Some(s[..1].to_string()), _ => None };
                 if is_assign {
                     self.bump(); self.bump();
                     let e = self.parse_expr()?; self.eat(";")?;
                     Ok(Some(Stmt::Assign(n, e)))
+                } else if let Some(op) = compound_op {
+                    // `x += e` -> `x = x + e`.
+                    self.bump(); self.bump(); // name, op=
+                    let e = self.parse_expr()?; self.eat(";")?;
+                    let cur = Expr::Var(n.clone());
+                    Ok(Some(Stmt::Assign(n, Expr::Bin(op, Box::new(cur), Box::new(e)))))
                 } else if matches!(self.t.get(self.i + 1), Some(T::Sym(x)) if x == ".")
                     && matches!(self.t.get(self.i + 2), Some(T::Id(_)))
                     && matches!(self.t.get(self.i + 3), Some(T::Sym(x)) if x == "=") {

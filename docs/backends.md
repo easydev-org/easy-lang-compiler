@@ -96,6 +96,21 @@ work.
 The rule enforced by `tests/backend_matrix.rs`: **interpreter == native** for the sampled core
 surface, and **wasm is loud about what it cannot do**.
 
+### Error / trap semantics across backends
+
+Runtime-error behaviour is backend-dependent by design (AOT has no exception mechanism):
+
+| condition | interpreter | native (AOT) |
+|---|---|---|
+| integer `x / 0`, `x % 0` | raises a runtime trap (`SsaError::DivZero`) | returns **0** (guarded, no SIGFPE) |
+| out-of-range list/dict index | yields `Unit` (null) | reads slot / 0 (bounds-clamped) |
+
+The interpreter's **trap** is not incidental — it is the signal the EarthVm supervisor uses to
+restart/escalate a failing domain (`tests/earthvm_supervision.rs` deliberately divides by zero to
+trigger it). Native can't trap (no unwinding), so it guards instead; a native program that would trap
+on the interpreter returns 0. This is a pinned **design boundary**, not a bug: portable code should
+avoid relying on traps, and use the `Result` channel for recoverable errors.
+
 ## Adding a new backend (e.g. aarch64 native, or a second wasm path)
 
 1. Add an `Output` variant if the artifact kind is new.

@@ -562,3 +562,92 @@ exists to remove (`!!`, ambient `nil`, `unsafe`, C `goto`/fallthrough, implicit 
 every ➕, we are either unifying something the benchmarks each re-solve separately (one `Result`,
 one ABI) or adopting a newer, safer form the benchmark's own newer target already moved toward
 (Kotlin/Native `reified`, actor-default isolation, Zig `defer`).
+
+---
+
+## 14. Positioning: "refined languages" — and how source-syntax-compatible we actually are
+
+We position the family as **refined languages** refining five benchmarks: **C/Zig, Rust, Go,
+Kotlin, Swift**. This section answers the two hard questions that positioning implies:
+
+1. **How far can a benchmark programmer write their familiar syntax unchanged?**
+2. **For what we do NOT accept, do we have a defensible reason?**
+
+The next subsection is measured, not asserted: each row is a **benchmark-idiomatic snippet** fed to
+the real frontend (`lower_ssa`/`to_ssa`); PASS = it parses+type-checks unchanged, fail = it does not.
+
+### 14.1 The one decision that dominates everything: a shared surface syntax
+
+Every one of the five languages uses the **same Rust-flavored surface** — `fn`/`fun`/`func` +
+`-> T` return + `let` bindings + `;` statement terminators + `{ }` blocks — **not** each benchmark's
+native spelling. This is a deliberate, family-wide choice, and it is why measured compatibility is
+*partial by design*: a Kotlin programmer's `: Int`, a Swift programmer's semicolon-free `let x = 1`,
+a Zig programmer's `var`, and a Go programmer's `range` are all things we **do not** copy verbatim.
+
+**Measured syntactic compatibility** (benchmark-idiomatic snippets accepted unchanged):
+
+| language | benchmark | accepted unchanged | the pattern |
+|---|---|---|---|
+| **Faleth** | C / Zig | **~50%** (5/10) | keeps `fn`, `-> T`, `let`, `defer`, `while`; drops Zig `var`/`i64`-return/`@import`, C `int main`/`for(;;)`, C `struct` |
+| **Ruven** | Rust | **~44%** (4/9) | keeps `fn`, `let mut`, `impl &self`, trailing-expr body; drops `println!`/`vec!` macros, turbofish, `if`-as-expression |
+| **Gorn** | Go | **~78%** (7/9) | keeps `func`, `:=`, paren-free `if`, multi-return, `defer`, C-style `for`, `type P struct`; drops `for range`, receiver-method `(p P)` |
+| **Kael** | Kotlin | **~50%** (5/10) | keeps `fun`, `val`/`var`, string templates, elvis `?:`, `when`; drops `: Int` return, `= expr` body, `data class P(val …)`, `List<Int>`, `!!` |
+| **Sylth** | Swift | **~56%** (5/9) | keeps `func`, `let x: T`, `if let`, `guard let`, string interp; drops semicolon-free statements, `let x = 1` inference, `init(…)`, `class P { var x: Int }` |
+
+### 14.2 Why not full source compatibility? (the honest answer)
+
+**Because "refined" and "drop-in" are different products, and full drop-in is neither achievable nor
+desirable.** Three concrete reasons, each grounded in the measured table:
+
+1. **Full drop-in would require transplanting the subsystems we deliberately dropped.** Rust's
+   `println!`/`vec!` are *macros*, turbofish disambiguates *trait impls*, Kotlin's `: Int` is tied to
+   its type system, Swift's `init`/semicolon-freedom is grammar-deep. Accepting all of them means
+   accepting macros, traits, and each benchmark's full grammar — i.e. **not** refining, just
+   re-hosting. Our whole thesis (§1–§5, §8) is that those subsystems are the *debt* we remove.
+
+2. **One shared syntax is the family's core value.** All five lower to one SSA IR / ABI; a
+   *shared* surface is what makes the "five refined dialects of one toolchain" story real. Five
+   incompatible grammars would fragment exactly the interop and single-runtime advantage (§6).
+
+3. **Drop-in syntax preserves the very footguns we exist to remove.** Kotlin's `!!`, C's `for(;;)`
+   fallthrough, ambient `nil`, `unsafe`, macros — copying the *spelling* re-imports the *bug class*.
+   A refined language that accepted `!!` verbatim would have failed its own purpose.
+
+So the honest positioning is: **semantic drop-in (the benchmark's *ideas*), not syntactic drop-in
+(its *spelling*).** A programmer moves to a refined language by *learning a small, regular surface*,
+not by copy-pasting.
+
+### 14.3 Where the measured gaps are *cheap* to close (and whether we should)
+
+Some fails are **surface-only** and could be aliased with near-zero risk — these are the candidates
+if we ever want to raise the compatibility number without importing debt:
+
+| gap | benchmark form | cost | recommend? |
+|---|---|---|---|
+| Kael return `: T` vs `-> T` | `fun f(): Int` | **low** — accept `:` as an alias for `->` at the return position | **yes, optional** — pure sugar, no semantics |
+| Sylth semicolon-free statements | `print("hi")` | **low** — ASI on newline | **no** — newline-sensitivity is exactly a class of parser bug we avoid; `;` is one rule |
+| Kael `data class P(val x: Int)` | `val` in ctor params | **low** — accept `val`/`var` before ctor field | **maybe** — matches Kotlin idiom, no semantics added |
+| Gorn `for i := range xs` | Go range | **low** — alias `range` → the existing `for k, v in` | **yes, optional** — Go's most-used loop |
+| Gorn receiver method `(p P)` | `func (p P) m()` | **low** — parse-and-attach receiver | **maybe** — currently methods are free `func m(p P)` |
+| Faleth Zig `var` | `var x: i64` | **low** — alias `var` → `let`+mutable | **maybe** — Zig users expect it |
+
+The gaps we should **keep closed** (rationale, not laziness):
+- **Kotlin `List<Int>`** — we use `[i64]`; accepting `List<Int>` implies a generic-type spelling we do
+  not have (nested type args are erased; see §13.2). Admitting the *name* without the *model* would lie.
+- **Kotlin `!!`** — the single escape hatch the language exists to delete (§13.2). **Never.**
+- **Rust macros `println!`/`vec!`** — accepting macro *syntax* implies a macro *system* (§13.3). `print(…)` + `[a,b,c]` instead.
+- **Rust turbofish `::<>`** — exists only to feed trait-parameterized generics we do not transplant (§13.3).
+- **C `int main` / `for(;;)` / Zig `@import`/`i64`-return** — C grammar + Zig's comptime-import are the
+  historical baggage §1 drops. `fn main() -> i64`, `while`, `--import` are the refined forms.
+- **Swift `init(…)` / semicolon-freedom** — `init` is a second construction path (§13.4); ASI is a bug class.
+
+### 14.4 Conclusion on the positioning
+
+"Refined languages" is **honest and actually checked**: the measured 44–78% is *accepted unchanged
+benchmark syntax*, and every gap falls into one of the two defensible buckets — **(A) it needs a
+subsystem we deliberately dropped** (macros, traits, `!!`, `unsafe`, comptime-import, ambient nil),
+or **(B) it is surface sugar we could add cheaply but chose not to for a stated reason** (semicolon
+ASI, `range` spelling, `: T` return). We are **not** a syntactic drop-in and should not market
+ourselves as one; we are **semantically faithful refinements** with one shared, regular surface, and
+a short list of *optional* aliases (§14.3) that could raise compatibility without debt if we ever
+prioritise migration ergonomics over surface uniformity.

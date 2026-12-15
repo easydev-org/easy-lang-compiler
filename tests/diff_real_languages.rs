@@ -145,6 +145,11 @@ fn diff_go() {
         "func main() { a := 2; b := 3; fmt.Println(a); fmt.Println(b); fmt.Println(a + b) }",
         "package main\nimport \"fmt\"\nfunc main() { a := 2; b := 3; fmt.Println(a); fmt.Println(b); fmt.Println(a + b) }\n",
         "go", &["run"], "go", "multi");
+    // struct with composite literal
+    check("gomo",
+        "type P struct { x int; y int }\nfunc main() { p := P{3, 4}; fmt.Println(p.x * p.y) }",
+        "package main\nimport \"fmt\"\ntype P struct { x int; y int }\nfunc main() { p := P{3, 4}; fmt.Println(p.x * p.y) }\n",
+        "go", &["run"], "go", "struct");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -603,6 +608,12 @@ fn diff_kotlin() {
     match kotlin_ref("fun sq(x: Int): Int { return x * x }\nfun main() { println(sq(7)) }\n", "k2") {
         None => eprintln!("skip kotlin"),
         Some(real) => assert_eq!(mine2, real, "komo / sq: our output != kotlin output"),
+    }
+    // data class with primary constructor
+    let mine3 = ours("komo", "data class P(val x: Int, val y: Int)\nfun main() { val p = P(3, 4); println(p.x * p.y) }").unwrap();
+    match kotlin_ref("data class P(val x: Int, val y: Int)\nfun main() { val p = P(3, 4); println(p.x * p.y) }\n", "k3") {
+        None => eprintln!("skip kotlin"),
+        Some(real) => assert_eq!(mine3, real, "komo / dataclass: our output != kotlin output"),
     }
 }
 

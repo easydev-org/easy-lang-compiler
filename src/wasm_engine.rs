@@ -8,16 +8,26 @@
 //! `wasmi` is `#![no_std]` (with `alloc`), so this compiles for the host AND for wasm targets; the
 //! engine is only ever *used* on the host that loads plugin bytes.
 
+extern crate std;
 use alloc::vec::Vec;
 use crate::wasm::WasmError;
 use wasmi::{Engine, Module, Store, Linker, Memory};
 
 type HostState = ();
 
+/// A single shared wasmi Engine. Creating a fresh `Engine` per plugin invocation leaks compiled
+/// code across calls (wasmi caches compiled modules per Engine and does not free it), which
+/// accumulates until memory is exhausted over a long test run. One global Engine reuses the cache.
+fn shared_engine() -> &'static Engine {
+    use std::sync::OnceLock;
+    static ENGINE: OnceLock<Engine> = OnceLock::new();
+    ENGINE.get_or_init(Engine::default)
+}
+
 /// Build a store + instance for `bytes`, copy `src` into SRC_BASE, call `entry(SRC len) -> i32`.
 fn instantiate(bytes: &[u8], src: &[u8], entry: &str) -> Result<(Store<HostState>, wasmi::Instance, Memory), WasmError> {
-    let engine = Engine::default();
-    let module = Module::new(&engine, bytes).map_err(|e| WasmError(alloc::format!("parse: {}", e)))?;
+    let engine = shared_engine();
+    let module = Module::new(engine, bytes).map_err(|e| WasmError(alloc::format!("parse: {}", e)))?;
     let mut store: Store<HostState> = Store::new(&engine, ());
     let linker = <Linker<HostState>>::new(&engine);
     let instance = linker.instantiate_and_start(&mut store, &module)
@@ -26,7 +36,7 @@ fn instantiate(bytes: &[u8], src: &[u8], entry: &str) -> Result<(Store<HostState
         .ok_or_else(|| WasmError("plugin has no exported linear `memory`".into()))?;
     // Grow memory so SRC, OUT, the allocator arena (>=13MiB) and output all fit.
     // Reserve out to OUT_BASE + 4MiB of output headroom.
-    let need = (crate::wasm::SRC_BASE + src.len()).max(crate::wasm::OUT_BASE + 4 * 1024 * 1024);
+    let need = (crate::wasm::SRC_BASE + src.len()).max(crate::wasm::OUT_BASE + 1024 * 1024);
     let have = memory.data(&store).len();
     if need > have {
         let extra_pages = ((need - have) + 0xffff) / 0x10000;

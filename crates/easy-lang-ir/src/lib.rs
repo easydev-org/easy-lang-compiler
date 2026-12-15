@@ -1252,7 +1252,9 @@ impl FnBuilder {
 
         let (then_id, then_params) = self.new_block(&then_names);
         let (else_id, else_params) = self.new_block(&else_names);
-        let (join_id, join_params) = self.new_block(&[(String::from("__ifv"), Ty::I64)]);
+        let mut join_names = pre.iter().map(|(n, t, _)| (n.clone(), *t)).collect::<Vec<_>>();
+        join_names.push((String::from("__ifv"), Ty::I64));
+        let (join_id, join_params) = self.new_block(&join_names);
 
         // arm blocks carry one extra param (__ifv); supply a placeholder on entry.
         let zero = self.const_i64(0);
@@ -1264,18 +1266,22 @@ impl FnBuilder {
         self.enter_block(then_id, &then_names, &then_params);
         let tv = then_f(self)?;
         if !self.terminated {
-            self.set_term(Term::Jmp(join_id, alloc::vec![tv]));
+            let mut regs: Vec<Reg> = then_names.iter().take(pre.len()).map(|(n,_)| *self.env.get(n).unwrap_or(&0)).collect();
+            regs.push(tv);
+            self.set_term(Term::Jmp(join_id, regs));
         }
         // else arm -> value
         self.enter_block(else_id, &else_names, &else_params);
         let ev = else_f(self)?;
         if !self.terminated {
-            self.set_term(Term::Jmp(join_id, alloc::vec![ev]));
+            let mut regs: Vec<Reg> = else_names.iter().take(pre.len()).map(|(n,_)| *self.env.get(n).unwrap_or(&0)).collect();
+            regs.push(ev);
+            self.set_term(Term::Jmp(join_id, regs));
         }
 
-        // join: the result is the join block's single parameter.
-        self.enter_block(join_id, &[(String::from("__ifv"), Ty::I64)], &join_params);
-        Ok(join_params[0])
+        // join: all pre vars restored; the value is the last parameter.
+        self.enter_block(join_id, &join_names, &join_params);
+        Ok(*join_params.last().unwrap())
     }
 
     /// `while cond { body }`.

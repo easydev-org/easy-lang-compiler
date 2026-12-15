@@ -433,3 +433,132 @@ Fixes landed while doing this (real bugs, not new features): Sylth struct pass w
 borrowed value, `defer` read args at run time (not defer time) and couldn't appear in nested blocks
 or call internal functions, Kael narrowing was both unsound (else of `!=`) and incomplete
 (early-return / else of `==`).
+
+---
+
+## 13. Syntax-level comparison vs the benchmark languages
+
+The tables above are about *semantics/capability*. This section is about **surface syntax** — what a
+programmer types — compared construct-by-construct against each language's benchmark. Marks: **✔**
+we have it (in our spelling), **✘** we deliberately do not (with why), **➕** we add beyond the
+benchmark. Every "✔/✘" below was checked by lowering the construct through the real frontend (not
+from memory); the probe forms live in the frontend test suites.
+
+Reading note: our spellings diverge on purpose where the benchmark's spelling is tied to a feature
+we dropped (e.g. Rust's `::<>` turbofish assumes a trait-driven generic system we do not transplant).
+
+### 13.1 Faleth (`.faleth`) vs C / Zig
+
+| construct | C / Zig | Faleth | why |
+|---|---|---|---|
+| function decl | `int f(int x)` | `fn f(x: i64) -> i64` | Zig-style `fn`; typed return after `->` reads left-to-right |
+| statement terminator | `;` (C) | `;` **required** | one rule, no ASI/newline sensitivity (a C footgun) |
+| variable | `int x = 1;` | `let x = 1;` / `let mut x = 1;` | `let`-by-default + explicit `mut`; a single mutability rule |
+| struct init | `P p = {.x=1};` | `let p: P; p.x = 1;` (field assign) | escapes `ref`/aggregate init complexity; the bare positional aggregate literal is **✘** |
+| C-style `for(;;)` | ✔ | **✘** (`while` only) | the three-clause loop is the buggiest statement in C; `while` + explicit update is one form. Range `for i in 0..n` **✔** |
+| `switch` | ✔ | ✔ (`switch x { case 1 { } default { } }`) | Zig-style; no fallthrough (C fallthrough is a footgun) |
+| `defer` | ✘ | ➕ ✔ (LIFO, runs on return/break) | Zig's best cleanup idea; replaces `goto cleanup` |
+| `goto` / labels | ✔ | **✘** | goto is unstructured control flow; `defer`/`break`/`return` cover its real uses |
+| width-exact ints | partial (C) / ✔ (Zig) | ✔ `i8..u64`,`usize` | no implicit promotions (C's #1 silent-bug source is **✘**) |
+| generics | via macros/preprocessor | ✔ `struct Box<T>` / `fn id<T>` (monomorphized) | Zig does it via `comptime`; we take Rust-style `<T>` — see §"Kael generics" |
+| preprocessing | `#define`/`#include` | **✘** (`--import` modules) | textual macros are unsound; real modules instead |
+| pointer arithmetic | ✔ | **✘** (`ref T` + bounds-checked arrays) | raw pointer soup is the memory-safety debt we decline |
+
+### 13.2 Kael (`.kael`) vs Kotlin
+
+| construct | Kotlin | Kael | why |
+|---|---|---|---|
+| function | `fun f(x: Int): Int` | `fun f(x: i64): i64` | same `fun`/`:`/`->`; type names unified to the family (`i64`) |
+| nullable | `T?` + `?.` + `?:` | ✔ `T?`, `s?.trim()`, `x ?: 0` | Kotlin's null-safety is the transplant |
+| `when` | ✔ (value/`is`/range/guarded) | ✔ (value/`is`/range `in 0..3`/guarded) | kept; exhaustiveness on sealed is enforced |
+| string template | `"v=$n"` | ✔ `"v=$n"` | kept as-is |
+| named / default args | ✔ | ✔ `f(b = 2)`, `fun f(a: i64 = 5)` | kept |
+| `object` singleton | ✔ | ✔ | kept (members inline) |
+| `companion object` | ✔ | **✘** (plain top-level `const`/`fun`) | a second namespace for no benefit; one place |
+| `!!` (assert-not-null) | ✔ | **✘** | the exact "null bomb" we set out to remove — no escape hatch |
+| implicit `it` lambda param | ✔ | **✘** (name the parameter) | ambiguous with nesting; explicit is clearer |
+| operator overloading (`plus`,`invoke`) | ✔ | **✘** | surprising, name-based dispatch; not transplanted |
+| `run{}`/`let{}`/`also{}` scope fns | ✔ (5 overlapping) | partial: `let`/`also`/`takeIf`/`takeUnless` | we keep the useful four, not all six |
+| `do { } while` | ✔ | **✘** | rare + easy to mistranslate; `while` suffices |
+| data class `copy()` | ✔ | ✔ `p.copy(y = 5)` | kept |
+| generics + `where` bounds | ✔ | ✔; **➕** Kotlin/Native-style `x is T` reification | we adopt Kotlin/Native's reified test, not JVM erasure-only |
+| `for (x in xs)` | ✔ | ✔ (bare + parenthesized + typed) | kept |
+| exceptions `throw`/`try` | ✔ | **✘** as the error path (errors are `Result`; `try{}` only unwraps a `Result`) | one error channel; no thrown-control-flow |
+
+### 13.3 Ruven (`.ruven`) vs Rust
+
+| construct | Rust | Ruven | why |
+|---|---|---|---|
+| function | `fn f(x: i64) -> i64` | ✔ identical | kept |
+| ownership / borrow | ✔ | ✔ (`&T`, `&mut T`, move, field-level splitting) | the transplant |
+| struct literal | `P { x: 1 }` | ✔ `P { x: 1 }` | kept |
+| `impl` methods (`self`) | ✔ | ✔ `impl P { fn get(self) -> i64 }` | kept (no trait objects) |
+| `match` (expr + stmt) | ✔ | ✔ (literal/`_` arms, `Result`/`Option`/enum deconstruction) | kept; no `match` guards yet (arms are literal/`_`/pattern only) |
+| `if let` | ✔ | ✔ (desugars to one-arm `match`) | kept |
+| `loop { }` | ✔ | ✔ | kept |
+| labeled `'a: loop` | ✔ | **✘** | labeled break is a niche escape; plain `break`/`continue` cover loops |
+| generic syntax / turbofish `::<>` | ✔ `Vec::<i64>` | **✘** (no turbofish; no trait-parameterized generics) | turbofish exists to disambiguate trait impls — a subsystem we do not transplant |
+| traits / `impl Trait` / coherence | ✔ | **✘** | the trait-system tax; the family expresses abstraction via each language's own answer |
+| `unsafe { }` | ✔ | **✘** | interop is Faleth's typed ABI, not C-ABI UB |
+| macros (`macro_rules!`) | ✔ | **✘** | compile-time build complexity |
+| `?` with `From` conversion | ✔ | ✔ bare `?`; **✘** `From`-based auto-conversion | one `Result` model, no conversion maze |
+| async runtimes (`tokio`) | ✔ (ecosystem) | **✘** | concurrency is Gorn/Sylth's job, not a per-language executor |
+| `Option`/`Result` + accessors | ✔ | ✔ | kept |
+
+### 13.4 Sylth (`.sylth`) vs Swift
+
+| construct | Swift | Sylth | why |
+|---|---|---|---|
+| function | `func f(x: Int) -> Int` | ✔ same | kept |
+| `class` / `struct` | ✔ (ref vs value) | ✔ (ARC vs copy) | the transplant |
+| `init(...)` designated initializer | ✔ | **✘** (construct `P()` then set fields / a plain method) | an initializer-declaration is a second construction path; the family constructs with zero-value then assigns — one rule |
+| `deinit` | ✔ | ✔ (runs at refcount 0) | kept |
+| `weak` refs | ✔ | ✔ | kept |
+| `guard let … else { }` | ✔ | ✔ | kept |
+| string interpolation `"\(x)"` | ✔ | ✔ | kept |
+| `switch` + `case .Variant(let x)` | ✔ | ✔ | kept |
+| `let x = …` type inference | ✔ | **✘** (a `let` needs an explicit type: `let x: Int = …`) | we choose explicit types at binding for readability; no inference surprises |
+| protocol / existential / `@objc` | ✔ | **✘** | Obj-C-era runtime baggage + witness-table complexity |
+| property observers `willSet`/`didSet` | ✔ | **✘** | hidden side effects; not transplanted |
+| `actor` isolation | ✔ (Swift concurrency) | ➕ ✔ (async-by-default mailbox per actor) | we make actor isolation the default, pinned FIFO |
+| implicit `[weak self]` capture dance | ✔ | **✘** (explicit capture) | no hidden capture magic |
+
+### 13.5 Gorn (`.gorn`) vs Go
+
+| construct | Go | Gorn | why |
+|---|---|---|---|
+| function | `func f(x int) int` | ✔ `func f(x int) -> int` (Go `name Type` **and** `name: Type`) | kept; accepts both param spellings |
+| short decl `:=` | ✔ | ✔ | kept |
+| `if`/`for` without parens | ✔ | ✔ (`if x > 3 {}`, `for i in 0..n`, C-style `for`) | kept — low ceremony |
+| multiple return | ✔ | ✔ `func f() -> (int, int)` + `let a, b = f()` | kept |
+| `switch` (no fallthrough) | ✔ | ✔ | kept (Go already removed fallthrough by default) |
+| `defer` | ✔ | ✔ (LIFO on return) | kept |
+| `go` goroutine | ✔ | ✔ `go work()` | lowered to the shared fiber/task model |
+| channels `chan`/`<-` | ✔ | ➕ ✔ `send`/`recv` (FIFO, resumable, deadlock-detected) | we use explicit `send`/`recv` over a typed mailbox instead of `<-` operator plumbing |
+| `panic`/`recover` | ✔ | **✘** (errors are `Result`) | panic-as-control-flow is the Go footgun we remove |
+| `interface{}` / `any` | ✔ | **✘** | untyped values violate the statically-typed boundary |
+| ambient `nil` on typed pointers | ✔ | **✘** (optionality is explicit `T?`) | no ambient nil |
+| implicit `init()` / init-order | ✔ | **✘** | init-order bugs |
+| GOPATH / `go mod` oddities | ✔ (history) | ✔ real modules (`--import`) | dropped the history, kept modules |
+| struct literal | `P{X: 1}` | ✔ `P{x: 1}` | kept |
+
+### 13.6 Family-level additions across all five (➕)
+
+| addition | what | why we add it beyond every benchmark |
+|---|---|---|
+| **one `T?` / one `Result`** shared by Kael+Ruven+Sylth+Gorn | identical optionality + error channel | the benchmarks each reinvent this (Swift `Optional`/`throws`, Rust `Option`/`Result`, Go `error`) — one model, no per-language error maze |
+| **one ABI + SSA backend + linker** | all five lower to the same IR/ELF | no benchmark lets five syntaxes share one binary and call each other |
+| **EarthVM domains + supervision** | cross-language `send`/`recv` + restart-on-trap | OTP/MicroVM ideas unified on top of the shared runtime |
+| **compile-time `const` in the systems tier (Faleth)** | `const N = <int-expr>;` folded at compile time | C `#define` is textual; Zig `comptime` is heavier — we take the useful 5% |
+| **`is T` on a type parameter (Kael)** | Kotlin/Native `reified` semantics | JVM Kotlin cannot; we adopt the Native model |
+| **the family prelude is plain source** (`import std/…`) | stdlib is readable/extensible source, not opaque intrinsics | the benchmarks ship opaque stdlibs |
+
+### 13.7 The recurring rationale in one line
+
+For every ✘ above, the rule is the same: **the construct either (a) exists only to serve a
+subsystem we deliberately do not transplant (traits, Obj-C runtime, macros, panic, C
+preprocessing), or (b) is an escape hatch that re-introduces exactly the class of bug the language
+exists to remove (`!!`, ambient `nil`, `unsafe`, C `goto`/fallthrough, implicit promotions).** For
+every ➕, we are either unifying something the benchmarks each re-solve separately (one `Result`,
+one ABI) or adopting a newer, safer form the benchmark's own newer target already moved toward
+(Kotlin/Native `reified`, actor-default isolation, Zig `defer`).

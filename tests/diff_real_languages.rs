@@ -776,3 +776,29 @@ fn diff_csharp() {
         Some(real) => assert_eq!(mine, real, "chamo / sum: our output != C# output"),
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Swift — truth: swift (official toolchain).  Our simo: `func f(a: Int) -> Int { .. }` + print.
+// ---------------------------------------------------------------------------------------------
+fn swift_ref(src: &str, name: &str) -> Option<Vec<String>> {
+    if !have("swift") { return None; }
+    let srcp = format!("/tmp/{}.swift", name);
+    std::fs::write(&srcp, src).unwrap();
+    let o = std::process::Command::new("swift").arg(&srcp).output().ok()?;
+    if !o.status.success() { eprintln!("skip swift: {}", String::from_utf8_lossy(&o.stderr)); return None; }
+    Some(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+#[test]
+fn diff_swift() {
+    let mine = ours("simo", "func add(a: Int, b: Int) -> Int { return a + b }\nfunc main() { print(add(40, 2)) }").unwrap();
+    match swift_ref("func add(a: Int, b: Int) -> Int { return a + b }\nprint(add(a: 40, b: 2))\n", "s1") {
+        None => eprintln!("skip swift"),
+        Some(real) => assert_eq!(mine, real, "simo / add: our output != swift output"),
+    }
+    let mine2 = ours("simo", "func main() { var s = 0; var i = 1; while (i <= 10) { s = s + i; i = i + 1; } print(s) }").unwrap();
+    match swift_ref("var s = 0\nvar i = 1\nwhile (i <= 10) { s = s + i; i = i + 1 }\nprint(s)\n", "s2") {
+        None => eprintln!("skip swift"),
+        Some(real) => assert_eq!(mine2, real, "simo / sum: our output != swift output"),
+    }
+}

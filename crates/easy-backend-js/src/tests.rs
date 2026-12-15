@@ -80,7 +80,7 @@ fn js_control_flow_br_works() {
     let then_b = Block { params: vec![], insts: vec![Inst::I64(3, 7), Inst::Print(3)], term: Term::Ret(3) };
     let else_b = Block { params: vec![], insts: vec![Inst::I64(3, 9), Inst::Print(3)], term: Term::Ret(3) };
     let func = Func { name: "main".into(), blocks: vec![entry, then_b, else_b], types: vec![Ty::I64, Ty::I64, Ty::Bool, Ty::I64] };
-    let prog = Program { funcs: vec![func] };
+    let prog = Program { funcs: vec![func], ..Default::default() };
     assert!(crate::ssa_js_supported(&prog));
     let js = crate::compile_js(&prog).expect("compile");
     if have_node() {
@@ -121,7 +121,7 @@ fn unsupported_instruction_is_explicit_error() {
     use easy_lang_ir::{Block, Func};
     let entry = Block { params: vec![], insts: vec![Inst::Syscall(0, vec![]), Inst::I64(1, 0)], term: Term::Ret(1) };
     let func = Func { name: "main".into(), blocks: vec![entry], types: vec![Ty::I64, Ty::I64] };
-    let prog = Program { funcs: vec![func] };
+    let prog = Program { funcs: vec![func], ..Default::default() };
     assert!(!crate::ssa_js_supported(&prog), "Syscall is outside the JS subset");
     let e = crate::compile_js(&prog).expect_err("must error");
     assert!(e.contains("Syscall"), "error should name the construct: {}", e);

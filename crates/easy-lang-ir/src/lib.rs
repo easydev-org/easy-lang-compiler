@@ -440,6 +440,23 @@ impl Func {
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Program {
     pub funcs: Vec<Func>,
+    /// Optional **precise-GC safepoints**, keyed by function index. A `SafePoint` records a
+    /// program point where a collection may run and the exact set of live reference registers
+    /// there, so a tracing collector can scan an exact root set. Empty for languages that do not
+    /// need precise roots. `serde(default)` keeps older encodings (field absent) decodable.
+    #[serde(default)]
+    pub safe_points: alloc::collections::BTreeMap<u16, Vec<SafePoint>>,
+}
+
+/// A precise-GC safepoint: `(block, inst)` where a collection may start, plus the live reference
+/// registers at that point (the exact root set a collector scans).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SafePoint {
+    pub block: u32,
+    /// Instruction index within the block at which the collection may run.
+    pub inst: u32,
+    /// Registers holding a live GC reference at this point.
+    pub roots: Vec<Reg>,
 }
 
 impl Program {
@@ -1441,11 +1458,12 @@ impl FnBuilder {
 /// Declare + define functions in order (entry `main` becomes index 0).
 pub struct ProgramBuilder {
     funcs: Vec<Func>,
+    pending_safe_points: alloc::collections::BTreeMap<u16, Vec<SafePoint>>,
 }
 
 impl ProgramBuilder {
     pub fn new() -> Self {
-        ProgramBuilder { funcs: Vec::new() }
+        ProgramBuilder { funcs: Vec::new(), pending_safe_points: alloc::collections::BTreeMap::new() }
     }
     pub fn add(&mut self, f: Func) -> u16 {
         let i = self.funcs.len() as u16;
@@ -1453,6 +1471,12 @@ impl ProgramBuilder {
         i
     }
     /// Reorder so `main` (or 0) is func 0 and remap call targets.
+    /// Attach precise-GC safepoints for function `fi` (no-op for languages that do not use them).
+    pub fn set_safe_points(&mut self, fi: u16, sp: Vec<SafePoint>) -> &mut Self {
+        // stored into a pending map merged at build(); keep it simple with a side field.
+        self.pending_safe_points.insert(fi, sp);
+        self
+    }
     pub fn build(mut self) -> Result<Program, String> {
         if self.funcs.is_empty() {
             return Err("no functions".into());
@@ -1486,7 +1510,7 @@ impl ProgramBuilder {
             }
             self.funcs = reordered;
         }
-        Ok(Program { funcs: self.funcs })
+        Ok(Program { funcs: self.funcs, safe_points: self.pending_safe_points })
     }
 }
 

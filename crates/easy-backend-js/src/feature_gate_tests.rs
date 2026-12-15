@@ -15,7 +15,7 @@ fn scalar_program() -> Program {
         insts: vec![Inst::I64(0, 2), Inst::I64(1, 3), Inst::Bin(2, BinOp::Add, 0, 1), Inst::Print(2)],
         term: Term::Ret(2),
     };
-    Program { funcs: vec![Func { name: "main".into(), blocks: vec![entry], types: vec![Ty::I64, Ty::I64, Ty::I64] }] }
+    Program { funcs: vec![Func { name: "main".into(), blocks: vec![entry], types: vec![Ty::I64, Ty::I64, Ty::I64] }], ..Default::default() }
 }
 
 fn syscall_program() -> Program {
@@ -24,7 +24,7 @@ fn syscall_program() -> Program {
         insts: vec![Inst::Syscall(0, vec![]), Inst::I64(1, 0), Inst::Print(1)],
         term: Term::Ret(1),
     };
-    Program { funcs: vec![Func { name: "main".into(), blocks: vec![entry], types: vec![Ty::I64, Ty::I64] }] }
+    Program { funcs: vec![Func { name: "main".into(), blocks: vec![entry], types: vec![Ty::I64, Ty::I64] }], ..Default::default() }
 }
 
 #[test]

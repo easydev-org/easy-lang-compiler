@@ -11,9 +11,11 @@
 use easy_lang_frontends::plugin::Language;
 
 fn have(cmd: &str) -> bool {
-    // go version go1.26.8 linux/amd64 (not ); most others accept .
-    let arg = if cmd == "go" { "version" } else { "--version" };
-    std::process::Command::new(cmd).arg(arg).output().map(|o| o.status.success()).unwrap_or(false)
+    // Toolchains disagree on version flags (and lua/fpc exit non-zero for them); we only
+    // need to know the binary exists, so use `command -v`.
+    std::process::Command::new("sh").arg("-c")
+        .arg(format!("command -v {} >/dev/null 2>&1", cmd))
+        .status().map(|s| s.success()).unwrap_or(false)
 }
 
 /// Lower a program with a demo plugin and run it in our reference interpreter.
@@ -208,4 +210,101 @@ fn diff_c() {
         "int main() { int r=0; int i=0; while (i<6) { if (i%2==0) { r+=i; } else { r+=i*10; } i=i+1; } print(r); return 0; }",
         "#include <stdio.h>\nint main(){ int r=0; int i=0; while(i<6){ if(i%2==0){r+=i;}else{r+=i*10;} i=i+1;} printf(\"%d\\n\", r); return 0; }",
         "nested");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ruby — truth: ruby
+// ---------------------------------------------------------------------------------------------
+#[test]
+fn diff_ruby() {
+    check("rbomo",
+        "def main\n  s = 0\n  i = 1\n  while i <= 10\n    s = s + i\n    i = i + 1\n  end\n  puts s\nend\n",
+        "s = 0\ni = 1\nwhile i <= 10\n  s = s + i\n  i = i + 1\nend\nputs s\n",
+        "ruby", &[], "rb", "sum");
+    check("rbomo",
+        "def fib(n)\n  if n < 2\n    return n\n  end\n  return fib(n-1) + fib(n-2)\nend\ndef main\n  puts fib(10)\nend\n",
+        "def fib(n)\n  return n if n < 2\n  fib(n-1) + fib(n-2)\nend\nputs fib(10)\n",
+        "ruby", &[], "rb", "fib");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lua — truth: lua5.4
+// ---------------------------------------------------------------------------------------------
+#[test]
+fn diff_lua() {
+    check("lumo",
+        "function main()\n  local s = 0\n  local i = 1\n  while i <= 10 do\n    s = s + i\n    i = i + 1\n  end\n  print(s)\nend\n",
+        "local s = 0\nlocal i = 1\nwhile i <= 10 do\n  s = s + i\n  i = i + 1\nend\nprint(s)\n",
+        "lua5.4", &[], "lua", "sum");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pascal (Object Pascal / Delphi style) — truth: fpc
+// ---------------------------------------------------------------------------------------------
+#[test]
+fn diff_pascal() {
+    if !have("fpc") { eprintln!("skip pascal: fpc not available"); return; }
+    use easy_lang_frontends::plugin::Language;
+    let ours_src = "program d;\nvar s, i: integer;\nbegin\n  s := 0; i := 1;\n  while i <= 10 do\n  begin\n    s := s + i;\n    i := i + 1\n  end;\n  writeln(s)\nend.";
+    let bytes = std::fs::read("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/pamo.wasm").unwrap();
+    let plugin = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "pamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let p = plugin.lower_ssa(ours_src).unwrap();
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap();
+
+    std::fs::write("/tmp/dcase.pas", "program dcase;\nvar s, i: integer;\nbegin\n  s := 0; i := 1;\n  while i <= 10 do begin s := s + i; i := i + 1 end;\n  writeln(s)\nend.\n").unwrap();
+    let c = std::process::Command::new("fpc").args(["-v0", "-FE/tmp", "/tmp/dcase.pas"]).output().unwrap();
+    if !c.status.success() { eprintln!("skip pascal: fpc compile failed: {}", String::from_utf8_lossy(&c.stderr)); return; }
+    let out = std::process::Command::new("/tmp/dcase").output().unwrap();
+    let real: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+    assert_eq!(mine, real, "pamo: our output != fpc output");
+}
+
+#[test]
+fn diff_erlang() {
+    if !have("erl") || !have("erlc") { eprintln!("skip erlang: not available"); return; }
+    use easy_lang_frontends::plugin::Language;
+    let ours_src = "-module(t).\nmain() -> io:format(\"~p\", [55]).";
+    let bytes = std::fs::read("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/eramo.wasm").unwrap();
+    let plugin = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "eramo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let p = plugin.lower_ssa(ours_src).unwrap();
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap();
+
+    std::fs::write("/tmp/t.erl", "-module(t).\n-export([main/0]).\nmain() -> io:format(\"~p\", [55]).\n").unwrap();
+    let c = std::process::Command::new("erlc").arg("-o").arg("/tmp").arg("/tmp/t.erl").output().unwrap();
+    if !c.status.success() { eprintln!("skip erlang: erlc failed"); return; }
+    let out = std::process::Command::new("erl").args(["-noshell","-pa","/tmp","-s","t","main","-s","init","stop"]).output().unwrap();
+    let real: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+    assert_eq!(mine, real, "eramo: our output != erlang output");
+}
+
+// ---------------------------------------------------------------------------------------------
+// PHP — truth: php
+// ---------------------------------------------------------------------------------------------
+#[test]
+fn diff_php() {
+    check("phamo",
+        "function main() { $s = 0; $i = 1; while ($i <= 10) { $s = $s + $i; $i = $i + 1; } echo $s; }",
+        "<?php $s = 0; $i = 1; while ($i <= 10) { $s = $s + $i; $i = $i + 1; } echo $s;\n",
+        "php", &[], "php", "sum");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Java — truth: javac + java
+// ---------------------------------------------------------------------------------------------
+#[test]
+fn diff_java() {
+    if !have("javac") || !have("java") { eprintln!("skip java: not available"); return; }
+    use easy_lang_frontends::plugin::Language;
+    let ours_src = "int main(){ int s=0; int i=1; while(i<=10){ s=s+i; i=i+1; } print(s); return 0; }";
+    let bytes = std::fs::read("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/jamo.wasm").unwrap();
+    let plugin = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let p = plugin.lower_ssa(ours_src).unwrap();
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap();
+
+    std::fs::write("/tmp/Main.java", "public class Main { public static void main(String[] a){ int s=0; int i=1; while(i<=10){ s=s+i; i=i+1; } System.out.println(s); } }\n").unwrap();
+    let c = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main.java").output().unwrap();
+    if !c.status.success() { eprintln!("skip java: javac failed"); return; }
+    let out = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main").output().unwrap();
+    let real: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+    assert_eq!(mine, real, "jamo: our output != java output");
 }

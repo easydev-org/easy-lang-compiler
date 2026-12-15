@@ -156,6 +156,10 @@ fn diff_python() {
         "class SubEx(Exception):\n    pass\ndef main():\n    try:\n        raise SubEx\n    except Exception as e:\n        print(1)\n    finally:\n        print(9)\n    print(2)\n",
         "class SubEx(Exception): pass\ndef main():\n    try:\n        raise SubEx()\n    except Exception as e:\n        print(1)\n    finally:\n        print(9)\n    print(2)\nmain()\n",
         "python3", &[], "py", "exception-base-catches");
+    check("pyomo",
+        "def sq(x):\n    return x * x\ndef apply(f, x):\n    return f(x)\ndef main():\n    print(apply(sq, 7))\n",
+        "def sq(x): return x*x\ndef ap(f, x): return f(x)\nprint(ap(sq, 7))\n",
+        "python3", &[], "py", "higher-order");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -183,6 +187,11 @@ fn diff_javascript() {
         "function check(n) { if (n < 0) { return 0 } return n * 2 }\nfunction main() { console.log(check(-5)); console.log(check(7)) }",
         "function check(n){ if (n<0){return 0} return n*2 } console.log(check(-5)); console.log(check(7));",
         "node", &[], "js", "early");
+    // higher-order function (first-class function passed as an argument) => 49
+    check("jsomo",
+        "function sq(x) { return x * x }\nfunction apply(f, x) { return f(x) }\nfunction main() { console.log(apply(sq, 7)) }",
+        "function sq(x){return x*x} function apply(f,x){return f(x)} console.log(apply(sq,7));",
+        "node", &[], "js", "higher-order");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -409,6 +418,10 @@ fn diff_lua() {
         "function check(n)\n  if n < 0 then\n    return 0\n  end\n  return n * 2\nend\nfunction main()\n  print(check(-5))\n  print(check(7))\nend\n",
         "function check(n) if n<0 then return 0 end return n*2 end\nprint(check(-5)); print(check(7))\n",
         "lua5.4", &[], "lua", "early");
+    check("lumo",
+        "function sq(x) return x * x end\nfunction apply(f, x) return f(x) end\nfunction main() print(apply(sq, 7)) end\n",
+        "function sq(x) return x*x end function apply(f,x) return f(x) end print(apply(sq,7))\n",
+        "lua5.4", &[], "lua", "higher-order");
 }
 
 // ---------------------------------------------------------------------------------------------

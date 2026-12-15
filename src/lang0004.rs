@@ -364,6 +364,153 @@ fn bs_push(o: i64, x: i64) {
   if bs_tag(o) == BS_STR() { bs_str_push_byte(o, x); return; }
   bs_vec_push(o, x);
 }
+
+// =====================================================================================
+// Multi-domain heaps — "a different GC strategy per heap", compiled into the binary.
+//
+// The hosted Nodule (`nodule::Domain { heap, policy }`) gives each domain its OWN heap +
+// policy and dispatches collect() on that policy. This is the SAME model, in-language, for the
+// AOT image: each domain `id` gets a disjoint mmap region and its own control block, and
+// `bs_dom_collect(dom)` dispatches on `dom`'s policy. Because domains never share a region, a
+// domain's collector can never scan (and mis-reclaim) another domain's objects — the cross-heap
+// "误回收 / 悬垂" hazard simply cannot arise; sharing happens only by copy or by pinning a root.
+//
+// Policy ids: 0 = mark-sweep (tracing), 1 = refcount (non-tracing: reclaim on rc==0).
+//
+// Domain control block layout (one 4 KiB page each, at DOM_CTL + id*4096):
+//   d[0]=policy  d[1]=bump base  d[2]=bump cursor  d[3]=bump end
+//   d[4]=live    d[5]=total     d[6]=root count   d[7]=freed
+//   d[16..]=root stack (explicit roots this domain registers)
+//   d[512..]=object address range lo/hi (lo at 512, hi at 513)
+// Domain object regions: DOM_OBJ + id*DOM_REGION (DOM_REGION = 1 MiB), fixed & disjoint.
+// =====================================================================================
+
+fn DOM_CTL() -> i64 { return 704643072; }      // 0x2A000000: control-block page area
+fn DOM_OBJ() -> i64 { return 721420288; }      // 0x2B000000: object regions
+fn DOM_REGION() -> i64 { return 1048576; }     // 1 MiB per domain
+fn DOM_MAX() -> i64 { return 8; }              // up to 8 domains
+
+fn bs_dom_ctl(id: i64) -> i64 { return DOM_CTL() + id * 4096; }
+fn bs_dom_lo(id: i64) -> i64 { return DOM_OBJ() + id * DOM_REGION(); }
+fn bs_dom_hi(id: i64) -> i64 { return bs_dom_lo(id) + DOM_REGION(); }
+
+/// Spawn domain `id` with `policy` (0=mark-sweep, 1=refcount). Maps fresh pages for its control
+/// block and its disjoint object region, then initialises the bump pointer + root count.
+fn bs_dom_spawn(id: i64, policy: i64) -> i64 {
+  if id < 0 { return -1; }
+  if id >= DOM_MAX() { return -1; }
+  let ctl = bs_dom_ctl(id);
+  syscall(9, ctl, 4096, 3, 50, -1, 0);
+  let lo = bs_dom_lo(id);
+  syscall(9, lo, DOM_REGION(), 3, 50, -1, 0);
+  let d: ref [i64; 520] = ctl;
+  d[0] = policy; d[1] = lo; d[2] = lo; d[3] = bs_dom_hi(id);
+  d[4] = 0; d[5] = 0; d[6] = 0; d[7] = 0;
+  d[8] = lo; d[9] = bs_dom_hi(id);
+  return id;
+}
+
+fn bs_dom_policy(id: i64) -> i64 { let d: ref [i64; 520] = bs_dom_ctl(id); return d[0]; }
+fn bs_dom_live(id: i64) -> i64 { let d: ref [i64; 520] = bs_dom_ctl(id); return d[4]; }
+fn bs_dom_total(id: i64) -> i64 { let d: ref [i64; 520] = bs_dom_ctl(id); return d[5]; }
+fn bs_dom_freed(id: i64) -> i64 { let d: ref [i64; 520] = bs_dom_ctl(id); return d[7]; }
+
+fn bs_dom_root_push(id: i64, v: i64) {
+  let d: ref [i64; 520] = bs_dom_ctl(id);
+  let n = d[6]; d[16 + n] = v; d[6] = n + 1;
+}
+fn bs_dom_root_pop(id: i64) {
+  let d: ref [i64; 520] = bs_dom_ctl(id);
+  if d[6] > 0 { d[6] = d[6] - 1; }
+}
+
+/// Allocate `tag`/`payload_words` in domain `id`. Objects use the SAME header the single-domain
+/// heap uses: word[0]=next, word[1]=header(mark|tag<<4), word[2]=size(words), word[3..]=payload.
+/// (Next/mark are used only by the mark-sweep policy; refcount domains reuse word[0] as the rc.)
+fn bs_dom_alloc(id: i64, tag: i64, payload_words: i64) -> i64 {
+  let d: ref [i64; 520] = bs_dom_ctl(id);
+  let words = payload_words + 3;
+  let bytes = words * 8;
+  let addr = d[2];
+  if addr + bytes > d[3] { return 0; }
+  d[2] = addr + bytes;
+  let h: ref [i64; 4] = addr;
+  // word0 is the rc for refcount domains (start at 1) and the next-pointer for mark-sweep (0).
+  if d[0] == 1 { h[0] = 1; } else { h[0] = 0; }
+  h[1] = tag * 16; h[2] = words;
+  d[4] = d[4] + 1; d[5] = d[5] + 1;
+  return addr;
+}
+
+fn bs_dom_get(id: i64, obj: i64, i: i64) -> i64 { let h: ref [i64; 4] = obj + 24; return h[i]; }
+fn bs_dom_set(id: i64, obj: i64, i: i64, v: i64) { let h: ref [i64; 4] = obj + 24; h[i] = v; }
+
+// ---- mark-sweep collection for ONE domain (its own region only) ----
+fn bs_dom_mark(dlo: i64, dhi: i64, obj: i64) {
+  if obj <= 0 { return; }
+  if obj < dlo { return; }
+  if obj >= dhi { return; }
+  let h: ref [i64; 4] = obj + 8;
+  if h[0] % 2 == 1 { return; }          // already marked
+  h[0] = h[0] + 1;                       // set mark bit
+  let sz: ref [i64; 4] = obj + 16;
+  let words = sz[0];
+  let i = 3;
+  while i < words { bs_dom_mark(dlo, dhi, bs_dom_get(0, obj, i - 3)); i = i + 1; }
+}
+
+fn bs_dom_collect_ms(id: i64) -> i64 {
+  let d: ref [i64; 520] = bs_dom_ctl(id);
+  let dlo = d[8]; let dhi = d[9];
+  // mark from roots
+  let i = 0;
+  while i < d[6] { bs_dom_mark(dlo, dhi, d[16 + i]); i = i + 1; }
+  // sweep: linear scan of the bump region; unmarked live objects are reclaimed.
+  // (Bump-only domain: we walk the allocated span and rebuild the live set by clearing marks.
+  //  True space reclamation needs a free-list/compaction; unlinking keeps counts consistent,
+  //  exactly like the single-domain bs_collect_roots.)
+  let live = 0; let freed = 0;
+  let p = d[1];
+  while p < d[2] {
+    let h: ref [i64; 4] = p + 8;   // header word: mark|tag<<4
+    let sz: ref [i64; 4] = p + 16;
+    let words = sz[0];
+    if words <= 0 { p = d[2]; } else {
+      if h[0] % 2 == 1 { h[0] = h[0] - 1; live = live + 1; }
+      else { freed = freed + 1; }
+      p = p + words * 8;
+    }
+  }
+  d[4] = live; d[7] = d[7] + freed;
+  return freed;
+}
+
+// ---- refcount collection for ONE domain (non-tracing) ----
+// In a refcount domain word[0] holds the live-reference count. `bs_dom_retain/release` adjust it;
+// release to 0 frees immediately — NO scan of any heap, so it can never touch another domain.
+fn bs_dom_retain(id: i64, obj: i64) {
+  if obj <= 0 { return; }
+  let h: ref [i64; 4] = obj;
+  h[0] = h[0] + 1;
+}
+fn bs_dom_release(id: i64, obj: i64) {
+  if obj <= 0 { return; }
+  let h: ref [i64; 4] = obj;
+  if h[0] == 0 { return; }          // already freed: a second release is a no-op
+  h[0] = h[0] - 1;
+  if h[0] == 0 {
+    let d: ref [i64; 520] = bs_dom_ctl(id);
+    d[4] = d[4] - 1; d[7] = d[7] + 1;
+  }
+}
+
+/// Dispatch collection on the domain's policy — the in-language mirror of `Domain::collect`.
+/// Returns the number of objects reclaimed (mark-sweep) or 0 (refcount, which reclaims eagerly).
+fn bs_dom_collect(id: i64) -> i64 {
+  let p = bs_dom_policy(id);
+  if p == 1 { return 0; }            // refcount: nothing to sweep
+  return bs_dom_collect_ms(id);      // 0 (default) / any tracing policy: mark-sweep
+}
 "#;
 
 #[derive(Clone, Debug, PartialEq)]

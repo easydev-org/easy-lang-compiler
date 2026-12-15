@@ -959,6 +959,12 @@ mod integration_tests {
     use easy_lang_frontends::{compile_source_with_modules, module_ir_text};
     use easy_elf::Target;
 
+    fn elfcounter() -> usize {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        N.fetch_add(1, Ordering::Relaxed)
+    }
+
     fn run_linux(main_src: &str, mods: &[(&str, &str)]) -> i32 {
         let sources: Vec<(String, String)> = mods.iter().map(|(n, s)| ((*n).to_string(), (*s).to_string())).collect();
         // Unified SSA pipeline: faleth_ssa -> ssa_native Linux ELF; fall back to backend.rs
@@ -968,7 +974,9 @@ mod integration_tests {
                 .unwrap_or_else(|_| compile_source_with_modules(main_src, &sources, Target::Linux).expect("compile ok")),
             Err(_) => compile_source_with_modules(main_src, &sources, Target::Linux).expect("compile ok"),
         };
-        let path = format!("/tmp/easyc_it_{}.elf", elf.len());
+        // Unique per call: a plain `elf.len()` name collides when two tests in the same run
+        // produce equal-length ELFs (a real race we hit). Mix in a per-call counter + pid.
+        let path = format!("/tmp/easyc_it_{}_{}_{}.elf", std::process::id(), elfcounter(), elf.len());
         std::fs::write(&path, &elf).unwrap();
         std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
         let st = std::process::Command::new(&path).status().unwrap();

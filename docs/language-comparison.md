@@ -339,9 +339,11 @@ Known IR-level limitations (documented, not hidden):
 - **Gorn** now tracks *list-of-list* element types (zip/enumerate), so `z[0][1]` reads the inner
   element and list-producing methods support direct chaining; both are covered by
   `tests/gorn_nested_lists.rs`.
-- **First-class functions/closures** (assign a lambda/function to a value, call it indirectly) now
-  exist in all five languages (`tests/{ruven,sylth,gorn,faleth}_closures.rs`); capture-free only
-  (consistent across languages), with `map/filter/fold` also inline.
+- **First-class functions/closures** (assign a lambda/function to a value, call it indirectly) exist
+  in all five languages (`tests/{ruven,sylth,gorn,faleth}_closures.rs`), with `map/filter/fold` also
+  inline. Capture status differs by lineage: **Kael and Gorn capture locals** (closed-over env is heap
+  materialised), while **Ruven and Sylth are capture-free** for a bound lambda value — pass the value
+  as an argument instead (a documented per-language limit, not a uniform one; see §15 rows).
 - **Generators (`yield`)** and **async/await** are in all five languages (a generator call collects
   its yields into a list; `await f(..)` spawns a task and waits; tests `{ruven,sylth,gorn,faleth}_
   {generators,async}.rs`). The advanced-feature surface (closures, generators, async) is now aligned.
@@ -651,3 +653,126 @@ ASI, `range` spelling, `: T` return). We are **not** a syntactic drop-in and sho
 ourselves as one; we are **semantically faithful refinements** with one shared, regular surface, and
 a short list of *optional* aliases (§14.3) that could raise compatibility without debt if we ever
 prioritise migration ergonomics over surface uniformity.
+
+---
+
+## 15. Per-feature map: every source construct → our substitute (or why we reject it)
+
+Positioning clarification (supersedes "refined = compatible"): **we do NOT aim for source-syntax
+compatibility.** For *every* syntax feature of the benchmark, this section states either **(S)** our
+substitute — the form you write instead, verified to lower — or **(R)** why we reject it and what you
+use instead. Column key: **feat** = the benchmark construct; **ours** = what we do; **how / why** =
+the substitute form (for S) or the drop rationale (for R). Every "ours = ✔" was checked against the
+real frontend.
+
+### 15.1 Faleth (`.faleth`) — refines C / Zig
+
+| feat (C/Zig) | ours | how / why |
+|---|---|---|
+| `fn f() i64` (Zig ret suffix) | **S** | `fn f() -> i64` — one return syntax across the family (after `->`) |
+| `fn`/`void`/`int main` (C) | **S** | `fn name(params) -> Ret { }`, entry is `fn main() -> i64` |
+| `var x = …` | **S** | `let x = …` (immutable) / `let mut x = …`; one mutability spelling |
+| `const x = …` (Zig local/global) | **S** | `const N = <int-expr>;` folded at compile time; `let` for locals |
+| `defer stmt` | ✔ | same `defer`, LIFO on return/break — Zig's idea kept |
+| `while (c) {}` | **S** | `while c { }` (no parens) |
+| `for (init; c; step)` (C) | **S** | `for i in a..b { }` (range) + `while c { … i = i+1 }`; the 3-clause form is **(R)** — the buggiest C statement, two clearer forms cover it |
+| `switch` with fallthrough | **S** | `switch x { case 1 { } default { } }`; no fallthrough (fallthrough is **(R)** — a top C footgun) |
+| `enum` / `union` | **R** | Faleth does not model sum/union types (that is Kael/Ruven's job). Use plain structs + tags, or another language |
+| `x as u8` cast | **R** | width is fixed per variable (`let y: u8 = …`); no implicit/dynamic cast — type confusion is a C bug class |
+| `sizeof`, `typedef`, varargs | **R** | not in the systems core; explicit widths + struct fields + `[T]`/fixed arrays instead |
+| `goto` / labels | **R** | unstructured; `defer` + `break` + `return` cover every real use |
+| C preprocessor / `#define` / `@import` | **R** | `--import` real modules; textual macros and comptime-import are depended-on *debt* |
+| raw pointers / pointer arithmetic | **R** | `ref T` with escape checking + bounds-checked `[T; N]`; memory-unsafe arithmetic is the class we remove |
+| `if` as an expression | **S** | `if c { a } else { b }` is a statement; use a local + branches (one value-flow rule) |
+
+### 15.2 Ruven (`.ruven`) — refines Rust
+
+| feat (Rust) | ours | how / why |
+|---|---|---|
+| `fn` + `-> T` + trailing expr body | ✔ | identical (`fn f() -> i64 { a + b }` works) |
+| `let mut`, move/`Copy`, `&T`/`&mut T` | ✔ | the ownership transplant |
+| `impl` methods, `&self`/`self` | ✔ | same |
+| `match` (expr + stmt), `if let`, `loop`, `for i in a..b`, `while` | ✔ | same |
+| `enum` with payloads, `Option`/`Result`, `?` | ✔ | same; bare `?` (no `From` auto-conversion — **(R)** below) |
+| struct literal `P { x: 1 }`, update `P { x, ..a }`, shadowing | ✔ | same |
+| closure `|x| x+1` (as a typed value) | **S** | `let f: i64 = |x: i64| x*2;` — **capture-free** func values (a documented limit: capturing a local across a function boundary is not yet on native). Capture by passing the value as an argument instead |
+| `println!` / `vec!` macros | **S** | `print(x)` and `[a, b, c]` literals; **macros are (R)** — compile-time macro systems are the build-complexity debt we drop |
+| `if cond { a } else { b }` as an expression | **R** | `if` is a statement; assign via a local. Implicit-value `if` couples control flow and value flow |
+| turbofish `Vec::<T>` | **R** | needs trait-parameterized generics we do not transplant |
+| `while let` | **S** | `loop { match … { Some(v) => …, None => break } }` (or `if let`) |
+| match guards `n if n > 3 =>` | **R** | guards piggyback on the trait/pattern engine; use an `if` inside the arm body |
+| `trait` / `impl Trait` / coherence | **R** | Rust's trait-system tax; abstraction is each language's own answer |
+| `mod`, `#[attr]`, `const` item, tuple-struct, `unsafe` | **R** | module system is `--import`; attributes/macros/tuple-structs/`unsafe` are all dropped-debt. (Family `const` lives in Faleth/the systems tier) |
+| labeled loops `'a: loop` | **R** | niche escape; `break`/`continue` + helper fns suffice |
+| `?` with `From` auto-conversion | **R** | one family `Result`, no conversion maze |
+
+### 15.3 Gorn (`.gorn`) — refines Go (highest compatibility of the five)
+
+| feat (Go) | ours | how / why |
+|---|---|---|
+| `func`, `:=`, paren-free `if`, `defer`, C-style `for`, multi-return | ✔ | same |
+| `type P struct`, `interface`, `chan`/`make`, `select`, type assertion, varargs `...int`, embedded & anonymous structs, `const ( … )`, `iota` | ✔ | same (verified) |
+| `send`/`recv` channels | ✔ | FIFO, resumable, deadlock-detected — the concurrency model kept, spelled `send`/`recv` (not `<-` operator plumbing) |
+| `for i := range xs` | **S** | `for i in 0..n` (index) / `for k, v in coll` (map/list pair); `range` is **(R)** — one iteration spelling across the family |
+| receiver method `func (p P) m()` | **S** | free function `func m(p P)` (or a struct field); no receiver-syntax duality |
+| `panic` / `recover` | **R** | errors are `Result`; panic-as-control-flow and implicit stack unwinding are the footguns we remove |
+| `interface{}` / `any` | **R** | untyped values violate the statically-typed boundary; use the typed `interface` |
+| ambient `nil` on typed pointers | **R** | optionality is explicit `T?` (family model) |
+| implicit `init()` / package init order | **R** | init-order bugs; construct explicitly |
+| Go func literal `f := func(){}` | **S** | `let f = |x| x+1` (lambda value, family spelling) |
+
+### 15.4 Kael (`.kael`) — refines Kotlin
+
+| feat (Kotlin) | ours | how / why |
+|---|---|---|
+| `fun`, `val`/`var`, `when` (value + `{}`-guard + `is` + range), sealed class, data class, `object`/`companion`, string template, elvis `?:`, safe call `?.`, `until`/`step`, lambda `{ it … }`, generics `where` | ✔ | all kept |
+| `fun f(): Int` (colon return) | **S** | `fun f() -> i64` — one return syntax family-wide |
+| `fun f() = expr` (expression body) | **R** | single rule: a function body is a block. No second declaration form |
+| `List<Int>` / `Map<K,V>` type spelling | **S** | `[i64]` / `Map<K,V>` via `mapOf`; nested generic *types* are erased (use `[T]`) |
+| `!!` (assert-not-null) | **R** | the exact null-bomb the language exists to remove — no escape hatch |
+| `inline fun <reified T>` | **S** | `x is T` works directly (Kotlin/Native-style reified test) — verification-instead-of-inline |
+| non-local `return` from lambda | **R** | Kotlin footgun; local control flow only |
+| object expression `object { }` | **R** | singleton behaviour is `object` declarations; anonymous objects aren't needed for the model |
+| `infix fun`, `by` delegation | **R** | DSL sugar tied to Kotlin's extension/delegation machinery; not transplanted |
+| `typealias` | **R** | one canonical name; no aliasing layer |
+| destructuring `val (a,b) = p` | **S** | access `.first`/`.second` (Pair) or struct fields directly |
+| operator overloading (`plus`,`invoke`) | **R** | surprising name-based dispatch |
+| `do { } while` | **R** | rare + easy to mistranslate; `while` suffices |
+| checked exceptions / `throw` | **R** | errors are `Result`; no thrown control flow |
+
+### 15.5 Sylth (`.sylth`) — refines Swift
+
+| feat (Swift) | ours | how / why |
+|---|---|---|
+| `func`, `let x: T`, `if let`, `guard let`, string interpolation `\(x)`, `class`/`struct`, `enum`+`case .V(let x)` `switch`, `map()`/`filter(){}`, `weak`, `deinit`, `actor` | ✔ | all kept (mind: `deinit` body handling is ARC-driven; totality/cycles via the ARC model) |
+| `let x = 1` type inference | **S** | `let x: T = …` — explicit binding types (no inference surprises) |
+| semicolon-free statements | **R** | `;` terminators are one rule; newline-ASI is a parser-bug class we avoid |
+| `init(...)` designated initializer | **S** | construct `T()` then assign fields (or a factory `func`); **one** construction path |
+| optional chaining `p?.v`, `??` | **S** | `if let`/`guard let` unwrap; `?? ` default is a branch. One optional-unwrap form |
+| tuples `(1, 2)` / `t.0` | **R** | return a struct or a list; no positional-tuple type |
+| `protocol` / `extension` / `typealias` | **R** | protocol-witness machinery and retroactive extensions are Obj-C-era complexity we drop; a struct/class method or a free function instead |
+| computed property `var x: Int { … }` | **R** | hidden evaluation on field read; use a method |
+| `inout` parameters | **R** | mutate via a returned value or an owned class field; no aliasing-in parameter |
+| `@objc` / runtime reflection | **R** | no Obj-C runtime baggage |
+
+### 15.6 What every substitute has in common
+
+Across all five, an **S** substitute always obeys the same four family invariants, which is *why* we
+can swap spellings freely without losing the idea:
+
+1. **One return syntax** — `-> T` everywhere (kills Zig `i64`-suffix, Kotlin `: T`, Go/Both `T`).
+2. **One binding rule** — `let` / `let mut` (+ Go's `:=`); no `var`/`val`/inference split to memorize.
+3. **One statement terminator** — `;`; no newline-ASI.
+4. **One loop family** — `while` + `for x in a..b` + `for x in coll`; no `for(;;)`, `range`, or `repeat`.
+
+And an **R** rejects exactly one of two things (§13.7 restated): *(A)* a construct that only exists
+to feed a subsystem we deliberately did not transplant (**macros, traits, protocols, `unsafe`,
+comptime-import, operator overloads, Obj-C runtime**), or *(B)* a construct that re-imports the bug
+class the language exists to remove (**`!!`, ambient `nil`, `panic/recover`, `goto`, C fallthrough,
+implicit promotions, raw pointers, `inout` aliasing, computed-property side effects**).
+
+**Consequence for "refined languages":** a benchmark programmer reads a refined language as *the same
+ideas, a smaller regular surface* — they re-learn spelling (S), not semantics; and the only features
+they lose outright (R) are ones their benchmark itself considers legacy or dangerous, each with a
+named substitute or an explicit "use the other language in the family that owns this concern" (e.g.
+sum types → Kael/Ruven; raw memory → Faleth).

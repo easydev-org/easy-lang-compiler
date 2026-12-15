@@ -83,6 +83,11 @@ fn diff_python() {
         "def main():\n    f = 1\n    i = 1\n    while i <= 6:\n        f = f * i\n        i = i + 1\n    print(f)\n",
         "f = 1\ni = 1\nwhile i <= 6:\n    f = f * i\n    i = i + 1\nprint(f)\n",
         "python3", &[], "py", "factorial");
+    // multiple outputs: print several values in sequence
+    check("pyomo",
+        "def main():\n    a = 2\n    b = 3\n    print(a)\n    print(b)\n    print(a + b)\n    print(a * b)\n",
+        "a = 2\nb = 3\nprint(a)\nprint(b)\nprint(a + b)\nprint(a * b)\n",
+        "python3", &[], "py", "multi");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -124,6 +129,10 @@ fn diff_go() {
     // complete Go file. Outputs must agree.
     check("gomo", GO_SUM_BODY, GO_SUM, "go", &["run"], "go", "sum");
     check("gomo", GO_FIB_BODY, GO_FIB, "go", &["run"], "go", "fib");
+    check("gomo",
+        "func main() { a := 2; b := 3; fmt.Println(a); fmt.Println(b); fmt.Println(a + b) }",
+        "package main\nimport \"fmt\"\nfunc main() { a := 2; b := 3; fmt.Println(a); fmt.Println(b); fmt.Println(a + b) }\n",
+        "go", &["run"], "go", "multi");
 }
 
 // ---------------------------------------------------------------------------------------------

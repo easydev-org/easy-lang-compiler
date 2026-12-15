@@ -100,6 +100,11 @@ fn diff_python() {
         "def main():\n    name = \"hi\"\n    print(name)\n",
         "name = \"hi\"\nprint(name)\n",
         "python3", &[], "py", "str");
+    // string + len()
+    check("pyomo",
+        "def main():\n    s = \"abc\"\n    print(s)\n    print(len(s))\n",
+        "s = \"abc\"\nprint(s)\nprint(len(s))\n",
+        "python3", &[], "py", "strlen");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -155,6 +160,11 @@ fn diff_go() {
         "type P struct { x int; y int }\nfunc (p P) area() int { return p.x * p.y }\nfunc main() { p := P{3, 4}; fmt.Println(p.area()) }",
         "package main\nimport \"fmt\"\ntype P struct { x int; y int }\nfunc (p P) area() int { return p.x * p.y }\nfunc main() { p := P{3, 4}; fmt.Println(p.area()) }\n",
         "go", &["run"], "go", "method");
+    // nested loops
+    check("gomo",
+        "func main() { t := 0; for i := 0; i < 4; i = i + 1 { for j := 0; j < 3; j = j + 1 { t = t + i } }; fmt.Println(t) }",
+        "package main\nimport \"fmt\"\nfunc main() { t := 0; for i := 0; i < 4; i++ { for j := 0; j < 3; j++ { t = t + i } }; fmt.Println(t) }\n",
+        "go", &["run"], "go", "nested");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -389,6 +399,18 @@ fn diff_java() {
         let out2 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main2").output().unwrap();
         let real2: Vec<String> = String::from_utf8_lossy(&out2.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         assert_eq!(mine2, real2, "jamo / fib: our output != java output");
+    }
+
+    // early return (guard clause) => 0 then 14
+    let ours3 = "int check(int n){ if (n < 0) { return 0; } return n * 2; }\nint main(){ print(check(-5)); print(check(7)); return 0; }";
+    let pj = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let mine3 = easy_lang_frontends::ssa::Interp::run_program(&pj.lower_ssa(ours3).unwrap()).unwrap();
+    std::fs::write("/tmp/Main3.java", "public class Main3 { static int check(int n){ if (n<0) return 0; return n*2; } public static void main(String[] a){ System.out.println(check(-5)); System.out.println(check(7)); } }\n").unwrap();
+    let c3 = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main3.java").output().unwrap();
+    if c3.status.success() {
+        let o3 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main3").output().unwrap();
+        let real3: Vec<String> = String::from_utf8_lossy(&o3.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine3, real3, "jamo / early-return: our output != java output");
     }
 }
 

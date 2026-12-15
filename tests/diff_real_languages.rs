@@ -424,6 +424,11 @@ fn diff_ocaml() {
         "let rec fib n = if n < 2 then n else fib (n-1) + fib (n-2)\n\nlet () = print_int (fib 10)\n",
         "let rec fib n = if n < 2 then n else fib (n-1) + fib (n-2)\nlet () = print_int (fib 10)\n",
         "ocaml", "ml", "fib");
+    // top-level value binding: `let r = 10 + (if 1<2 then 5 else 9)` -> 15
+    check_ml("ocamo",
+        "let r = 10 + (if 1 < 2 then 5 else 9)\n\nlet () = print_int r\n",
+        "let r = 10 + (if 1 < 2 then 5 else 9)\nlet () = print_int r\n",
+        "ocaml", "ml", "toplevel");
 }
 
 // ---------------------------------------------------------------------------------------------

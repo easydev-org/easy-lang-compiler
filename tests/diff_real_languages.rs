@@ -110,6 +110,15 @@ fn diff_python() {
         "def main():\n    a = \"ab\"\n    b = \"cd\"\n    print(a + b)\n    print(len(a) + len(b))\n",
         "a = \"ab\"\nb = \"cd\"\nprint(a + b)\nprint(len(a) + len(b))\n",
         "python3", &[], "py", "concat");
+    // list: sum + len, then index assignment
+    check("pyomo",
+        "def main():\n    a = [3, 1, 4]\n    print(a[0] + a[1] + a[2])\n    print(len(a))\n",
+        "a = [3, 1, 4]\nprint(a[0] + a[1] + a[2])\nprint(len(a))\n",
+        "python3", &[], "py", "list");
+    check("pyomo",
+        "def main():\n    a = [0, 0, 0]\n    a[1] = 5\n    print(a[0] + a[1] + a[2])\n",
+        "a = [0, 0, 0]\na[1] = 5\nprint(a[0] + a[1] + a[2])\n",
+        "python3", &[], "py", "list-set");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -180,6 +189,15 @@ fn diff_go() {
         "func main() { a := \"ab\"; b := \"cd\"; fmt.Println(a + b); fmt.Println(len(a) + len(b)) }",
         "package main\nimport \"fmt\"\nfunc main() { a := \"ab\"; b := \"cd\"; fmt.Println(a + b); fmt.Println(len(a) + len(b)) }\n",
         "go", &["run"], "go", "string");
+    // array literal: sum + len; then index assignment
+    check("gomo",
+        "func main() { a := []int{3, 1, 4}; fmt.Println(a[0] + a[1] + a[2]); fmt.Println(len(a)) }",
+        "package main\nimport \"fmt\"\nfunc main() { a := []int{3, 1, 4}; fmt.Println(a[0] + a[1] + a[2]); fmt.Println(len(a)) }\n",
+        "go", &["run"], "go", "array");
+    check("gomo",
+        "func main() { a := []int{0,0,0}; a[1] = 5; fmt.Println(a[0]+a[1]+a[2]) }",
+        "package main\nimport \"fmt\"\nfunc main() { a := []int{0,0,0}; a[1] = 5; fmt.Println(a[0]+a[1]+a[2]) }\n",
+        "go", &["run"], "go", "array-set");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -527,6 +545,18 @@ fn diff_java() {
         let o7 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main7").output().unwrap();
         let real7: Vec<String> = String::from_utf8_lossy(&o7.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         assert_eq!(mine7, real7, "jamo / polymorphic dispatch: our output != java output");
+    }
+
+    // array literal: sum + length, then index assignment
+    let ours8 = "int main(){ int[] a = [3, 1, 4]; print(a[0] + a[1] + a[2]); print(len(a)); return 0; }";
+    let pj8 = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let mine8 = easy_lang_frontends::ssa::Interp::run_program(&pj8.lower_ssa(ours8).unwrap()).unwrap();
+    std::fs::write("/tmp/Main8.java", "public class Main8 { public static void main(String[] a){ int[] x = {3,1,4}; System.out.println(x[0]+x[1]+x[2]); System.out.println(x.length); } }\n").unwrap();
+    let c8 = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main8.java").output().unwrap();
+    if c8.status.success() {
+        let o8 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main8").output().unwrap();
+        let real8: Vec<String> = String::from_utf8_lossy(&o8.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine8, real8, "jamo / array: our output != java output");
     }
 }
 
@@ -1120,6 +1150,12 @@ fn diff_csharp() {
     match csharp_ref("class A { public virtual int v() { return 1; } }\nclass B : A { public override int v() { return 2; } }\nclass P { static void Main() { A a = new A(); System.Console.WriteLine(a.v()); B b = new B(); System.Console.WriteLine(b.v()); } }\n", "cs8") {
         None => eprintln!("skip c#"),
         Some(real) => assert_eq!(ms4, real, "chamo / poly: our output != C# output"),
+    }
+    // array literal: sum + length
+    let ms5 = ours("chamo", "int main(){ int[] a = [3, 1, 4]; print(a[0] + a[1] + a[2]); print(len(a)); return 0; }").unwrap();
+    match csharp_ref("class P { static void Main() { int[] a = {3,1,4}; System.Console.WriteLine(a[0]+a[1]+a[2]); System.Console.WriteLine(a.Length); } }\n", "cs9") {
+        None => eprintln!("skip c#"),
+        Some(real) => assert_eq!(ms5, real, "chamo / array: our output != C# output"),
     }
 }
 

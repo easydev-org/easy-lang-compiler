@@ -139,6 +139,12 @@ fn diff_python() {
         "def main():\n    try:\n        raise \"X\"\n    finally:\n        print(9)\n    print(3)\n",
         "try:\n    try:\n        raise ValueError(\"x\")\n    finally:\n        print(9)\n    print(3)\nexcept Exception:\n    pass\n",
         "python3", &[], "py", "finally-throw");
+    // exception subtype: class SubEx(BaseEx); raising SubEx is caught by except BaseEx.
+    // Handler (1), finally (9), then continue (2).
+    check("pyomo",
+        "class BaseEx(Exception):\n    pass\nclass SubEx(BaseEx):\n    pass\ndef main():\n    try:\n        raise SubEx\n    except BaseEx as e:\n        print(1)\n    finally:\n        print(9)\n    print(2)\n",
+        "class BaseEx(Exception): pass\nclass SubEx(BaseEx): pass\ndef main():\n    try:\n        raise SubEx()\n    except BaseEx as e:\n        print(1)\n    finally:\n        print(9)\n    print(2)\nmain()\n",
+        "python3", &[], "py", "exception-subtype");
 }
 
 // ---------------------------------------------------------------------------------------------

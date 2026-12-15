@@ -44,7 +44,7 @@
 //! for the scalar/record AOT subset. A future round should either extend this subset (needs a
 //! closure object ABI + relocation handling) or reject unsupported reachable code.
 
-use crate::ssa::{BinOp, Func, Inst, Program, Term};
+use easy_lang_ir::{BinOp, Func, Inst, Program, Term};
 pub use crate::backend_common::*;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -120,11 +120,11 @@ fn make_isa() -> Result<alloc::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>,
 
 /// A trivial SSA function returning 0, used as a placeholder for unreachable functions that use /// instructions outside the native subset (they can never be called, so a stub is safe).
 pub(crate) fn stub_func() -> Func {
-    use crate::ssa::{Block, Term};
+    use easy_lang_ir::{Block, Term};
     Func {
         name: String::from("__native_stub"),
         blocks: alloc::vec![Block { params: alloc::vec::Vec::new(), insts: alloc::vec![Inst::I64(0, 0)], term: Term::Ret(0) }],
-        types: alloc::vec![crate::ssa::Ty::I64],
+        types: alloc::vec![easy_lang_ir::Ty::I64],
     }
 }
 
@@ -295,16 +295,16 @@ pub fn compile_program_elf_for(p: &Program, target: easy_elf::Target) -> Result<
             let has_mbox = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..)))));
             let has_list_alloc = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
                 i,
-                Inst::Builtin(_, crate::ir::B::Reversed | crate::ir::B::Sorted | crate::ir::B::Split
-                    | crate::ir::B::Enumerate | crate::ir::B::Keys | crate::ir::B::Values
-                    | crate::ir::B::Range | crate::ir::B::Range1 | crate::ir::B::ToTuple
-                    | crate::ir::B::MapOk | crate::ir::B::MapErr, _)
-                | Inst::CollOp(_, crate::ssa::CollOp::NewList | crate::ssa::CollOp::Concat, _)
+                Inst::Builtin(_, easy_lang_ir::B::Reversed | easy_lang_ir::B::Sorted | easy_lang_ir::B::Split
+                    | easy_lang_ir::B::Enumerate | easy_lang_ir::B::Keys | easy_lang_ir::B::Values
+                    | easy_lang_ir::B::Range | easy_lang_ir::B::Range1 | easy_lang_ir::B::ToTuple
+                    | easy_lang_ir::B::MapOk | easy_lang_ir::B::MapErr, _)
+                | Inst::CollOp(_, easy_lang_ir::CollOp::NewList | easy_lang_ir::CollOp::Concat, _)
             ))));
             // Any string literal implies a string blob the codegen references at data_va.
             // `B::Str` (value -> string) allocates from the string heap at RUNTIME even with no
             // literal present, so it also needs the data segment (else the heap write faults).
-            let has_any_str = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::Str(..) | Inst::CollOp(_, crate::ssa::CollOp::NewList, _) | Inst::Builtin(_, crate::ir::B::Str, _)))));
+            let has_any_str = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::Str(..) | Inst::CollOp(_, easy_lang_ir::CollOp::NewList, _) | Inst::Builtin(_, easy_lang_ir::B::Str, _)))));
             // Closure values are heap blocks ([code_ptr][ncaps][caps...]) allocated from the object
             // heap, so a program that only creates/calls closures still needs the data segment.
             let has_closure = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::MakeClosure(..)))));
@@ -312,7 +312,7 @@ pub fn compile_program_elf_for(p: &Program, target: easy_elf::Target) -> Result<
             // that builds a Result but has no string/list/closure still needs the data segment —
             // otherwise the object-heap write faults. (Found via the cross-language probe.)
             let has_result_alloc = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
-                i, Inst::Builtin(_, crate::ir::B::OkNew | crate::ir::B::ErrNew, _)))));
+                i, Inst::Builtin(_, easy_lang_ir::B::OkNew | easy_lang_ir::B::ErrNew, _)))));
             let need_data = has_gen || has_obj || has_mbox || has_list_alloc || has_any_str || has_closure || has_result_alloc;
             let hdr = if need_data { HDR_WITH_DATA } else { HDR_PLAIN };
             let base = target.base() + hdr + STUB as u64;
@@ -422,7 +422,7 @@ fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::col
         for (i, ff) in all.iter().enumerate() {
             let entry_params: alloc::vec::Vec<u32> = ff.blocks.get(0).map(|b| b.params.clone()).unwrap_or_default();
             let mut hit: Option<usize> = None;
-            for b in &ff.blocks { if let crate::ssa::Term::Ret(r) = &b.term { hit = entry_params.iter().position(|p| p == r); } }
+            for b in &ff.blocks { if let easy_lang_ir::Term::Ret(r) = &b.term { hit = entry_params.iter().position(|p| p == r); } }
             m.insert(i as u16, hit);
         }
         m
@@ -2827,7 +2827,7 @@ fn emit_list_copy(fb: &mut FunctionBuilder, dst: ir::Value, src: ir::Value, dst_
 /// Program-wide: field names that receive a DICT value in any function (a FieldSet/ObjSet of a
 /// dict). Lets a struct's map field (`s.m`) be read/printed as a dict (`s.m["a"]`, `print(s.m)`).
 
-fn emit_inst(fb: &mut FunctionBuilder, types: &[crate::ssa::Ty], reg_val: &mut BTreeMap<u32, ir::Value>, slots: &mut BTreeMap<u32, ir::StackSlot>, clo_target: &mut BTreeMap<u32, (u16, Vec<u32>)>, ins: &Inst, funcrefs: &[ir::FuncRef], field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, list_set: &alloc::collections::BTreeSet<u32>, dict_set: &alloc::collections::BTreeSet<u32>, strs: &BTreeMap<String, (u64,u64)>, data_va: u64, str_set: &alloc::collections::BTreeSet<u32>, rec_slot: &alloc::collections::BTreeMap<u32, (alloc::vec::Vec<alloc::string::String>, bool)>, lol_set: &alloc::collections::BTreeSet<u32>, str_list_set: &alloc::collections::BTreeSet<u32>, print_list_set: &alloc::collections::BTreeSet<u32>, lor_set: &alloc::collections::BTreeSet<u32>) -> Result<(), String> {
+fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut BTreeMap<u32, ir::Value>, slots: &mut BTreeMap<u32, ir::StackSlot>, clo_target: &mut BTreeMap<u32, (u16, Vec<u32>)>, ins: &Inst, funcrefs: &[ir::FuncRef], field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, list_set: &alloc::collections::BTreeSet<u32>, dict_set: &alloc::collections::BTreeSet<u32>, strs: &BTreeMap<String, (u64,u64)>, data_va: u64, str_set: &alloc::collections::BTreeSet<u32>, rec_slot: &alloc::collections::BTreeMap<u32, (alloc::vec::Vec<alloc::string::String>, bool)>, lol_set: &alloc::collections::BTreeSet<u32>, str_list_set: &alloc::collections::BTreeSet<u32>, print_list_set: &alloc::collections::BTreeSet<u32>, lor_set: &alloc::collections::BTreeSet<u32>) -> Result<(), String> {
     match ins {
         Inst::Null(r) => { let z = fb.ins().iconst(types::I64, 0); reg_val.insert(*r, z); }
         Inst::I64(r, v) => {
@@ -2877,10 +2877,10 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[crate::ssa::Ty], reg_val: &mut B
             // Narrow-integer arithmetic: if the destination is I32/I16/I8, do the op at that
             // width (cranelift iadd.i32 etc.) and sign/zero-extend back to i64 word storage, so
             // 32-bit overflow wraps at 32 bits (matches the interpreter and the C/LLVM model).
-            let narrow = match types.get(*r as usize).copied().unwrap_or(crate::ssa::Ty::I64) {
-                crate::ssa::Ty::I32 => Some(types::I32),
-                crate::ssa::Ty::I16 => Some(types::I16),
-                crate::ssa::Ty::I8 => Some(types::I8),
+            let narrow = match types.get(*r as usize).copied().unwrap_or(easy_lang_ir::Ty::I64) {
+                easy_lang_ir::Ty::I32 => Some(types::I32),
+                easy_lang_ir::Ty::I16 => Some(types::I16),
+                easy_lang_ir::Ty::I8 => Some(types::I8),
                 _ => None,
             };
             if let Some(ity) = narrow {
@@ -3179,7 +3179,7 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[crate::ssa::Ty], reg_val: &mut B
             reg_val.insert(*r, fb.inst_results(c)[0]);
         }
         Inst::AtomicOp(r, op, args) => {
-            use crate::ssa::AtomicOp;
+            use easy_lang_ir::AtomicOp;
             let addr = get(reg_val, args[0])?;
             let x = match op {
                 AtomicOp::Load => { let v = fb.ins().atomic_load(types::I64, ir::MemFlags::new(), addr); reg_val.insert(*r, v); }
@@ -3469,7 +3469,7 @@ fn emit_collop(
     fb: &mut FunctionBuilder,
     reg_val: &mut BTreeMap<u32, ir::Value>,
     r: &u32,
-    op: &crate::ssa::CollOp,
+    op: &easy_lang_ir::CollOp,
     args: &[u32],
     funcrefs: &[ir::FuncRef],
     base: u64,
@@ -3478,7 +3478,7 @@ fn emit_collop(
     dict_set: &alloc::collections::BTreeSet<u32>,
 ) -> Result<(), String> {
     let _ = {
-            use crate::ssa::CollOp;
+            use easy_lang_ir::CollOp;
             match op {
                 // Bounded list model in native: a list is a heap block [len, e0, e1, ...] (i64 words).
                 CollOp::NewDict => {
@@ -3845,7 +3845,7 @@ fn emit_builtin(
     fb: &mut FunctionBuilder,
     reg_val: &mut BTreeMap<u32, ir::Value>,
     r: &u32,
-    b: &crate::ir::B,
+    b: &easy_lang_ir::B,
     args: &[u32],
     funcrefs: &[ir::FuncRef],
     base: u64,
@@ -3856,7 +3856,7 @@ fn emit_builtin(
     str_list_set: &alloc::collections::BTreeSet<u32>,
 ) -> Result<(), String> {
     let _ = {
-            if matches!(b, crate::ir::B::Append) && args.len() == 2 {
+            if matches!(b, easy_lang_ir::B::Append) && args.len() == 2 {
                 let base = get(reg_val, args[0])?;
                 let mut v = get(reg_val, args[1])?;
                 // Appending a RECORD (a stack-slot value) into a list: the stack slot is reused
@@ -3882,7 +3882,7 @@ fn emit_builtin(
                 let nl = fb.ins().iadd_imm(len, 1);
                 fb.ins().store(ir::MemFlags::new(), nl, base, 0);
                 reg_val.insert(*r, base);
-            } else if matches!(b, crate::ir::B::Str) {
+            } else if matches!(b, easy_lang_ir::B::Str) {
                 // stringify: a string passes through; anything else (int) becomes its decimal text.
                 let v = get(reg_val, args[0])?;
                 if str_set.contains(&args[0]) {
@@ -3890,59 +3890,59 @@ fn emit_builtin(
                 } else {
                     reg_val.insert(*r, emit_int_to_str(fb, data_va, v));
                 }
-            } else if matches!(b, crate::ir::B::StrToInt) && str_set.contains(&args[0]) {
+            } else if matches!(b, easy_lang_ir::B::StrToInt) && str_set.contains(&args[0]) {
                 let s = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_str_to_int_native(fb, s));
-            } else if matches!(b, crate::ir::B::Upper) && str_set.contains(&args[0]) {
+            } else if matches!(b, easy_lang_ir::B::Upper) && str_set.contains(&args[0]) {
                 let s = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_str_case_native(fb, data_va, s, true));
-            } else if matches!(b, crate::ir::B::Lower) && str_set.contains(&args[0]) {
+            } else if matches!(b, easy_lang_ir::B::Lower) && str_set.contains(&args[0]) {
                 let s = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_str_case_native(fb, data_va, s, false));
-            } else if matches!(b, crate::ir::B::Replace) && args.len()==3 && str_set.contains(&args[0]) && str_set.contains(&args[1]) && str_set.contains(&args[2]) {
+            } else if matches!(b, easy_lang_ir::B::Replace) && args.len()==3 && str_set.contains(&args[0]) && str_set.contains(&args[1]) && str_set.contains(&args[2]) {
                 let a = get(reg_val, args[0])?; let f = get(reg_val, args[1])?; let t = get(reg_val, args[2])?;
                 reg_val.insert(*r, emit_str_replace_native(fb, data_va, a, f, t));
-            } else if matches!(b, crate::ir::B::Split) && args.len()==2 && str_set.contains(&args[0]) && str_set.contains(&args[1]) {
+            } else if matches!(b, easy_lang_ir::B::Split) && args.len()==2 && str_set.contains(&args[0]) && str_set.contains(&args[1]) {
                 let a = get(reg_val, args[0])?; let sp2 = get(reg_val, args[1])?;
                 reg_val.insert(*r, emit_str_split_native(fb, data_va, a, sp2));
-            } else if matches!(b, crate::ir::B::Strip) && str_set.contains(&args[0]) {
+            } else if matches!(b, easy_lang_ir::B::Strip) && str_set.contains(&args[0]) {
                 let a = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_str_trim_native(fb, data_va, a));
-            } else if matches!(b, crate::ir::B::LastIndex) && args.len()==2 {
+            } else if matches!(b, easy_lang_ir::B::LastIndex) && args.len()==2 {
                 let base = get(reg_val, args[0])?; let val = get(reg_val, args[1])?;
                 if str_set.contains(&args[0]) {
                     reg_val.insert(*r, emit_str_last_find_native(fb, base, val));
                 } else {
                     reg_val.insert(*r, emit_list_lastindexof_native(fb, base, val));
                 }
-            } else if matches!(b, crate::ir::B::Find) && args.len()==2 && str_set.contains(&args[0]) && str_set.contains(&args[1]) {
+            } else if matches!(b, easy_lang_ir::B::Find) && args.len()==2 && str_set.contains(&args[0]) && str_set.contains(&args[1]) {
                 let a = get(reg_val, args[0])?; let b2 = get(reg_val, args[1])?;
                 reg_val.insert(*r, emit_str_find_native(fb, a, b2));
-            } else if matches!(b, crate::ir::B::StartsWith) && args.len()==2 && str_set.contains(&args[0]) && str_set.contains(&args[1]) {
+            } else if matches!(b, easy_lang_ir::B::StartsWith) && args.len()==2 && str_set.contains(&args[0]) && str_set.contains(&args[1]) {
                 let a = get(reg_val, args[0])?; let b2 = get(reg_val, args[1])?;
                 reg_val.insert(*r, emit_str_starts_with_native(fb, a, b2));
-            } else if matches!(b, crate::ir::B::EndsWith) && args.len()==2 && str_set.contains(&args[0]) && str_set.contains(&args[1]) {
+            } else if matches!(b, easy_lang_ir::B::EndsWith) && args.len()==2 && str_set.contains(&args[0]) && str_set.contains(&args[1]) {
                 let a = get(reg_val, args[0])?; let b2 = get(reg_val, args[1])?;
                 reg_val.insert(*r, emit_str_ends_with_native(fb, a, b2));
-            } else if matches!(b, crate::ir::B::Sum) && args.len()==1 {
+            } else if matches!(b, easy_lang_ir::B::Sum) && args.len()==1 {
                 let base = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_list_sum_native(fb, base));
-            } else if matches!(b, crate::ir::B::MinList) && args.len()==1 {
+            } else if matches!(b, easy_lang_ir::B::MinList) && args.len()==1 {
                 let base = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_list_minmax_native(fb, base, true));
-            } else if matches!(b, crate::ir::B::MaxList) && args.len()==1 {
+            } else if matches!(b, easy_lang_ir::B::MaxList) && args.len()==1 {
                 let base = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_list_minmax_native(fb, base, false));
-            } else if matches!(b, crate::ir::B::Any) && args.len()==1 {
+            } else if matches!(b, easy_lang_ir::B::Any) && args.len()==1 {
                 let base = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_list_any_all_native(fb, base, false));
-            } else if matches!(b, crate::ir::B::All) && args.len()==1 {
+            } else if matches!(b, easy_lang_ir::B::All) && args.len()==1 {
                 let base = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_list_any_all_native(fb, base, true));
-            } else if matches!(b, crate::ir::B::Count) && args.len()==2 {
+            } else if matches!(b, easy_lang_ir::B::Count) && args.len()==2 {
                 let base = get(reg_val, args[0])?; let val = get(reg_val, args[1])?;
                 reg_val.insert(*r, emit_list_count_native(fb, base, val));
-            } else if matches!(b, crate::ir::B::Contains) && args.len()==2 {
+            } else if matches!(b, easy_lang_ir::B::Contains) && args.len()==2 {
                 let base = get(reg_val, args[0])?; let val = get(reg_val, args[1])?;
                 // String receiver: substring test via find(s, sub) >= 0. Otherwise list membership.
                 let v = if str_set.contains(&args[0]) && str_set.contains(&args[1]) {
@@ -3953,7 +3953,7 @@ fn emit_builtin(
                     emit_list_contains_native(fb, base, val)
                 };
                 reg_val.insert(*r, v);
-            } else if matches!(b, crate::ir::B::IndexOf) && args.len()==2 {
+            } else if matches!(b, easy_lang_ir::B::IndexOf) && args.len()==2 {
                 let base = get(reg_val, args[0])?; let val = get(reg_val, args[1])?;
                 if str_set.contains(&args[0]) && str_set.contains(&args[1]) {
                     // String receiver: substring search (byte offset or -1).
@@ -3961,16 +3961,16 @@ fn emit_builtin(
                 } else {
                     reg_val.insert(*r, emit_list_indexof_native(fb, base, val));
                 }
-            } else if matches!(b, crate::ir::B::Range) && args.len()==2 {
+            } else if matches!(b, easy_lang_ir::B::Range) && args.len()==2 {
                 let a = get(reg_val, args[0])?; let z = get(reg_val, args[1])?;
                 reg_val.insert(*r, emit_range_native(fb, a, z, data_va));
-            } else if matches!(b, crate::ir::B::Range1) && args.len()==1 {
+            } else if matches!(b, easy_lang_ir::B::Range1) && args.len()==1 {
                 let z = get(reg_val, args[0])?; let zero = fb.ins().iconst(types::I64, 0);
                 reg_val.insert(*r, emit_range_native(fb, zero, z, data_va));
-            } else if matches!(b, crate::ir::B::Reversed) && args.len()==1 {
+            } else if matches!(b, easy_lang_ir::B::Reversed) && args.len()==1 {
                 let base = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_list_reverse_native(fb, base, data_va));
-            } else if matches!(b, crate::ir::B::SetNew) && args.len()==1 {
+            } else if matches!(b, easy_lang_ir::B::SetNew) && args.len()==1 {
                 // Build a deduped list from the input list: NewList(cap), then for each input
                 // element append only if not already present (linear scan by equality).
                 let src = get(reg_val, args[0])?;
@@ -4056,47 +4056,47 @@ fn emit_builtin(
                 fb.ins().jump(ih, &[ni]);
                 fb.switch_to_block(ie);
                 reg_val.insert(*r, dst);
-            } else if matches!(b, crate::ir::B::Sorted) && args.len()==1 {
+            } else if matches!(b, easy_lang_ir::B::Sorted) && args.len()==1 {
                 let base = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_list_sorted_native(fb, base, data_va, str_list_set.contains(&args[0])));
-            } else if matches!(b, crate::ir::B::Join) && args.len()==2 {
+            } else if matches!(b, easy_lang_ir::B::Join) && args.len()==2 {
                 let sep = get(reg_val, args[0])?;
                 let list = get(reg_val, args[1])?;
                 let elems_are_str = str_list_set.contains(&args[1]);
                 reg_val.insert(*r, emit_list_join_native(fb, data_va, sep, list, elems_are_str));
-            } else if matches!(b, crate::ir::B::Enumerate) && args.len()==1 {
+            } else if matches!(b, easy_lang_ir::B::Enumerate) && args.len()==1 {
                 let base = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_enumerate_native(fb, base, data_va));
-            } else if matches!(b, crate::ir::B::Zip) && args.len()==2 {
+            } else if matches!(b, easy_lang_ir::B::Zip) && args.len()==2 {
                 let a = get(reg_val, args[0])?; let b2 = get(reg_val, args[1])?;
                 reg_val.insert(*r, emit_zip_native(fb, a, b2, data_va));
-            } else if matches!(b, crate::ir::B::Keys) && args.len()==1 {
+            } else if matches!(b, easy_lang_ir::B::Keys) && args.len()==1 {
                 let base = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_dict_project_native(fb, base, data_va, true));
-            } else if matches!(b, crate::ir::B::Values) && args.len()==1 {
+            } else if matches!(b, easy_lang_ir::B::Values) && args.len()==1 {
                 let base = get(reg_val, args[0])?;
                 reg_val.insert(*r, emit_dict_project_native(fb, base, data_va, false));
-            } else if matches!(b, crate::ir::B::OkNew | crate::ir::B::ErrNew) && args.len()==1 {
+            } else if matches!(b, easy_lang_ir::B::OkNew | easy_lang_ir::B::ErrNew) && args.len()==1 {
                 // Result<T,E> as a 2-word heap block: [tag @0 (1=Ok/0=Err)][payload @8].
                 let payload = get(reg_val, args[0])?;
                 let sz = fb.ins().iconst(types::I64, 16);
                 let blk = emit_obj_alloc(fb, data_va, sz);
-                let tag = fb.ins().iconst(types::I64, if matches!(b, crate::ir::B::OkNew) { 1 } else { 0 });
+                let tag = fb.ins().iconst(types::I64, if matches!(b, easy_lang_ir::B::OkNew) { 1 } else { 0 });
                 fb.ins().store(ir::MemFlags::new(), tag, blk, 0);
                 fb.ins().store(ir::MemFlags::new(), payload, blk, 8);
                 reg_val.insert(*r, blk);
-            } else if matches!(b, crate::ir::B::IsOk | crate::ir::B::IsErr) && args.len()==1 {
+            } else if matches!(b, easy_lang_ir::B::IsOk | easy_lang_ir::B::IsErr) && args.len()==1 {
                 let blk = get(reg_val, args[0])?;
                 let tag = fb.ins().load(types::I64, ir::MemFlags::new(), blk, 0);
-                let want = fb.ins().iconst(types::I64, if matches!(b, crate::ir::B::IsOk) { 1 } else { 0 });
+                let want = fb.ins().iconst(types::I64, if matches!(b, easy_lang_ir::B::IsOk) { 1 } else { 0 });
                 let eq = fb.ins().icmp(ir::condcodes::IntCC::Equal, tag, want);
                 let out = fb.ins().uextend(types::I64, eq);
                 reg_val.insert(*r, out);
-            } else if matches!(b, crate::ir::B::OkVal | crate::ir::B::ErrVal | crate::ir::B::Unwrap | crate::ir::B::UnwrapErr) && args.len()==1 {
+            } else if matches!(b, easy_lang_ir::B::OkVal | easy_lang_ir::B::ErrVal | easy_lang_ir::B::Unwrap | easy_lang_ir::B::UnwrapErr) && args.len()==1 {
                 let blk = get(reg_val, args[0])?;
                 let payload = fb.ins().load(types::I64, ir::MemFlags::new(), blk, 8);
                 reg_val.insert(*r, payload);
-            } else if matches!(b, crate::ir::B::UnwrapOr) && args.len()==2 {
+            } else if matches!(b, easy_lang_ir::B::UnwrapOr) && args.len()==2 {
                 // dst = if IsOk(r) then payload else default
                 let blk = get(reg_val, args[0])?;
                 let tag = fb.ins().load(types::I64, ir::MemFlags::new(), blk, 0);
@@ -4105,31 +4105,31 @@ fn emit_builtin(
                 let is_ok = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, tag, 1);
                 let sel = fb.ins().select(is_ok, payload, dflt);
                 reg_val.insert(*r, sel);
-            } else if matches!(b, crate::ir::B::Min) && args.len()==2 {
+            } else if matches!(b, easy_lang_ir::B::Min) && args.len()==2 {
                 // min(a, b): integer compare (the family `min`/`max` also fold str via cmp_vals, but
                 // the core frontends use the 2-arg numeric form; str compare handled elsewhere).
                 let a = get(reg_val, args[0])?;
                 let bv = get(reg_val, args[1])?;
                 let lt = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, a, bv);
                 reg_val.insert(*r, fb.ins().select(lt, a, bv));
-            } else if matches!(b, crate::ir::B::Max) && args.len()==2 {
+            } else if matches!(b, easy_lang_ir::B::Max) && args.len()==2 {
                 let a = get(reg_val, args[0])?;
                 let bv = get(reg_val, args[1])?;
                 let gt = fb.ins().icmp(ir::condcodes::IntCC::SignedGreaterThan, a, bv);
                 reg_val.insert(*r, fb.ins().select(gt, a, bv));
-            } else if matches!(b, crate::ir::B::Abs) && args.len()==1 {
+            } else if matches!(b, easy_lang_ir::B::Abs) && args.len()==1 {
                 // abs(x) = x < 0 ? -x : x
                 let v = get(reg_val, args[0])?;
                 let neg = fb.ins().ineg(v);
                 let is_neg = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedLessThan, v, 0);
                 let out = fb.ins().select(is_neg, neg, v);
                 reg_val.insert(*r, out);
-            } else if matches!(b, crate::ir::B::Pow) && args.len()==2 {
+            } else if matches!(b, easy_lang_ir::B::Pow) && args.len()==2 {
                 let basev = get(reg_val, args[0])?;
                 let expv = get(reg_val, args[1])?;
                 let out = emit_int_pow(fb, basev, expv);
                 reg_val.insert(*r, out);
-            } else if matches!(b, crate::ir::B::FloorDiv) && args.len()==2 {
+            } else if matches!(b, easy_lang_ir::B::FloorDiv) && args.len()==2 {
                 // Python floor division: q = x / y; if (x%y != 0) && ((x<0) != (y<0)) { q -= 1 }.
                 // y == 0 yields 0 (native guards instead of trapping, like integer div-by-zero).
                 let x = get(reg_val, args[0])?;
@@ -4148,7 +4148,7 @@ fn emit_builtin(
                 let q1 = fb.ins().select(adjust, dec, q0);
                 let out = fb.ins().select(yzero, zero, q1);
                 reg_val.insert(*r, out);
-            } else if matches!(b, crate::ir::B::Pop) && args.len()==1 {
+            } else if matches!(b, easy_lang_ir::B::Pop) && args.len()==1 {
                 // list.pop(): return the last element and shrink the list by one (mutates the cell).
                 let list = get(reg_val, args[0])?;
                 let count = fb.ins().load(types::I64, ir::MemFlags::new(), list, 0);
@@ -4174,7 +4174,7 @@ fn emit_builtin(
                 fb.ins().jump(dn, &[]);
                 fb.switch_to_block(dn);
                 reg_val.insert(*r, fb.ins().load(types::I64, ir::MemFlags::new(), out_a, 0));
-            } else if matches!(b, crate::ir::B::DictPop) && args.len()>=2 {
+            } else if matches!(b, easy_lang_ir::B::DictPop) && args.len()>=2 {
                 // dict.pop(key[, default]): look up the value, remove the key, return value or default.
                 let dict = get(reg_val, args[0])?;
                 let key = get(reg_val, args[1])?;
@@ -4182,20 +4182,20 @@ fn emit_builtin(
                 let v = emit_dict_lookup(fb, dict, key, dflt);
                 emit_dict_remove(fb, dict, key);
                 reg_val.insert(*r, v);
-            } else if matches!(b, crate::ir::B::SetDefault) && args.len()==3 {
+            } else if matches!(b, easy_lang_ir::B::SetDefault) && args.len()==3 {
                 // dict.setdefault(key, default): return existing value or the default (no insert,
                 // matching the interpreter's SetDefault).
                 let dict = get(reg_val, args[0])?;
                 let key = get(reg_val, args[1])?;
                 let dflt = get(reg_val, args[2])?;
                 reg_val.insert(*r, emit_dict_lookup(fb, dict, key, dflt));
-            } else if matches!(b, crate::ir::B::DictUpdate) && args.len()==2 {
+            } else if matches!(b, easy_lang_ir::B::DictUpdate) && args.len()==2 {
                 // dict.update(other): merge other's (k,v) pairs into dict (update/append), return dict.
                 let dict = get(reg_val, args[0])?;
                 let other = get(reg_val, args[1])?;
                 emit_dict_merge(fb, dict, other);
                 reg_val.insert(*r, dict);
-            } else if matches!(b, crate::ir::B::Replace3) && args.len()==3 {
+            } else if matches!(b, easy_lang_ir::B::Replace3) && args.len()==3 {
                 // 3-arg replace == 2-arg replace on native (the interpreter's Replace3 ignores the
                 // count arg too); reuse the existing Replace lowering via a builtin call.
                 let a = get(reg_val, args[0])?;
@@ -4224,13 +4224,13 @@ fn emit_arrop(
     fb: &mut FunctionBuilder,
     reg_val: &mut BTreeMap<u32, ir::Value>,
     r: &u32,
-    op: &crate::ssa::ArrOp,
+    op: &easy_lang_ir::ArrOp,
     args: &[u32],
     funcrefs: &[ir::FuncRef],
     base: u64,
 ) -> Result<(), String> {
     let _ = {
-            use crate::ssa::ArrOp;
+            use easy_lang_ir::ArrOp;
             match op {
                 ArrOp::Zeros => {
                     // mmap(nr, 0, n*8, 3, 34, -1, 0); base = array of n i64 (0-init by mmap)

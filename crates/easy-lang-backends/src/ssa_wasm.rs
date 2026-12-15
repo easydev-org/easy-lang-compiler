@@ -18,7 +18,7 @@
 //! closure's captured values are passed as leading arguments to a direct `call` to the lifted
 //! lambda. Strings/builtins/collections/coroutines remain outside the wasm subset (interpreter).
 
-use crate::ssa::{BinOp, Block, Func, Inst, Program, Reg, Term, Ty};
+use easy_lang_ir::{BinOp, Block, Func, Inst, Program, Reg, Term, Ty};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -1178,7 +1178,7 @@ fn emit_inst(out: &mut Vec<u8>, l: &Layout, f: &Func, ins: &Inst, clo: &mut allo
         Inst::ObjSet(_, _, _) | Inst::ObjRelease(_) | Inst::ObjRetain(_)
         | Inst::ObjRoot(_) | Inst::Schedule(_) | Inst::SendMsg(_, _) => { /* gated out of wasm subset */ }
         Inst::Builtin(r, b, args) => {
-            if matches!(b, crate::ir::B::Append) && args.len() == 2 {
+            if matches!(b, easy_lang_ir::B::Append) && args.len() == 2 {
                 // store val at [base + 16 + len*8]:
                 lget(out, lreg(l, args[0])); out.push(OP_I32_WRAP_I64);   // base
                 lget(out, lreg(l, args[0])); out.push(OP_I32_WRAP_I64);   // base
@@ -1195,20 +1195,20 @@ fn emit_inst(out: &mut Vec<u8>, l: &Layout, f: &Func, ins: &Inst, clo: &mut allo
                 i64c(out, 1); out.push(OP_I64_ADD);
                 out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 0);
                 lget(out, lreg(l, args[0])); lset(out, lreg(l, *r));
-            } else if matches!(b, crate::ir::B::Upper | crate::ir::B::Lower) && l.str_set.contains(&args[0]) {
-                emit_str_case(out, l, args[0], *r, matches!(b, crate::ir::B::Upper));
-            } else if matches!(b, crate::ir::B::Strip) && l.str_set.contains(&args[0]) {
+            } else if matches!(b, easy_lang_ir::B::Upper | easy_lang_ir::B::Lower) && l.str_set.contains(&args[0]) {
+                emit_str_case(out, l, args[0], *r, matches!(b, easy_lang_ir::B::Upper));
+            } else if matches!(b, easy_lang_ir::B::Strip) && l.str_set.contains(&args[0]) {
                 emit_str_trim(out, l, args[0], *r);
-            } else if matches!(b, crate::ir::B::Find) && l.str_set.contains(&args[0]) && l.str_set.contains(&args[1]) {
+            } else if matches!(b, easy_lang_ir::B::Find) && l.str_set.contains(&args[0]) && l.str_set.contains(&args[1]) {
                 emit_str_find(out, l, args[0], args[1], *r);
-            } else if matches!(b, crate::ir::B::Replace) && args.len()==3 && l.str_set.contains(&args[0]) && l.str_set.contains(&args[1]) && l.str_set.contains(&args[2]) {
+            } else if matches!(b, easy_lang_ir::B::Replace) && args.len()==3 && l.str_set.contains(&args[0]) && l.str_set.contains(&args[1]) && l.str_set.contains(&args[2]) {
                 emit_str_replace(out, l, args[0], args[1], args[2], *r);
-            } else if matches!(b, crate::ir::B::Split) && args.len()==2 && l.str_set.contains(&args[0]) && l.str_set.contains(&args[1]) {
+            } else if matches!(b, easy_lang_ir::B::Split) && args.len()==2 && l.str_set.contains(&args[0]) && l.str_set.contains(&args[1]) {
                 emit_str_split(out, l, args[0], args[1], *r);
-            } else if matches!(b, crate::ir::B::IndexOf | crate::ir::B::Contains) && args.len() == 2 {
+            } else if matches!(b, easy_lang_ir::B::IndexOf | easy_lang_ir::B::Contains) && args.len() == 2 {
                 // linear scan: for i in 0..len: if list[i] == val -> found.  IndexOf returns i or -1;
                 // Contains returns 1/0.  `args[0]` is the list, `args[1]` the value.
-                emit_list_search(out, l, args[0], args[1], *r, matches!(b, crate::ir::B::Contains));
+                emit_list_search(out, l, args[0], args[1], *r, matches!(b, easy_lang_ir::B::Contains));
             } else {
                 // Do NOT silently return 0 for an unimplemented builtin: that would produce wrong
                 // results without any signal. Fail the wasm compile instead, so an unsupported
@@ -1561,8 +1561,8 @@ const _: u8 = OP_I32_ADD;
 const _: u8 = OP_I32_SUB;
 
 /// WASM lowering of `Inst::CollOp` (split from `emit_inst`). `r` receives the result register.
-fn emit_collop(out: &mut Vec<u8>, l: &Layout, r: &u32, op: &crate::ssa::CollOp, args: &[u32]) {
-            use crate::ssa::CollOp;
+fn emit_collop(out: &mut Vec<u8>, l: &Layout, r: &u32, op: &easy_lang_ir::CollOp, args: &[u32]) {
+            use easy_lang_ir::CollOp;
             match op {
                 CollOp::NewDict => {
                     const CAP: i32 = 4096;

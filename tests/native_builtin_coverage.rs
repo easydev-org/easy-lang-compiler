@@ -60,9 +60,9 @@ fn every_frontend_emitted_builtin_has_a_native_arm() {
     for f in frontend_files {
         emitted.extend(names_after(&read(f), "B::"));
     }
-    let native = names_after(&read("src/ssa_native.rs"), "crate::ir::B::");
+    let native = names_after(&read("crates/easy-lang-backends/src/ssa_native.rs"), "crate::ir::B::");
     // Also accept the short `ir::B::` spelling if native uses it.
-    let native2 = names_after(&read("src/ssa_native.rs"), "ir::B::");
+    let native2 = names_after(&read("crates/easy-lang-backends/src/ssa_native.rs"), "ir::B::");
 
     let mut missing: Vec<String> = Vec::new();
     for name in &emitted {

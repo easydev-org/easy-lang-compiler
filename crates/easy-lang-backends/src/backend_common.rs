@@ -12,18 +12,18 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use alloc::format;
 use alloc::collections::{BTreeMap, BTreeSet};
-use crate::ssa::{Func, Inst, Term, BinOp, CollOp};
-use crate::ir::B;
+use easy_lang_ir::{Func, Inst, Term, BinOp, CollOp};
+use easy_lang_ir::B;
 
 pub fn global_dict_fields(all: &[Func]) -> alloc::collections::BTreeSet<alloc::string::String> {
-    use crate::ssa::Inst;
+    use easy_lang_ir::Inst;
     let mut fields: alloc::collections::BTreeSet<alloc::string::String> = alloc::collections::BTreeSet::new();
     loop {
         let mut changed = false;
         for f in all {
             let mut is_dict: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
             for b in &f.blocks { for ins in &b.insts { match ins {
-                Inst::CollOp(r, crate::ssa::CollOp::NewDict, _) | Inst::CollOp(r, crate::ssa::CollOp::DictSet, _) => { is_dict.insert(*r); }
+                Inst::CollOp(r, easy_lang_ir::CollOp::NewDict, _) | Inst::CollOp(r, easy_lang_ir::CollOp::DictSet, _) => { is_dict.insert(*r); }
                 Inst::Copy(r, a) => { if is_dict.contains(a) { is_dict.insert(*r); } }
                 Inst::FieldGet(r, _, name) | Inst::ObjGet(r, _, name) => { if fields.contains(name) { is_dict.insert(*r); } }
                 _ => {} } } }
@@ -39,7 +39,7 @@ pub fn global_dict_fields(all: &[Func]) -> alloc::collections::BTreeSet<alloc::s
 }
 
 pub fn dict_regs(f: &Func, ret_dict: &alloc::collections::BTreeSet<u16>, gdfields: &alloc::collections::BTreeSet<alloc::string::String>) -> alloc::collections::BTreeSet<u32> {
-    use crate::ssa::{CollOp, Inst, Term};
+    use easy_lang_ir::{CollOp, Inst, Term};
     let mut is_dict: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
     // Registers known to hold a LIST OF DICTS (so `list_of_dict[i]` is a dict). Kept alongside
     // is_dict so `{1: [{2: 3}]}` -> `m[1]` (a list) -> `m[1][0]` (a dict) works.
@@ -62,7 +62,7 @@ pub fn dict_regs(f: &Func, ret_dict: &alloc::collections::BTreeSet<u16>, gdfield
                     Inst::CollOp(r, CollOp::DictGet, a) => {
                         if let Some(d) = a.first() {
                             let dict_valued = b.insts.iter().any(|i| match i {
-                                crate::ssa::Inst::CollOp(_, CollOp::DictSet, da) if da.first() == Some(d) => da.get(2).map(|vv| is_dict.contains(vv)).unwrap_or(false),
+                                easy_lang_ir::Inst::CollOp(_, CollOp::DictSet, da) if da.first() == Some(d) => da.get(2).map(|vv| is_dict.contains(vv)).unwrap_or(false),
                                 _ => false,
                             });
                             if dict_valued { seeds.push(*r); }
@@ -80,7 +80,7 @@ pub fn dict_regs(f: &Func, ret_dict: &alloc::collections::BTreeSet<u16>, gdfield
                     Inst::CollOp(r, CollOp::DictGet, a) => {
                         if let Some(d) = a.first() {
                             let vv_lod = f.blocks.iter().flat_map(|bb| bb.insts.iter()).any(|i| match i {
-                                crate::ssa::Inst::CollOp(_, CollOp::DictSet, da) if da.first() == Some(d) => da.get(2).map(|vv| lod.contains(vv)).unwrap_or(false),
+                                easy_lang_ir::Inst::CollOp(_, CollOp::DictSet, da) if da.first() == Some(d) => da.get(2).map(|vv| lod.contains(vv)).unwrap_or(false),
                                 _ => false,
                             });
                             if vv_lod { lod_seeds.push(*r); }
@@ -124,7 +124,7 @@ pub fn str_list_regs_p(f: &Func, str_set: &alloc::collections::BTreeSet<u32>, re
     str_list_regs_pp(f, str_set, ret_str_list, &alloc::collections::BTreeSet::new(), &alloc::collections::BTreeSet::new())
 }
 pub fn str_list_regs_pp(f: &Func, str_set: &alloc::collections::BTreeSet<u32>, ret_str_list: &alloc::collections::BTreeSet<u16>, str_list_params: &alloc::collections::BTreeSet<usize>, str_list_fields: &alloc::collections::BTreeSet<alloc::string::String>) -> alloc::collections::BTreeSet<u32> {
-    use crate::ssa::{Inst, Term};
+    use easy_lang_ir::{Inst, Term};
     let mut is_ls: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
     // Seed entry parameters known to be string lists via call-site propagation (`show(xs: [str])`).
     if let Some(b0) = f.blocks.get(0) {
@@ -138,19 +138,19 @@ pub fn str_list_regs_pp(f: &Func, str_set: &alloc::collections::BTreeSet<u32>, r
         for b in &f.blocks {
             for ins in &b.insts {
                 match ins {
-                    Inst::Builtin(r, crate::ir::B::Split, _) => seeds.push(*r),
+                    Inst::Builtin(r, easy_lang_ir::B::Split, _) => seeds.push(*r),
                     // `dict.keys()` of a STRING-keyed dict is a str-list. A dict is str-keyed if any
                     // DictSet(dict, k, _) stores a string key (k in str_set).
-                    Inst::Builtin(r, crate::ir::B::Keys, a) => {
+                    Inst::Builtin(r, easy_lang_ir::B::Keys, a) => {
                         if let Some(dict) = a.first() {
                             // A dict is string-keyed if a NewDict built it with string keys (even
                             // operand positions) OR a DictSet stored a string key.
                             let str_keyed = b.insts.iter().any(|i| match i {
                                 // NewDict dest reg == dict; keys are the even operands (0,2,4,...).
-                                crate::ssa::Inst::CollOp(dr, crate::ssa::CollOp::NewDict, da) if dr == dict => da.iter().step_by(2).any(|kk| str_set.contains(kk)),
+                                easy_lang_ir::Inst::CollOp(dr, easy_lang_ir::CollOp::NewDict, da) if dr == dict => da.iter().step_by(2).any(|kk| str_set.contains(kk)),
                                 // DictSet args are [dict, key, val]; the dictionary is operand 0 (NOT the
                                 // result register). Compare the dict OPERAND, else the check never fires.
-                                crate::ssa::Inst::CollOp(_, crate::ssa::CollOp::DictSet, da) if da.first() == Some(dict) => da.get(1).map(|kk| str_set.contains(kk)).unwrap_or(false),
+                                easy_lang_ir::Inst::CollOp(_, easy_lang_ir::CollOp::DictSet, da) if da.first() == Some(dict) => da.get(1).map(|kk| str_set.contains(kk)).unwrap_or(false),
                                 _ => false,
                             });
                             if str_keyed { seeds.push(*r); }
@@ -161,7 +161,7 @@ pub fn str_list_regs_pp(f: &Func, str_set: &alloc::collections::BTreeSet<u32>, r
                     // (covers `mutableListOf<str>().add("a")` and `xs.map { it.toString() }`, whose result
                     // list is built by a loop that Appends each string element). Append args are
                     // [list, elem]; if elem is a string (in str_set), the list is a str-list.
-                    Inst::Builtin(_, crate::ir::B::Append, a) => {
+                    Inst::Builtin(_, easy_lang_ir::B::Append, a) => {
                         if a.len() >= 2 && str_set.contains(&a[1]) { seeds.push(a[0]); }
                     }
                     // A list cell that is the DESTINATION of an Append whose element is a str-list's
@@ -169,13 +169,13 @@ pub fn str_list_regs_pp(f: &Func, str_set: &alloc::collections::BTreeSet<u32>, r
                     // Concatenating a str-list with a list of string literals yields a str-list.
                     Inst::Bin(r, BinOp::Add, a, b2) => {
                         let list_ok = |x: &u32| is_ls.contains(x) || b.insts.iter().any(|i| matches!(i,
-                            crate::ssa::Inst::CollOp(d, crate::ssa::CollOp::NewList, args)
-                                if d == x && !args.is_empty() && args.iter().all(|a| b.insts.iter().any(|j| matches!(j, crate::ssa::Inst::Str(k,_) if k==a)))));
+                            easy_lang_ir::Inst::CollOp(d, easy_lang_ir::CollOp::NewList, args)
+                                if d == x && !args.is_empty() && args.iter().all(|a| b.insts.iter().any(|j| matches!(j, easy_lang_ir::Inst::Str(k,_) if k==a)))));
                         if list_ok(a) || list_ok(b2) { seeds.push(*r); }
                     }
                     // List-preserving builtins: a str-list stays a str-list through sorted/reversed/
                     // distinct/etc. (element type is unchanged).
-                    Inst::Builtin(r, crate::ir::B::Sorted | crate::ir::B::Reversed, a)
+                    Inst::Builtin(r, easy_lang_ir::B::Sorted | easy_lang_ir::B::Reversed, a)
                         => { if let Some(x) = a.first() { if is_ls.contains(x) { seeds.push(*r); } } },
                     // A struct field read (`b.items`) is a str-list if that field was constructed with a
                     // str-list value anywhere (`Bag { items: [str] }`).
@@ -193,11 +193,11 @@ pub fn str_list_regs_pp(f: &Func, str_set: &alloc::collections::BTreeSet<u32>, r
                     // a "list of str-lists" if some `Append(outer, inner)` appended a str-list, or its
                     // NewList operands are all str-lists. (Covers `chunked`/`windowed`/`flatten` inner
                     // chunks: `x[0]` of `[[str]]` is a str-list.)
-                    Inst::CollOp(r, crate::ssa::CollOp::ListGet, a) | Inst::CollOp(r, crate::ssa::CollOp::DictGet, a) => {
+                    Inst::CollOp(r, easy_lang_ir::CollOp::ListGet, a) | Inst::CollOp(r, easy_lang_ir::CollOp::DictGet, a) => {
                         if let Some(base) = a.first() {
                             let outer_holds_str_lists = f.blocks.iter().flat_map(|bb| bb.insts.iter()).any(|i| match i {
-                                crate::ssa::Inst::Builtin(_, crate::ir::B::Append, aa) if aa.first() == Some(base) => aa.get(1).map(|e| is_ls.contains(e)).unwrap_or(false),
-                                crate::ssa::Inst::CollOp(d, crate::ssa::CollOp::NewList, da) if d == base => !da.is_empty() && da.iter().all(|e| is_ls.contains(e)),
+                                easy_lang_ir::Inst::Builtin(_, easy_lang_ir::B::Append, aa) if aa.first() == Some(base) => aa.get(1).map(|e| is_ls.contains(e)).unwrap_or(false),
+                                easy_lang_ir::Inst::CollOp(d, easy_lang_ir::CollOp::NewList, da) if d == base => !da.is_empty() && da.iter().all(|e| is_ls.contains(e)),
                                 _ => false,
                             });
                             if outer_holds_str_lists { seeds.push(*r); }
@@ -207,7 +207,7 @@ pub fn str_list_regs_pp(f: &Func, str_set: &alloc::collections::BTreeSet<u32>, r
                     // CallInd returning a str-list is a str-list (handled when assigned in the loop).
                     // A list literal whose elements are all STRINGS (string constants OR values in
                     // str_set, e.g. `it.toString()` results) is a str-list.
-                    Inst::CollOp(r, crate::ssa::CollOp::NewList, args)
+                    Inst::CollOp(r, easy_lang_ir::CollOp::NewList, args)
                         if !args.is_empty() && args.iter().all(|a| str_set.contains(a)
                             || b.insts.iter().any(|i| matches!(i, Inst::Str(d, _) if d == a))) => seeds.push(*r),
                     _ => {}
@@ -263,24 +263,24 @@ pub fn functions_str_ret_and_params(all: &[Func]) -> (alloc::collections::BTreeS
             // Record struct fields constructed with a str-list value (FieldSet/ObjSet or NewRec/NewObj).
             for b in &f.blocks { for ins in &b.insts {
                 match ins {
-                    crate::ssa::Inst::FieldSet(_, _, name, v) | crate::ssa::Inst::ObjSet(_, name, v) => {
+                    easy_lang_ir::Inst::FieldSet(_, _, name, v) | easy_lang_ir::Inst::ObjSet(_, name, v) => {
                         if str_list_set.contains(v) { if str_list_fields.insert(name.clone()) { changed = true; } }
                     }
-                    crate::ssa::Inst::NewRec(_, fields) => {
+                    easy_lang_ir::Inst::NewRec(_, fields) => {
                         for (name, v) in fields { if str_list_set.contains(v) { if str_list_fields.insert(name.clone()) { changed = true; } } }
                     }
                     _ => {}
                 }
             } }
             // Does this function return a string?
-            let returns_str = f.blocks.iter().any(|b| if let crate::ssa::Term::Ret(r) = &b.term { str_set.contains(r) } else { false });
+            let returns_str = f.blocks.iter().any(|b| if let easy_lang_ir::Term::Ret(r) = &b.term { str_set.contains(r) } else { false });
             if returns_str && ret_str.insert(fi_idx as u16) { changed = true; }
             // Does this function return a string list?
-            let returns_str_list = f.blocks.iter().any(|b| if let crate::ssa::Term::Ret(r) = &b.term { str_list_set.contains(r) } else { false });
+            let returns_str_list = f.blocks.iter().any(|b| if let easy_lang_ir::Term::Ret(r) = &b.term { str_list_set.contains(r) } else { false });
             if returns_str_list && ret_str_list.insert(fi_idx as u16) { changed = true; }
             // Propagate string-LIST arguments into direct callee parameters (`f(xs)` where xs is [str]).
             for b in &f.blocks { for ins in &b.insts {
-                if let crate::ssa::Inst::Call(_, fi, args) = ins {
+                if let easy_lang_ir::Inst::Call(_, fi, args) = ins {
                     let tgt = *fi as u16;
                     for (pi, ar) in args.iter().enumerate() {
                         if str_list_set.contains(ar) { if slp.entry(tgt).or_default().insert(pi) { changed = true; } }
@@ -289,13 +289,13 @@ pub fn functions_str_ret_and_params(all: &[Func]) -> (alloc::collections::BTreeS
             }}
             // Propagate string-typed arguments into closure parameters.
             let mut clo_fn: alloc::collections::BTreeMap<u32, u16> = alloc::collections::BTreeMap::new();
-            for b in &f.blocks { for ins in &b.insts { if let crate::ssa::Inst::MakeClosure(r, fi, _) = ins { clo_fn.insert(*r, *fi); } } }
+            for b in &f.blocks { for ins in &b.insts { if let easy_lang_ir::Inst::MakeClosure(r, fi, _) = ins { clo_fn.insert(*r, *fi); } } }
             for b in &f.blocks {
                 for ins in &b.insts {
                     let (tgt, args): (Option<u16>, alloc::vec::Vec<u32>) = match ins {
-                        crate::ssa::Inst::CallInd(_, f2, a) => (clo_fn.get(f2).copied(), alloc::vec![*a]),
-                        crate::ssa::Inst::CallInd2(_, f2, a, b2) => (clo_fn.get(f2).copied(), alloc::vec![*a, *b2]),
-                        crate::ssa::Inst::Apply(_, f2, a) => (clo_fn.get(f2).copied(), a.clone()),
+                        easy_lang_ir::Inst::CallInd(_, f2, a) => (clo_fn.get(f2).copied(), alloc::vec![*a]),
+                        easy_lang_ir::Inst::CallInd2(_, f2, a, b2) => (clo_fn.get(f2).copied(), alloc::vec![*a, *b2]),
+                        easy_lang_ir::Inst::Apply(_, f2, a) => (clo_fn.get(f2).copied(), a.clone()),
                         _ => continue,
                     };
                     if let Some(t) = tgt {
@@ -324,7 +324,7 @@ pub fn functions_returning_dict(all: &[Func]) -> alloc::collections::BTreeSet<u1
         let mut changed = false;
         for (i, f) in all.iter().enumerate() {
             let ds = dict_regs(f, &ret_dict, &alloc::collections::BTreeSet::new());
-            let returns_dict = f.blocks.iter().any(|b| if let crate::ssa::Term::Ret(r) = &b.term { ds.contains(r) } else { false });
+            let returns_dict = f.blocks.iter().any(|b| if let easy_lang_ir::Term::Ret(r) = &b.term { ds.contains(r) } else { false });
             if returns_dict && ret_dict.insert(i as u16) { changed = true; }
         }
         if !changed { break; }
@@ -338,7 +338,7 @@ pub fn functions_returning_list(all: &[Func]) -> alloc::collections::BTreeSet<u1
         let mut changed = false;
         for (i, f) in all.iter().enumerate() {
             let ls = list_regs(f, &ret_list, &alloc::collections::BTreeSet::new());
-            let returns_list = f.blocks.iter().any(|b| if let crate::ssa::Term::Ret(r) = &b.term { ls.contains(r) } else { false });
+            let returns_list = f.blocks.iter().any(|b| if let easy_lang_ir::Term::Ret(r) = &b.term { ls.contains(r) } else { false });
             if returns_list && ret_list.insert(i as u16) { changed = true; }
         }
         if !changed { break; }
@@ -354,11 +354,11 @@ pub fn str_regs(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>, str_lists
 /// lifted lambda parameter that receives a string element (e.g. `xs.filter { it.length > 2 }` where
 /// xs is a str-list) is typed as a string inside the lambda body.
 pub fn str_regs_p(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>, str_lists: &alloc::collections::BTreeSet<u32>, ret_param: &alloc::collections::BTreeMap<u16, Option<usize>>, str_params: &alloc::collections::BTreeSet<usize>, index_str_yields_str: bool) -> alloc::collections::BTreeSet<u32> {
-    use crate::ssa::{Inst, Term};
+    use easy_lang_ir::{Inst, Term};
     let mut is_str: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
     // Seed from the static register type table: any reg statically typed Str is a string (covers
     // function parameters and call results, which the provenance-only rules below did not).
-    for (i, t) in f.types.iter().enumerate() { if matches!(t, crate::ssa::Ty::Str) { is_str.insert(i as u32); } }
+    for (i, t) in f.types.iter().enumerate() { if matches!(t, easy_lang_ir::Ty::Str) { is_str.insert(i as u32); } }
     // Seed entry parameters known to be strings via call-site propagation.
     if let Some(b0) = f.blocks.get(0) {
         for (pi, pr) in b0.params.iter().enumerate() { if str_params.contains(&pi) { is_str.insert(*pr); } }
@@ -384,11 +384,11 @@ pub fn str_regs_p(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>, str_lis
                     Inst::Apply(r, f2, _) => {
                         if let Some(fi) = clo_fn.get(f2) { if ret_str.contains(fi) { seeds.push(*r); } }
                     }
-                    Inst::CollOp(r, crate::ssa::CollOp::ListGet, a) | Inst::CollOp(r, crate::ssa::CollOp::DictGet, a) => {
+                    Inst::CollOp(r, easy_lang_ir::CollOp::ListGet, a) | Inst::CollOp(r, easy_lang_ir::CollOp::DictGet, a) => {
                         if let Some(x)=a.first() {
                             // element of a str-list, OR a value read from a STR-valued dict.
                             let str_valued = b.insts.iter().any(|i| match i {
-                                crate::ssa::Inst::CollOp(_, crate::ssa::CollOp::DictSet, da) if da.first() == Some(x) => da.get(2).map(|vv| is_str.contains(vv)).unwrap_or(false),
+                                easy_lang_ir::Inst::CollOp(_, easy_lang_ir::CollOp::DictSet, da) if da.first() == Some(x) => da.get(2).map(|vv| is_str.contains(vv)).unwrap_or(false),
                                 _ => false,
                             });
                             // A string receiver indexed (`s[i]`) yields a one-character string.
@@ -396,7 +396,7 @@ pub fn str_regs_p(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>, str_lis
                         }
                     },
                     // A string slice (substring) of a string is a string.
-                    Inst::CollOp(r, crate::ssa::CollOp::Slice, a) => { if let Some(x)=a.first() { if is_str.contains(x) { seeds.push(*r); } } },
+                    Inst::CollOp(r, easy_lang_ir::CollOp::Slice, a) => { if let Some(x)=a.first() { if is_str.contains(x) { seeds.push(*r); } } },
                     // recv messages render as a packed "tag=val" / "none" string.
                     Inst::RecvTag(r, _) | Inst::RecvAny(r) => seeds.push(*r),
                     Inst::Copy(r, a) => if is_str.contains(a) { seeds.push(*r); },
@@ -418,12 +418,12 @@ pub fn str_regs_p(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>, str_lis
                         });
                         if holds_str { seeds.push(*r); }
                     }
-                    Inst::Builtin(r, crate::ir::B::Upper | crate::ir::B::Lower | crate::ir::B::Strip | crate::ir::B::Replace, a) => if let Some(x)=a.first() { if is_str.contains(x) { seeds.push(*r); } },
+                    Inst::Builtin(r, easy_lang_ir::B::Upper | easy_lang_ir::B::Lower | easy_lang_ir::B::Strip | easy_lang_ir::B::Replace, a) => if let Some(x)=a.first() { if is_str.contains(x) { seeds.push(*r); } },
                     // B::Str (value -> string) ALWAYS yields a packed string, regardless of input.
-                    Inst::Builtin(r, crate::ir::B::Str, _) => seeds.push(*r),
+                    Inst::Builtin(r, easy_lang_ir::B::Str, _) => seeds.push(*r),
                     // join(sep, list) / concat builtins produce a packed string.
-                    Inst::Builtin(r, crate::ir::B::Join, _) => seeds.push(*r),
-                    Inst::Builtin(r, crate::ir::B::StrToInt, _) => {}
+                    Inst::Builtin(r, easy_lang_ir::B::Join, _) => seeds.push(*r),
+                    Inst::Builtin(r, easy_lang_ir::B::StrToInt, _) => {}
                     _ => {}
                 }
             }
@@ -442,15 +442,15 @@ pub fn str_regs_p(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>, str_lis
 /// Program-wide: field names that receive a list value in any function (a FieldSet/ObjSet of a list).
 /// Lets a struct returned from one function print its list field in another (cross-function).
 pub fn global_list_fields(all: &[Func]) -> alloc::collections::BTreeSet<alloc::string::String> {
-    use crate::ssa::Inst;
+    use easy_lang_ir::Inst;
     let mut fields: alloc::collections::BTreeSet<alloc::string::String> = alloc::collections::BTreeSet::new();
     loop {
         let mut changed = false;
         for f in all {
             let mut is_list: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
             for b in &f.blocks { for ins in &b.insts { match ins {
-                Inst::CollOp(r, crate::ssa::CollOp::NewList, _) | Inst::CollOp(r, crate::ssa::CollOp::Concat, _) => { is_list.insert(*r); }
-                Inst::Builtin(r, crate::ir::B::Split, _) => { is_list.insert(*r); }
+                Inst::CollOp(r, easy_lang_ir::CollOp::NewList, _) | Inst::CollOp(r, easy_lang_ir::CollOp::Concat, _) => { is_list.insert(*r); }
+                Inst::Builtin(r, easy_lang_ir::B::Split, _) => { is_list.insert(*r); }
                 Inst::Copy(r, a) => { if is_list.contains(a) { is_list.insert(*r); } }
                 Inst::FieldGet(r, _, name) | Inst::ObjGet(r, _, name) => { if fields.contains(name) { is_list.insert(*r); } }
                 _ => {} } } }
@@ -466,7 +466,7 @@ pub fn global_list_fields(all: &[Func]) -> alloc::collections::BTreeSet<alloc::s
 }
 
 pub fn list_regs(f: &Func, ret_list: &alloc::collections::BTreeSet<u16>, global_list_fields: &alloc::collections::BTreeSet<alloc::string::String>) -> alloc::collections::BTreeSet<u32> {
-    use crate::ssa::{CollOp, Inst, Term};
+    use easy_lang_ir::{CollOp, Inst, Term};
     let mut is_list: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
     // Field names that hold a list (from any FieldSet/ObjSet of a list value); a FieldGet/ObjGet of
     // such a name yields a list, so `print(p.xs)` where `xs` is a list field renders the list.
@@ -488,8 +488,8 @@ pub fn list_regs(f: &Func, ret_list: &alloc::collections::BTreeSet<u16>, global_
                     // here by requiring the base to already be in `is_list` AND a NewList-of-lists,
                     // which is handled by the separate lol_set analysis. So DO NOT seed the element
                     // as a list here.
-                    Inst::Builtin(r, crate::ir::B::Append, a) => { if let Some(x) = a.first() { seeds.push(*x); } seeds.push(*r); }
-                    Inst::Builtin(r, crate::ir::B::Split, _) => seeds.push(*r),
+                    Inst::Builtin(r, easy_lang_ir::B::Append, a) => { if let Some(x) = a.first() { seeds.push(*x); } seeds.push(*r); }
+                    Inst::Builtin(r, easy_lang_ir::B::Split, _) => seeds.push(*r),
                     Inst::Call(r, fi, _) => { if ret_list.contains(fi) { seeds.push(*r); } }
                     // Field-set with a list value marks the field as list-valued.
                     Inst::FieldSet(_, _, name, v) | Inst::ObjSet(_, name, v) => { if is_list.contains(v) { if list_fields.insert(name.clone()) { changed = true; } } }
@@ -522,7 +522,7 @@ pub fn list_regs(f: &Func, ret_list: &alloc::collections::BTreeSet<u16>, global_
 /// Which registers hold a CELL (RefNew) wrapping a record (NewRec), and that record's field names.
 /// Covers the struct-value pattern `NewRec(r1,..); RefNew(r2, r1)` used by value-semantics structs.
 pub fn build_rec_slot(f: &Func, ret_rec: &alloc::collections::BTreeMap<u16, (alloc::vec::Vec<alloc::string::String>, bool)>) -> alloc::collections::BTreeMap<u32, (alloc::vec::Vec<alloc::string::String>, bool)> {
-    use crate::ssa::Inst;
+    use easy_lang_ir::Inst;
     let mut rec_of: alloc::collections::BTreeMap<u32, (alloc::vec::Vec<alloc::string::String>, bool)> = alloc::collections::BTreeMap::new();
     for b in &f.blocks {
         for ins in &b.insts {
@@ -546,7 +546,7 @@ pub fn functions_returning_rec(all: &[Func]) -> alloc::collections::BTreeMap<u16
         for (i, f) in all.iter().enumerate() {
             let rec_of = build_rec_slot(f, &ret_rec);
             for b in &f.blocks {
-                if let crate::ssa::Term::Ret(r) = &b.term {
+                if let easy_lang_ir::Term::Ret(r) = &b.term {
                     if let Some(v) = rec_of.get(r) {
                         if !ret_rec.contains_key(&(i as u16)) { ret_rec.insert(i as u16, v.clone()); changed = true; }
                     }
@@ -567,12 +567,12 @@ pub fn functions_returning_rec(all: &[Func]) -> alloc::collections::BTreeMap<u16
 /// Registers holding a LIST-OF-LISTS: a `NewList` whose element operands are themselves lists.
 /// Used so `print([[1,2],[3]])` recurses into each inner list instead of printing raw pointers.
 pub fn list_of_list_regs(f: &Func, list_set: &alloc::collections::BTreeSet<u32>) -> alloc::collections::BTreeSet<u32> {
-    use crate::ssa::Inst;
+    use easy_lang_ir::Inst;
     let mut out: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
     for b in &f.blocks {
         for ins in &b.insts {
             match ins {
-                Inst::CollOp(r, crate::ssa::CollOp::NewList, operands) => {
+                Inst::CollOp(r, easy_lang_ir::CollOp::NewList, operands) => {
                     if !operands.is_empty() && operands.iter().all(|x| list_set.contains(x)) {
                         out.insert(*r);
                     }
@@ -580,7 +580,7 @@ pub fn list_of_list_regs(f: &Func, list_set: &alloc::collections::BTreeSet<u32>)
                 // A list that has a LIST appended to it (e.g. chunked/windowed building [[T]] by
                 // appending group lists to an initially-empty container) holds lists -> print as
                 // a list-of-lists (recursively) rather than element pointers.
-                Inst::Builtin(_, crate::ir::B::Append, a) => {
+                Inst::Builtin(_, easy_lang_ir::B::Append, a) => {
                     if a.len() == 2 && list_set.contains(&a[1]) { out.insert(a[0]); }
                 }
                 _ => {}
@@ -596,7 +596,7 @@ pub fn list_of_list_regs(f: &Func, list_set: &alloc::collections::BTreeSet<u32>)
 /// list_regs, which drives Bin-Add etc.) lets `print(m.keys())` render without disturbing element
 /// access/other semantics.
 pub fn builtin_list_regs(f: &Func, list_set: &alloc::collections::BTreeSet<u32>) -> alloc::collections::BTreeSet<u32> {
-    use crate::ssa::Inst;
+    use easy_lang_ir::Inst;
     let mut out: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
     let mut changed = true;
     while changed {
@@ -604,8 +604,8 @@ pub fn builtin_list_regs(f: &Func, list_set: &alloc::collections::BTreeSet<u32>)
         for b in &f.blocks {
             for ins in &b.insts {
                 let add = match ins {
-                    Inst::Builtin(r, crate::ir::B::Sorted | crate::ir::B::Reversed | crate::ir::B::Enumerate
-                        | crate::ir::B::Keys | crate::ir::B::Values | crate::ir::B::Split | crate::ir::B::SetNew, _) => { if out.insert(*r) { true } else { false } }
+                    Inst::Builtin(r, easy_lang_ir::B::Sorted | easy_lang_ir::B::Reversed | easy_lang_ir::B::Enumerate
+                        | easy_lang_ir::B::Keys | easy_lang_ir::B::Values | easy_lang_ir::B::Split | easy_lang_ir::B::SetNew, _) => { if out.insert(*r) { true } else { false } }
                     Inst::Copy(r, a) => { if out.contains(a) { if out.insert(*r) { true } else { false } } else { false } }
                     // A ref-cell read yields a list when the cell was initialised/written with a list
                     // (e.g. `partition(..).first` boxes its result in a nullable ref-cell).
@@ -619,11 +619,11 @@ pub fn builtin_list_regs(f: &Func, list_set: &alloc::collections::BTreeSet<u32>)
                     }
                     // `is_lol(base)[i]` is itself a list (e.g. `partition(..).first`): if `base` was
                     // built by NewList whose elements are all lists, the ListGet result is a list.
-                    Inst::CollOp(r, crate::ssa::CollOp::ListGet, a) => {
+                    Inst::CollOp(r, easy_lang_ir::CollOp::ListGet, a) => {
                         if let Some(base) = a.first() {
                             // Scan ALL blocks: the NewList building `base` may live in another block.
                             let base_is_lol = f.blocks.iter().flat_map(|bb| bb.insts.iter()).any(|i| match i {
-                                crate::ssa::Inst::CollOp(br, crate::ssa::CollOp::NewList, ba) if br == base => !ba.is_empty() && ba.iter().all(|x| list_set.contains(x)),
+                                easy_lang_ir::Inst::CollOp(br, easy_lang_ir::CollOp::NewList, ba) if br == base => !ba.is_empty() && ba.iter().all(|x| list_set.contains(x)),
                                 _ => false,
                             });
                             if base_is_lol { out.insert(*r); true } else { false }
@@ -632,13 +632,13 @@ pub fn builtin_list_regs(f: &Func, list_set: &alloc::collections::BTreeSet<u32>)
                     Inst::Call(r, fi, _) => { if out.contains(&(*fi as u32)) { false } else { false } } // (calls handled via ret_list)
                     // A DictGet of a dict whose VALUES are lists yields a list (`m[1]` where m is
                     // {Int:[Int]}). Mark it for printing.
-                    Inst::CollOp(r, crate::ssa::CollOp::DictGet, a) => {
+                    Inst::CollOp(r, easy_lang_ir::CollOp::DictGet, a) => {
                         if let Some(dict) = a.first() {
                             let has_list_val = b.insts.iter().any(|i| match i {
-                                crate::ssa::Inst::CollOp(dr, crate::ssa::CollOp::NewDict, da) if dr == dict => da.iter().skip(1).step_by(2).any(|v| out.contains(v) || list_set.contains(v)),
+                                easy_lang_ir::Inst::CollOp(dr, easy_lang_ir::CollOp::NewDict, da) if dr == dict => da.iter().skip(1).step_by(2).any(|v| out.contains(v) || list_set.contains(v)),
                                 // dict built via NewDict([]) + DictSet(dict, k, listval): the dict is
                                 // DictSet's FIRST operand (its result reg is a fresh value).
-                                crate::ssa::Inst::CollOp(_, crate::ssa::CollOp::DictSet, da) if da.first() == Some(dict) => da.get(2).map(|v| out.contains(v) || list_set.contains(v)).unwrap_or(false),
+                                easy_lang_ir::Inst::CollOp(_, easy_lang_ir::CollOp::DictSet, da) if da.first() == Some(dict) => da.get(2).map(|v| out.contains(v) || list_set.contains(v)).unwrap_or(false),
                                 _ => false,
                             });
                             if has_list_val { out.insert(*r) } else { false }
@@ -658,7 +658,7 @@ pub fn builtin_list_regs(f: &Func, list_set: &alloc::collections::BTreeSet<u32>)
 /// a NewList whose elements are all records, or an empty NewList that only ever has record values
 /// appended to it (the typical `xs.map { Pair(..) }` / `zip` shape).
 pub fn list_of_rec_regs(f: &Func, rec_slot: &alloc::collections::BTreeMap<u32, (alloc::vec::Vec<alloc::string::String>, bool)>) -> alloc::collections::BTreeSet<u32> {
-    use crate::ssa::Inst;
+    use easy_lang_ir::Inst;
     let mut out: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
     let mut changed = true;
     while changed {
@@ -666,12 +666,12 @@ pub fn list_of_rec_regs(f: &Func, rec_slot: &alloc::collections::BTreeMap<u32, (
         for b in &f.blocks {
             for ins in &b.insts {
                 match ins {
-                    Inst::CollOp(r, crate::ssa::CollOp::NewList, ba) => {
+                    Inst::CollOp(r, easy_lang_ir::CollOp::NewList, ba) => {
                         if !ba.is_empty() && ba.iter().all(|x| rec_slot.contains_key(x)) {
                             if out.insert(*r) { changed = true; }
                         }
                     }
-                    Inst::Builtin(_, crate::ir::B::Append, a) if a.len() == 2 => {
+                    Inst::Builtin(_, easy_lang_ir::B::Append, a) if a.len() == 2 => {
                         // Appending a RECORD into a list marks that list as a list-of-records.
                         if rec_slot.contains_key(&a[1]) && out.insert(a[0]) { changed = true; }
                     }

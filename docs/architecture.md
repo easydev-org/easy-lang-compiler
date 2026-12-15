@@ -190,7 +190,12 @@ but one atomic commit can still cross crate boundaries while edges are being cut
   plus `host`/`managed`/`nodule`/`caps` modules. Root re-exports them (`crate::ssa` = the runtime
   crate root, `crate::host`/`managed`/`nodule`/`caps` = the sibling modules). The `managed` tag /
   `MANAGED_RT` cross-check moved to `src/lang0004.rs` tests (runtime must not depend on a frontend).
-- Next crates to promote the same way: `easy-lang-backends`
+- ✅ **`easy-lang-backends` is a real crate**: `crates/easy-lang-backends/` (no_std; deps
+  `easy-lang-ir` + `easy-elf` + cranelift-codegen/frontend + target-lexicon). Holds
+  `backend_common` (shared provenance analysis), `ssa_native` (cranelift -> easyos ELF), and
+  `ssa_wasm` (wasm codegen). Root re-exports all three by name. `tests/native_builtin_coverage.rs`
+  now reads the moved `ssa_native.rs` path.
+- Last crate to promote: `easyc` (driver + frontends).
   (`src/runtime/` + `host` + `elf`), `easy-lang-backends` (`backend_common` + `ssa_native` +
   `ssa_wasm`), then `easyc` (driver + frontends). Each promotion = real `Cargo.toml` + `pub use`
   shim, verified by the 1762-test suite.

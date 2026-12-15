@@ -1,0 +1,18 @@
+[package]
+name = "easy-lang-backends"
+version = "0.1.0"
+edition = "2021"
+description = "Code generators for the easy-lang SSA IR: cranelift/native ELF (no_std) and WebAssembly"
+license = "MIT"
+
+[lib]
+name = "easy_lang_backends"
+path = "src/lib.rs"
+
+[dependencies]
+easy-lang-ir = { path = "../easy-lang-ir" }
+easy-elf = { path = "../../elf" }
+# cranelift, no_std subset (see cranelift-nostd/ for the vendored patch set)
+cranelift-codegen = { version = "0.116", default-features = false, features = ["x86"] }
+cranelift-frontend = { version = "0.116", default-features = false }
+target-lexicon = { version = "0.13", default-features = false }

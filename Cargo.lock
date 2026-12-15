@@ -132,6 +132,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "easy-lang-backends"
+version = "0.1.0"
+dependencies = [
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "easy-elf",
+ "easy-lang-ir",
+ "target-lexicon",
+]
+
+[[package]]
 name = "easy-lang-compiler"
 version = "0.1.0"
 dependencies = [
@@ -139,6 +150,7 @@ dependencies = [
  "cranelift-frontend",
  "easy-elf",
  "easy-lang-abi",
+ "easy-lang-backends",
  "easy-lang-ir",
  "easy-lang-runtime",
  "libm",

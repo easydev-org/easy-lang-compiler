@@ -73,14 +73,14 @@ pub mod spinel;
 pub mod obsidian;
 pub mod target;
 pub use easy_lang_runtime::host;
-pub mod backend_common;
+pub use easy_lang_backends::backend_common;
 // The IR data model is now the standalone `easy-lang-ir` crate (workspace crates/easy-lang-ir).
 // Re-export it as `crate::ir_model` so all existing paths keep resolving.
 pub use easy_lang_ir as ir_model;
 // `crate::ssa` is the runtime crate root (Interp/SVal + it re-exports the IR crate).
 pub use easy_lang_runtime as ssa;
-pub mod ssa_wasm;
-pub mod ssa_native;
+pub use easy_lang_backends::ssa_wasm;
+pub use easy_lang_backends::ssa_native;
 pub mod lang0005;
 pub mod opal_ssa;
 pub mod lang0000_ssa;

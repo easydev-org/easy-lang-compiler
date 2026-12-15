@@ -229,7 +229,7 @@ pub struct Interp {
     /// Suspended generators/tasks (coroutines): each holds a paused SSA activation.
     tasks: alloc::vec::Vec<Task>,
     /// Optional network host (Opal net_* builtins). None = no network.
-    pub host: Option<alloc::boxed::Box<dyn crate::opal::Host>>,
+    pub host: Option<alloc::boxed::Box<dyn crate::host::Host>>,
 }
 
 /// A resumable activation of an SSA function (a generator/coroutine). Running it to a
@@ -386,7 +386,7 @@ impl Interp {
     /// Run a program with a network host attached (net_* builtins). Universal display.
     pub fn run_program_opal_host(
         prog: &Program,
-        host: alloc::boxed::Box<dyn crate::opal::Host>,
+        host: alloc::boxed::Box<dyn crate::host::Host>,
     ) -> Result<Vec<String>, SsaError> {
         let mut it = Interp::new(50_000_000);
         it.host = Some(host);

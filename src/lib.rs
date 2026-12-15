@@ -61,8 +61,11 @@ pub mod mono;
 pub mod boundary;
 pub mod borrow;
 pub mod version;
+#[path = "runtime/managed.rs"]
 pub mod managed;
+#[path = "runtime/nodule.rs"]
 pub mod nodule;
+#[path = "runtime/caps.rs"]
 pub mod caps;
 pub mod ir;
 pub mod plugin;
@@ -85,7 +88,9 @@ pub mod mica;
 pub mod spinel;
 pub mod obsidian;
 pub mod target;
+pub mod host;
 pub mod ir_model;
+#[path = "runtime/ssa.rs"]
 pub mod ssa;
 pub mod ssa_wasm;
 pub mod ssa_native;

@@ -149,6 +149,12 @@ semantics never change in these steps, which is what makes the split safe.
   The `library → frontend` edge is only in `#[cfg(test)]` + the Flint adapters
   (`surface_from_flint`/`library_abi`/`type_text_to_shared`), which will move to a
   `frontend-adapter` seam when the physical crate is cut.
+- ✅ **Step 3 (runtime)** — the reference runtime now lives in `src/runtime/`
+  (`ssa.rs` = SVal/Interp/eval, `managed`, `nodule`, `caps`), wired via `#[path]`. Its only non-test
+  external deps are `ir_model` + `host` (+ `easy_elf`); zero frontend/backend deps. The `Host` trait
+  (`net_*` services) was extracted to dependency-free `src/host.rs` so `Interp` no longer pulls
+  `opal`. `opal`/`earthvm`/`opal_ssa` stay out (they orchestrate frontends) — they are a layer above
+  the pure runtime.
 
 ## 7. Immediate hygiene
 

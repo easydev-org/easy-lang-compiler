@@ -193,7 +193,7 @@ pub fn compile_program_at_base_data(p: &Program, base: u64, data_va: u64) -> Res
         while let Some(fi) = st.pop() {
             if !reachable.insert(fi) { continue; }
             if let Some(f) = p.funcs.get(fi) {
-                for b in &f.blocks { for ins in &b.insts { match ins { Inst::Call(_, t, _) => st.push(*t as usize), Inst::MakeClosure(_, t, _) => st.push(*t as usize), Inst::FnAddr(_, t) => st.push(*t as usize), Inst::GenNew(_, t, _) => st.push(*t as usize), Inst::SpawnTask(_, t, _) => st.push(*t as usize), _ => {} } } }
+                for b in &f.blocks { for ins in &b.insts { match ins { Inst::Call(_, t, _) => st.push(*t as usize), Inst::MakeClosure(_, t, _) => st.push(*t as usize), Inst::FnAddr(_, t) => st.push(*t as usize), Inst::GenNew(_, t, _) => st.push(*t as usize), Inst::SpawnTask(_, t, _) => st.push(*t as usize), Inst::MakeThunk(_, t, _) => st.push(*t as usize), _ => {} } } }
             }
         }
     }
@@ -3109,16 +3109,31 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
             for cr in caps { capvals.push(get(reg_val, *cr)?); }
             // Same layout as a closure value: [code][ncaps][caps@16..], so `Force` can reuse the
             // canonical dynamic-apply machinery. A thunk is just a closure not yet applied.
+            clo_target.insert(*r, (*fidx, caps.clone()));
             let blk = emit_closure_value(fb, data_va, sentinel, &capvals);
             reg_val.insert(*r, blk);
         }
         Inst::Force(r, t) => {
-            // Lazy: a thunk is a closure (code ptr + captures) not yet applied; forcing it calls the
-            // suspended function with its captures (deferred evaluation). Uses the same dynamic-apply
-            // path as closures, so code-address patching and capture layout are shared.
-            let th = get(reg_val, *t)?;
-            let v = emit_dynamic_apply(fb, th, &[]);
-            reg_val.insert(*r, v);
+            // Lazy: a thunk is a suspended call (code ptr + captures). Forcing evaluates it.
+            // Same-function forces take the STATIC path (a direct call to the known target, which
+            // is exactly what a thunk created and forced in one function needs); otherwise fall
+            // back to the canonical dynamic-apply machinery used for closure values.
+            match clo_target.get(t).cloned() {
+                Some((tgt, caps)) => {
+                    let fr = *funcrefs.get(tgt as usize)
+                        .ok_or_else(|| alloc::format!("force target {} out of range", tgt))?;
+                    let mut cargs = Vec::with_capacity(caps.len());
+                    for cr in &caps { cargs.push(get(reg_val, *cr)?); }
+                    let c = fb.ins().call(fr, &cargs);
+                    let v = fb.inst_results(c)[0];
+                    reg_val.insert(*r, v);
+                }
+                None => {
+                    let th = get(reg_val, *t)?;
+                    let v = emit_dynamic_apply(fb, th, &[]);
+                    reg_val.insert(*r, v);
+                }
+            }
         }
         Inst::ArrOp(r, op, args) => emit_arrop(fb, reg_val, r, op, args, funcrefs, base)?,
         Inst::Builtin(r, b, args) => emit_builtin(fb, reg_val, r, b, args, funcrefs, base, data_va, str_set, nfields, rec_slot, str_list_set)?,

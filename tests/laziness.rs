@@ -38,3 +38,44 @@ fn force_evaluates_the_thunk() {
     let p = pb.build().unwrap();
     assert_eq!(run(&p), vec!["7".to_string()], "forcing a thunk evaluates its body");
 }
+
+fn native_stdout(p: &easy_lang_ir::Program) -> String {
+    let elf = easy_lang_frontends::ssa_native::compile_program_elf_for(p, easy_elf::Target::Linux)
+        .expect("elf");
+    let path = format!("/tmp/lazy_{}_{}.elf_", std::process::id(), p.funcs.len());
+    std::fs::write(&path, &elf).unwrap();
+    std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
+    let o = std::process::Command::new(&path).output().unwrap();
+    let _ = std::fs::remove_file(&path);
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+#[test]
+fn native_force_matches_interpreter() {
+    // Root-cause regression: the native reachability scan did not follow `MakeThunk` targets, so the
+    // thunked function was compiled as a 0-stub and `Force` yielded 0. Both no-capture and
+    // capture-passing thunks must now return what the interpreter does.
+    for caps in [0usize, 1usize] {
+        let mut pb = ProgramBuilder::new();
+        let params: &[(&str, easy_lang_ir::Ty)] = if caps == 0 { &[] } else { &[("x", easy_lang_ir::Ty::I64)] };
+        let mut s = FnBuilder::new("side", params);
+        let v = if caps == 0 {
+            s.const_i64(7)
+        } else {
+            s.load("x").unwrap()
+        };
+        s.ret(v);
+        let si = pb.add(s.finish());
+        let mut m = FnBuilder::new("main", &[]);
+        let cap = if caps == 0 { Vec::new() } else { vec![m.const_i64(7)] };
+        let t = m.make_thunk(si, &cap);
+        let f = m.force(t);
+        m.print(f);
+        let z = m.const_i64(0);
+        m.ret(z);
+        pb.add(m.finish());
+        let p = pb.build().unwrap();
+        let it = run(&p);
+        assert_eq!(native_stdout(&p), it.join("\n"), "native Force (caps={})", caps);
+    }
+}

@@ -207,10 +207,13 @@ Each is a standalone project (IR schema + every backend + ABI + tests), tracked 
 
 The 29-language demo set (`easy-lang-frontend-demos`) drove real IR/back-end additions:
 
-- **Lazy evaluation** (`Inst::MakeThunk`/`Force`): interpreter = real deferred evaluation (an
-  unforced thunk never runs, `tests/laziness.rs`). Native lowered from a stub to a deferred
-  `call_indirect`; `ProgramBuilder::build` now remaps `MakeThunk`/`SpawnTask`/`GenNew`/`FnAddr`
-  targets (bug fix — a reordered thunk previously called the wrong function and recursed).
+- **Lazy evaluation** (`Inst::MakeThunk`/`Force`): real on BOTH execution paths — the interpreter
+  defers (an unforced thunk never runs), and the native backend emits a direct call to the thunk's
+  target (static path) or a dynamic apply (cross-boundary). Two real bugs were found and fixed:
+  `ProgramBuilder::build` remapped only `Call`/`MakeClosure` (a reordered thunk called the wrong
+  function and recursed), and the native reachability scan did not follow `MakeThunk` targets
+  (the thunked function was compiled as a 0-stub, so `Force` returned 0). `tests/laziness.rs`
+  now checks interpreter AND native, no-capture and capture cases.
 - **`AtomicOp::Fence`**: a real full (seq_cst) barrier; native lowers it to a `lock`-prefixed RMW on
   a private scratch word, interpreter no-ops. Appended at the enum end (tag stability).
 - **BEAM messaging** (`SendMsg`/`RecvTag`/`RecvAny`): already real; now used by demos (`ping=42`).

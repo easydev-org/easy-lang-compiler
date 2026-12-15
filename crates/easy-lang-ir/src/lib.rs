@@ -636,6 +636,8 @@ pub struct FnBuilder {
     terminated: bool,
     /// Loop context stack for break/continue: (loop head id, exit id, param names).
     loops: Vec<(BlockId, BlockId, Vec<(String, Ty)>)>,
+    /// Try/catch stack: (catch block id, catch block param names). `throw` jumps to the innermost.
+    tries: Vec<(BlockId, Vec<(String, Ty)>)>,
     /// Indices of generator functions (callers collect yields into a list).
     pub gens: alloc::collections::BTreeSet<u16>,
     /// Type-name -> the set of concrete type names that satisfy `is <type>` (the type itself
@@ -657,7 +659,7 @@ impl FnBuilder {
             env.insert(String::from(*pname), r);
         }
         let blocks = alloc::vec![Block { params: pregs, insts: Vec::new(), term: Term::Halt }];
-        FnBuilder { name: String::from(name), types, blocks, cur: 0, env, terminated: false, loops: Vec::new(), gens: alloc::collections::BTreeSet::new(), subtypes: BTreeMap::new() }
+        FnBuilder { name: String::from(name), types, blocks, cur: 0, env, terminated: false, loops: Vec::new(), tries: Vec::new(), gens: alloc::collections::BTreeSet::new(), subtypes: BTreeMap::new() }
     }
 
     fn fresh(&mut self, ty: Ty) -> Reg {
@@ -1282,6 +1284,73 @@ impl FnBuilder {
         // join: all pre vars restored; the value is the last parameter.
         self.enter_block(join_id, &join_names, &join_params);
         Ok(*join_params.last().unwrap())
+    }
+
+    /// `try { body } catch (e) { handler }` — exception handling with NO new IR instruction.
+    /// The catch block is a normal block; `throw` (see [`FnBuilder::throw`]) jumps to the innermost
+    /// catch. Variables live before the try are threaded through both the try and catch edges.
+    pub fn try_catch<FT, FC>(&mut self, try_f: FT, mut catch_f: FC) -> Result<(), SsaError>
+    where
+        FT: FnOnce(&mut FnBuilder) -> Result<(), SsaError>,
+        FC: FnMut(&mut FnBuilder, Reg) -> Result<(), SsaError>,
+    {
+        // Allocate register blocks up front so ids are stable.
+        let pre = self.snapshot_env();
+        let pre_regs: Vec<Reg> = pre.iter().map(|(_, _, r)| *r).collect();
+        let mut catch_names: Vec<(String, Ty)> = pre.iter().map(|(n, t, _)| (n.clone(), *t)).collect();
+        catch_names.push((String::from("__exc"), Ty::I64));
+        let mut join_names: Vec<(String, Ty)> = catch_names.clone();
+        join_names.push((String::from("__tryv"), Ty::I64));
+
+        let (catch_id, catch_params) = self.new_block(&catch_names);
+        let (join_id, join_params) = self.new_block(&join_names);
+
+        // try body runs inline in the current block; a `throw` targets `catch_id`.
+        self.tries.push((catch_id, catch_names.clone()));
+        let r = try_f(self);
+        self.tries.pop();
+        r?;
+        if !self.terminated {
+            let mut regs = pre_regs.clone();
+            let u = self.const_i64(0);
+            regs.push(u); // __exc placeholder
+            regs.push(u); // __tryv placeholder
+            self.set_term(Term::Jmp(join_id, regs));
+        }
+
+        // catch block: env = pre vars + the exception value.
+        self.enter_block(catch_id, &catch_names, &catch_params);
+        let exc = *catch_params.last().unwrap();
+        catch_f(self, exc)?;
+        if !self.terminated {
+            let mut regs: Vec<Reg> = pre.iter().map(|(n, _, _)| *self.env.get(n).unwrap_or(&0)).collect();
+            regs.push(exc);
+            regs.push(exc); // value = exception (unused by statement-form try)
+            self.set_term(Term::Jmp(join_id, regs));
+        }
+
+        // join: restore pre vars.
+        let mut join_env: Vec<(String, Ty)> = pre.iter().map(|(n, t, _)| (n.clone(), *t)).collect();
+        join_env.push((String::from("__exc"), Ty::I64));
+        join_env.push((String::from("__tryv"), Ty::I64));
+        self.enter_block(join_id, &join_env, &join_params);
+        Ok(())
+    }
+
+    /// `throw` — jump to the innermost enclosing catch with `value` as the exception. If there is no
+    /// enclosing try, terminate the block (propagate as a hard stop).
+    pub fn throw(&mut self, value: Reg) -> Result<(), SsaError> {
+        if let Some((catch_id, names)) = self.tries.last().cloned() {
+            // thread pre vars (all catch params except the exception) then the value.
+            let mut regs: Vec<Reg> = names.iter().take(names.len() - 1)
+                .map(|(n, _)| *self.env.get(n).unwrap_or(&0)).collect();
+            regs.push(value);
+            self.set_term(Term::Jmp(catch_id, regs));
+        } else {
+            // No handler: return the value (best-effort propagation).
+            self.ret(value);
+        }
+        Ok(())
     }
 
     /// `while cond { body }`.

@@ -119,6 +119,11 @@ fn diff_python() {
         "def main():\n    a = [0, 0, 0]\n    a[1] = 5\n    print(a[0] + a[1] + a[2])\n",
         "a = [0, 0, 0]\na[1] = 5\nprint(a[0] + a[1] + a[2])\n",
         "python3", &[], "py", "list-set");
+    // try/except/raise: catch runs, then control continues => 100, 200
+    check("pyomo",
+        "def main():\n    try:\n        raise 7\n    except Exception as e:\n        print(100)\n    print(200)\n",
+        "try:\n    raise ValueError(\"x\")\nexcept Exception as e:\n    print(100)\nprint(200)\n",
+        "python3", &[], "py", "try");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -558,6 +563,18 @@ fn diff_java() {
         let real8: Vec<String> = String::from_utf8_lossy(&o8.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         assert_eq!(mine8, real8, "jamo / array: our output != java output");
     }
+
+    // try/catch/throw: the catch runs and control continues => 100, 200
+    let ours9 = "int main(){ try { throw 7; } catch (e) { print(100); } print(200); return 0; }";
+    let pj9 = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let mine9 = easy_lang_frontends::ssa::Interp::run_program(&pj9.lower_ssa(ours9).unwrap()).unwrap();
+    std::fs::write("/tmp/Main9.java", "public class Main9 { public static void main(String[] a){ try { throw new RuntimeException(\"x\"); } catch (Exception e) { System.out.println(100); } System.out.println(200); } }\n").unwrap();
+    let c9 = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main9.java").output().unwrap();
+    if c9.status.success() {
+        let o9 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main9").output().unwrap();
+        let real9: Vec<String> = String::from_utf8_lossy(&o9.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine9, real9, "jamo / try: our output != java output");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -877,6 +894,12 @@ fn diff_kotlin() {
         None => eprintln!("skip kotlin"),
         Some(real) => assert_eq!(mine8, real, "komo / poly: our output != kotlin output"),
     }
+    // try/catch: catch runs then control continues => 100, 200
+    let mine9 = ours("komo", "fun main() { try { throw 7 } catch (e: Int) { println(100) }; println(200) }").unwrap();
+    match kotlin_ref("fun main() { try { throw RuntimeException(\"x\") } catch (e: Exception) { println(100) }; println(200) }\n", "k9") {
+        None => eprintln!("skip kotlin"),
+        Some(real) => assert_eq!(mine9, real, "komo / try: our output != kotlin output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1156,6 +1179,12 @@ fn diff_csharp() {
     match csharp_ref("class P { static void Main() { int[] a = {3,1,4}; System.Console.WriteLine(a[0]+a[1]+a[2]); System.Console.WriteLine(a.Length); } }\n", "cs9") {
         None => eprintln!("skip c#"),
         Some(real) => assert_eq!(ms5, real, "chamo / array: our output != C# output"),
+    }
+    // try/catch: catch runs then control continues => 100, 200
+    let ms6 = ours("chamo", "int main(){ try { throw 7; } catch (e) { print(100); } print(200); return 0; }").unwrap();
+    match csharp_ref("class P { static void Main() { try { throw new System.Exception(\"x\"); } catch (System.Exception e) { System.Console.WriteLine(100); } System.Console.WriteLine(200); } }\n", "cs10") {
+        None => eprintln!("skip c#"),
+        Some(real) => assert_eq!(ms6, real, "chamo / try: our output != C# output"),
     }
 }
 

@@ -753,3 +753,26 @@ fn diff_clojure() {
         Some(real) => assert_eq!(mine2, real, "clomo / sq: our output != clojure output"),
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// C# — truth: mcs + mono.  Our chamo takes a top-level `int main() {..}`; real C# needs a class.
+// ---------------------------------------------------------------------------------------------
+fn csharp_ref(src: &str, name: &str) -> Option<Vec<String>> {
+    if !have("mcs") || !have("mono") { return None; }
+    let srcp = format!("/tmp/{}.cs", name);
+    let exe = format!("/tmp/{}.exe", name);
+    std::fs::write(&srcp, src).unwrap();
+    let c = std::process::Command::new("mcs").arg(format!("-out:{}", exe)).arg(&srcp).output().ok()?;
+    if !c.status.success() { eprintln!("skip c#: mcs failed: {}", String::from_utf8_lossy(&c.stderr)); return None; }
+    let o = std::process::Command::new("mono").arg(&exe).output().ok()?;
+    Some(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+#[test]
+fn diff_csharp() {
+    let mine = ours("chamo", "int main() { int s = 0; int i = 1; while (i <= 10) { s = s + i; i = i + 1; } print(s); return 0; }").unwrap();
+    match csharp_ref("class P { static void Main() { int s = 0; int i = 1; while (i <= 10) { s = s + i; i = i + 1; } System.Console.WriteLine(s); } }\n", "cs1") {
+        None => eprintln!("skip c#"),
+        Some(real) => assert_eq!(mine, real, "chamo / sum: our output != C# output"),
+    }
+}

@@ -1,0 +1,1596 @@
+//! Canonical SSA **IR data model** (target-agnostic) — the hub every frontend lowers to and every
+//! backend consumes. Extracted from `ssa.rs` so it can become a standalone `easy-lang-ir` crate;
+//! `ssa` re-exports it (`pub use crate::ir_model::*`). Contains ONLY pure data + builders + SsaError;
+//! the interpreter/runtime (`SVal`/`Interp`/EarthVM) stays in `ssa`.
+#![allow(dead_code)]
+use alloc::string::String;
+use alloc::vec::Vec;
+use alloc::string::ToString;
+use alloc::format;
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SsaError {
+    BadReg(Reg),
+    BadBlock(BlockId),
+    Type(String),
+    DivZero,
+    Arity(String),
+    Msg(String),
+    /// A domain blocked on an empty mailbox; the scheduler must resume it later.
+    Yield,
+}
+
+impl core::fmt::Display for SsaError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            SsaError::BadReg(r) => write!(f, "bad reg {}", r),
+            SsaError::BadBlock(b) => write!(f, "bad block {}", b),
+            SsaError::Type(m) => write!(f, "type: {}", m),
+            SsaError::DivZero => write!(f, "division by zero"),
+            SsaError::Arity(m) => write!(f, "arity: {}", m),
+            SsaError::Msg(m) => write!(f, "{}", m),
+            SsaError::Yield => write!(f, "yield (blocked on recv)"),
+        }
+    }
+}
+
+impl From<String> for SsaError {
+    fn from(m: String) -> Self {
+        SsaError::Msg(m)
+    }
+}
+
+pub type Reg = u32;
+/// A basic-block id (index into `Func::blocks`).
+pub type BlockId = u32;
+
+/// Static type a register carries (drives the verifier and typed codegen).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Ty {
+    I64,
+    /// A 32-bit integer value (arithmetic on it stays 32-bit; a value stored/loaded compactly).
+    I32,
+    /// A 16-bit integer value.
+    I16,
+    /// An 8-bit integer value (byte/bool-sized).
+    I8,
+    /// A 32-bit IEEE-754 float.
+    F32,
+    /// A 64-bit IEEE-754 float.
+    F64,
+    Bool,
+    Str,
+    Unit,
+}
+
+impl Ty {
+    /// Integer byte width of a scalar register type (1/2/4/8), or 8 for non-int.
+    pub fn int_width(&self) -> u8 {
+        match self { Ty::I8 => 1, Ty::I16 => 2, Ty::I32 => 4, _ => 8 }
+    }
+    pub fn is_float(&self) -> bool { matches!(self, Ty::F32 | Ty::F64) }
+}
+
+/// Binary operators (pure, register→register).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Eq,
+    Ne,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    And,
+    Or,
+    // unsigned integer ops (for u8/u16/u32/u64 locals)
+    DivU,
+    ModU,
+    LtU,
+    GtU,
+    LeU,
+    GeU,
+    // bitwise integer ops
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+}
+
+impl BinOp {
+    pub fn is_compare(self) -> bool {
+        matches!(self, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge | BinOp::LtU | BinOp::GtU | BinOp::LeU | BinOp::GeU)
+    }
+}
+
+/// A single SSA instruction: it produces `dst` (except the terminators live in `Term`).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Inst {
+    /// `dst = const i64`
+    I64(Reg, i64),
+    /// `dst = const bool`
+    Bool(Reg, bool),
+    /// `dst = const str`
+    Str(Reg, String),
+    /// `dst = a <op> b`
+    Bin(Reg, BinOp, Reg, Reg),
+    /// `dst = -a`
+    Neg(Reg, Reg),
+    /// `dst = !a`
+    Not(Reg, Reg),
+    /// `dst = copy a`
+    Copy(Reg, Reg),
+    /// `dst = builtin b(args)`
+    Builtin(Reg, B, Vec<Reg>),
+    /// `dst = call func(args)`
+    Call(Reg, u16, Vec<Reg>),
+    /// `dst = extern fn(args…)` — call a function by NAME that is resolved by the linker
+    /// (e.g. a Flint-written stdlib module imported into any family language). After linking
+    /// these become ordinary `Call`s; an unresolved name is a link error.
+    CallExtern(Reg, String, Vec<Reg>),
+    /// `send(to_domain, value)` — deliver `value` to another domain's Nodule mailbox.
+    SendMsgTo(Reg, Reg),
+    /// `dst = recv()` — take a message from this domain's Nodule mailbox (blocks if empty).
+    RecvMsg(Reg),
+    /// `dst = new aggregate [vals…]` (struct: by field index; array: by element)
+    NewAgg(Reg, Vec<Reg>),
+    /// `dst = agg[idx]`  (struct field / array element; out-of-range yields unit)
+    AggGet(Reg, Reg, Reg),
+    /// `agg[idx] = val` (functional update; produces a NEW aggregate in `dst`)
+    AggSet(Reg, Reg, Reg, Reg),
+    /// `dst = new record {name: val, …}` (named fields; object/struct)
+    NewRec(Reg, Vec<(String, Reg)>),
+    /// `dst = rec.name`  (field read; missing → unit)
+    FieldGet(Reg, Reg, String),
+    /// `dst = rec with .name = val` (functional update; new record)
+    FieldSet(Reg, Reg, String, Reg),
+    /// `dst = closure` — a first-class function value: a lifted top-level function `func`
+    /// plus its captured environment (reg values). Enables first-class functions (lambdas).
+    MakeClosure(Reg, u16, Vec<Reg>),
+    /// `dst = f(arg)` — call a closure value.
+    CallInd(Reg, Reg, Reg),
+    /// `dst = f(a, b)` — call a 2-argument closure (fold/zip-style); caps first.
+    CallInd2(Reg, Reg, Reg, Reg),
+    /// `dst = f(args...)` — call a closure with any number of arguments (caps first).
+    /// The general first-class-function apply used by language-level function values.
+    Apply(Reg, Reg, Vec<Reg>),
+    /// `dst = thunk` — a lazy, memoized suspended computation: function `func` applied to
+    /// captured env values (evaluated on `Force`, at most once). Call-by-need.
+    MakeThunk(Reg, u16, Vec<Reg>),
+    /// `dst = force(thunk)` — evaluate a thunk (memoized); identity on non-thunks.
+    Force(Reg, Reg),
+    /// `dst = new ref cell holding val` (mutable reference; identity semantics).
+    RefNew(Reg, Reg),
+    /// `dst = *cell` (read the referenced value).
+    RefGet(Reg, Reg),
+    /// `*cell = val` (mutate the cell in place; no result register).
+    RefSet(Reg, Reg),
+    /// Numeric-array operation producing `dst`: see [`ArrOp`].
+    ArrOp(Reg, ArrOp, Vec<Reg>),
+    /// `dst = new object` with named fields initialised to `0` (identity; mutable fields).
+    /// `id` is the object's stable display number.
+    NewObj(Reg, Vec<String>),
+    /// `dst = obj.name` (identity object field read; missing → 0).
+    ObjGet(Reg, Reg, String),
+    /// `obj.name = val` (in-place mutable field write; no result register).
+    ObjSet(Reg, String, Reg),
+    /// Release one strong reference to an identity object (ARC decrement). At zero the object
+    /// becomes non-live. Used to model scope-exit deinit / `live=` observability.
+    ObjRelease(Reg),
+    /// Retain one strong reference to an identity object (ARC increment). Balances an alias
+    /// binding (`var b = a`) or a callee owning its class-typed parameter.
+    ObjRetain(Reg),
+    /// Mark an object as a GC root (kept live across a minor collection).
+    ObjRoot(Reg),
+    /// Enqueue a closure value as a microtask (event-loop scheduling).
+    Schedule(Reg),
+    /// Enqueue a tagged message `(tag, val)` into the actor mailbox (tag is a str reg).
+    SendMsg(Reg, Reg),
+    /// `dst = recv {tag}` — pop the first message whose tag == `tag` (selective); if none,
+    /// push the sentinel int 0 and a bool 0 (found). We instead return the value and a found
+    /// flag via two regs? Keep simple: dst = tagged-int value, tag-match first; miss => 0.
+    RecvTag(Reg, Reg),
+    /// `dst = recv` (any) — pop the most recent message value (or 0 if empty).
+    RecvAny(Reg),
+    /// Persistent-collection operation producing `dst`: see [`MapKind`].
+    MapOp(Reg, MapKind, Vec<Reg>),
+    /// Dynamic list/dict op (Opal containers): see [`CollOp`].
+    CollOp(Reg, CollOp, Vec<Reg>),
+    /// `dst = host.syscall(nr, a, b, c, d, e, f)` — a real OS syscall on native, or a host
+    /// stub in the interpreter. Powers Flint's `syscall(...)`/mmap-based runtime.
+    Syscall(Reg, Vec<Reg>),
+    /// `dst = load_i64(addr)` — read 8 bytes of host memory at `addr`.
+    MemLoad(Reg, Reg),
+    /// `store_i64(addr, val)` — write 8 bytes of host memory at `addr`.
+    MemStore(Reg, Reg),
+    /// `dst = load_<width>(addr)` — read `width` bytes (1/2/4/8) from host memory, zero-extended
+    /// to i64. Width-aware so a compact struct field (bool/i8/u16/i32) reads only its own bytes.
+    /// Additive to the word-granular MemLoad (which is load-of-8).
+    MemLoadN(Reg, Reg, u8),
+    /// `store_<width>(addr, val)` — write the low `width` bytes (1/2/4/8) of `val` to host memory.
+    MemStoreN(Reg, Reg, u8),
+    /// `dst = alloc(nfields)` — allocate a memory-backed object: `nfields` zeroed i64 slots
+    /// in host memory; `dst = base address`. Enables addressable struct fields (`&s.f`).
+    MemAlloc(Reg, u32),
+    /// `dst = atomic op(args…)` — see [`AtomicOp`]. Interpreter performs a plain
+    /// read-modify-write (single-threaded); native does a real locked atomic.
+    AtomicOp(Reg, AtomicOp, Vec<Reg>),
+    /// `dst = &func` — the absolute code address of function `idx` (for fibers / `faddr_of`).
+    FnAddr(Reg, u16),
+    /// `ctx_switch(&save_slot, next_sp)` — save callee-saved regs + rsp into `save_slot`,
+    /// switch to `next_sp`, restore (fiber context switch). No result.
+    CtxSwitch(Reg, Reg),
+    /// Growable i64 vector ops (stack-IR Vec*): see [`VecOp`].
+    VecOp(Reg, VecOp, Vec<Reg>),
+    /// `dst = byte_len(s)` (stack-ir StrLen).
+    StrLenBytes(Reg, Reg),
+    /// `dst = char_count(s)` (stack-ir StrCharCount).
+    StrCharCount(Reg, Reg),
+    /// `dst = ty_tag(v)` — a runtime type tag for multiple dispatch: 0=Int, 1=Bool,
+    /// 2=Array/other. Enables the Julia-style method selection Tourmaline needs.
+    TyOf(Reg, Reg),
+    /// Allocate a locals array of `n` value cells; `dst = base index` (into the cell arena).
+    LocalAlloc(Reg, u16),
+    /// `dst = locals[base + idx]` (any SVal; idx is a register).
+    LocalGet(Reg, Reg, Reg),
+    /// `locals[base + idx] = val` (any SVal; no result).
+    LocalSet(Reg, Reg, Reg),
+    /// `dst = null` — the null/absent value (distinct from Int(0)).
+    Null(Reg),
+    /// `print a` (no result)
+    Print(Reg),
+    /// `dst = gen_new(func, args…)` — create a suspended generator (coroutine) over `func`.
+    GenNew(Reg, u16, Vec<Reg>),
+    /// `gen_step(gen)` — resume the generator to its next `Yield`. Sets `value` to the
+    /// yielded value (or 0) and `found` to 1 if a value was yielded, 0 when exhausted.
+    GenStep(Reg, Reg, Reg),
+    /// Suspend the current generator, yielding `val` (only valid inside a generator).
+    Yield(Reg),
+    /// `dst = spawn(func, args…)` — schedule a task; pushes its handle.
+    SpawnTask(Reg, u16, Vec<Reg>),
+    /// `dst = await(handle)` — run the task to completion, pushing its result.
+    Await(Reg, Reg),
+    /// `dst = spawn_dyn(fidx_reg, args…)` — schedule the function whose index is the runtime
+    /// value in `fidx_reg` (Opal pushes the target index as a value before `Spawn(argc)`).
+    SpawnDyn(Reg, Reg, Vec<Reg>),
+}
+
+/// Growable-vector operations (the stack IR's Vec*), stored in the cell arena as `SVal::Vec`.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum VecOp {
+    /// vec_new(cap) -> handle (cap ignored; grows dynamically)
+    New,
+    /// vec_push(handle, val) -> handle
+    Push,
+    /// vec_len(handle) -> int
+    Len,
+    /// vec_get(handle, idx) -> int
+    Get,
+    /// vec_set(handle, idx, val) -> unit
+    Set,
+}
+
+/// Atomic read-modify-write operations (`&addr` based).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum AtomicOp {
+    /// store `val` at addr; returns `val`.
+    Store,
+    /// load from addr; ignores `val`.
+    Load,
+    /// old = *addr; *addr = old + val; returns old.
+    Add,
+    /// old = *addr; *addr = old - val; returns old.
+    Sub,
+    /// old = *addr; *addr = val; returns old.
+    Xchg,
+    /// if *addr == val then *addr = cmp; returns old.  (cmp passed in `val`, arg2)
+    Cas,
+}
+
+/// Persistent collection ops (immutable; produce a NEW value).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum MapKind {
+    /// assoc(map, k, v) -> a new map with k→v (original unchanged)
+    Assoc,
+    /// get(map, k) -> value or 0
+    Get,
+    /// count(map) -> number of entries
+    Count,
+    /// hash-map(k0, v0, k1, v1, …) -> a map
+    New,
+}
+
+/// Dynamic list/dict operations (the family's Python-like containers).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum CollOp {
+    /// list(v0, v1, …) -> a new list (args are the N elements)
+    NewList,
+    /// concat(a, b) -> a new list cell (a ++ b). Produces a mutable cell like NewList.
+    Concat,
+    /// dict(k0, v0, k1, v1, …) -> a new dict
+    NewDict,
+    /// list_get(list, idx) -> element (or unit out of range)
+    ListGet,
+    /// dict_get(dict, key) -> value (or unit if absent)
+    DictGet,
+    /// dict_set(dict, key, val) -> the dict with key=val (mutates in place, returns it)
+    DictSet,
+    /// dict_remove(dict, key) -> removes the key in place (no-op if absent), returns the dict
+    DictRemove,
+    /// len(coll) -> element/entry count
+    Len,
+    /// slice(coll, start, end) -> a sub-list/sub-string (negative indices from the end)
+    Slice,
+    /// dict_get_or(dict, key, default) -> value or default
+    DictGetOr,
+}
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum ArrOp {
+    /// zeros(d0, d1, …) — a fresh array of the given shape.
+    Zeros,
+    /// a[i, j, …] — element read (1-based).
+    Index,
+    /// a[i, len] — 1-based single-index read with an explicit flattened length, so the native
+    /// backend bounds-checks against `len` (returns 0 when out of range). Interpreter uses shape.
+    IndexBounded,
+    /// a[i, j, …] = v — in-place element write (cell-free: mutates the array value).
+    Set,
+    /// a[i, len] = v — 1-based single-index write with an explicit length guard (native skips the
+    /// store when out of range). Interpreter uses shape.
+    SetBounded,
+    /// sum(a) — sum of the flat data.
+    Sum,
+    /// a .op b — element-wise broadcast (scalar or same-shape array); `op` selects the binop.
+    Bcast(BinOp),
+}
+
+impl Inst {
+    /// The register this instruction defines, if any.
+    pub fn dst(&self) -> Option<Reg> {
+        match self {
+            Inst::Print(_) => None,
+            Inst::NewAgg(r, _) | Inst::AggGet(r, _, _) | Inst::AggSet(r, _, _, _) => Some(*r),
+            Inst::NewRec(r, _) | Inst::FieldGet(r, _, _) | Inst::FieldSet(r, _, _, _) => Some(*r),
+            Inst::MakeClosure(r, _, _) | Inst::CallInd(r, _, _) | Inst::CallInd2(r, _, _, _) | Inst::Apply(r, _, _) => Some(*r),
+            Inst::MakeThunk(r, _, _) | Inst::Force(r, _) => Some(*r),
+            Inst::RefNew(r, _) | Inst::RefGet(r, _) => Some(*r),
+            Inst::RefSet(_, _) => None,
+            Inst::ArrOp(r, _, _) => Some(*r),
+            Inst::NewObj(r, _) | Inst::ObjGet(r, _, _) => Some(*r),
+            Inst::ObjSet(_, _, _) => None,
+            Inst::ObjRelease(_) => None,
+            Inst::ObjRetain(_) => None,
+            Inst::ObjRoot(_) => None,
+            Inst::Schedule(_) => None,
+            Inst::SendMsg(_, _) => None,
+            Inst::RecvTag(r, _) => Some(*r),
+            Inst::RecvAny(r) => Some(*r),
+            Inst::MapOp(r, _, _) | Inst::CollOp(r, _, _) => Some(*r),
+            Inst::Syscall(r, _) | Inst::MemLoad(r, _) | Inst::MemLoadN(r, _, _) | Inst::MemAlloc(r, _) | Inst::AtomicOp(r, _, _) | Inst::FnAddr(r, _) | Inst::VecOp(r, _, _) | Inst::StrLenBytes(r, _) | Inst::StrCharCount(r, _) | Inst::TyOf(r, _) | Inst::LocalAlloc(r, _) | Inst::LocalGet(r, _, _) => Some(*r),
+            Inst::LocalSet(_, _, _) => None,
+            Inst::MemStore(_, _) | Inst::MemStoreN(_, _, _) | Inst::CtxSwitch(_, _) => None,
+            Inst::I64(r, _) | Inst::Bool(r, _) | Inst::Str(r, _) | Inst::Null(r)
+            | Inst::Bin(r, _, _, _) | Inst::Neg(r, _) | Inst::Not(r, _)
+            | Inst::Copy(r, _) | Inst::Builtin(r, _, _) | Inst::Call(r, _, _) | Inst::CallExtern(r, _, _) | Inst::RecvMsg(r) => Some(*r),
+            Inst::SendMsgTo(_, _) => None,
+            Inst::Yield(_) => None,
+            Inst::GenNew(r, _, _) | Inst::SpawnTask(r, _, _) | Inst::Await(r, _) => Some(*r),
+            Inst::GenStep(v, _, _) => Some(*v),
+            Inst::SpawnDyn(r, _, _) => Some(*r),
+        }
+    }
+}
+
+/// Block terminator (control flow).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Term {
+    /// Unconditional jump; `args` bind the destination block's parameters.
+    Jmp(BlockId, Vec<Reg>),
+    /// If `cond` then jump `t` (with args) else jump `f` (with args).
+    Br(Reg, BlockId, Vec<Reg>, BlockId, Vec<Reg>),
+    /// Return `reg`.
+    Ret(Reg),
+    /// End of the entry function (program halt); value is ignored.
+    Halt,
+}
+
+/// A basic block: parameters (phi inputs), straight-line instructions, a terminator.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Block {
+    /// Block parameters — the SSA phi. A jump into this block supplies their values.
+    pub params: Vec<Reg>,
+    pub insts: Vec<Inst>,
+    pub term: Term,
+}
+
+/// A function in SSA form. `blocks[0]` is the entry (its `params` are the function params).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Func {
+    pub name: String,
+    pub blocks: Vec<Block>,
+    /// Static type of every register (indexed by `Reg`); length == number of registers.
+    pub types: Vec<Ty>,
+}
+
+impl Func {
+    pub fn nregs(&self) -> usize {
+        self.types.len()
+    }
+}
+
+/// A whole program: functions (index 0 = entry/main).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Program {
+    pub funcs: Vec<Func>,
+}
+
+impl Program {
+    /// Serialize to a compact byte form (postcard) for crossing the wasm plugin ABI.
+    pub fn encode(&self) -> Result<Vec<u8>, String> {
+        postcard::to_allocvec(self).map_err(|e| alloc::format!("encode program: {}", e))
+    }
+    /// Decode a program produced by [`Program::encode`].
+    pub fn decode(bytes: &[u8]) -> Result<Program, String> {
+        postcard::from_bytes(bytes).map_err(|e| alloc::format!("decode program: {}", e))
+    }
+}
+
+impl Program {
+    pub fn find(&self, name: &str) -> Option<u16> {
+        self.funcs.iter().position(|f| f.name == name).map(|i| i as u16)
+    }
+
+    /// **Link** another SSA program (typically a Flint-written stdlib module) into this one.
+    /// Every function of `module` is added under `format!("{prefix}{}", f.name)` (so its
+    /// internal calls stay consistent), then all `CallExtern(name, …)` in BOTH this program
+    /// and the module are rewritten to plain `Call` (by name) or, for qualified names, to the
+    /// mangled local index. This is the SSA-level equivalent of `--import` and makes any
+    /// family language able to reuse a Flint module regardless of its own calling convention.
+    pub fn link(&mut self, prefix: &str, module: Program) -> Result<(), String> {
+        // Append the module's functions (names mangled by the prefix). Their INTERNAL
+        // Call/MakeClosure/FnAddr targets are program-relative, so shift them by `base`.
+        let base = self.funcs.len() as u16;
+        for mut f in module.funcs {
+            f.name = alloc::format!("{}{}", prefix, f.name);
+            for b in &mut f.blocks {
+                for ins in &mut b.insts {
+                    match ins {
+                        Inst::Call(_, t, _) | Inst::MakeClosure(_, t, _) | Inst::FnAddr(_, t) => *t += base,
+                        _ => {}
+                    }
+                }
+            }
+            self.funcs.push(f);
+        }
+        // Build a fresh name->index map and rewrite every Call/CallExtern to an index.
+        let name_to_idx: alloc::collections::BTreeMap<String, u16> =
+            self.funcs.iter().enumerate().map(|(i, f)| (f.name.clone(), i as u16)).collect();
+        for f in &mut self.funcs {
+            for b in &mut f.blocks {
+                for ins in &mut b.insts {
+                    if let Inst::CallExtern(dst, name, args) = ins.clone() {
+                        // Try the exact name (host already-qualified), else the mangled module one.
+                        let target = name_to_idx.get(&name)
+                            .or_else(|| name_to_idx.get(&alloc::format!("{}{}", prefix, name)))
+                            .copied();
+                        match target {
+                            Some(t) => { *ins = Inst::Call(dst, t, args); }
+                            None => return Err(alloc::format!("unresolved extern fn `{}`", name)),
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Convenience: link and return a new program (host + one module).
+    pub fn linked_with(mut self, prefix: &str, module: Program) -> Result<Program, String> {
+        self.link(prefix, module)?;
+        Ok(self)
+    }
+}
+
+pub struct FnBuilder {
+    name: String,
+    types: Vec<Ty>,
+    blocks: Vec<Block>,
+    /// Current block being filled.
+    cur: BlockId,
+    /// Current variable environment: name -> Reg.
+    env: BTreeMap<String, Reg>,
+    /// Whether the current block already has a terminator.
+    terminated: bool,
+    /// Loop context stack for break/continue: (loop head id, exit id, param names).
+    loops: Vec<(BlockId, BlockId, Vec<(String, Ty)>)>,
+    /// Indices of generator functions (callers collect yields into a list).
+    pub gens: alloc::collections::BTreeSet<u16>,
+    /// Type-name -> the set of concrete type names that satisfy `is <type>` (the type itself
+    /// plus all of its transitive subtypes). Populated by frontends that have inheritance (Kael);
+    /// empty elsewhere. Used to lower a runtime type test into membership over the descendant set.
+    pub subtypes: BTreeMap<String, Vec<String>>,
+}
+
+impl FnBuilder {
+    /// Start a function. `params` are the entry block's parameters (the function args).
+    pub fn new(name: &str, params: &[(&str, Ty)]) -> Self {
+        let mut types = Vec::new();
+        let mut pregs = Vec::new();
+        let mut env = BTreeMap::new();
+        for (pname, ty) in params {
+            let r = types.len() as Reg;
+            types.push(*ty);
+            pregs.push(r);
+            env.insert(String::from(*pname), r);
+        }
+        let blocks = alloc::vec![Block { params: pregs, insts: Vec::new(), term: Term::Halt }];
+        FnBuilder { name: String::from(name), types, blocks, cur: 0, env, terminated: false, loops: Vec::new(), gens: alloc::collections::BTreeSet::new(), subtypes: BTreeMap::new() }
+    }
+
+    fn fresh(&mut self, ty: Ty) -> Reg {
+        let r = self.types.len() as Reg;
+        self.types.push(ty);
+        r
+    }
+
+    fn new_block(&mut self, params: &[(String, Ty)]) -> (BlockId, Vec<Reg>) {
+        // allocate param registers first (types), then the block.
+        let mut pregs = Vec::with_capacity(params.len());
+        for (_, ty) in params {
+            pregs.push(self.fresh(*ty));
+        }
+        let id = self.blocks.len() as BlockId;
+        self.blocks.push(Block { params: pregs.clone(), insts: Vec::new(), term: Term::Halt });
+        (id, pregs)
+    }
+
+    fn snapshot_env(&self) -> Vec<(String, Ty, Reg)> {
+        self.env.iter().map(|(k, r)| (k.clone(), self.types[*r as usize], *r)).collect()
+    }
+
+    fn set_env_regs(&mut self, names: &[(String, Ty)], regs: &[Reg]) {
+        // Each block's environment is EXACTLY its parameters — clear first so variables
+        // introduced inside another block (loop body / branch) never leak across the edge.
+        self.env.clear();
+        for ((n, _), r) in names.iter().zip(regs) {
+            self.env.insert(n.clone(), *r);
+        }
+    }
+
+    // ---- values ----
+
+    pub fn const_i64(&mut self, v: i64) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::I64(r, v));
+        r
+    }
+    pub fn const_bool(&mut self, v: bool) -> Reg {
+        let r = self.fresh(Ty::Bool);
+        self.push(Inst::Bool(r, v));
+        r
+    }
+    /// `dst = null` (the absent value, distinct from 0).
+    pub fn const_null(&mut self) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::Null(r));
+        r
+    }
+    pub fn const_str(&mut self, s: &str) -> Reg {
+        let r = self.fresh(Ty::Str);
+        self.push(Inst::Str(r, String::from(s)));
+        r
+    }
+    pub fn bin(&mut self, op: BinOp, a: Reg, b: Reg) -> Reg {
+        let ty = if op.is_compare() || matches!(op, BinOp::And | BinOp::Or) { Ty::Bool } else { self.types[a as usize] };
+        let r = self.fresh(ty);
+        self.push(Inst::Bin(r, op, a, b));
+        r
+    }
+    pub fn neg(&mut self, a: Reg) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::Neg(r, a));
+        r
+    }
+    pub fn not(&mut self, a: Reg) -> Reg {
+        let r = self.fresh(Ty::Bool);
+        self.push(Inst::Not(r, a));
+        r
+    }
+    pub fn builtin(&mut self, b: B, args: &[Reg], ty: Ty) -> Reg {
+        let r = self.fresh(ty);
+        self.push(Inst::Builtin(r, b, args.to_vec()));
+        r
+    }
+    /// Call a function by name (resolved at link time against imported modules).
+    pub fn call_extern(&mut self, name: &str, args: &[Reg], ty: Ty) -> Reg {
+        let r = self.fresh(ty);
+        self.push(Inst::CallExtern(r, String::from(name), args.to_vec()));
+        r
+    }
+    pub fn call(&mut self, fidx: u16, args: &[Reg], ty: Ty) -> Reg {
+        let r = self.fresh(ty);
+        self.push(Inst::Call(r, fidx, args.to_vec()));
+        r
+    }
+    pub fn print(&mut self, a: Reg) {
+        self.push(Inst::Print(a));
+    }
+    /// `dst = new aggregate [vals…]`.
+    pub fn new_agg(&mut self, vals: &[Reg]) -> Reg {
+        let r = self.fresh(Ty::Unit); // aggregates are dynamically-typed; type tracked loosely
+        self.push(Inst::NewAgg(r, vals.to_vec()));
+        r
+    }
+    /// `dst = agg[idx]`.
+    pub fn agg_get(&mut self, agg: Reg, idx: Reg) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::AggGet(r, agg, idx));
+        r
+    }
+    /// `dst = rec with .name = val` (functional update).
+    pub fn agg_set(&mut self, agg: Reg, idx: Reg, val: Reg) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::AggSet(r, agg, idx, val));
+        r
+    }
+    /// `dst = new record {name: val, …}`.
+    pub fn new_rec(&mut self, fields: &[(&str, Reg)]) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        let v: Vec<(String, Reg)> = fields.iter().map(|(k, r)| (String::from(*k), *r)).collect();
+        self.push(Inst::NewRec(r, v));
+        r
+    }
+    /// `dst = rec.name`.
+    pub fn field_get(&mut self, rec: Reg, name: &str) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::FieldGet(r, rec, String::from(name)));
+        r
+    }
+    /// `dst = rec with .name = val` (functional update).
+    pub fn field_set(&mut self, rec: Reg, name: &str, val: Reg) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::FieldSet(r, rec, String::from(name), val));
+        r
+    }
+    /// `dst = closure(func, captured…)`.
+    pub fn make_closure(&mut self, fidx: u16, caps: &[Reg]) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::MakeClosure(r, fidx, caps.to_vec()));
+        r
+    }
+    /// `dst = f(arg)` for a closure value.
+    pub fn call_ind(&mut self, f: Reg, arg: Reg) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::CallInd(r, f, arg));
+        r
+    }
+    pub fn call_ind2(&mut self, f: Reg, a: Reg, b: Reg) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::CallInd2(r, f, a, b));
+        r
+    }
+    /// Call a first-class closure value with an arbitrary argument list (caps first).
+    pub fn apply(&mut self, f: Reg, args: &[Reg]) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::Apply(r, f, args.to_vec()));
+        r
+    }
+    /// `dst = thunk(func, captured…)`.
+    pub fn make_thunk(&mut self, fidx: u16, caps: &[Reg]) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::MakeThunk(r, fidx, caps.to_vec()));
+        r
+    }
+    /// `dst = force(thunk)`.
+    pub fn force(&mut self, t: Reg) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::Force(r, t));
+        r
+    }
+    /// `dst = new ref cell holding val`.
+    pub fn ref_new(&mut self, val: Reg) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::RefNew(r, val));
+        r
+    }
+    /// `dst = *cell`.
+    pub fn ref_get(&mut self, cell: Reg) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::RefGet(r, cell));
+        r
+    }
+    /// `*cell = val`.
+    pub fn ref_set(&mut self, cell: Reg, val: Reg) {
+        self.push(Inst::RefSet(cell, val));
+    }
+    /// Set a cell's value and return the cell handle (convenience for chained writes).
+    pub fn ref_set_ret(&mut self, cell: Reg, val: Reg) -> Reg {
+        self.push(Inst::RefSet(cell, val));
+        cell
+    }
+    /// `dst = zeros(d0, …)`.
+    pub fn zeros(&mut self, dims: &[Reg]) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::ArrOp(r, ArrOp::Zeros, dims.to_vec()));
+        r
+    }
+    /// `dst = a[i, j, …]` (args = array then indices). The interpreter bounds-checks via the array's
+    /// shape; native has no shape metadata, so callers that know the length should use /// `arr_index_bounded` to also pass it for a native-side guard.
+    pub fn arr_index(&mut self, args: &[Reg]) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::ArrOp(r, ArrOp::Index, args.to_vec()));
+        r
+    }
+    /// `dst = a[i]` with an explicit flattened length `len` as the LAST operand, so the native
+    /// backend can bounds-check 1-based index `i` against `len` (return 0 when out of range instead
+    /// of reading arbitrary memory). The interpreter ignores the trailing len (it uses the shape).
+    pub fn arr_index_bounded(&mut self, arr: Reg, idx: Reg, len: Reg) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::ArrOp(r, ArrOp::IndexBounded, alloc::vec![arr, idx, len]));
+        r
+    }
+    /// `a[i, j, …] = v` (args = array, indices…, value).
+    pub fn arr_set(&mut self, args: &[Reg]) {
+        self.push(Inst::ArrOp(u32::MAX, ArrOp::Set, args.to_vec()));
+    }
+    /// `a[i] = v` with an explicit length guard (see `arr_index_bounded`). Operands: arr, idx, len, value.
+    pub fn arr_set_bounded(&mut self, arr: Reg, idx: Reg, len: Reg, val: Reg) {
+        self.push(Inst::ArrOp(u32::MAX, ArrOp::SetBounded, alloc::vec![arr, idx, len, val]));
+    }
+    /// `dst = sum(a)`.
+    pub fn arr_sum(&mut self, a: Reg) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::ArrOp(r, ArrOp::Sum, alloc::vec![a]));
+        r
+    }
+    /// `dst = a .op b`.
+    pub fn arr_bcast(&mut self, op: BinOp, a: Reg, b: Reg) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::ArrOp(r, ArrOp::Bcast(op), alloc::vec![a, b]));
+        r
+    }
+    /// `dst = new object {fields}`.
+    pub fn new_obj(&mut self, fields: &[&str]) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::NewObj(r, fields.iter().map(|s| String::from(*s)).collect()));
+        r
+    }
+    /// `dst = obj.name`.
+    pub fn obj_get(&mut self, obj: Reg, name: &str) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::ObjGet(r, obj, String::from(name)));
+        r
+    }
+    /// `obj.name = val`.
+    pub fn obj_set(&mut self, obj: Reg, name: &str, val: Reg) {
+        self.push(Inst::ObjSet(obj, String::from(name), val));
+    }
+    /// Release one strong ref to an identity object.
+    pub fn obj_release(&mut self, obj: Reg) {
+        self.push(Inst::ObjRelease(obj));
+    }
+    /// Retain one strong ref to an identity object (balances an alias / param ownership).
+    pub fn obj_retain(&mut self, obj: Reg) {
+        self.push(Inst::ObjRetain(obj));
+    }
+    /// Mark an object as a GC root.
+    pub fn obj_root(&mut self, obj: Reg) {
+        self.push(Inst::ObjRoot(obj));
+    }
+    /// Enqueue a closure as a microtask.
+    pub fn schedule(&mut self, clo: Reg) {
+        self.push(Inst::Schedule(clo));
+    }
+    /// Enqueue a tagged message (tag is a str reg, val an int reg).
+    /// `send(to_domain, value)` — deliver to another domain's mailbox.
+    pub fn send_msg_to(&mut self, to: Reg, val: Reg) {
+        self.push(Inst::SendMsgTo(to, val));
+    }
+    /// `dst = recv()` — take a message from this domain's mailbox (yields if empty).
+    pub fn recv_msg(&mut self) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::RecvMsg(r));
+        r
+    }
+    /// `dst = gen_new(func, args…)` — a suspended generator over `func`.
+    pub fn gen_new(&mut self, fidx: u16, args: &[Reg]) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::GenNew(r, fidx, args.to_vec()));
+        r
+    }
+    /// `(dst, found) = gen_step(gen)` — resume a generator: `dst` is the yielded value,
+    /// `found` is 1 if it yielded or 0 when exhausted.
+    pub fn gen_step(&mut self, gen: Reg) -> (Reg, Reg) {
+        let v = self.fresh(Ty::Unit);
+        let f = self.fresh(Ty::I64);
+        self.push(Inst::GenStep(v, f, gen));
+        (v, f)
+    }
+    /// Suspend the current generator, yielding `val`.
+    pub fn yield_val(&mut self, val: Reg) {
+        self.push(Inst::Yield(val));
+    }
+    /// `dst = spawn(func, args…)` — schedule a task; yields its handle.
+    pub fn spawn_task(&mut self, fidx: u16, args: &[Reg]) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::SpawnTask(r, fidx, args.to_vec()));
+        r
+    }
+    /// `dst = await(handle)` — run a task to completion, producing its result.
+    pub fn await_task(&mut self, handle: Reg) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::Await(r, handle));
+        r
+    }
+    pub fn send_msg(&mut self, tag: Reg, val: Reg) {
+        self.push(Inst::SendMsg(tag, val));
+    }
+    /// `dst = recv {tag}`.
+    pub fn recv_tag(&mut self, tag: Reg) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::RecvTag(r, tag));
+        r
+    }
+    /// `dst = recv` (any).
+    pub fn recv_any(&mut self) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::RecvAny(r));
+        r
+    }
+    /// dynamic list/dict op (Opal containers).
+    pub fn coll_op(&mut self, op: CollOp, args: &[Reg]) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::CollOp(r, op, args.to_vec()));
+        r
+    }
+    /// persistent map/collection op.
+    pub fn map_op(&mut self, op: MapKind, args: &[Reg]) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::MapOp(r, op, args.to_vec()));
+        r
+    }
+    /// `dst = syscall(nr, a…)`.
+    pub fn syscall(&mut self, args: &[Reg]) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::Syscall(r, args.to_vec()));
+        r
+    }
+    /// `dst = load_i64(addr)`.
+    pub fn mem_load(&mut self, addr: Reg) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::MemLoad(r, addr));
+        r
+    }
+    /// `store_i64(addr, val)`.
+    pub fn mem_store(&mut self, addr: Reg, val: Reg) {
+        self.push(Inst::MemStore(addr, val));
+    }
+    /// `dst = load_<width>(addr)` — width ∈ {1,2,4,8}, zero-extended to i64.
+    pub fn mem_load_n(&mut self, addr: Reg, width: u8) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::MemLoadN(r, addr, width));
+        r
+    }
+    /// `store_<width>(addr, val)` — write the low `width` bytes of `val`.
+    pub fn mem_store_n(&mut self, addr: Reg, val: Reg, width: u8) {
+        self.push(Inst::MemStoreN(addr, val, width));
+    }
+    /// `dst = alloc(nfields)` — memory-backed object base address.
+    pub fn mem_alloc(&mut self, nfields: u32) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::MemAlloc(r, nfields));
+        r
+    }
+    /// `dst = atomic op(args…)`.
+    pub fn atomic(&mut self, op: AtomicOp, args: &[Reg]) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::AtomicOp(r, op, args.to_vec()));
+        r
+    }
+    /// `dst = &func`.
+    pub fn fn_addr(&mut self, fidx: u16) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::FnAddr(r, fidx));
+        r
+    }
+    /// `ctx_switch(save_slot, next_sp)`.
+    pub fn ctx_switch(&mut self, save: Reg, sp: Reg) {
+        self.push(Inst::CtxSwitch(save, sp));
+    }
+    /// growable-vector op.
+    pub fn vec_op(&mut self, op: VecOp, args: &[Reg]) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::VecOp(r, op, args.to_vec()));
+        r
+    }
+    /// `dst = byte_len(s)`.
+    pub fn str_len_bytes(&mut self, a: Reg) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::StrLenBytes(r, a));
+        r
+    }
+    /// `dst = char_count(s)`.
+    /// `dst = ty_tag(v)` — runtime type tag (0 Int, 1 Bool, 2 Array) for multiple dispatch.
+    pub fn ty_tag(&mut self, a: Reg) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::TyOf(r, a));
+        r
+    }
+    /// Multiple-dispatch call. `tags[i]` is the runtime type tag of `args[i]` (0 Int, 1 Bool,
+    /// 2 Array). `cands` is `(param-tag-vec, ssafn)` for the method name, tried in order; the
+    /// first whose param tags all match the runtime tags is called. If none match, a runtime
+    /// error is raised. Returns the call's result register.
+    pub fn dispatch_chain(
+        &mut self,
+        tags: &[Reg],
+        cands: &[(alloc::vec::Vec<u8>, u16)],
+        args: &[Reg],
+    ) -> Result<Reg, SsaError> {
+        let z = self.const_i64(0);
+        let out_cell = self.ref_new(z);
+        self.dispatch_from(tags, cands, args, out_cell)?;
+        Ok(self.ref_get(out_cell))
+    }
+
+    fn dispatch_from(
+        &mut self,
+        tags: &[Reg],
+        cands: &[(alloc::vec::Vec<u8>, u16)],
+        args: &[Reg],
+        out_cell: Reg,
+    ) -> Result<(), SsaError> {
+        if cands.is_empty() {
+            // No method matches: raise a RUNTIME error (division by zero) so the program
+            // traps at execution, matching the private interpreter's dispatch error.
+            let one = self.const_i64(1);
+            let zero = self.const_i64(0);
+            let _ = self.bin(BinOp::Div, one, zero);
+            return Ok(());
+        }
+        let (param_tags, fidx) = &cands[0];
+        let mut cond = self.const_bool(true);
+        for (t, want) in tags.iter().zip(param_tags.iter()) {
+            let wantr = self.const_i64(*want as i64);
+            let eq = self.bin(BinOp::Eq, *t, wantr);
+            cond = self.bin(BinOp::And, cond, eq);
+        }
+        let rest = cands[1..].to_vec();
+        let args2: alloc::vec::Vec<Reg> = args.to_vec();
+        let tags2: alloc::vec::Vec<Reg> = tags.to_vec();
+        let f = *fidx;
+        self.if_else(
+            cond,
+            |b| { let a: alloc::vec::Vec<Reg> = args2.clone(); let r = b.call(f, &a, Ty::I64); b.ref_set(out_cell, r); Ok(()) },
+            |b| b.dispatch_from(&tags2, &rest, &args2, out_cell),
+        )
+    }
+
+    pub fn str_char_count(&mut self, a: Reg) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::StrCharCount(r, a));
+        r
+    }
+    /// allocate a locals array of `n` cells; returns base index reg.
+    pub fn local_alloc(&mut self, n: u16) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::LocalAlloc(r, n));
+        r
+    }
+    /// `dst = locals[base+idx]`.
+    pub fn local_get(&mut self, base: Reg, idx: Reg) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::LocalGet(r, base, idx));
+        r
+    }
+    /// `locals[base+idx] = val`.
+    pub fn local_set(&mut self, base: Reg, idx: Reg, val: Reg) {
+        self.push(Inst::LocalSet(base, idx, val));
+    }
+
+    /// Define a named variable as `reg` (straight-line SSA rename).
+    pub fn define(&mut self, name: &str, reg: Reg) {
+        self.env.insert(String::from(name), reg);
+    }
+    /// Read a named variable.
+    pub fn load(&self, name: &str) -> Result<Reg, SsaError> {
+        self.env.get(name).copied().ok_or_else(|| SsaError::Msg(alloc::format!("undefined var `{}`", name)))
+    }
+    /// Names currently bound in the environment (for closure free-variable capture).
+    pub fn env_names(&self) -> alloc::vec::Vec<String> {
+        self.env.keys().cloned().collect()
+    }
+    /// Current block being filled (for capturing joins in lifted closures).
+    pub fn cur_block(&self) -> BlockId {
+        self.cur
+    }
+    pub fn block_count(&self) -> usize {
+        self.blocks.len()
+    }
+    pub fn ty_of(&self, r: Reg) -> Ty {
+        self.types[r as usize]
+    }
+
+    fn push(&mut self, i: Inst) {
+        self.blocks[self.cur as usize].insts.push(i);
+    }
+
+    // ---- control flow ----
+
+    /// `if cond { then } else { else }`. Variables live before the branch are threaded
+    /// through block parameters so definitions inside either arm merge at the join.
+    pub fn if_else<FT, FE>(&mut self, cond: Reg, then_f: FT, else_f: FE) -> Result<(), SsaError>
+    where
+        FT: FnOnce(&mut FnBuilder) -> Result<(), SsaError>,
+        FE: FnOnce(&mut FnBuilder) -> Result<(), SsaError>,
+    {
+        let pre = self.snapshot_env();
+        let pre_regs: Vec<Reg> = pre.iter().map(|(_, _, r)| *r).collect();
+        let pre_names: Vec<(String, Ty)> = pre.iter().map(|(n, t, _)| (n.clone(), *t)).collect();
+
+        let (then_id, then_params) = self.new_block(&pre_names);
+        let (else_id, else_params) = self.new_block(&pre_names);
+        let (join_id, join_params) = self.new_block(&pre_names);
+
+        // terminate the current block with a branch
+        self.set_term(Term::Br(cond, then_id, pre_regs.clone(), else_id, pre_regs));
+
+        // then arm — jump to join with ONLY the pre-branch variables (the join block's
+        // params), so any branch-introduced variables don't corrupt the arity/dominance.
+        self.enter_block(then_id, &pre_names, &then_params);
+        then_f(self)?;
+        if !self.terminated {
+            let then_regs: Vec<Reg> = pre_names.iter().map(|(n, _)| *self.env.get(n).unwrap_or(&0)).collect();
+            self.set_term(Term::Jmp(join_id, then_regs));
+        }
+
+        // else arm (reset env to pre-branch state)
+        self.enter_block(else_id, &pre_names, &else_params);
+        else_f(self)?;
+        if !self.terminated {
+            let else_regs: Vec<Reg> = pre_names.iter().map(|(n, _)| *self.env.get(n).unwrap_or(&0)).collect();
+            self.set_term(Term::Jmp(join_id, else_regs));
+        }
+
+        // join
+        self.enter_block(join_id, &pre_names, &join_params);
+        Ok(())
+    }
+
+    /// `while cond { body }`.
+    pub fn while_loop<FC, FB>(&mut self, mut cond_f: FC, mut body_f: FB) -> Result<(), SsaError>
+    where
+        FC: FnMut(&mut FnBuilder) -> Result<Reg, SsaError>,
+        FB: FnMut(&mut FnBuilder) -> Result<(), SsaError>,
+    {
+        let pre = self.snapshot_env();
+        let pre_regs: Vec<Reg> = pre.iter().map(|(_, _, r)| *r).collect();
+        let pre_names: Vec<(String, Ty)> = pre.iter().map(|(n, t, _)| (n.clone(), *t)).collect();
+
+        let (head_id, head_params) = self.new_block(&pre_names);
+        let (body_id, body_params) = self.new_block(&pre_names);
+        let (exit_id, exit_params) = self.new_block(&pre_names);
+
+        // jump into head with current env
+        self.set_term(Term::Jmp(head_id, pre_regs));
+
+        // head: evaluate condition, branch to body or exit
+        self.enter_block(head_id, &pre_names, &head_params);
+        let cond = cond_f(self)?;
+        let head_env = self.snapshot_env();
+        let head_regs: Vec<Reg> = head_env.iter().map(|(_, _, r)| *r).collect();
+        self.set_term(Term::Br(cond, body_id, head_regs.clone(), exit_id, head_regs));
+
+        // body: run, then jump back to head. break/continue target head/exit.
+        self.enter_block(body_id, &pre_names, &body_params);
+        self.loops.push((head_id, exit_id, pre_names.clone()));
+        let r = body_f(self);
+        self.loops.pop();
+        r?;
+        if !self.terminated {
+            // Only the pre-loop variables are block params; drop any vars introduced inside
+            // the body so the back-edge arity matches the head block.
+            let body_regs: Vec<Reg> = pre_names.iter().map(|(n, _)| *self.env.get(n).unwrap_or(&0)).collect();
+            self.set_term(Term::Jmp(head_id, body_regs));
+        }
+        // exit: enter_block resets env to exactly the pre-loop variables.
+        self.enter_block(exit_id, &pre_names, &exit_params);
+        Ok(())
+    }
+
+    /// SHARED functional-collection engine (used by EVERY frontend: Kael/Ruven/Sylth/...).
+    /// These build functional operators from the EXISTING low-level IR primitives
+    /// (NewList/Len/ListGet/Append/CallInd/while_loop) — they add NO new IR instruction, so every
+    /// backend (interpreter/native/wasm) supports them for free. This mirrors LINQ: the operators
+    /// are written once in a shared layer, not baked into the instruction set or duplicated per
+    /// language. `list` may be a list or a cell holding one; `clo` is a function value `Reg`.
+    /// SHARED functional-collection engine (used by EVERY frontend: Kael/Ruven/Sylth/...).
+    /// Built ONLY from existing low-level IR primitives so every backend supports it for free —
+    /// no new IR instruction (LINQ-style: the operator is written once in a shared layer).
+    ///
+    /// `emit_map_with` takes a BODY BUILDER (element -> result) so a frontend can supply either a
+    /// closure value (`|b,x| b.call_ind(clo, x)`) or an inlined lambda body (Ruven binds the
+    /// lambda param to `x` and evaluates its AST). The loop SCAFFOLD is identical either way.
+    pub fn emit_map_with<FB>(&mut self, list: Reg, mut body: FB) -> Result<Reg, SsaError>
+    where FB: FnMut(&mut FnBuilder, Reg) -> Result<Reg, SsaError> {
+        let len = self.coll_op(CollOp::Len, &[list]);
+        let zero = self.const_i64(0);
+        let icell = self.ref_new(zero);
+        let acc = self.coll_op(CollOp::NewList, &[]);
+        self.while_loop(
+            |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+            |bb| {
+                let i = bb.ref_get(icell);
+                let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
+                let res = body(bb, elem)?;
+                bb.builtin(B::Append, &[acc, res], Ty::Unit);
+                let one = bb.const_i64(1);
+                let ni = bb.bin(BinOp::Add, i, one);
+                bb.ref_set(icell, ni);
+                Ok(())
+            },
+        )?;
+        Ok(acc)
+    }
+
+    /// `filter`: keep elements whose predicate (body builder) is truthy. `negate` = filterNot.
+    pub fn emit_filter_with<FB>(&mut self, list: Reg, mut body: FB, negate: bool) -> Result<Reg, SsaError>
+    where FB: FnMut(&mut FnBuilder, Reg) -> Result<Reg, SsaError> {
+        let len = self.coll_op(CollOp::Len, &[list]);
+        let zero = self.const_i64(0);
+        let icell = self.ref_new(zero);
+        let acc = self.coll_op(CollOp::NewList, &[]);
+        self.while_loop(
+            |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+            |bb| {
+                let i = bb.ref_get(icell);
+                let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
+                let res = body(bb, elem)?;
+                let keep = if negate { let z = bb.const_i64(0); bb.bin(BinOp::Eq, res, z) } else { res };
+                bb.if_else(keep,
+                    |c| { c.builtin(B::Append, &[acc, elem], Ty::Unit); Ok(()) },
+                    |_| Ok(()))?;
+                let one = bb.const_i64(1);
+                let ni = bb.bin(BinOp::Add, i, one);
+                bb.ref_set(icell, ni);
+                Ok(())
+            },
+        )?;
+        Ok(acc)
+    }
+
+    /// `fold(init, (acc,x) -> acc)` (also the basis for reduce/sumOf/any/all/countIf).
+    pub fn emit_fold_with<FB>(&mut self, list: Reg, init: Reg, mut body: FB) -> Result<Reg, SsaError>
+    where FB: FnMut(&mut FnBuilder, Reg, Reg) -> Result<Reg, SsaError> {
+        let len = self.coll_op(CollOp::Len, &[list]);
+        let zero = self.const_i64(0);
+        let icell = self.ref_new(zero);
+        let acc = self.ref_new(init);
+        self.while_loop(
+            |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+            |bb| {
+                let i = bb.ref_get(icell);
+                let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
+                let cur = bb.ref_get(acc);
+                let nv = body(bb, cur, elem)?;
+                bb.ref_set(acc, nv);
+                let one = bb.const_i64(1);
+                let ni = bb.bin(BinOp::Add, i, one);
+                bb.ref_set(icell, ni);
+                Ok(())
+            },
+        )?;
+        Ok(self.ref_get(acc))
+    }
+
+    /// `distinct()`: keep the first occurrence of each element (shared across frontends).
+    pub fn emit_distinct(&mut self, list: Reg) -> Result<Reg, SsaError> {
+        let len = self.coll_op(CollOp::Len, &[list]);
+        let zero = self.const_i64(0);
+        let icell = self.ref_new(zero);
+        let acc = self.coll_op(CollOp::NewList, &[]);
+        self.while_loop(
+            |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+            |bb| {
+                let i = bb.ref_get(icell);
+                let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
+                let idx = bb.builtin(B::IndexOf, &[acc, elem], Ty::I64);
+                let z = bb.const_i64(0);
+                let present = bb.bin(BinOp::Ge, idx, z);
+                bb.if_else(present, |_| Ok(()), |c| { c.builtin(B::Append, &[acc, elem], Ty::Unit); Ok(()) })?;
+                let one = bb.const_i64(1);
+                let ni = bb.bin(BinOp::Add, i, one);
+                bb.ref_set(icell, ni);
+                Ok(())
+            },
+        )?;
+        Ok(acc)
+    }
+
+    /// `distinctBy(f)`: keep the first element for each distinct key `f(x)` (shared). The key of
+    /// each kept element is stored (as a parallel list) and compared with `==`.
+    pub fn emit_distinct_by_with<FB>(&mut self, list: Reg, mut key: FB) -> Result<Reg, SsaError>
+    where FB: FnMut(&mut FnBuilder, Reg) -> Result<Reg, SsaError> {
+        let len = self.coll_op(CollOp::Len, &[list]);
+        let zero = self.const_i64(0);
+        let icell = self.ref_new(zero);
+        let acc = self.coll_op(CollOp::NewList, &[]);
+        let keys = self.coll_op(CollOp::NewList, &[]);
+        self.while_loop(
+            |bb| { let i = bb.ref_get(icell); Ok(bb.bin(BinOp::Lt, i, len)) },
+            |bb| {
+                let i = bb.ref_get(icell);
+                let elem = bb.coll_op(CollOp::ListGet, &[list, i]);
+                let k = key(bb, elem)?;
+                let idx = bb.builtin(B::IndexOf, &[keys, k], Ty::I64);
+                let z = bb.const_i64(0);
+                let present = bb.bin(BinOp::Ge, idx, z);
+                bb.if_else(present, |_| Ok(()), |c| {
+                    c.builtin(B::Append, &[acc, elem], Ty::Unit);
+                    c.builtin(B::Append, &[keys, k], Ty::Unit);
+                    Ok(())
+                })?;
+                let one = bb.const_i64(1);
+                let ni = bb.bin(BinOp::Add, i, one);
+                bb.ref_set(icell, ni);
+                Ok(())
+            },
+        )?;
+        Ok(acc)
+    }
+
+    /// Convenience wrappers for a closure VALUE (`clo`): adapt to the body-builder form.
+    pub fn emit_map(&mut self, list: Reg, clo: Reg) -> Result<Reg, SsaError> {
+        self.emit_map_with(list, |b, x| Ok(b.call_ind(clo, x)))
+    }
+    pub fn emit_filter(&mut self, list: Reg, clo: Reg, negate: bool) -> Result<Reg, SsaError> {
+        self.emit_filter_with(list, |b, x| Ok(b.call_ind(clo, x)), negate)
+    }
+    pub fn emit_fold(&mut self, list: Reg, init: Reg, clo: Reg) -> Result<Reg, SsaError> {
+        self.emit_fold_with(list, init, |b, acc, x| Ok(b.call_ind2(clo, acc, x)))
+    }
+
+    /// `for var in start..end { body }` with correct `continue` semantics: a `continue` jumps
+    /// to a *latch* block that performs `var = var + 1`, then re-tests at the head. `break`
+    /// jumps to the exit. Threads the whole env through head/latch/exit block params.
+    pub fn for_range<FC, FB>(&mut self, var: &str, start: Reg, mut cond_f: FC, mut body_f: FB) -> Result<(), SsaError>
+    where
+        FC: FnMut(&mut FnBuilder) -> Result<Reg, SsaError>,
+        FB: FnMut(&mut FnBuilder) -> Result<(), SsaError>,
+    {
+        self.env.insert(String::from(var), start);
+        let pre = self.snapshot_env();
+        let pre_regs: Vec<Reg> = pre.iter().map(|(_, _, r)| *r).collect();
+        let pre_names: Vec<(String, Ty)> = pre.iter().map(|(n, t, _)| (n.clone(), *t)).collect();
+
+        let (head_id, head_params) = self.new_block(&pre_names);
+        let (body_id, body_params) = self.new_block(&pre_names);
+        let (latch_id, latch_params) = self.new_block(&pre_names);
+        let (exit_id, exit_params) = self.new_block(&pre_names);
+
+        self.set_term(Term::Jmp(head_id, pre_regs));
+
+        self.enter_block(head_id, &pre_names, &head_params);
+        let cond = cond_f(self)?;
+        let head_env = self.snapshot_env();
+        let head_regs: Vec<Reg> = head_env.iter().map(|(_, _, r)| *r).collect();
+        self.set_term(Term::Br(cond, body_id, head_regs.clone(), exit_id, head_regs));
+
+        // body: run; at end (and on `continue`) fall into latch.
+        self.enter_block(body_id, &pre_names, &body_params);
+        self.loops.push((latch_id, exit_id, pre_names.clone()));
+        let r = body_f(self);
+        self.loops.pop();
+        r?;
+        if !self.terminated {
+            let body_env = self.snapshot_env();
+            let body_regs: Vec<Reg> = body_env.iter().map(|(_, _, r)| *r).collect();
+            self.set_term(Term::Jmp(latch_id, body_regs));
+        }
+
+        // latch: var = var + 1; jump head
+        self.enter_block(latch_id, &pre_names, &latch_params);
+        let cur = *self.env.get(var).ok_or_else(|| SsaError::Msg(alloc::format!("for: missing `{}`", var)))?;
+        let one = self.fresh(Ty::I64);
+        self.push(Inst::I64(one, 1));
+        let ni = self.fresh(Ty::I64);
+        self.push(Inst::Bin(ni, BinOp::Add, cur, one));
+        self.env.insert(String::from(var), ni);
+        let latch_env = self.snapshot_env();
+        let latch_regs: Vec<Reg> = latch_env.iter().map(|(_, _, r)| *r).collect();
+        self.set_term(Term::Jmp(head_id, latch_regs));
+
+        self.enter_block(exit_id, &pre_names, &exit_params);
+        Ok(())
+    }
+
+    /// C-style `for init; cond; post { body }` with correct `continue` semantics: a
+    /// `continue` jumps to a *latch* block that runs `post`, then re-tests at the head.
+    /// `break` jumps to the exit. Threads the whole env through head/latch/exit params.
+    pub fn for_loop<FC, FP, FB>(
+        &mut self,
+        mut cond_f: FC,
+        mut post_f: FP,
+        mut body_f: FB,
+    ) -> Result<(), SsaError>
+    where
+        FC: FnMut(&mut FnBuilder) -> Result<Reg, SsaError>,
+        FP: FnMut(&mut FnBuilder) -> Result<(), SsaError>,
+        FB: FnMut(&mut FnBuilder) -> Result<(), SsaError>,
+    {
+        let pre = self.snapshot_env();
+        let pre_regs: Vec<Reg> = pre.iter().map(|(_, _, r)| *r).collect();
+        let pre_names: Vec<(String, Ty)> = pre.iter().map(|(n, t, _)| (n.clone(), *t)).collect();
+
+        let (head_id, head_params) = self.new_block(&pre_names);
+        let (body_id, body_params) = self.new_block(&pre_names);
+        let (latch_id, latch_params) = self.new_block(&pre_names);
+        let (exit_id, exit_params) = self.new_block(&pre_names);
+
+        self.set_term(Term::Jmp(head_id, pre_regs));
+
+        self.enter_block(head_id, &pre_names, &head_params);
+        let cond = cond_f(self)?;
+        let head_env = self.snapshot_env();
+        let head_regs: Vec<Reg> = head_env.iter().map(|(_, _, r)| *r).collect();
+        self.set_term(Term::Br(cond, body_id, head_regs.clone(), exit_id, head_regs));
+
+        self.enter_block(body_id, &pre_names, &body_params);
+        self.loops.push((latch_id, exit_id, pre_names.clone()));
+        let r = body_f(self);
+        self.loops.pop();
+        r?;
+        if !self.terminated {
+            let body_env = self.snapshot_env();
+            let body_regs: Vec<Reg> = body_env.iter().map(|(_, _, r)| *r).collect();
+            self.set_term(Term::Jmp(latch_id, body_regs));
+        }
+
+        self.enter_block(latch_id, &pre_names, &latch_params);
+        post_f(self)?;
+        if !self.terminated {
+            let latch_env = self.snapshot_env();
+            let latch_regs: Vec<Reg> = latch_env.iter().map(|(_, _, r)| *r).collect();
+            self.set_term(Term::Jmp(head_id, latch_regs));
+        }
+
+        self.enter_block(exit_id, &pre_names, &exit_params);
+        Ok(())
+    }
+
+    /// Emit a `return` of `reg`, finishing `cur` and marking it terminated.
+    pub fn ret(&mut self, reg: Reg) {
+        self.set_term(Term::Ret(reg));
+    }
+
+    /// Whether the current block already has a terminator.
+    pub fn is_terminated(&self) -> bool {
+        self.terminated
+    }
+
+    /// Emit `break`: jump to the innermost loop's exit block (threading current env).
+    pub fn break_loop(&mut self) -> Result<(), SsaError> {
+        let (_, exit, names) = self.loops.last().cloned().ok_or_else(|| SsaError::Msg("break outside loop".into()))?;
+        let mut regs = Vec::with_capacity(names.len());
+        for (n, _) in &names { regs.push(*self.env.get(n).ok_or_else(|| SsaError::Msg(alloc::format!("break: missing `{}`", n)))?); }
+        self.set_term(Term::Jmp(exit, regs));
+        Ok(())
+    }
+
+    /// Emit `continue`: jump back to the innermost loop's head (threading current env).
+    pub fn continue_loop(&mut self) -> Result<(), SsaError> {
+        let (head, _, names) = self.loops.last().cloned().ok_or_else(|| SsaError::Msg("continue outside loop".into()))?;
+        let mut regs = Vec::with_capacity(names.len());
+        for (n, _) in &names { regs.push(*self.env.get(n).ok_or_else(|| SsaError::Msg(alloc::format!("continue: missing `{}`", n)))?); }
+        self.set_term(Term::Jmp(head, regs));
+        Ok(())
+    }
+
+    fn enter_block(&mut self, id: BlockId, names: &[(String, Ty)], params: &[Reg]) {
+        self.cur = id;
+        self.terminated = false;
+        self.set_env_regs(names, params);
+    }
+
+    /// Set the terminator of `cur` (replacing the placeholder `Halt`). Panics in debug if
+    /// already terminated (a frontend bug).
+    fn set_term(&mut self, t: Term) {
+        debug_assert!(!self.terminated, "block already terminated");
+        self.blocks[self.cur as usize].term = t;
+        self.terminated = true;
+    }
+
+    /// Finish: ensure the last block ends in `Halt` if it fell through, and return the Func.
+    pub fn finish(mut self) -> Func {
+        if !self.terminated {
+            // fell through: return unit (`Halt`)
+            self.blocks[self.cur as usize].term = Term::Halt;
+        }
+        Func { name: self.name, blocks: self.blocks, types: self.types }
+    }
+}
+
+/// Declare + define functions in order (entry `main` becomes index 0).
+pub struct ProgramBuilder {
+    funcs: Vec<Func>,
+}
+
+impl ProgramBuilder {
+    pub fn new() -> Self {
+        ProgramBuilder { funcs: Vec::new() }
+    }
+    pub fn add(&mut self, f: Func) -> u16 {
+        let i = self.funcs.len() as u16;
+        self.funcs.push(f);
+        i
+    }
+    /// Reorder so `main` (or 0) is func 0 and remap call targets.
+    pub fn build(mut self) -> Result<Program, String> {
+        if self.funcs.is_empty() {
+            return Err("no functions".into());
+        }
+        let main_pos = self.funcs.iter().position(|f| f.name == "main").unwrap_or(0);
+        if main_pos != 0 {
+            let mut order: Vec<usize> = Vec::with_capacity(self.funcs.len());
+            order.push(main_pos);
+            for i in 0..self.funcs.len() {
+                if i != main_pos {
+                    order.push(i);
+                }
+            }
+            let mut remap = alloc::vec![0u16; self.funcs.len()];
+            for (new_i, &old_i) in order.iter().enumerate() {
+                remap[old_i] = new_i as u16;
+            }
+            let mut reordered = Vec::with_capacity(self.funcs.len());
+            for &old_i in &order {
+                let mut f = self.funcs[old_i].clone();
+                for b in &mut f.blocks {
+                    for ins in &mut b.insts {
+                        match ins {
+                            Inst::Call(_, t, _) => *t = remap[*t as usize],
+                            Inst::MakeClosure(_, t, _) => *t = remap[*t as usize],
+                            _ => {}
+                        }
+                    }
+                }
+                reordered.push(f);
+            }
+            self.funcs = reordered;
+        }
+        Ok(Program { funcs: self.funcs })
+    }
+}
+
+impl Default for ProgramBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ---- shared builtin vocabulary (`ir::B`) + in-language CORE_STDLIB (moved here so the IR
+// model is self-contained; `ir` re-exports these).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum B {
+    // strings (argc: the receiver is the first popped arg)
+    Upper, Lower, Strip,         // 1
+    Split, Join, Find, StartsWith, EndsWith, Replace, // 2-3
+    LastIndex, // 2: (hay, needle) -> last byte offset or -1
+    Format, // [fmt, args-list] -> formatted string
+    // collections
+    Keys, Values, Items, Sum, Sorted, Enumerate, Reversed, SetNew, Copy, TypeOf, Abs, Pop, // 1
+    Min, Max, MinList, MaxList, Zip, SetAdd, SetUnion, SetIntersection, SetDifference, Count, Any, All, // 2
+    Append, // 2: (list, value) -> in-place push, returns list
+    IndexOf, // 2: (list, value) -> index or -1
+    Replace3, // 3
+    Range, // 2: (start, end) -> list
+    Contains, // 2: (list, value) -> bool
+    DictPop, // 2: (dict, key) -> value (removes), or 3: (dict,key,default)
+    DictUpdate, // 2: (dict, other) -> dict
+    SetDefault, // 3: (dict, key, default) -> value
+    // Result<T,E> — the family error channel (no exceptions)
+    OkNew, ErrNew, // 1
+    Unwrap, UnwrapErr, IsOk, IsErr, OkVal, ErrVal, UnwrapOr, // 1-2
+    Expect, // 2: (result, msg)
+    MapOk, MapErr, AndThen, // 2
+    Str, // 1: stringify a value (Opal `str(x)`)
+    StrToInt, // 1: parse a str as i64 (0 on failure) — `"123".to_int()`
+    ToTuple, // 1: retag a list as a tuple (distinct kind)
+    Pow, FloorDiv, // 2: integer ** and // (Python semantics)
+    ListIndexStrict, // 2: list.index(x) -> index or Err
+    Range1, // 1: range(n) -> [0..n)
+    // network host builtins (via Interp.host; None => Err/-1)
+    NetConnect, NetClose, NetRecvLine, NetTryRecv, // 1
+    NetSend, // 2
+}
+
+pub const CORE_STDLIB: &str = r#"
+func abs(x) { if x < 0 { return 0 - x }
+  return x }
+func min(a, b) { if a < b { return a }
+  return b }
+func max(a, b) { if a > b { return a }
+  return b }
+func gcd(a, b) { while b != 0 { let t = b
+    b = a % b
+    a = t }
+  return a }
+func pow(base, exp) { let r = 1
+  let i = 0
+  while i < exp { r = r * base
+    i = i + 1 }
+  return r }
+func fib(n) { if n < 2 { return n }
+  return fib(n - 1) + fib(n - 2) }
+func clamp(x, lo, hi) { if x < lo { return lo }
+  if x > hi { return hi }
+  return x }
+func sum_squares(n) { let a: [i64; 64]
+  let i = 0
+  while i < n { a[i] = i * i
+    i = i + 1 }
+  let s = 0
+  i = 0
+  while i < n { s = s + a[i]
+    i = i + 1 }
+  return s }
+func sort_demo() { let a: [i64; 8]
+  a[0] = 5
+  a[1] = 3
+  a[2] = 8
+  a[3] = 1
+  a[4] = 9
+  a[5] = 2
+  a[6] = 7
+  a[7] = 4
+  let i = 0
+  while i < 7 { let m = i
+    let j = i + 1
+    while j < 8 { if a[j] < a[m] { m = j }
+      j = j + 1 }
+    let t = a[i]
+    a[i] = a[m]
+    a[m] = t
+    i = i + 1 }
+  // sorted ascending 1..9(minus 6): first=1, last=9 -> 109
+  return a[0] * 100 + a[7] }
+func vec_sum(n) { let v = vec_new(0)
+  let i = 0
+  while i < n { v.push(i)
+    i = i + 1 }
+  let s = 0
+  i = 0
+  while i < v.len() { s = s + v.get(i)
+    i = i + 1 }
+  return s }
+func vec_sort_check() { let v = vec_new(0)
+  v.push(5)
+  v.push(3)
+  v.push(8)
+  v.push(1)
+  v.push(9)
+  let i = 0
+  while i < v.len() { let j = i + 1
+    while j < v.len() { if v.get(j) < v.get(i) { let t = v.get(i)
+        v.set(i, v.get(j))
+        v.set(j, t) }
+      j = j + 1 }
+    i = i + 1 }
+  // sorted 1,3,5,8,9 -> first*100+last = 109
+  return v.get(0) * 100 + v.get(v.len() - 1) }
+func greet(name) { return "Hello, " + name + "!" }
+func str_len_of(s) { return s.len() }
+func repeat_str(s, n) { let acc = ""
+  let i = 0
+  while i < n { acc = acc + s
+    i = i + 1 }
+  return acc }
+"#;
+
+

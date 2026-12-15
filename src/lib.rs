@@ -72,6 +72,7 @@ pub mod mica;
 pub mod spinel;
 pub mod obsidian;
 pub mod target;
+pub mod ir_model;
 pub mod ssa;
 pub mod ssa_wasm;
 pub mod ssa_native;

@@ -1353,6 +1353,150 @@ impl FnBuilder {
         Ok(())
     }
 
+    /// `try { body } catch (e) { handler } finally { fin }` with exception TYPE matching and a
+    /// finally that runs on BOTH the normal and the throwing path. No new IR instruction:
+    /// - a `throw(value, tag)` jumps to this try's catch block carrying (value, tag);
+    /// - the catch block checks `tag == catch_tag` (when a tag is given); on a match it runs the
+    ///   handler, otherwise the exception is carried forward;
+    /// - the finally block then runs on every path; if the exception is still pending it is
+    ///   re-thrown to the enclosing try (or returned), otherwise control joins after the try.
+    pub fn try_catch_finally<T, F, C>(
+        &mut self,
+        try_f: T,
+        catch_tag: Option<Reg>,
+        has_catch: bool,
+        mut catch_f: F,
+        mut finally_f: C,
+    ) -> Result<(), SsaError>
+    where
+        T: FnOnce(&mut FnBuilder) -> Result<(), SsaError>,
+        F: FnMut(&mut FnBuilder, Reg) -> Result<(), SsaError>,
+        C: FnMut(&mut FnBuilder) -> Result<(), SsaError>,
+    {
+        let pre = self.snapshot_env();
+        let pre_regs: Vec<Reg> = pre.iter().map(|(_, _, r)| *r).collect();
+        let pre_names: Vec<(String, Ty)> = pre.iter().map(|(n, t, _)| (n.clone(), *t)).collect();
+
+        // catch: pre + (__exc, __etag)
+        let mut catch_names = pre_names.clone();
+        catch_names.push((String::from("__exc"), Ty::I64));
+        catch_names.push((String::from("__etag"), Ty::I64));
+        // finally: pre + (__exc, __etag, __pending)
+        let mut fin_names = catch_names.clone();
+        fin_names.push((String::from("__pending"), Ty::I64));
+        let join_names = pre_names.clone();
+
+        let (catch_id, catch_params) = self.new_block(&catch_names);
+        let (fin_id, fin_params) = self.new_block(&fin_names);
+        let (join_id, join_params) = self.new_block(&join_names);
+
+        // try body
+        self.tries.push((catch_id, catch_names.clone()));
+        let r = try_f(self);
+        self.tries.pop();
+        r?;
+        if !self.terminated {
+            let z = self.const_i64(0);
+            let mut regs = pre_regs.clone();
+            regs.push(z); regs.push(z); regs.push(z); // exc, etag, pending=0
+            self.set_term(Term::Jmp(fin_id, regs));
+        }
+
+        // catch block
+        self.enter_block(catch_id, &catch_names, &catch_params);
+        let exc = catch_params[pre.len()];
+        let etag = catch_params[pre.len() + 1];
+        if let Some(want) = catch_tag {
+            let matched = {
+                let eqf = self.fresh(Ty::I64);
+                self.push(Inst::Bin(eqf, BinOp::Eq, etag, want));
+                eqf
+            };
+            // matched -> handler block, else -> finally with pending=1
+            let (h_id, h_params) = self.new_block(&catch_names);
+            let (nomatch_id, nomatch_params) = self.new_block(&fin_names);
+            let mut hregs: Vec<Reg> = pre_names.iter().map(|(n, _)| *self.env.get(n).unwrap_or(&0)).collect();
+            hregs.push(exc); hregs.push(etag);
+            let one = self.const_i64(1);
+            let mut nomatch_regs = hregs.clone();
+            nomatch_regs.push(one);
+            self.set_term(Term::Br(matched, h_id, hregs.clone(), nomatch_id, nomatch_regs));
+            // nomatch: carry the exception to finally with pending=1
+            self.enter_block(nomatch_id, &fin_names, &nomatch_params);
+            if !self.terminated {
+                self.set_term(Term::Jmp(fin_id, nomatch_params.clone()));
+            }
+            // handler
+            self.enter_block(h_id, &catch_names, &h_params);
+            catch_f(self, exc)?;
+            if !self.terminated {
+                let mut regs: Vec<Reg> = pre_names.iter().map(|(n, _)| *self.env.get(n).unwrap_or(&0)).collect();
+                regs.push(exc); regs.push(etag); regs.push(self.const_i64(0));
+                self.set_term(Term::Jmp(fin_id, regs));
+            }
+        } else {
+            // No typed catch: run the (possibly empty) handler, but if the handler body did not
+            // itself handle anything (empty), keep the exception PENDING so finally still propagates
+            // it. A non-empty bare `catch {}` is treated as a catch-all that handles the exception.
+            let handled = has_catch;
+            catch_f(self, exc)?;
+            if !self.terminated {
+                let pend = if handled { self.const_i64(0) } else { self.const_i64(1) };
+                let mut regs: Vec<Reg> = pre_names.iter().map(|(n, _)| *self.env.get(n).unwrap_or(&0)).collect();
+                regs.push(exc); regs.push(etag); regs.push(pend);
+                self.set_term(Term::Jmp(fin_id, regs));
+            }
+        }
+
+        // finally block: runs on every path.
+        self.enter_block(fin_id, &fin_names, &fin_params);
+        let f_exc = fin_params[pre.len()];
+        let f_pending = fin_params[pre.len() + 2];
+        // The current try is no longer active inside finally (a throw here goes outward).
+        finally_f(self)?;
+        if !self.terminated {
+            // pending -> rethrow block (pre + __exc + __etag); else join.
+            let mut re_names = pre_names.clone();
+            re_names.push((String::from("__exc"), Ty::I64));
+            re_names.push((String::from("__etag"), Ty::I64));
+            let (re_id, re_params) = self.new_block(&re_names);
+            let pre_regs2: Vec<Reg> = pre_names.iter().map(|(n, _)| *self.env.get(n).unwrap_or(&0)).collect();
+            let mut re_entry = pre_regs2.clone();
+            re_entry.push(f_exc);
+            let f_etag = fin_params[pre.len() + 1];
+            re_entry.push(f_etag);
+            self.set_term(Term::Br(f_pending, re_id, re_entry, join_id, pre_regs2));
+            self.enter_block(re_id, &re_names, &re_params);
+            // Rethrow: jump to the enclosing try (excluding this one), else return the exception.
+            // `self.tries` no longer contains this try (popped before finally), so `last()` is outer.
+            if let Some((outer_id, outer_names)) = self.tries.last().cloned() {
+                let mut regs: Vec<Reg> = outer_names.iter().take(outer_names.len() - 2)
+                    .map(|(n, _)| *self.env.get(n).unwrap_or(&0)).collect();
+                let etag2 = self.load("__etag").unwrap_or(f_etag);
+                regs.push(self.load("__exc").unwrap_or(f_exc)); regs.push(etag2);
+                self.set_term(Term::Jmp(outer_id, regs));
+            } else {
+                self.ret(f_exc);
+            }
+        }
+
+        self.enter_block(join_id, &join_names, &join_params);
+        Ok(())
+    }
+
+    /// `throw value` with a type tag — jump to the innermost catch carrying (value, tag).
+    pub fn throw_tagged(&mut self, value: Reg, tag: Reg) -> Result<(), SsaError> {
+        if let Some((catch_id, names)) = self.tries.last().cloned() {
+            let mut regs: Vec<Reg> = names.iter().take(names.len() - 2)
+                .map(|(n, _)| *self.env.get(n).unwrap_or(&0)).collect();
+            regs.push(value); regs.push(tag);
+            self.set_term(Term::Jmp(catch_id, regs));
+        } else {
+            self.ret(value);
+        }
+        Ok(())
+    }
+
     /// `while cond { body }`.
     pub fn while_loop<FC, FB>(&mut self, mut cond_f: FC, mut body_f: FB) -> Result<(), SsaError>
     where

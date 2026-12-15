@@ -129,6 +129,16 @@ fn diff_python() {
         "def main():\n    a = [3, 1, 4]\n    s = 0\n    for x in a:\n        s = s + x\n    print(s)\n",
         "a=[3,1,4]\ns=0\nfor x in a:\n    s+=x\nprint(s)\n",
         "python3", &[], "py", "foreach");
+    // exception type matching + finally (matching catch): 2, 9, 3
+    check("pyomo",
+        "def main():\n    try:\n        raise \"X\"\n    except X as e:\n        print(2)\n    finally:\n        print(9)\n    print(3)\n",
+        "def main():\n    try:\n        raise ValueError(\"x\")\n    except ValueError as e:\n        print(2)\n    finally:\n        print(9)\n    print(3)\nmain()\n",
+        "python3", &[], "py", "catch-type+finally");
+    // finally on the throw path with NO matching catch: finally runs (9), exception propagates
+    check("pyomo",
+        "def main():\n    try:\n        raise \"X\"\n    finally:\n        print(9)\n    print(3)\n",
+        "try:\n    try:\n        raise ValueError(\"x\")\n    finally:\n        print(9)\n    print(3)\nexcept Exception:\n    pass\n",
+        "python3", &[], "py", "finally-throw");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -621,6 +631,30 @@ fn diff_java() {
         let real12: Vec<String> = String::from_utf8_lossy(&o12.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         assert_eq!(mine12, real12, "jamo / interface-dispatch: our output != java output");
     }
+
+    // exception type matching + finally on the throw path:
+    // `throw "X"` skips catch(Y), runs catch(X) then finally, then continues => 2, 9, 3
+    let ours13 = "int main(){ try { throw \"X\"; } catch (Y e) { print(1); } catch (X e) { print(2); } finally { print(9); } print(3); return 0; }";
+    let pj13 = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let mine13 = easy_lang_frontends::ssa::Interp::run_program(&pj13.lower_ssa(ours13).unwrap()).unwrap();
+    std::fs::write("/tmp/Main13.java", "public class Main13 { public static void main(String[] a){ try { throw new RuntimeException(\"x\"); } catch (NullPointerException e) { System.out.println(1); } catch (RuntimeException e) { System.out.println(2); } finally { System.out.println(9); } System.out.println(3); } }\n").unwrap();
+    let c13 = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main13.java").output().unwrap();
+    if c13.status.success() {
+        let o13 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main13").output().unwrap();
+        let real13: Vec<String> = String::from_utf8_lossy(&o13.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine13, real13, "jamo / catch-type+finally: our output != java output");
+    }
+    // unmatched catch still runs finally (outputs 9) before propagating
+    let ours14 = "int main(){ try { throw \"X\"; } catch (Y e) { print(1); } finally { print(9); } print(3); return 0; }";
+    let pj14 = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let mine14 = easy_lang_frontends::ssa::Interp::run_program(&pj14.lower_ssa(ours14).unwrap()).unwrap();
+    std::fs::write("/tmp/Main14.java", "public class Main14 { public static void main(String[] a){ try { throw new RuntimeException(\"x\"); } catch (NullPointerException e) { System.out.println(1); } finally { System.out.println(9); } System.out.println(3); } }\n").unwrap();
+    let c14 = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main14.java").output().unwrap();
+    if c14.status.success() {
+        let o14 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main14").output().unwrap();
+        let real14: Vec<String> = String::from_utf8_lossy(&o14.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine14, real14, "jamo / catch-nomatch-finally: our output != java output");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -976,6 +1010,12 @@ fn diff_kotlin() {
         None => eprintln!("skip kotlin"),
         Some(real) => assert_eq!(mine12, real, "komo / interface-dispatch: our output != kotlin output"),
     }
+    // exception type matching (+ finally on the throw path): skips catch(Y), runs catch(X), finally
+    let mine13 = ours("komo", "fun main() { try { throw \"X\" } catch (e: Y) { println(1) } catch (e: X) { println(2) } finally { println(9) }; println(3) }").unwrap();
+    match kotlin_ref("fun main() { try { throw RuntimeException(\"x\") } catch (e: NullPointerException) { println(1) } catch (e: RuntimeException) { println(2) } finally { println(9) }; println(3) }\n", "k13") {
+        None => eprintln!("skip kotlin"),
+        Some(real) => assert_eq!(mine13, real, "komo / catch-type+finally: our output != kotlin output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1289,6 +1329,12 @@ fn diff_csharp() {
     match csharp_ref("interface I { int a(); }\nclass C1 : I { public int a() { return 1; } }\nclass C2 : I { public int a() { return 2; } }\nclass P { static void Main(){ I x=new C1(); System.Console.WriteLine(x.a()); I y=new C2(); System.Console.WriteLine(y.a()); } }\n", "cs13") {
         None => eprintln!("skip c#"),
         Some(real) => assert_eq!(ms9, real, "chamo / interface-dispatch: our output != C# output"),
+    }
+    // exception type matching + finally => 2, 9, 3
+    let ms10 = ours("chamo", "int main(){ try { throw \"X\"; } catch (Y e) { print(1); } catch (X e) { print(2); } finally { print(9); } print(3); return 0; }").unwrap();
+    match csharp_ref("class P { static void Main(){ try { throw new System.Exception(\"x\"); } catch (System.NullReferenceException e) { System.Console.WriteLine(1); } catch (System.Exception e) { System.Console.WriteLine(2); } finally { System.Console.WriteLine(9); } System.Console.WriteLine(3); } }\n", "cs14") {
+        None => eprintln!("skip c#"),
+        Some(real) => assert_eq!(ms10, real, "chamo / catch-type+finally: our output != C# output"),
     }
 }
 

@@ -74,6 +74,7 @@ fn rt_finish() -> i64 {
   ctx_switch(&c[8 + cur], c[2]);
   return 0;
 }
+
 fn rt_run() -> i64 {
   let c: ref [i64; 64] = 268435456;
   let n = c[0];

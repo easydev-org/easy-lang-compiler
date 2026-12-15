@@ -280,7 +280,7 @@ fn variant_name(i: &Inst) -> &'static str {
         Inst::MemStoreN(..) => "MemStoreN", Inst::MemAlloc(..) => "MemAlloc", Inst::AtomicOp(..) => "AtomicOp",
         Inst::FnAddr(..) => "FnAddr", Inst::CtxSwitch(..) => "CtxSwitch", Inst::VecOp(..) => "VecOp",
         Inst::StrLenBytes(..) => "StrLenBytes", Inst::StrCharCount(..) => "StrCharCount", Inst::TyOf(..) => "TyOf",
-        Inst::LocalAlloc(..) => "LocalAlloc", Inst::LocalGet(..) => "LocalGet", Inst::LocalSet(..) => "LocalSet",
+        Inst::LocalAlloc(..) => "LocalAlloc", Inst::LocalGet(..) => "LocalGet", Inst::LocalSet(..) => "LocalSet", Inst::Tick(..) => "Tick",
         Inst::Null(..) => "Null", Inst::Print(..) => "Print", Inst::GenNew(..) => "GenNew", Inst::GenStep(..) => "GenStep",
         Inst::Yield(..) => "Yield", Inst::SpawnTask(..) => "SpawnTask", Inst::Await(..) => "Await", Inst::SpawnDyn(..) => "SpawnDyn",
     }

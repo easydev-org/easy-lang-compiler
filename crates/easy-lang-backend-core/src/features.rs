@@ -134,7 +134,7 @@ fn classify(ins: &Inst, f: &mut BTreeSet<Feature>) {
             f.insert(Feature::Closures);
         }
         Inst::MakeThunk(..) | Inst::Force(..) => { f.insert(Feature::Thunks); }
-        Inst::GenNew(..) | Inst::GenStep(..) | Inst::Yield(..) | Inst::SpawnTask(..) | Inst::Await(..)
+        Inst::Tick(..) | Inst::GenNew(..) | Inst::GenStep(..) | Inst::Yield(..) | Inst::SpawnTask(..) | Inst::Await(..)
         | Inst::SpawnDyn(..) | Inst::Schedule(..) => { f.insert(Feature::Generators); }
         Inst::SendMsg(..) | Inst::SendMsgTo(..) | Inst::RecvMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) => {
             f.insert(Feature::Messaging);

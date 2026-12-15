@@ -946,6 +946,8 @@ fn emit_inst(out: &mut Vec<u8>, l: &Layout, f: &Func, ins: &Inst, clo: &mut allo
         // The wasm backend does not implement IEEE-754 float arithmetic yet; reject honestly
         // rather than silently mis-compiling (the native backend does support F64).
         Inst::F64(..) => return Err(alloc::string::String::from("ssa_wasm: F64 (float) not yet supported on the wasm backend")),
+        // Preemption ticks are a native-scheduler concept; on wasm they are a no-op.
+        Inst::Tick(..) => {}
         Inst::Null(r) => { i64c(out, 0); lset(out, lreg(l, *r)); }
 
         Inst::Bool(r, v) => { i64c(out, if *v { 1 } else { 0 }); lset(out, lreg(l, *r)); }

@@ -76,11 +76,11 @@ language's semantics onto what the IR already has (possibly via frontend-generat
 |---|---|---|
 | **Precise stack roots / stack maps** | a GC must know which stack slots hold references; only the backend owns the stack layout | JVM/.NET/Go/OCaml-grade tracing GC |
 | **Handle-based (relocatable) references** | `Handle` is a non-moving slab index today; a moving collector needs indirection the IR must define | all generational/compacting GCs |
-| **Preemptive scheduling** | IR offers only cooperative `CtxSwitch`; a preemption tick is a runtime+IR concept | Erlang/BEAM, Go goroutine preemption |
+| ~~**Preemptive scheduling**~~ ✅ **DONE (primitive)** | `Inst::Tick(hook)` — a cooperative preemption point; the backend calls the scheduler fn pointer at each tick (0 = no-op, and no-Tick programs pay zero). `tests/preemption_tick.rs`. The per-language fiber scheduler is supplied by the language (Go/Erlang-like), not the IR. | green-thread fairness unlocked |
 | ~~**Real float codegen**~~ ✅ **DONE (native)** | `Inst::F64` + `SVal::Float` + SSE `fadd/fmul/fsub/fdiv`/`fcmp` + no_std fixed-point print; `tests/float_native.rs`. JS: yes (numbers are f64). wasm: rejects honestly. | unlocked: numeric + scripting languages (native target) |
-| **Memory ordering** | `AtomicOp` is a bare RMW with no acquire/release model; correct lock-free needs ordering in the IR | correct C++/Rust-style atomics |
+| ~~**Memory ordering**~~ → **NOT a real gap** (see 2b-ii) | the vendored cranelift's atomic ops are **seq_cst** (x86 `lock`), so concurrent code is already **correct**; only *weaker* orderings (perf) are unavailable | none for capability |
 
-These are the **complete, finite** list (real float is now done for native; four remain) standing between "write a frontend" and "replicate any
+These are the **complete, finite** list (real float + preemptive tick done; memory ordering reclassified as zero-cost; **two real gaps remain**: precise stack maps, handle-based refs) standing between "write a frontend" and "replicate any
 mature language". Growing them is a scoped roadmap (§4), not an open-ended mapping exercise.
 
 #### 2b-ii. Zero-cost gaps — a frontend alone IS enough (do not count these as gaps)
@@ -94,6 +94,7 @@ mature language". Growing them is a scoped roadmap (§4), not an open-ended mapp
 | Generics | monomorphize (Kael already does) | code size |
 | Borrow / ownership / lifetimes | static check in the frontend (Ruven already does) | none at runtime |
 | Debug info / spans | frontend keeps source map tables alongside IR | tooling only |
+| Weak memory orderings (relaxed/acquire/release) | IR atomics are seq_cst (correct but not minimal); a frontend that wants perf-tuned atomics pays a fence | correctness free; only perf |
 
 #### 2b-iii. Genuinely-not-yet-built (engineering, not architectural)
 
@@ -197,7 +198,7 @@ borrow checking are **not** gaps — the frontend pays for them.
 
 1. ~~**Real float codegen**~~ ✅ done (native) — numeric + scripting languages unlocked on the native backend.
 2. **Precise stack maps + handle-based references** — unlocks the JVM/.NET/Go/OCaml family (largest).
-3. **Preemptive tick** — unlocks Erlang/Go concurrency.
+3. ~~**Preemptive tick**~~ ✅ done (`Inst::Tick(hook)`) — scheduler supplied by the language.
 4. **Memory ordering** — unlocks correct lock-free atomics.
 
 Each is a standalone project (IR schema + every backend + ABI + tests), tracked against this doc.

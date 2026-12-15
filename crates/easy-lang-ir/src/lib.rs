@@ -267,6 +267,10 @@ pub enum Inst {
     /// Holds the IEEE-754 bit pattern as u64 (keeps the enum Eq/hashable); a `Ty::F64` register
     /// marks it as a float at the machine level.
     F64(Reg, u64),
+    /// **Cooperative preemption point.** `hook` is a scheduler function pointer (e.g.
+    /// `faddr_of(sched)`); at a tick the backend calls `hook()` if non-zero, letting a green-thread
+    /// scheduler switch coroutines. Zero cost when the program emits no Tick, or the hook is 0.
+    Tick(Reg),
 }
 
 /// Growable-vector operations (the stack IR's Vec*), stored in the cell arena as `SVal::Vec`.
@@ -382,7 +386,7 @@ impl Inst {
             Inst::MapOp(r, _, _) | Inst::CollOp(r, _, _) => Some(*r),
             Inst::Syscall(r, _) | Inst::MemLoad(r, _) | Inst::MemLoadN(r, _, _) | Inst::MemAlloc(r, _) | Inst::AtomicOp(r, _, _) | Inst::FnAddr(r, _) | Inst::VecOp(r, _, _) | Inst::StrLenBytes(r, _) | Inst::StrCharCount(r, _) | Inst::TyOf(r, _) | Inst::LocalAlloc(r, _) | Inst::LocalGet(r, _, _) => Some(*r),
             Inst::LocalSet(_, _, _) => None,
-            Inst::MemStore(_, _) | Inst::MemStoreN(_, _, _) | Inst::CtxSwitch(_, _) => None,
+            Inst::MemStore(_, _) | Inst::MemStoreN(_, _, _) | Inst::CtxSwitch(_, _) | Inst::Tick(_) => None,
             Inst::I64(r, _) | Inst::F64(r, _) | Inst::Bool(r, _) | Inst::Str(r, _) | Inst::Null(r)
             | Inst::Bin(r, _, _, _) | Inst::Neg(r, _) | Inst::Not(r, _)
             | Inst::Copy(r, _) | Inst::Builtin(r, _, _) | Inst::Call(r, _, _) | Inst::CallExtern(r, _, _) | Inst::RecvMsg(r) => Some(*r),
@@ -916,6 +920,11 @@ impl FnBuilder {
     /// `ctx_switch(save_slot, next_sp)`.
     pub fn ctx_switch(&mut self, save: Reg, sp: Reg) {
         self.push(Inst::CtxSwitch(save, sp));
+    }
+    /// `tick(hook)` — a cooperative preemption point; calls `hook()` (a scheduler fn pointer)
+    /// if non-zero. Build the pointer with `fn_addr`/`faddr_of`.
+    pub fn tick(&mut self, hook: Reg) {
+        self.push(Inst::Tick(hook));
     }
     /// growable-vector op.
     pub fn vec_op(&mut self, op: VecOp, args: &[Reg]) -> Reg {

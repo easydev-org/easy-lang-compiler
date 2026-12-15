@@ -1145,7 +1145,7 @@ impl Interp {
                 self.set(regs, *r, SVal::Int(out))
             }
             Inst::FnAddr(r, _) => { self.set(regs, *r, SVal::Int(0)) }
-            Inst::CtxSwitch(_, _) => { /* fibers are native-only; interpreter no-ops */ Ok(()) }
+            Inst::CtxSwitch(_, _) | Inst::Tick(_) => { /* fibers/preemption are native-only; interpreter no-ops */ Ok(()) }
             Inst::LocalAlloc(r, n) => {
                 let base = self.cells.len();
                 for _ in 0..*n { self.cells.push(SVal::Unit); }

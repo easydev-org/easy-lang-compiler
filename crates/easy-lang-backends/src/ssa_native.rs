@@ -2914,6 +2914,25 @@ fn emit_list_copy(fb: &mut FunctionBuilder, dst: ir::Value, src: ir::Value, dst_
 
 fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut BTreeMap<u32, ir::Value>, slots: &mut BTreeMap<u32, ir::StackSlot>, clo_target: &mut BTreeMap<u32, (u16, Vec<u32>)>, ins: &Inst, funcrefs: &[ir::FuncRef], field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, list_set: &alloc::collections::BTreeSet<u32>, dict_set: &alloc::collections::BTreeSet<u32>, strs: &BTreeMap<String, (u64,u64)>, data_va: u64, str_set: &alloc::collections::BTreeSet<u32>, rec_slot: &alloc::collections::BTreeMap<u32, (alloc::vec::Vec<alloc::string::String>, bool)>, lol_set: &alloc::collections::BTreeSet<u32>, str_list_set: &alloc::collections::BTreeSet<u32>, print_list_set: &alloc::collections::BTreeSet<u32>, lor_set: &alloc::collections::BTreeSet<u32>) -> Result<(), String> {
     match ins {
+        // Cooperative preemption point: call the scheduler hook (a fn pointer reg) if non-zero.
+        // `hook` is a register holding the address; 0 means "no scheduler" (fresh programs, or a
+        // language that does not use coroutines) and costs a single compare + branch. Programs
+        // that never emit Tick pay ZERO.
+        Inst::Tick(hook_r) => {
+            let hook = get(reg_val, *hook_r)?;
+            let zero = fb.ins().iconst(types::I64, 0);
+            let isnz = fb.ins().icmp(ir::condcodes::IntCC::NotEqual, hook, zero);
+            let call_b = fb.create_block();
+            let after_b = fb.create_block();
+            fb.ins().brif(isnz, call_b, &[], after_b, &[]);
+            fb.switch_to_block(call_b);
+            let cc = fb.func.signature.call_conv;
+            let tsig = ir::Signature::new(cc);
+            let sig = fb.import_signature(tsig);
+            fb.ins().call_indirect(sig, hook, &[]);
+            fb.ins().jump(after_b, &[]);
+            fb.switch_to_block(after_b);
+        }
         Inst::Null(r) => { let z = fb.ins().iconst(types::I64, 0); reg_val.insert(*r, z); }
         Inst::I64(r, v) => {
             let x = fb.ins().iconst(types::I64, *v);

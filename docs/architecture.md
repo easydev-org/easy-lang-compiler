@@ -155,6 +155,14 @@ semantics never change in these steps, which is what makes the split safe.
   (`net_*` services) was extracted to dependency-free `src/host.rs` so `Interp` no longer pulls
   `opal`. `opal`/`earthvm`/`opal_ssa` stay out (they orchestrate frontends) — they are a layer above
   the pure runtime.
+- ✅ **Step 4a (backend-common seed)** — extracted `src/backend_common.rs` (~685 lines): the shared,
+  target-agnostic IR **provenance analysis** (`str_regs`/`list_regs`/`dict_regs`/`str_list_regs`/
+  `list_of_list_regs`/`list_of_rec_regs`/`functions_returning_*`/`global_*_fields`/`build_rec_slot`).
+  Depends only on `crate::ir` + `crate::ssa` — zero cranelift. `ssa_native` now re-exports it
+  (`pub use crate::backend_common::*`) so its call sites are unchanged, and both backends will share
+  ONE analysis instead of divergent copies. (Next: switch `ssa_wasm`'s own `wasm_*_regs` copies to
+  this module — it was missing the `BinOp::Add` list-concat rule, a latent wasm bug the shared
+  version fixes.)
 
 ## 7. Immediate hygiene
 

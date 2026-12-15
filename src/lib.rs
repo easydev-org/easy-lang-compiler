@@ -89,6 +89,7 @@ pub mod spinel;
 pub mod obsidian;
 pub mod target;
 pub mod host;
+pub mod backend_common;
 pub mod ir_model;
 #[path = "runtime/ssa.rs"]
 pub mod ssa;

@@ -15,19 +15,10 @@ use wasmi::{Engine, Module, Store, Linker, Memory};
 
 type HostState = ();
 
-/// A single shared wasmi Engine. Creating a fresh `Engine` per plugin invocation leaks compiled
-/// code across calls (wasmi caches compiled modules per Engine and does not free it), which
-/// accumulates until memory is exhausted over a long test run. One global Engine reuses the cache.
-fn shared_engine() -> &'static Engine {
-    use std::sync::OnceLock;
-    static ENGINE: OnceLock<Engine> = OnceLock::new();
-    ENGINE.get_or_init(Engine::default)
-}
-
 /// Build a store + instance for `bytes`, copy `src` into SRC_BASE, call `entry(SRC len) -> i32`.
 fn instantiate(bytes: &[u8], src: &[u8], entry: &str) -> Result<(Store<HostState>, wasmi::Instance, Memory), WasmError> {
-    let engine = shared_engine();
-    let module = Module::new(engine, bytes).map_err(|e| WasmError(alloc::format!("parse: {}", e)))?;
+    let engine = Engine::default();
+    let module = Module::new(&engine, bytes).map_err(|e| WasmError(alloc::format!("parse: {}", e)))?;
     let mut store: Store<HostState> = Store::new(&engine, ());
     let linker = <Linker<HostState>>::new(&engine);
     let instance = linker.instantiate_and_start(&mut store, &module)

@@ -338,6 +338,17 @@ fn diff_pascal() {
         let rc: Vec<String> = String::from_utf8_lossy(&oc.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         assert_eq!(mine_case, rc, "pamo / case: our output != fpc output");
     }
+
+    // for-loop sum 1..10 => 55
+    let ours_for = "program dfor;\nvar s, i: integer;\nbegin\n  s := 0;\n  for i := 1 to 10 do s := s + i;\n  writeln(s)\nend.";
+    let mine_for = plugin.lower_ssa(ours_for).map(|p| easy_lang_frontends::ssa::Interp::run_program(&p)).unwrap().unwrap();
+    std::fs::write("/tmp/dfor.pas", "program dfor;\nvar s, i: integer;\nbegin\n  s := 0;\n  for i := 1 to 10 do s := s + i;\n  writeln(s)\nend.\n").unwrap();
+    let cf = std::process::Command::new("fpc").args(["-v0","-FE/tmp","/tmp/dfor.pas"]).output().unwrap();
+    if cf.status.success() {
+        let of_ = std::process::Command::new("/tmp/dfor").output().unwrap();
+        let rf: Vec<String> = String::from_utf8_lossy(&of_.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine_for, rf, "pamo / for: our output != fpc output");
+    }
 }
 
 #[test]
@@ -1025,5 +1036,17 @@ fn diff_cpp_methods() {
     match cpp_ref("#include <cstdio>\nclass P { public: int x; int area() { return x * x; } };\nint main(){ P p; p.x=5; printf(\"%d\\n\", p.area()); return 0; }\n", "cpx1") {
         None => eprintln!("skip c++"),
         Some(real) => assert_eq!(mine, real, "cimo / method: our output != g++ output"),
+    }
+    // method with a parameter
+    let m2 = ours("cimo", "class P { int x; int plus(int d) { return x + d; } };\nint main(){ P p; p.x=10; print(p.plus(32)); return 0; }").unwrap();
+    match cpp_ref("#include <cstdio>\nclass P { public: int x; int plus(int d) { return x + d; } };\nint main(){ P p; p.x=10; printf(\"%d\\n\", p.plus(32)); return 0; }\n", "cpx2") {
+        None => eprintln!("skip c++"),
+        Some(real) => assert_eq!(m2, real, "cimo / method-param: our output != g++ output"),
+    }
+    // method calling another method via this (implicit access -> explicit this.)
+    let m3 = ours("cimo", "class P { int x; int sq() { return x * x; } int quad() { return this.sq() * this.sq(); } };\nint main(){ P p; p.x=2; print(p.quad()); return 0; }").unwrap();
+    match cpp_ref("#include <cstdio>\nclass P { public: int x; int sq() { return x * x; } int quad() { return this->sq() * this->sq(); } };\nint main(){ P p; p.x=2; printf(\"%d\\n\", p.quad()); return 0; }\n", "cpx3") {
+        None => eprintln!("skip c++"),
+        Some(real) => assert_eq!(m3, real, "cimo / two-methods: our output != g++ output"),
     }
 }

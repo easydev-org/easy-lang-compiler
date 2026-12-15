@@ -15,7 +15,9 @@ fn run_both(lang: &str, src: &str) -> Result<String, String> {
     let it = easy_lang_frontends::ssa::Interp::run_program(&p).map_err(|e| format!("{}: interp {:?}", lang, e))?;
     let elf = easy_lang_frontends::ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux)
         .map_err(|e| format!("{}: elf {}", lang, e))?;
-    let tp = format!("/tmp/prog_{}_{}.elf_", lang, std::process::id());
+    use core::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let tp = format!("/tmp/prog_{}_{}_{}.elf_", lang, std::process::id(), N.fetch_add(1, Ordering::Relaxed));
     std::fs::write(&tp, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&tp).status().unwrap();
     let o = std::process::Command::new(&tp).output().unwrap();

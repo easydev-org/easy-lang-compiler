@@ -18,7 +18,10 @@ use easy_lang_ir::{BinOp, FnBuilder, ProgramBuilder, Ty};
 fn native_lines(p: &easy_lang_ir::Program) -> Vec<String> {
     let elf = easy_lang_frontends::ssa_native::compile_program_elf_for(p, easy_elf::Target::Linux)
         .expect("elf");
-    let path = format!("/tmp/precise_roots_{}.elf_", std::process::id());
+    // unique per call so parallel tests in this file don't clobber each other's temp ELF
+    use core::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let path = format!("/tmp/precise_roots_{}_{}.elf_", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
     std::fs::write(&path, &elf).unwrap();
     std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
     let o = std::process::Command::new(&path).output().unwrap();

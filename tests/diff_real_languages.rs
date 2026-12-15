@@ -74,6 +74,15 @@ fn diff_python() {
     check("pyomo", PY_SUM, PY_REAL_SUM, "python3", &[], "py", "sum");
     check("pyomo", PY_FIB, PY_REAL_FIB, "python3", &[], "py", "fib");
     check("pyomo", PY_LOOP, PY_REAL_LOOP, "python3", &[], "py", "loop");
+    // more: nested loops (sum of a band), and factorial via while
+    check("pyomo",
+        "def main():\n    t = 0\n    i = 0\n    while i < 5:\n        j = 0\n        while j < 3:\n            t = t + i\n            j = j + 1\n        i = i + 1\n    print(t)\n",
+        "t = 0\ni = 0\nwhile i < 5:\n    j = 0\n    while j < 3:\n        t = t + i\n        j = j + 1\n    i = i + 1\nprint(t)\n",
+        "python3", &[], "py", "nested_loops");
+    check("pyomo",
+        "def main():\n    f = 1\n    i = 1\n    while i <= 6:\n        f = f * i\n        i = i + 1\n    print(f)\n",
+        "f = 1\ni = 1\nwhile i <= 6:\n    f = f * i\n    i = i + 1\nprint(f)\n",
+        "python3", &[], "py", "factorial");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -93,6 +102,10 @@ fn diff_javascript() {
     check("jsomo", JS_SUM, JS_REAL_SUM, "node", &[], "js", "sum");
     check("jsomo", JS_FIB, JS_REAL_FIB, "node", &[], "js", "fib");
     check("jsomo", JS_NESTED, "let r = 0; let i = 0; while (i < 6) { if (i % 2 == 0) { r = r + i } else { r = r + i * 10 } i = i + 1 } console.log(r);", "node", &[], "js", "nested");
+    check("jsomo",
+        "function main() { let t = 0; let i = 1; while (i <= 5) { t = t + i * i; i = i + 1 } console.log(t); }",
+        "let t = 0; let i = 1; while (i <= 5) { t = t + i * i; i = i + 1 } console.log(t);",
+        "node", &[], "js", "squares");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -134,4 +147,56 @@ fn diff_rust() {
     let real: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
     let mine = ours("rumo", "fn main() { let mut s = 0; let mut i = 1; while (i <= 10) { s = s + i; i = i + 1; } println(s); }").expect("rumo compile");
     assert_eq!(mine, real, "rumo / sum: our output != rustc output");
+
+    // second Rust case: fib
+    let src2 = "fn fib(n: i64) -> i64 { if n < 2 { return n; } return fib(n-1) + fib(n-2); }\nfn main() { let r = fib(12); println!(\"{}\", r); }\n";
+    let p2 = "/tmp/diff_rust2.rs";
+    std::fs::write(p2, src2).unwrap();
+    let o2 = std::process::Command::new("rustc").arg("-O").arg(p2).arg("-o").arg("/tmp/diff_rust2").output().unwrap();
+    if o2.status.success() {
+        let out2 = std::process::Command::new("/tmp/diff_rust2").output().unwrap();
+        let real2: Vec<String> = String::from_utf8_lossy(&out2.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        let mine2 = ours("rumo", "fn fib(n: i64) -> i64 { if (n < 2) { return n; } return fib(n-1) + fib(n-2); }\nfn main() { println(fib(12)); }").expect("rumo fib");
+        assert_eq!(mine2, real2, "rumo / fib: our output != rustc output");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// C — truth: gcc (compile + run). Our `cimo` uses `print(x)`; the C reference uses `printf`.
+// ---------------------------------------------------------------------------------------------
+
+fn c_reference(src: &str) -> Option<Vec<String>> {
+    if !have("gcc") && !have("clang") { return None; }
+    let cc = if have("gcc") { "gcc" } else { "clang" };
+    let srcp = "/tmp/diff_c_ref.c";
+    let bin = "/tmp/diff_c_ref";
+    std::fs::write(srcp, src).unwrap();
+    let o = std::process::Command::new(cc).arg(srcp).arg("-o").arg(bin).output().ok()?;
+    if !o.status.success() { eprintln!("skip C: cc failed: {}", String::from_utf8_lossy(&o.stderr)); return None; }
+    let out = std::process::Command::new(bin).output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+fn check_c(ours_src: &str, real_src: &str, case: &str) {
+    let mine = ours("cimo", ours_src).unwrap_or_else(|| panic!("cimo / {}", case));
+    match c_reference(real_src) {
+        None => eprintln!("skip c / {}", case),
+        Some(real) => assert_eq!(mine, real, "cimo / {}: our output != gcc output", case),
+    }
+}
+
+#[test]
+fn diff_c() {
+    check_c(
+        "int main() { int s=0; int i=1; while (i<=10) { s+=i; i=i+1; } print(s); return 0; }",
+        "#include <stdio.h>\nint main(){ int s=0; int i=1; while(i<=10){ s+=i; i=i+1; } printf(\"%d\\n\", s); return 0; }",
+        "sum");
+    check_c(
+        "int fib(int n) { if (n<2) { return n; } return fib(n-1)+fib(n-2); }\nint main() { print(fib(10)); return 0; }",
+        "#include <stdio.h>\nint fib(int n){ if(n<2){return n;} return fib(n-1)+fib(n-2);}\nint main(){ printf(\"%d\\n\", fib(10)); return 0; }",
+        "fib");
+    check_c(
+        "int main() { int r=0; int i=0; while (i<6) { if (i%2==0) { r+=i; } else { r+=i*10; } i=i+1; } print(r); return 0; }",
+        "#include <stdio.h>\nint main(){ int r=0; int i=0; while(i<6){ if(i%2==0){r+=i;}else{r+=i*10;} i=i+1;} printf(\"%d\\n\", r); return 0; }",
+        "nested");
 }

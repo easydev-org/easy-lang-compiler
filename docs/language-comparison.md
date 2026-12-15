@@ -677,7 +677,9 @@ real frontend.
 | `while (c) {}` | **S** | `while c { }` (no parens) |
 | `for (init; c; step)` (C) | **S** | `for i in a..b { }` (range) + `while c { … i = i+1 }`; the 3-clause form is **(R)** — the buggiest C statement, two clearer forms cover it |
 | `switch` with fallthrough | **S** | `switch x { case 1 { } default { } }`; no fallthrough (fallthrough is **(R)** — a top C footgun) |
-| `enum` / `union` | **R** | Faleth (the systems tier) does not model sum types — enum-with-payloads lives in **Kael** (sealed/data) and **Ruven** (`enum E { A(i64) }`), and if Faleth needs one it encodes it by hand (a struct with a tag field + `switch`). `union` (unsafe type punning) is **R everywhere**: use a tagged struct, never overlay storage. |
+| `enum` (C-style, no payload) | **S** | plain `i64` tag constants (`let RED = 0;` + `switch`); no dedicated `enum` keyword, but the ABI models `enum E` as a bare `u32` tag anyway (abi-v1 §2) |
+| `enum` **with payload** (tagged sum type) | **S** | a **tagged struct**: `struct Option { tag: i64, val: i64 }` + `switch o.tag { case 1 { … } default { … } }`. Verified interp==native. This IS the ABI model — abi-v1 §2 says "Payload enums are modeled as a struct { tag, ... }; the ABI only sees the struct." So Faleth loses the *syntax*, not the *capability* (Kael/Ruven's `enum` sugar lowers to this same struct) |
+| `union` (unsafe type punning) | **R** | reinterpreting storage is the memory-safety class we remove; use a tagged struct (tag + active field), never overlay the same bytes |
 | `x as u8` cast | **R** | width is fixed per variable (`let y: u8 = …`); no implicit/dynamic cast — type confusion is a C bug class |
 | `sizeof`, `typedef`, varargs | **R** | not in the systems core; explicit widths + struct fields + `[T]`/fixed arrays instead |
 | `goto` / labels | **R** | unstructured; `defer` + `break` + `return` cover every real use |
@@ -774,8 +776,11 @@ implicit promotions, raw pointers, `inout` aliasing, computed-property side effe
 **Consequence for "refined languages":** a benchmark programmer reads a refined language as *the same
 ideas, a smaller regular surface* — they re-learn spelling (S), not semantics; and the only features
 they lose outright (R) are ones their benchmark itself considers legacy or dangerous, each with a
-named substitute or an explicit "use the other language in the family that owns this concern" (e.g.
-sum types → Kael/Ruven; raw memory → Faleth).
+named substitute. Note that "lose a *syntax*" is not "lose a *capability*": Faleth has no `enum`
+keyword, yet it still expresses sum types as a tagged struct (the very shape the ABI mandates, abi-v1
+§2), verified interp==native — so `enum` is an **S** substitute, not an R. The only true R-everywhere
+is `union` (unsafe type punning, memory-unsafety class) and raw-memory concerns, which belong to
+Faleth only as the *typed* ABI endpoint (`ref T` + bounds-checked arrays), never as unsafe overlays.
 
 ### 15.7 Can Faleth use a library exported by Kael/Ruven (and vice-versa)? — the real linking rules
 

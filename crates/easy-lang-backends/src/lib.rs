@@ -68,17 +68,38 @@ impl Backend for WasmSsaBackend {
     }
 }
 
-/// The default backend set: native SSA (cranelift) + wasm SSA.
+/// The default backend set: native SSA (cranelift) + wasm SSA + JS.
 pub fn default_set() -> Backends {
     let mut s = Backends::new();
     s.register(Box::new(NativeSsaBackend));
     s.register(Box::new(WasmSsaBackend));
+    s.register(Box::new(easy_backend_js::JsBackend));
     s
 }
 
 /// Convenience: compile an SSA program to a given `Output` using the default set.
+///
+/// If no registered backend supports the program, the error names the *features* the program uses
+/// that no backend for this output provides (see `easy_lang_backend_core::program_features`).
 pub fn compile_to(p: &Program, out: Output) -> Result<Vec<u8>, String> {
-    easy_lang_backend_core::compile_to_with(&default_set(), p, out)
+    let set = default_set();
+    match set.select(out, p) {
+        Some(be) => be.compile(p),
+        None => {
+            // Best diagnosis: find any backend for this output and list what it's missing.
+            let want = easy_lang_backend_core::program_features(p);
+            let have = set.by_output(out).map(|b| b.supported_features()).unwrap_or_default();
+            let missing: Vec<&str> = want.iter().filter(|f| !have.contains(f)).map(|f| f.name()).collect();
+            if missing.is_empty() {
+                Err(alloc::format!("no backend can encode this program for {:?}", out))
+            } else {
+                Err(alloc::format!(
+                    "program needs features not supported by the {:?} target: [{}]",
+                    out, missing.join(", ")
+                ))
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -258,6 +258,39 @@ easy-backend-cranelift   easy-backend-wasm   (future: -js, -jvm/-dex, -llvm)
 So the trait makes output-format targets cheap; native OS/ABI is target-parameterisation *inside*
 the native backend, not a free new impl.
 
+## 6e. Feature-gated targets: "can this program compile to that backend?"
+
+Yes — this is the core design, now made explicit. A target declares the set of IR **features** it
+can encode (`Backend::supported_features()`); a program's used-feature set is computed from the
+instructions it actually contains (`easy_lang_backend_core::program_features`). Then:
+
+```
+can_compile(program, backend)  ==  program_features(program) ⊆ backend.supported_features()
+```
+
+`missing_features()` returns the difference, and `easyc --target-report <lang> <file> <out>` prints it:
+
+```
+$ easyc --target-report lang0005 prog.gorn js
+target: Js (ssa-js)
+program uses: ["scalar-arith","control-flow","call","print","strings","lists","dicts","arrays","vectors"]
+RESULT: OK — this program is entirely within the Js feature set
+
+$ easyc --target-report lang0005 captured-lambda.gorn js
+RESULT: BLOCKED — needs features outside Js: ["extern-link"]
+```
+
+Feature vocabulary (`easy-lang-backend-core::Feature`): ScalarArith, ControlFlow, Call, Print,
+Strings, Lists, Dicts, Records, Arrays, Vectors, Maps, Closures, Generators, Messaging, Syscall,
+Memory, Atomics, Fibers, Locals, Thunks, ExternLink.
+
+- **Full backends** (native cranelift, wasm) support *all* features (default `supported_features()`),
+  so they accept any program.
+- **JS** declares the subset it implements (no closures/generators/messaging/syscalls/memory/…).
+- **A language whose every construct lowers into a target's feature set compiles there directly**;
+  otherwise the build fails with the exact missing-feature list — never a wrong value. That is the
+  mechanism for "a JS-shaped language targets JS; a syscall/memory-shaped one cannot".
+
 ## 7. Immediate hygiene
 
 - Root had **317 `core.*` dumps (62 GB)**; removed and already `gitignore`d (`/core`, `/core.*`).

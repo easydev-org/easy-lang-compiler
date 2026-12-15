@@ -154,6 +154,8 @@ fn main() {
     // compile it with the pluggable WASM backend (no cranelift) into a portable `.wasm`
     // module. Proves the IR is backend-independent (same IR as the native path).
     if argv[0] == "--wasm" { cmd_wasm(&argv); return; }
+    if argv[0] == "--js" { cmd_js(&argv); return; }
+    if argv[0] == "--target-report" { cmd_target_report(&argv); return; }
 
     // --earthvm-demo: the EXTERNAL heavy VM hosting multiple language frontends as a
     // service (connect-once, run-many), distinct from the embedded Nodule.
@@ -621,6 +623,59 @@ fn cmd_wasm(argv: &[String]) {
         } else { "out.wasm".to_string() };
         if let Err(e) = std::fs::write(&out, &bytes) { eprintln!("write {}: {}", out, e); std::process::exit(1); }
         eprintln!("[wasm] wrote {} ({} bytes)", out, bytes.len());
+        std::process::exit(0);
+    }
+
+fn cmd_js(argv: &[String]) {
+        let lang_raw = argv.get(1).cloned().unwrap_or_default();
+        let lang = easy_lang_frontends::plugin::resolve_lang(&lang_raw).map(|s| s.to_string()).unwrap_or(lang_raw);
+        let file = match argv.get(2) { Some(f) => f.clone(), None => { eprintln!("usage: easyc --js <lang> <file> [-o out.js]"); std::process::exit(2); } };
+        let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
+        let ssa: Result<easy_lang_frontends::ssa::Program, String> = match easy_lang_frontends::plugin::builtin_by_name(lang.as_str()) {
+            Some(pl) => pl.lower_ssa(&src).map_err(|e| format!("{}", e)),
+            None => { eprintln!("unknown language: {}", lang); std::process::exit(2); }
+        };
+        let prog = match ssa { Ok(p) => p, Err(e) => { eprintln!("compile error: {}", e); std::process::exit(1); } };
+        let bytes = match easy_lang_frontends::compile_to(&prog, easy_lang_frontends::target::Output::Js) {
+            Ok(b) => b,
+            Err(e) => { eprintln!("js backend: {}", e); std::process::exit(1); }
+        };
+        let out = if let Some(pos) = argv.iter().position(|a| a == "-o") {
+            argv.get(pos + 1).cloned().unwrap_or_else(|| "out.js".to_string())
+        } else { "out.js".to_string() };
+        if let Err(e) = std::fs::write(&out, &bytes) { eprintln!("write {}: {}", out, e); std::process::exit(1); }
+        eprintln!("[js] wrote {} ({} bytes)", out, bytes.len());
+        std::process::exit(0);
+    }
+
+fn cmd_target_report(argv: &[String]) {
+        // Usage: easyc --target-report <lang> <file> <output: native|wasm|js>
+        let lang_raw = argv.get(1).cloned().unwrap_or_default();
+        let lang = easy_lang_frontends::plugin::resolve_lang(&lang_raw).map(|s| s.to_string()).unwrap_or(lang_raw);
+        let file = match argv.get(2) { Some(f) => f.clone(), None => { eprintln!("usage: easyc --target-report <lang> <file> <native|wasm|js>"); std::process::exit(2); } };
+        let out_name = argv.get(3).cloned().unwrap_or_else(|| "js".to_string());
+        let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
+        let prog = match easy_lang_frontends::plugin::builtin_by_name(lang.as_str()).and_then(|pl| pl.lower_ssa(&src).ok()) {
+            Some(p) => p,
+            None => { eprintln!("compile error lowering {}", lang); std::process::exit(1); }
+        };
+        use easy_lang_frontends::target::Output;
+        let want = match out_name.as_str() { "native" => Output::Native, "wasm" => Output::Wasm, "js" => Output::Js, other => { eprintln!("unknown output `{}`", other); std::process::exit(2); } };
+        let set = easy_lang_frontends::ssa_backends_default();
+        let be = match set.by_output(want) {
+            Some(b) => b,
+            None => { eprintln!("no backend for {:?}", want); std::process::exit(1); }
+        };
+        let feats = easy_lang_frontends::target::program_features(&prog);
+        let missing = easy_lang_frontends::target::missing_features(be, &prog);
+        println!("target: {:?} ({})", want, be.id());
+        println!("program uses: {:?}", feats.iter().map(|f| f.name()).collect::<Vec<_>>());
+        if missing.is_empty() {
+            println!("RESULT: OK — this program is entirely within the {:?} feature set", want);
+        } else {
+            println!("RESULT: BLOCKED — needs features outside {:?}: {:?}", want, missing.iter().map(|f| f.name()).collect::<Vec<_>>());
+            std::process::exit(3);
+        }
         std::process::exit(0);
     }
 

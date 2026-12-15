@@ -21,6 +21,9 @@
 
 extern crate alloc;
 
+pub mod features;
+pub use features::{program_features, Feature};
+
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -33,6 +36,8 @@ pub enum Output {
     Native,
     /// A WebAssembly binary module (`.wasm`).
     Wasm,
+    /// JavaScript source (`.js`) — runs in any JS engine / browser.
+    Js,
 }
 
 /// How a backend executes / is deployed.
@@ -53,6 +58,25 @@ pub trait Backend {
     fn supports_program(&self, p: &Program) -> bool;
     /// Compile a program to this backend's bytes.
     fn compile(&self, program: &Program) -> Result<Vec<u8>, String>;
+
+    /// The IR feature set this target can encode. Default: everything (a full backend). A partial
+    /// backend (e.g. the JS subset) overrides this so `can_compile`/`why_not` are exact.
+    fn supported_features(&self) -> alloc::collections::BTreeSet<Feature> {
+        features::ALL_FEATURES.iter().copied().collect()
+    }
+}
+
+/// Why a program cannot target a base backend: the features it uses minus what the backend
+/// supports. Empty set = it CAN compile.
+pub fn missing_features(backend: &dyn Backend, p: &Program) -> alloc::collections::BTreeSet<Feature> {
+    let have = backend.supported_features();
+    let want = features::program_features(p);
+    want.into_iter().filter(|f| !have.contains(f)).collect()
+}
+
+/// Can `backend` compile `p`? (feature-subset test — the authoritative gate).
+pub fn can_compile(backend: &dyn Backend, p: &Program) -> bool {
+    missing_features(backend, p).is_empty()
 }
 
 /// The set of registered backends + selection helpers.

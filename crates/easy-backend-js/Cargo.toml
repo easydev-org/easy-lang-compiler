@@ -1,0 +1,18 @@
+[package]
+name = "easy-backend-js"
+version = "0.1.0"
+edition = "2021"
+description = "JavaScript code generator for the easy-lang SSA IR (runs in any JS engine / browser)"
+license = "MIT"
+repository = "https://github.com/easydev-org/easy-lang-compiler"
+
+[lib]
+name = "easy_backend_js"
+path = "src/lib.rs"
+
+[dependencies]
+easy-lang-ir = { version = "0.1.0", path = "../easy-lang-ir" }
+easy-lang-backend-core = { version = "0.1.0", path = "../easy-lang-backend-core" }
+
+[dev-dependencies]
+easy-lang-backends = { version = "0.1.0", path = "../easy-lang-backends" }

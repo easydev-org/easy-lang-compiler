@@ -13,6 +13,7 @@ path = "src/lib.rs"
 [dependencies]
 easy-lang-ir = { version = "0.1.0", path = "../easy-lang-ir" }
 easy-lang-backend-core = { version = "0.1.0", path = "../easy-lang-backend-core" }
+easy-backend-js = { version = "0.1.0", path = "../easy-backend-js" }
 easy-elf = { version = "0.1.0", path = "../../elf" }
 # cranelift, no_std subset (see cranelift-nostd/ for the vendored patch set)
 cranelift-codegen = { version = "0.116", default-features = false, features = ["x86"] }

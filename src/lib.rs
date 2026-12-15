@@ -75,6 +75,8 @@ pub mod obsidian;
 // default set) live in `easy-lang-backends`. Re-export the seam so `crate::target::*` keeps resolving.
 pub use easy_lang_backend_core as target;
 pub use easy_lang_backends::compile_to;
+/// The registry populated with every backend the compiler ships (native + wasm + js).
+pub fn ssa_backends_default() -> target::Backends { easy_lang_backends::default_set() }
 pub use easy_lang_runtime::host;
 pub use easy_lang_backends::backend_common;
 // The IR data model is now the standalone `easy-lang-ir` crate (workspace crates/easy-lang-ir).

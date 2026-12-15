@@ -364,6 +364,10 @@ fn diff_erlang() {
          "-module(t).\n-export([main/0]).\nmain() -> io:format(\"~p\", [55]).\n", "55"),
         ("-module(t).\nadd(A, B) -> A + B.\nmain() -> io:format(\"~p\", [add(20, 22)]).",
          "-module(t).\n-export([main/0]).\nadd(A, B) -> A + B.\nmain() -> io:format(\"~p\", [add(20, 22)]).\n", "42"),
+        ("-module(t).\nsq(X) -> X * X.\nmain() -> io:format(\"~p\", [sq(7)]).",
+         "-module(t).\n-export([main/0]).\nsq(X) -> X * X.\nmain() -> io:format(\"~p\", [sq(7)]).\n", "49"),
+        ("-module(t).\nmain() -> io:format(\"~p\", [10 + 32]).",
+         "-module(t).\n-export([main/0]).\nmain() -> io:format(\"~p\", [10 + 32]).\n", "42"),
     ];
     for (ours_src, real_src, want) in cases {
         let p = plugin.lower_ssa(ours_src).unwrap();

@@ -335,6 +335,19 @@ fn diff_java() {
     let out = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main").output().unwrap();
     let real: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
     assert_eq!(mine, real, "jamo: our output != java output");
+
+    // second Java program: fib(10) => 55
+    let ours2 = "int fib(int n){ if(n<2){return n;} return fib(n-1)+fib(n-2); }\nint main(){ print(fib(10)); return 0; }";
+    let pl = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let pp = pl.lower_ssa(ours2).unwrap();
+    let mine2 = easy_lang_frontends::ssa::Interp::run_program(&pp).unwrap();
+    std::fs::write("/tmp/Main2.java", "public class Main2 { static int fib(int n){ if(n<2){return n;} return fib(n-1)+fib(n-2);} public static void main(String[] a){ System.out.println(fib(10)); } }\n").unwrap();
+    let c2 = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main2.java").output().unwrap();
+    if c2.status.success() {
+        let out2 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main2").output().unwrap();
+        let real2: Vec<String> = String::from_utf8_lossy(&out2.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine2, real2, "jamo / fib: our output != java output");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

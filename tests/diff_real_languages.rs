@@ -258,6 +258,18 @@ fn diff_rust() {
         let mine2 = ours("rumo", "fn fib(n: i64) -> i64 { if (n < 2) { return n; } return fib(n-1) + fib(n-2); }\nfn main() { println(fib(12)); }").expect("rumo fib");
         assert_eq!(mine2, real2, "rumo / fib: our output != rustc output");
     }
+
+    // for-each over an array => 8
+    let src3 = "fn main() { let a = [3, 1, 4]; let mut s = 0; for x in a { s = s + x; } println!(\"{}\", s); }\n";
+    let p3 = "/tmp/diff_rust3.rs";
+    std::fs::write(p3, src3).unwrap();
+    let o3 = std::process::Command::new("rustc").arg("-O").arg(p3).arg("-o").arg("/tmp/diff_rust3").output().unwrap();
+    if o3.status.success() {
+        let out3 = std::process::Command::new("/tmp/diff_rust3").output().unwrap();
+        let real3: Vec<String> = String::from_utf8_lossy(&out3.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        let mine3 = ours("rumo", "fn main() { let a = [3, 1, 4]; let mut s = 0; for x in a { s = s + x; } println(s); }").expect("rumo foreach");
+        assert_eq!(mine3, real3, "rumo / foreach: our output != rustc output");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1535,5 +1547,11 @@ fn diff_cpp_methods() {
     match cpp_ref("#include <cstdio>\nclass P { public: int n; int sum() { int s = 0; int i = 0; while (i < this->n) { s = s + i; i = i + 1; } return s; } };\nint main(){ P p; p.n=5; printf(\"%d\\n\", p.sum()); return 0; }\n", "cpx4") {
         None => eprintln!("skip c++"),
         Some(real) => assert_eq!(m4, real, "cimo / loop-method: our output != g++ output"),
+    }
+    // range-based for over an array => 8
+    let mfe = ours("cimo", "int main(){ int a[3] = [3,1,4]; int s=0; for (int x : a) { s = s + x; } print(s); return 0; }").unwrap();
+    match cpp_ref("#include <cstdio>\nint main(){ int a[3] = {3,1,4}; int s=0; for (int x : a) { s = s + x; } printf(\"%d\\n\", s); return 0; }\n", "cpx6") {
+        None => eprintln!("skip c++"),
+        Some(real) => assert_eq!(mfe, real, "cimo / foreach: our output != g++ output"),
     }
 }

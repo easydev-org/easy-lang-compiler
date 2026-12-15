@@ -14,3 +14,6 @@ extern crate alloc;
 pub mod backend_common;
 pub mod ssa_native;
 pub mod ssa_wasm;
+
+#[cfg(test)]
+mod tests;

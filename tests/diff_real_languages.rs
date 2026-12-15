@@ -370,6 +370,11 @@ fn diff_lua() {
         "function sq(x)\n  return x * x\nend\nfunction main()\n  print(sq(7))\nend\n",
         "local function sq(x) return x * x end\nprint(sq(7))\n",
         "lua5.4", &[], "lua", "func");
+    // `..` string concatenation => abcd
+    check("lumo",
+        "function main()\n  local a = \"ab\"\n  local b = \"cd\"\n  print(a .. b)\nend\n",
+        "a = \"ab\"; b = \"cd\"; print(a .. b)\n",
+        "lua5.4", &[], "lua", "concat");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -460,6 +465,12 @@ fn diff_erlang() {
         // three-function chain c(4) = b(a(4)) = (4+1)*3 = 15
         ("-module(t).\nmain() -> io:format(\"~p\", [c(4)]).\na(X) -> X + 1.\nb(X) -> X * 3.\nc(X) -> b(a(X)).",
          "-module(t).\n-export([main/0]).\nmain() -> io:format(\"~p\", [c(4)]).\na(X) -> X + 1.\nb(X) -> X * 3.\nc(X) -> b(a(X)).\n", "15"),
+        // `if Cond -> E; true -> E end` expression: recursive fact(5) = 120
+        ("-module(t).\nfact(N) -> if N < 2 -> 1; true -> N * fact(N - 1) end.\nmain() -> io:format(\"~p\", [fact(5)]).",
+         "-module(t).\n-export([main/0]).\nmain() -> io:format(\"~p\", [fact(5)]).\nfact(N) -> if N < 2 -> 1; true -> N * fact(N - 1) end.\n", "120"),
+        // multi-clause if: cls(5)+cls(15)+cls(-3) = 1+2+0 = 3
+        ("-module(t).\ncls(X) -> if X > 10 -> 2; X > 0 -> 1; true -> 0 end.\nmain() -> io:format(\"~p\", [cls(5) + cls(15) + cls(-3)]).",
+         "-module(t).\n-export([main/0]).\nmain() -> io:format(\"~p\", [cls(5) + cls(15) + cls(-3)]).\ncls(X) -> if X > 10 -> 2; X > 0 -> 1; true -> 0 end.\n", "3"),
     ];
     for (ours_src, real_src, want) in cases {
         let p = plugin.lower_ssa(ours_src).unwrap();
@@ -812,6 +823,11 @@ fn diff_nim() {
         "proc add(a, b: int): int =\n  return a + b\n\nproc sq(x: int): int =\n  return x * x\n\nproc main() =\n  echo sq(add(2, 3))\n",
         "proc add(a, b: int): int =\n  return a + b\n\nproc sq(x: int): int =\n  return x * x\n\nproc main() =\n  echo sq(add(2, 3))\n\nmain()\n",
         "compose");
+    // `&` string concatenation => abcd
+    check_nim(
+        "proc main() =\n  let a = \"ab\"\n  let b = \"cd\"\n  echo a & b\n",
+        "proc main() =\n  let a = \"ab\"\n  let b = \"cd\"\n  echo a & b\n\nmain()\n",
+        "concat");
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -988,6 +988,12 @@ fn diff_typescript() {
         None => eprintln!("skip ts"),
         Some(real) => assert_eq!(mine3, real, "tsamo / template: our output != tsc+node output"),
     }
+    // higher-order function => 49
+    let mine_ho = ours("tsamo", "function sq(x: number): number { return x * x }\nfunction apply(f: any, x: number): number { return f(x) }\nfunction main(): void { console.log(apply(sq, 7)) }").unwrap();
+    match ts_ref("function sq(x: number): number { return x * x }\nfunction apply(f: any, x: number): number { return f(x) }\nconsole.log(apply(sq, 7));\n", "ho") {
+        None => eprintln!("skip ts"),
+        Some(real) => assert_eq!(mine_ho, real, "tsamo / higher-order: our output != tsc+node output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1033,6 +1039,11 @@ fn diff_groovy() {
         "def main() { println \"hi\" }",
         "println \"hi\"\n",
         "groovy", &[], "gr", "g5");
+    let mine_ho = ours("gromo", "def sq(x) { x * x }\ndef apply(f, x) { f(x) }\ndef main() { println apply(sq, 7) }").unwrap();
+    match groovy_ref("def sq(x) { x * x }\ndef apply(f, x) { f(x) }\nprintln apply(this.&sq, 7)\n", "g-ho") {
+        None => eprintln!("skip groovy"),
+        Some(real) => assert_eq!(mine_ho, real, "gromo / higher-order: our output != groovy output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1169,6 +1180,10 @@ fn diff_crystal() {
         "def add(a, b)\n  return a + b\nend\ndef sq(x)\n  return x * x\nend\ndef main\n  puts sq(add(2, 3))\nend\n",
         "def add(a, b)\n  return a + b\nend\ndef sq(x)\n  return x * x\nend\nputs sq(add(2, 3))\n",
         "crystal", &[], "cr", "c4");
+    check("crimo",
+        "def main\n  puts \"hi\"\nend\n",
+        "puts \"hi\"\n",
+        "crystal", &[], "cr", "string");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1596,6 +1611,22 @@ fn diff_elm() {
                 let mine_v = mine.join(",");
                 assert_eq!(mine_v.trim(), real.trim(), "elomo / arith #{} ({}): mismatch", i, expr);
             }
+        }
+    }
+    // function application: add 20 22 = 42
+    {
+        let mine = ours("elomo", "int add(int a, int b) { return a + b }\nint main() { print(add(20, 22)); return 0 }").unwrap();
+        match elm_repl_eval("let add2 a b = a + b in add2 20 22") {
+            None => eprintln!("skip elm"),
+            Some(real) => assert_eq!(mine.join(",").trim(), real.trim(), "elomo / apply: mismatch"),
+        }
+    }
+    // value-producing conditional (ternary): if 1<2 then 10 else 30 => 10
+    {
+        let mine = ours("elomo", "int main() { print(if (1 < 2) 10 else 30); return 0 }").unwrap();
+        match elm_repl_eval("if 1 < 2 then 10 else 30") {
+            None => eprintln!("skip elm"),
+            Some(real) => assert_eq!(mine.join(",").trim(), real.trim(), "elomo / if-expr: mismatch"),
         }
     }
 }

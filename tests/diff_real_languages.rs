@@ -694,6 +694,11 @@ fn diff_groovy() {
         None => eprintln!("skip groovy"),
         Some(real) => assert_eq!(mine2, real, "gromo / sq: our output != groovy output"),
     }
+    let mine3 = ours("gromo", "def main() { def r = 0; def i = 0; while (i < 6) { if (i < 3) { r = r + i } else { r = r + i * 10 }; i = i + 1 }; println r }").unwrap();
+    match groovy_ref("def r = 0; def i = 0; while (i < 6) { if (i < 3) { r = r + i } else { r = r + i * 10 }; i = i + 1 }; println r\n", "g3") {
+        None => eprintln!("skip groovy"),
+        Some(real) => assert_eq!(mine3, real, "gromo / nested: our output != groovy output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -826,6 +831,11 @@ fn diff_dart() {
         None => eprintln!("skip dart"),
         Some(real) => assert_eq!(mine2, real, "damo / sum: our output != dart output"),
     }
+    let mine3 = ours("damo", "void main() { var r = 0; var i = 0; while (i < 6) { if (i < 3) { r = r + i; } else { r = r + i * 10; } i = i + 1; } print(r); }").unwrap();
+    match dart_ref("void main() { var r = 0; var i = 0; while (i < 6) { if (i < 3) { r = r + i; } else { r = r + i * 10; } i = i + 1; } print(r); }\n", "d3") {
+        None => eprintln!("skip dart"),
+        Some(real) => assert_eq!(mine3, real, "damo / nested: our output != dart output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -851,6 +861,11 @@ fn diff_julia() {
     match julia_ref("s = 0\ni = 1\nwhile i <= 10\n  global s = s + i\n  global i = i + 1\nend\nprintln(s)\n", "j2") {
         None => eprintln!("skip julia"),
         Some(real) => assert_eq!(mine2, real, "jumo / sum: our output != julia output"),
+    }
+    let mine3 = ours("jumo", "function main()\n  r = 0\n  i = 0\n  while i < 6\n    if i < 3\n      r = r + i\n    else\n      r = r + i * 10\n    end\n    i = i + 1\n  end\n  println(r)\nend\n").unwrap();
+    match julia_ref("r = 0\ni = 0\nwhile i < 6\n  global r = (i < 3) ? r + i : r + i * 10\n  global i = i + 1\nend\nprintln(r)\n", "j3") {
+        None => eprintln!("skip julia"),
+        Some(real) => assert_eq!(mine3, real, "jumo / nested: our output != julia output"),
     }
 }
 
@@ -943,6 +958,12 @@ fn diff_csharp() {
         None => eprintln!("skip c#"),
         Some(real) => assert_eq!(m2, real, "chamo / sq: our output != C# output"),
     }
+    // nested if inside a loop => 123
+    let m3 = ours("chamo", "int main() { int r = 0; int i = 0; while (i < 6) { if (i < 3) { r = r + i; } else { r = r + i * 10; } i = i + 1; } print(r); return 0; }").unwrap();
+    match csharp_ref("class P { static void Main() { int r = 0; int i = 0; while (i < 6) { if (i < 3) { r = r + i; } else { r = r + i * 10; } i = i + 1; } System.Console.WriteLine(r); } }\n", "cs3") {
+        None => eprintln!("skip c#"),
+        Some(real) => assert_eq!(m3, real, "chamo / nested: our output != C# output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -968,6 +989,11 @@ fn diff_swift() {
     match swift_ref("var s = 0\nvar i = 1\nwhile (i <= 10) { s = s + i; i = i + 1 }\nprint(s)\n", "s2") {
         None => eprintln!("skip swift"),
         Some(real) => assert_eq!(mine2, real, "simo / sum: our output != swift output"),
+    }
+    let mine3 = ours("simo", "func main() { var r = 0; var i = 0; while (i < 6) { if (i < 3) { r = r + i } else { r = r + i * 10 }; i = i + 1 }; print(r) }").unwrap();
+    match swift_ref("var r = 0\nvar i = 0\nwhile (i < 6) { if (i < 3) { r = r + i } else { r = r + i * 10 }; i = i + 1 }\nprint(r)\n", "s3") {
+        None => eprintln!("skip swift"),
+        Some(real) => assert_eq!(mine3, real, "simo / nested: our output != swift output"),
     }
 }
 

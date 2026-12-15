@@ -262,6 +262,11 @@ pub enum Inst {
     /// `dst = spawn_dyn(fidx_reg, args…)` — schedule the function whose index is the runtime
     /// value in `fidx_reg` (Opal pushes the target index as a value before `Spawn(argc)`).
     SpawnDyn(Reg, Reg, Vec<Reg>),
+    /// `dst = const f64`. Appended at the END so existing variant indices (postcard tags) stay
+    /// stable — adding a variant mid-enum would renumber every later one and break old encodings.
+    /// Holds the IEEE-754 bit pattern as u64 (keeps the enum Eq/hashable); a `Ty::F64` register
+    /// marks it as a float at the machine level.
+    F64(Reg, u64),
 }
 
 /// Growable-vector operations (the stack IR's Vec*), stored in the cell arena as `SVal::Vec`.
@@ -378,7 +383,7 @@ impl Inst {
             Inst::Syscall(r, _) | Inst::MemLoad(r, _) | Inst::MemLoadN(r, _, _) | Inst::MemAlloc(r, _) | Inst::AtomicOp(r, _, _) | Inst::FnAddr(r, _) | Inst::VecOp(r, _, _) | Inst::StrLenBytes(r, _) | Inst::StrCharCount(r, _) | Inst::TyOf(r, _) | Inst::LocalAlloc(r, _) | Inst::LocalGet(r, _, _) => Some(*r),
             Inst::LocalSet(_, _, _) => None,
             Inst::MemStore(_, _) | Inst::MemStoreN(_, _, _) | Inst::CtxSwitch(_, _) => None,
-            Inst::I64(r, _) | Inst::Bool(r, _) | Inst::Str(r, _) | Inst::Null(r)
+            Inst::I64(r, _) | Inst::F64(r, _) | Inst::Bool(r, _) | Inst::Str(r, _) | Inst::Null(r)
             | Inst::Bin(r, _, _, _) | Inst::Neg(r, _) | Inst::Not(r, _)
             | Inst::Copy(r, _) | Inst::Builtin(r, _, _) | Inst::Call(r, _, _) | Inst::CallExtern(r, _, _) | Inst::RecvMsg(r) => Some(*r),
             Inst::SendMsgTo(_, _) => None,
@@ -571,6 +576,12 @@ impl FnBuilder {
     pub fn const_i64(&mut self, v: i64) -> Reg {
         let r = self.fresh(Ty::I64);
         self.push(Inst::I64(r, v));
+        r
+    }
+    /// A float64 constant, stored as its IEEE-754 bit pattern (register typed `F64`).
+    pub fn const_f64(&mut self, v: f64) -> Reg {
+        let r = self.fresh(Ty::F64);
+        self.push(Inst::F64(r, v.to_bits()));
         r
     }
     pub fn const_bool(&mut self, v: bool) -> Reg {

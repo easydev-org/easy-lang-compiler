@@ -59,23 +59,48 @@ what a new language actually needs, and it is why the architecture works.**
 | Modules / imports / ABI surface | `Program::link` + `library_abi` | ✅ cross-language |
 | Results-as-values (no throw) | IR `Result` via `OkNew/ErrNew` | ✅ |
 
-### 2b. Needs IR extension — a scoped but real task
+### 2b. Distinguish "real gap" from "frontend can pay for it"
 
-Adding facts to the frontend is not enough; the IR must grow a construct and every backend must
-honor it.
+The right test is **not** "does the IR have an opcode for it?", but: **can the frontend lower the
+language's semantics onto what the IR already has (possibly via frontend-generated helper code)?**
 
-| Feature | Missing IR piece | Impact |
+- A **real gap** = even with frontend-generated code you *cannot* express it, because it needs a
+  fact only the compiler/backend can know, or a property of the IR's own reference model.
+- A **zero-cost gap (NOT a real gap)** = reachable, but the frontend trades code/performance for it
+  (e.g. scalarizing SIMD, compiling `try/catch` to a state machine). Capability is complete; only
+  optimal codegen is missing.
+
+#### 2b-i. Real gaps — must extend the IR/backend to replicate these languages
+
+| Feature | Why the frontend can't bridge it | Blocks |
 |---|---|---|
-| **Precise stack maps / GC roots** | no `stackmap`/liveness; roots are manual `ObjRoot` | true tracing GC over the native stack; safepoints |
-| **Moving / generational GC** | `Handle` is a non-moving slab index; no forwarding/indirection | requires handle-based refs into the heap |
-| **Preemptive scheduling** | only cooperative `CtxSwitch` | BEAM-grade actor: needs tick/timer + per-actor heap |
-| **Tail calls** | no tail-call term | deep recursion / CPS / functional languages |
-| **Exceptions / unwind** | only `Result` values | native `try/finally`, stack unwinding |
-| **SIMD / vectorization** | no vector types/ops | numeric/SIMD-native languages (Tourmaline is scalar today) |
-| **Memory ordering / fences** | `AtomicOp` is bare RMW, no acquire/release model | correct lock-free concurrency |
-| **Linear / affine types in IR** | types are plain values | guarantees that must survive to codegen |
-| **Effect handlers at AOT** | effects resolved in interpreter | AOT effect language |
-| **Debug info / source spans** | absent | debuggers, source-mapped diagnostics |
+| **Precise stack roots / stack maps** | a GC must know which stack slots hold references; only the backend owns the stack layout | JVM/.NET/Go/OCaml-grade tracing GC |
+| **Handle-based (relocatable) references** | `Handle` is a non-moving slab index today; a moving collector needs indirection the IR must define | all generational/compacting GCs |
+| **Preemptive scheduling** | IR offers only cooperative `CtxSwitch`; a preemption tick is a runtime+IR concept | Erlang/BEAM, Go goroutine preemption |
+| ~~**Real float codegen**~~ ✅ **DONE (native)** | `Inst::F64` + `SVal::Float` + SSE `fadd/fmul/fsub/fdiv`/`fcmp` + no_std fixed-point print; `tests/float_native.rs`. JS: yes (numbers are f64). wasm: rejects honestly. | unlocked: numeric + scripting languages (native target) |
+| **Memory ordering** | `AtomicOp` is a bare RMW with no acquire/release model; correct lock-free needs ordering in the IR | correct C++/Rust-style atomics |
+
+These are the **complete, finite** list (real float is now done for native; four remain) standing between "write a frontend" and "replicate any
+mature language". Growing them is a scoped roadmap (§4), not an open-ended mapping exercise.
+
+#### 2b-ii. Zero-cost gaps — a frontend alone IS enough (do not count these as gaps)
+
+| Feature | Frontend strategy | Cost |
+|---|---|---|
+| SIMD / vectorization | scalarize to N scalar IR ops, or call vector helpers | slower, capability complete |
+| Exceptions / unwind | lower `try/catch` to `Result` + explicit branch state machine | no zero-cost unwinding |
+| Tail calls | emit a trampoline loop | extra jump, bounded stack |
+| Type classes / implicits | dictionary passing at lowering (Diamond/Spinel already do) | none at runtime |
+| Generics | monomorphize (Kael already does) | code size |
+| Borrow / ownership / lifetimes | static check in the frontend (Ruven already does) | none at runtime |
+| Debug info / spans | frontend keeps source map tables alongside IR | tooling only |
+
+#### 2b-iii. Genuinely-not-yet-built (engineering, not architectural)
+
+| Feature | Note |
+|---|---|
+| Effect handlers at AOT | resolved in the interpreter today; AOT needs a lowering (frontend-reachable) |
+| Linear/affine types *enforced through codegen* | checks live in the frontend; no runtime enforcement today |
 
 ### 2c. Mutually exclusive — cannot be zero-cost-combined
 
@@ -122,9 +147,13 @@ collection dispatches on that policy (`bs_dom_*` in `MANAGED_RT`, `tests/multihe
 
 **Not achievable (by this project or any other compiler):**
 
-- "All features of all mature languages, zero gap, zero cost, shared freely" — because §2c is a
-  semantic contradiction, not an implementation gap. LLVM, GraalVM, and .NET all make the same
-  segmentation trades.
+- "All features of all mature languages, zero gap, **zero cost, shared freely across models**" —
+  the *capability* gap is closeable (the five real gaps in §2b-i), but §2c is a semantic
+  contradiction: you cannot have one object managed zero-cost by two models at once. LLVM, GraalVM,
+  and .NET all resolve it the same way — segmentation (copy or handle across a boundary), not
+  unification.
+- So the goal is reachable as **"replicate any language's capabilities by writing a frontend"**, but
+  never as **"every language shares every object zero-cost with every other"**.
 
 **The honest, enforceable target:**
 
@@ -142,6 +171,36 @@ collection dispatches on that policy (`bs_dom_*` in `MANAGED_RT`, `tests/multihe
 Each is a standalone project (IR schema + every backend + ABI + tests), not "a new mapping".
 
 ---
+
+## 4b. "Can this language be replicated by writing a frontend?"
+
+The precise criterion: **every semantic of the language lowers onto the IR's existing capability
+set, OR is reducible to frontend-generated helper code.** If that holds, a frontend alone suffices
+(no capability shortfall). It fails only against a §2b-i real gap.
+
+| Target language | Real gap hit | Verdict |
+|---|---|---|
+| C, Zig | none | ✅ today |
+| Rust | none (borrow is frontend) | ✅ today |
+| Swift, Kotlin | none (ARC ✅, generics/protocols frontend) | ✅ today (+ float for numeric) |
+| Go | precise stack roots; preemption | ⚠️ after 2b-i (stack maps, tick) |
+| Java, C# | handle-based refs, generational, stack maps | ⚠️ after 2b-i |
+| Haskell, OCaml | stack maps (tail calls are a frontend trampoline) | ⚠️ after 2b-i (stack maps) |
+| Erlang | preemption (per-actor heaps already exist: multi-domain `bs_dom_*`) | ⚠️ after 2b-i (tick) |
+| Python, PHP, Ruby, JS | **real float codegen** (dynamic heap already exists) | ⚠️ after 2b-i (float) |
+
+So "write a frontend → replicate any mature language, no capability shortfall" becomes **true once
+the five real gaps in §2b-i are closed.** SIMD, exceptions, tail calls, type classes, generics, and
+borrow checking are **not** gaps — the frontend pays for them.
+
+### Deliberate growth order (by how many languages each unlocks)
+
+1. ~~**Real float codegen**~~ ✅ done (native) — numeric + scripting languages unlocked on the native backend.
+2. **Precise stack maps + handle-based references** — unlocks the JVM/.NET/Go/OCaml family (largest).
+3. **Preemptive tick** — unlocks Erlang/Go concurrency.
+4. **Memory ordering** — unlocks correct lock-free atomics.
+
+Each is a standalone project (IR schema + every backend + ABI + tests), tracked against this doc.
 
 ## 5. Using the gate today
 

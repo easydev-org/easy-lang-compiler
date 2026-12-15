@@ -294,5 +294,10 @@ Memory, Atomics, Fibers, Locals, Thunks, ExternLink.
 ## 7. Immediate hygiene
 
 - Root had **317 `core.*` dumps (62 GB)**; removed and already `gitignore`d (`/core`, `/core.*`).
-- Any IR-schema change (adding/removing an `Inst`/`Ty` variant) **must bump `PLUGIN_ABI`** (now 3) so a
-  stale prebuilt plugin fails loud ("ABI mismatch") instead of a cryptic "Serde Deserialization Error".
+- IR-schema changes and wasm plugins. **Before first release the ABI is `1` and is edited in place**
+  (no bump): to keep old encodings valid, **append new `Inst`/`Ty` variants at the END of the enum** —
+  inserting mid-enum renumbers every later postcard tag and breaks decoding ("Hit the end of buffer").
+  After publishing, **any** schema change must bump `PLUGIN_ABI` so a stale plugin fails loud
+  ("ABI mismatch"). In either case, after changing `Inst`/`Ty` you must **rebuild all five wasm
+  plugins** (`sdk/lang000N-plugin`, `--target wasm32-unknown-unknown`) or the plugin tests fail on
+  decode.

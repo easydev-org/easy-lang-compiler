@@ -108,7 +108,7 @@ pub fn program_features(p: &Program) -> BTreeSet<Feature> {
 
 fn classify(ins: &Inst, f: &mut BTreeSet<Feature>) {
     match ins {
-        Inst::I64(..) | Inst::Bool(..) | Inst::Null(..) | Inst::Copy(..) | Inst::Neg(..)
+        Inst::I64(..) | Inst::F64(..) | Inst::Bool(..) | Inst::Null(..) | Inst::Copy(..) | Inst::Neg(..)
         | Inst::Not(..) | Inst::Bin(..) => { f.insert(Feature::ScalarArith); }
         Inst::Str(..) => { f.insert(Feature::Strings); }
         Inst::Print(..) => { f.insert(Feature::Print); }

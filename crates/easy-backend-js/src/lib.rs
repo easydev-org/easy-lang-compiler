@@ -179,6 +179,10 @@ fn bind_params_indented(out: &mut String, f: &Func, target: u32, args: &[easy_la
     }
 }
 
+fn is_float_ty(f: &Func, r: easy_lang_ir::Reg) -> bool {
+    matches!(f.types.get(r as usize), Some(Ty::F32) | Some(Ty::F64))
+}
+
 fn is_str(f: &Func, r: easy_lang_ir::Reg) -> bool {
     matches!(f.types.get(r as usize), Some(Ty::Str))
 }
@@ -187,6 +191,7 @@ fn emit_inst(out: &mut String, f: &Func, ins: &Inst) -> Result<(), String> {
     let ind = "        ";
     match ins {
         Inst::I64(r, v) => out.push_str(&format!("{}r{} = {};\n", ind, r, v)),
+        Inst::F64(r, bits) => out.push_str(&format!("{}r{} = {};\n", ind, r, f64::from_bits(*bits))),
         Inst::Bool(r, v) => out.push_str(&format!("{}r{} = {};\n", ind, r, if *v { "true" } else { "false" })),
         Inst::Null(r) => out.push_str(&format!("{}r{} = 0;\n", ind, r)),
         Inst::Str(r, s) => out.push_str(&format!("{}r{} = {};\n", ind, r, js_str(s))),
@@ -258,7 +263,7 @@ fn emit_inst(out: &mut String, f: &Func, ins: &Inst) -> Result<(), String> {
 
 fn variant_name(i: &Inst) -> &'static str {
     match i {
-        Inst::I64(..) => "I64", Inst::Bool(..) => "Bool", Inst::Str(..) => "Str", Inst::Bin(..) => "Bin",
+        Inst::I64(..) => "I64", Inst::F64(..) => "F64", Inst::Bool(..) => "Bool", Inst::Str(..) => "Str", Inst::Bin(..) => "Bin",
         Inst::Neg(..) => "Neg", Inst::Not(..) => "Not", Inst::Copy(..) => "Copy", Inst::Builtin(..) => "Builtin",
         Inst::Call(..) => "Call", Inst::CallExtern(..) => "CallExtern", Inst::SendMsgTo(..) => "SendMsgTo",
         Inst::RecvMsg(..) => "RecvMsg", Inst::NewAgg(..) => "NewAgg", Inst::AggGet(..) => "AggGet",
@@ -289,7 +294,10 @@ fn bin_expr(f: &Func, op: BinOp, a: easy_lang_ir::Reg, b: easy_lang_ir::Reg) -> 
         BinOp::Add => format!("({} + {})", ra, rb),
         BinOp::Sub => format!("({} - {})", ra, rb),
         BinOp::Mul => format!("({} * {})", ra, rb),
-        BinOp::Div | BinOp::DivU => format!("Math.trunc({} / {})", ra, rb),
+        BinOp::Div | BinOp::DivU => {
+            if is_float_ty(f, a) || is_float_ty(f, b) { format!("({} / {})", ra, rb) }
+            else { format!("Math.trunc({} / {})", ra, rb) }
+        }
         BinOp::Mod | BinOp::ModU => format!("({} % {})", ra, rb),
         BinOp::Eq => format!("(({} === {}) ? 1 : 0)", ra, rb),
         BinOp::Ne => format!("(({} !== {}) ? 1 : 0)", ra, rb),
@@ -431,7 +439,7 @@ pub fn ssa_js_supported(p: &Program) -> bool {
     p.funcs.iter().all(|f| {
         f.blocks.iter().all(|b| {
             b.insts.iter().all(|i| matches!(i,
-                Inst::I64(..) | Inst::Bool(..) | Inst::Null(..) | Inst::Str(..) | Inst::Copy(..)
+                Inst::I64(..) | Inst::F64(..) | Inst::Bool(..) | Inst::Null(..) | Inst::Str(..) | Inst::Copy(..)
                 | Inst::Neg(..) | Inst::Not(..) | Inst::Bin(..) | Inst::Call(..) | Inst::Print(..)
                 | Inst::Builtin(..) | Inst::CollOp(..)
                 | Inst::NewAgg(..) | Inst::AggGet(..) | Inst::AggSet(..)

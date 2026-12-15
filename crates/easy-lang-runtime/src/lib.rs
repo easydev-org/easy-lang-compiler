@@ -51,6 +51,8 @@ pub use easy_lang_ir::*;
 #[derive(Clone, Debug, PartialEq)]
 pub enum SVal {
     Int(i64),
+    /// An IEEE-754 double (a `Ty::F64` register). Prints like a float.
+    Float(f64),
     Bool(bool),
     Str(String),
     /// An aggregate: struct (fields by index) or array (elements). Value semantics.
@@ -92,6 +94,7 @@ impl SVal {
         match self {
             SVal::Bool(b) => *b,
             SVal::Int(i) => *i != 0,
+            SVal::Float(f) => *f != 0.0,
             SVal::Str(s) => !s.is_empty(),
             SVal::Agg(v) => !v.is_empty(),
             SVal::Rec(v) => !v.is_empty(),
@@ -113,6 +116,7 @@ impl SVal {
     fn as_int(&self) -> Result<i64, String> {
         match self {
             SVal::Int(i) => Ok(*i),
+            SVal::Float(f) => Ok(*f as i64),
             SVal::Bool(b) => Ok(if *b { 1 } else { 0 }),
             _ => Err("expected integer".into()),
         }
@@ -120,6 +124,12 @@ impl SVal {
     fn show(&self) -> String {
         match self {
             SVal::Int(i) => alloc::format!("{}", i),
+            SVal::Float(f) => {
+                // Print like a float: keep a decimal point for whole values (3.0 not 3).
+                // no_std: avoid f64::fract (needs libm); compare truncation via `as i64`.
+                let whole = *f == (*f as i64) as f64;
+                if whole && *f == *f && *f < 1e18 && *f > -1e18 { alloc::format!("{:.1}", f) } else { alloc::format!("{}", f) }
+            }
             SVal::Bool(b) => String::from(if *b { "true" } else { "false" }),
             SVal::Str(s) => s.clone(),
             SVal::Agg(_) => String::from("[]"),
@@ -655,6 +665,7 @@ impl Interp {
     fn exec_inst(&mut self, prog: &Program, types: &[Ty], regs: &mut [SVal], ins: &Inst) -> Result<(), SsaError> {
         match ins {
             Inst::I64(r, v) => self.set(regs, *r, SVal::Int(*v)),
+            Inst::F64(r, bits) => self.set(regs, *r, SVal::Float(f64::from_bits(*bits))),
             Inst::Bool(r, v) => self.set(regs, *r, SVal::Bool(*v)),
             Inst::Str(r, s) => self.set(regs, *r, SVal::Str(s.clone())),
             Inst::Null(r) => self.set(regs, *r, SVal::Unit),
@@ -682,7 +693,13 @@ impl Interp {
                         return self.set(regs, *r, SVal::Cell(self.cells.len() - 1));
                     }
                 }
-                let out = eval_bin(*op, av, bv)?;
+                // Float arithmetic: if the destination register is a float, operate on f64
+                // (regardless of operand tags, with int->float promotion on the fly).
+                let out = if matches!(types.get(*r as usize), Some(Ty::F32) | Some(Ty::F64)) {
+                    eval_bin_float(*op, &av, &bv)?
+                } else {
+                    eval_bin(*op, av, bv)?
+                };
                 // Width-aware result: if the destination register is a narrow integer (I32/I16/I8),
                 // truncate+sign-extend the i64 result so 32-bit arithmetic wraps like the target
                 // (e.g. i32 overflow). i64/Float/Bool destinations are unchanged.
@@ -1950,6 +1967,36 @@ fn bcast_values(op: BinOp, a: SVal, b: SVal) -> Result<SVal, SsaError> {
             Ok(SVal::Arr { shape: out_shape, data: out })
         }
     }
+}
+
+/// Float arithmetic for `Ty::F32/F64` destinations: operands are coerced to f64 (Int promotes),
+/// arithmetic yields `SVal::Float`, comparisons yield `SVal::Bool`.
+fn eval_bin_float(op: BinOp, a: &SVal, b: &SVal) -> Result<SVal, SsaError> {
+    fn to_f(v: &SVal) -> Result<f64, SsaError> {
+        match v {
+            SVal::Float(f) => Ok(*f),
+            SVal::Int(i) => Ok(*i as f64),
+            SVal::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
+            _ => Err(SsaError::Msg("expected float operand".into())),
+        }
+    }
+    let (x, y) = (to_f(a)?, to_f(b)?);
+    Ok(match op {
+        BinOp::Add => SVal::Float(x + y),
+        BinOp::Sub => SVal::Float(x - y),
+        BinOp::Mul => SVal::Float(x * y),
+        BinOp::Div | BinOp::DivU => SVal::Float(x / y),
+        BinOp::Mod | BinOp::ModU => SVal::Float(x % y),
+        BinOp::Eq => SVal::Bool(x == y),
+        BinOp::Ne => SVal::Bool(x != y),
+        BinOp::Lt | BinOp::LtU => SVal::Bool(x < y),
+        BinOp::Gt | BinOp::GtU => SVal::Bool(x > y),
+        BinOp::Le | BinOp::LeU => SVal::Bool(x <= y),
+        BinOp::Ge | BinOp::GeU => SVal::Bool(x >= y),
+        BinOp::And => SVal::Bool(x != 0.0 && y != 0.0),
+        BinOp::Or => SVal::Bool(x != 0.0 || y != 0.0),
+        _ => return Err(SsaError::Msg("unsupported float op".into())),
+    })
 }
 
 fn eval_bin(op: BinOp, a: SVal, b: SVal) -> Result<SVal, SsaError> {

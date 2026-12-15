@@ -586,6 +586,91 @@ fn emit_print_int(fb: &mut FunctionBuilder, fr: ir::FuncRef, v: ir::Value) {
     emit_print_int_nonl(fb, fr, v);
     emit_write_byte(fb, fr, b'\n');
 }
+
+/// Print an f64 (bit pattern in `bits_i64`) followed by a newline. Format: `intpart.frac` with up
+/// to 6 fractional digits and trailing zeros trimmed; a whole value prints as `N.0`. no_std, no
+/// floating formatting — integer + fixed-point maths only (fine for typical program output).
+fn emit_print_f64(fb: &mut FunctionBuilder, fr: ir::FuncRef, bits_i64: ir::Value) {
+    let f = fb.ins().bitcast(types::F64, ir::MemFlags::new(), bits_i64);
+    let zero_f = fb.ins().f64const(0.0);
+    let neg = fb.ins().fcmp(ir::condcodes::FloatCC::LessThan, f, zero_f);
+    let negf = fb.ins().fneg(f);
+    let absf = fb.ins().select(neg, negf, f);
+    // truncate to integer part via a float->int conversion, then back to f64
+    let int_i = fb.ins().fcvt_to_sint_sat(types::I64, absf);
+    let int_f = fb.ins().fcvt_from_sint(types::F64, int_i);
+    let fracf = fb.ins().fsub(absf, int_f);
+    // '-' before a negative number
+    let neg64 = fb.ins().uextend(types::I64, neg);
+    let neg_cond = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, neg64, 0);
+    {
+        let slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+        let addr = fb.ins().stack_addr(types::I64, slot, 0);
+        let b = fb.ins().iconst(types::I8, b'-' as i64);
+        fb.ins().store(ir::MemFlags::new(), b, addr, 0);
+        let one = fb.ins().iconst(types::I64, 1);
+        let nr = fb.ins().iconst(types::I64, 1);
+        let write_b = fb.create_block();
+        let after_b = fb.create_block();
+        fb.ins().brif(neg_cond, write_b, &[], after_b, &[]);
+        fb.switch_to_block(write_b);
+        let _ = fb.ins().call(fr, &[nr, one, addr, one, one, one, one]);
+        fb.ins().jump(after_b, &[]);
+        fb.switch_to_block(after_b);
+    }
+    // integer part (no newline)
+    emit_print_int_nonl(fb, fr, int_i);
+    // '.'
+    emit_write_byte(fb, fr, b'.');
+    // fractional digits: frac * 10^6 rounded, then print 6 digits with trailing zeros trimmed.
+    let million = fb.ins().f64const(1_000_000.0);
+    let scaled = fb.ins().fmul(fracf, million);
+    let half = fb.ins().f64const(0.5);
+    let scaled = fb.ins().fadd(scaled, half);
+    let mut frac6 = fb.ins().fcvt_to_sint_sat(types::I64, scaled);
+    // Clamp to [0, 999999] (rounding could reach 1e6 for frac near 1).
+    let too_big = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThanOrEqual, frac6, 1_000_000);
+    let maxv = fb.ins().iconst(types::I64, 999_999);
+    frac6 = fb.ins().select(too_big, maxv, frac6);
+    // Build 6 digit bytes into a buffer at fixed positions; find first non-zero to trim leading
+    // zeros of the fractional part (but keep at least one digit so `N.0` prints).
+    let slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let buf = fb.ins().stack_addr(types::I64, slot, 0);
+    let ten = fb.ins().iconst(types::I64, 10);
+    // extract 6 digits (most-significant first) into buf[0..6]
+    let mut rem = frac6;
+    for i in 0..6 {
+        let div = [100000i64, 10000, 1000, 100, 10, 1][i];
+        let dpos = fb.ins().iconst(types::I64, div);
+        let d = fb.ins().sdiv(rem, dpos);
+        rem = fb.ins().srem(rem, dpos);
+        let c64 = fb.ins().iadd_imm(d, 48);
+        let ch = fb.ins().ireduce(types::I8, c64);
+        fb.ins().store(ir::MemFlags::new(), ch, buf, i as i32);
+        let _ = ten;
+    }
+    // Trim trailing zeros: write only the first `ndigits` bytes, where ndigits is at least 1.
+    // Compute the effective length by scanning from the end: strip a '0' while len>1.
+    // Branchless-ish: start len=6, for k in 0..5 check byte at [5-k]; if '0' and len>1 shrink.
+    let mut len = fb.ins().iconst(types::I64, 6);
+    for k in 0..5i32 {
+        let pos = 5 - k;
+        let by = fb.ins().load(types::I8, ir::MemFlags::new(), buf, pos);
+        let z = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, by, 48);
+        let z64 = fb.ins().uextend(types::I64, z);
+        // if this byte is '0' AND len == pos+1, shrink len to pos (never below 1)
+        let atten = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, len, (pos + 1) as i64);
+        let atten64 = fb.ins().uextend(types::I64, atten);
+        let shrink = fb.ins().band(z64, atten64);
+        let newlen = fb.ins().iconst(types::I64, pos as i64);
+        let shnz = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, shrink, 0);
+        len = fb.ins().select(shnz, newlen, len);
+    }
+    let one = fb.ins().iconst(types::I64, 1);
+    let nr = fb.ins().iconst(types::I64, 1);
+    let _ = fb.ins().call(fr, &[nr, one, buf, len, one, one, one]);
+    emit_write_byte(fb, fr, b'\n');
+}
 /// Write a single byte (as a 1-byte write) to stdout via the syscall stub.
 fn emit_write_byte(fb: &mut FunctionBuilder, fr: ir::FuncRef, byte: u8) {
     let slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
@@ -2834,6 +2919,12 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
             let x = fb.ins().iconst(types::I64, *v);
             reg_val.insert(*r, x);
         }
+        Inst::F64(r, bits) => {
+            // Hold the IEEE-754 bit pattern as an i64 word (the register's universal storage);
+            // float ops bitcast to f64 on use. `*bits as i64` preserves the bit pattern.
+            let x = fb.ins().iconst(types::I64, *bits as i64);
+            reg_val.insert(*r, x);
+        }
         Inst::Bool(r, v) => {
             let x = fb.ins().iconst(types::I64, if *v { 1 } else { 0 });
             reg_val.insert(*r, x);
@@ -2874,6 +2965,46 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
             reg_val.insert(*r, x);
         }
         Inst::Bin(r, op, a, b) => {
+            // Float arithmetic: if the destination register is a float, bitcast the i64 words to
+            // f64, do the SSE op, and bitcast the result back to an i64 word.
+            let dst_ty = types.get(*r as usize).copied().unwrap_or(easy_lang_ir::Ty::I64);
+            if matches!(dst_ty, easy_lang_ir::Ty::F64 | easy_lang_ir::Ty::F32) {
+                let fty = if matches!(dst_ty, easy_lang_ir::Ty::F32) { types::F32 } else { types::F64 };
+                let i_fty = if matches!(dst_ty, easy_lang_ir::Ty::F32) { types::I32 } else { types::I64 };
+                let aw = get(reg_val, *a)?;
+                let bw = get(reg_val, *b)?;
+                // Coerce the word to the float width (f32 path truncates the low 32 bits).
+                let ai = if matches!(dst_ty, easy_lang_ir::Ty::F32) { fb.ins().ireduce(types::I32, aw) } else { aw };
+                let bi = if matches!(dst_ty, easy_lang_ir::Ty::F32) { fb.ins().ireduce(types::I32, bw) } else { bw };
+                let af = fb.ins().bitcast(fty, ir::MemFlags::new(), ai);
+                let bf = fb.ins().bitcast(fty, ir::MemFlags::new(), bi);
+                let res: ir::Value = match op {
+                    BinOp::Add => fb.ins().fadd(af, bf),
+                    BinOp::Sub => fb.ins().fsub(af, bf),
+                    BinOp::Mul => fb.ins().fmul(af, bf),
+                    BinOp::Div | BinOp::DivU => fb.ins().fdiv(af, bf),
+                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => {
+                        let cc = match op {
+                            BinOp::Eq => ir::condcodes::FloatCC::Equal,
+                            BinOp::Ne => ir::condcodes::FloatCC::NotEqual,
+                            BinOp::Lt => ir::condcodes::FloatCC::LessThan,
+                            BinOp::Gt => ir::condcodes::FloatCC::GreaterThan,
+                            BinOp::Le => ir::condcodes::FloatCC::LessThanOrEqual,
+                            _ => ir::condcodes::FloatCC::GreaterThanOrEqual,
+                        };
+                        let cmp = fb.ins().fcmp(cc, af, bf);
+                        let ext = fb.ins().uextend(types::I64, cmp);
+                        reg_val.insert(*r, ext);
+                        return Ok(());
+                    }
+                    // Mod via fmod isn't a cranelift instruction; fall back to integer semantics.
+                    _ => return Err(alloc::format!("float op {:?} not supported", op)),
+                };
+                let rw = fb.ins().bitcast(i_fty, ir::MemFlags::new(), res);
+                let rw = if matches!(dst_ty, easy_lang_ir::Ty::F32) { fb.ins().uextend(types::I64, rw) } else { rw };
+                reg_val.insert(*r, rw);
+                return Ok(());
+            }
             // Narrow-integer arithmetic: if the destination is I32/I16/I8, do the op at that
             // width (cranelift iadd.i32 etc.) and sign/zero-extend back to i64 word storage, so
             // 32-bit overflow wraps at 32 bits (matches the interpreter and the C/LLVM model).
@@ -3343,6 +3474,9 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
                 let ten = fb.ins().iconst(types::I64, 10);
                 fb.ins().store(ir::MemFlags::new(), ten, addr, 0);
                 let _ = fb.ins().call(fr, &[nr2, nl, addr, sz, nl, nl, nl]);
+            } else if matches!(types.get(*a as usize), Some(easy_lang_ir::Ty::F32) | Some(easy_lang_ir::Ty::F64)) {
+                // float: render `int.frac` from the IEEE-754 bit pattern in the register word.
+                emit_print_f64(fb, fr, v);
             } else {
                 // integer: build decimal in a stack buffer, then write.
                 emit_print_int(fb, fr, v);

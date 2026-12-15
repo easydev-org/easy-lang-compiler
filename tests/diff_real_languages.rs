@@ -649,3 +649,55 @@ fn diff_zig() {
         Some(real) => assert_eq!(mine2, real, "zimo / sum: our output != zig output"),
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Dart — truth: dart run.  Our damo: `int f(int a) { .. }` + `void main() { print(..) }`.
+// ---------------------------------------------------------------------------------------------
+fn dart_ref(src: &str, name: &str) -> Option<Vec<String>> {
+    if !have("dart") { return None; }
+    let srcp = format!("/tmp/{}.dart", name);
+    std::fs::write(&srcp, src).unwrap();
+    let o = std::process::Command::new("dart").args(["run"]).arg(&srcp).output().ok()?;
+    if !o.status.success() { eprintln!("skip dart: {}", String::from_utf8_lossy(&o.stderr)); return None; }
+    Some(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+#[test]
+fn diff_dart() {
+    let mine = ours("damo", "int add(int a, int b) { return a + b; }\nvoid main() { print(add(40, 2)); }").unwrap();
+    match dart_ref("int add(int a, int b) { return a + b; }\nvoid main() { print(add(40, 2)); }\n", "d1") {
+        None => eprintln!("skip dart"),
+        Some(real) => assert_eq!(mine, real, "damo / add: our output != dart output"),
+    }
+    let mine2 = ours("damo", "void main() { var s = 0; var i = 1; while (i <= 10) { s = s + i; i = i + 1; } print(s); }").unwrap();
+    match dart_ref("void main() { var s = 0; var i = 1; while (i <= 10) { s = s + i; i = i + 1; } print(s); }\n", "d2") {
+        None => eprintln!("skip dart"),
+        Some(real) => assert_eq!(mine2, real, "damo / sum: our output != dart output"),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Julia — truth: julia.  Our jumo: `function f(a, b) .. end` + println.
+// ---------------------------------------------------------------------------------------------
+fn julia_ref(src: &str, name: &str) -> Option<Vec<String>> {
+    if !have("julia") { return None; }
+    let srcp = format!("/tmp/{}.jl", name);
+    std::fs::write(&srcp, src).unwrap();
+    let o = std::process::Command::new("julia").arg(&srcp).output().ok()?;
+    if !o.status.success() { eprintln!("skip julia: {}", String::from_utf8_lossy(&o.stderr)); return None; }
+    Some(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+#[test]
+fn diff_julia() {
+    let mine = ours("jumo", "function add(a, b)\n  return a + b\nend\nfunction main()\n  println(add(40, 2))\nend\n").unwrap();
+    match julia_ref("function add(a, b)\n  return a + b\nend\nprintln(add(40, 2))\n", "j1") {
+        None => eprintln!("skip julia"),
+        Some(real) => assert_eq!(mine, real, "jumo / add: our output != julia output"),
+    }
+    let mine2 = ours("jumo", "function main()\n  s = 0\n  i = 1\n  while i <= 10\n    s = s + i\n    i = i + 1\n  end\n  println(s)\nend\n").unwrap();
+    match julia_ref("s = 0\ni = 1\nwhile i <= 10\n  global s = s + i\n  global i = i + 1\nend\nprintln(s)\n", "j2") {
+        None => eprintln!("skip julia"),
+        Some(real) => assert_eq!(mine2, real, "jumo / sum: our output != julia output"),
+    }
+}

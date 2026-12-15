@@ -137,6 +137,67 @@ pub fn compile_program(p: &Program) -> Result<Vec<u8>, String> {
 
 /// Compile with absolute addresses (func_addr/FnAddr) patched to `base + starts[target]`.
 /// `base` is the runtime address where the blob is loaded.
+/// Does this program use moving collection (`GcCompact`), which the native target cannot encode yet?
+pub fn uses_compaction(p: &Program) -> bool {
+    p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::GcCompact(..)))))
+}
+
+/// Push `val` onto the GC worklist at `[wl_base]` (count) with items from `wl_base+8`, but ONLY if
+/// `val` lies inside the object heap `[heap_lo, heap_hi)`. Branch-free (count advances by 0 or 1 via
+/// `select`) so it never splits the caller's basic block. `_unused` keeps the signature uniform.
+fn emit_gc_push(
+    fb: &mut FunctionBuilder,
+    wl_off: u64,
+    val: ir::Value,
+    heap_lo: i64,
+    cursor_a: impl Fn(&mut FunctionBuilder) -> ir::Value,
+    _unused: u8,
+) {
+    let wl = fb.ins().iconst(types::I64, wl_off as i64);
+    let cnt = fb.ins().load(types::I64, ir::MemFlags::new(), wl, 0);
+    let hi = cursor_a(fb);
+    let lo = fb.ins().iconst(types::I64, heap_lo);
+    let ge = fb.ins().icmp(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, val, lo);
+    let lt = fb.ins().icmp(ir::condcodes::IntCC::UnsignedLessThan, val, hi);
+    let inheap = fb.ins().band(ge, lt);
+    let off = fb.ins().ishl_imm(cnt, 3);
+    let item = fb.ins().iadd_imm(wl, 8);
+    let slot = fb.ins().iadd(item, off);
+    fb.ins().store(ir::MemFlags::new(), val, slot, 0);
+    let one = fb.ins().iconst(types::I64, 1);
+    let zero = fb.ins().iconst(types::I64, 0);
+    let bump = fb.ins().select(inheap, one, zero);
+    let nc = fb.ins().iadd(cnt, bump);
+    fb.ins().store(ir::MemFlags::new(), nc, wl, 0);
+}
+
+/// Rewrite a reference through the compaction remap: if `v` is inside the object heap, replace it by
+/// `remap[(v-heap_lo)/obj_size]`; else leave it. Branch-free `select`, so it never splits a block.
+fn emit_gc_remap(
+    fb: &mut FunctionBuilder,
+    remap_off: u64,
+    v: ir::Value,
+    heap_lo: i64,
+    cursor_a: impl Fn(&mut FunctionBuilder) -> ir::Value,
+    obj_size: i64,
+) -> ir::Value {
+    let hi = cursor_a(fb);
+    let lo = fb.ins().iconst(types::I64, heap_lo);
+    let ge = fb.ins().icmp(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, v, lo);
+    let lt = fb.ins().icmp(ir::condcodes::IntCC::UnsignedLessThan, v, hi);
+    let inheap = fb.ins().band(ge, lt);
+    let rel = fb.ins().isub(v, lo);
+    let osz = fb.ins().iconst(types::I64, obj_size);
+    let idx = fb.ins().sdiv(rel, osz);
+    let zero = fb.ins().iconst(types::I64, 0);
+    let safe = fb.ins().select(inheap, idx, zero);
+    let soff = fb.ins().ishl_imm(safe, 3);
+    let rbase = fb.ins().iconst(types::I64, remap_off as i64);
+    let addr = fb.ins().iadd(rbase, soff);
+    let mapped = fb.ins().load(types::I64, ir::MemFlags::new(), addr, 0);
+    fb.ins().select(inheap, mapped, v)
+}
+
 pub fn compile_program_at_base(p: &Program, base: u64) -> Result<Vec<u8>, String> {
     compile_program_at_base_full(p, base).map(|(b, _)| b)
 }
@@ -145,9 +206,21 @@ pub fn compile_program_at_base_full(p: &Program, base: u64) -> Result<(Vec<u8>, 
     compile_program_at_base_data(p, base, base + easy_elf::DATA_OFFSET)
 }
 
-pub fn compile_program_at_base_data(p: &Program, base: u64, data_va: u64) -> Result<(Vec<u8>, alloc::vec::Vec<u8>), String> {
+pub fn compile_program_at_base_data(p0: &Program, base: u64, data_va: u64) -> Result<(Vec<u8>, alloc::vec::Vec<u8>), String> {
     let _guard = CompileGuard::acquire();
     let isa = make_isa()?;
+    // If the program uses moving collection, append the IR-built collector as a normal function
+    // and remember its index. It is then compiled by the exact same path as user code.
+    let mut owned: Program;
+    let gc_fn_index: Option<u16>;
+    let p: &Program = if uses_compaction(p0) {
+        owned = p0.clone();
+        gc_fn_index = Some(easy_lang_ir::gc_collector::with_collector(&mut owned));
+        &owned
+    } else {
+        gc_fn_index = None;
+        p0
+    };
     // Global record field layout: union of every field name used by NewRec/FieldGet/FieldSet,
     // sorted so each name maps to a stable slot index (records are stack slots of 8*count bytes).
     let mut field_names: alloc::collections::BTreeSet<&str> = alloc::collections::BTreeSet::new();
@@ -193,7 +266,7 @@ pub fn compile_program_at_base_data(p: &Program, base: u64, data_va: u64) -> Res
         while let Some(fi) = st.pop() {
             if !reachable.insert(fi) { continue; }
             if let Some(f) = p.funcs.get(fi) {
-                for b in &f.blocks { for ins in &b.insts { match ins { Inst::Call(_, t, _) => st.push(*t as usize), Inst::MakeClosure(_, t, _) => st.push(*t as usize), Inst::FnAddr(_, t) => st.push(*t as usize), Inst::GenNew(_, t, _) => st.push(*t as usize), Inst::SpawnTask(_, t, _) => st.push(*t as usize), Inst::MakeThunk(_, t, _) => st.push(*t as usize), _ => {} } } }
+                for b in &f.blocks { for ins in &b.insts { match ins { Inst::Call(_, t, _) => st.push(*t as usize), Inst::MakeClosure(_, t, _) => st.push(*t as usize), Inst::FnAddr(_, t) => st.push(*t as usize), Inst::GenNew(_, t, _) => st.push(*t as usize), Inst::SpawnTask(_, t, _) => st.push(*t as usize), Inst::MakeThunk(_, t, _) => st.push(*t as usize), Inst::GcCompact(..) => { if let Some(g) = gc_fn_index { st.push(g as usize); } }, _ => {} } } }
             }
         }
     }
@@ -208,9 +281,9 @@ pub fn compile_program_at_base_data(p: &Program, base: u64, data_va: u64) -> Res
     for (i, f) in p.funcs.iter().enumerate() {
         if reachable.contains(&i) {
             let my_str_params = str_params.get(&(i as u16)).cloned().unwrap_or_default();
-            compiled.push(compile_one(&*isa, f, &p.funcs, &gfields, &gdfields, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va, &my_str_params, &ret_str_list, str_list_params.get(&(i as u16)).cloned().unwrap_or_default(), &str_list_fields, p.safe_points.get(&(i as u16)).map(|v| v.as_slice()).unwrap_or(&[]))?);
+            compiled.push(compile_one(&*isa, f, &p.funcs, &gfields, &gdfields, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va, &my_str_params, &ret_str_list, str_list_params.get(&(i as u16)).cloned().unwrap_or_default(), &str_list_fields, p.safe_points.get(&(i as u16)).map(|v| v.as_slice()).unwrap_or(&[]), gc_fn_index)?);
         } else {
-            compiled.push(compile_one(&*isa, &stub, &p.funcs, &gfields, &gdfields, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va, &alloc::collections::BTreeSet::new(), &ret_str_list, alloc::collections::BTreeSet::new(), &str_list_fields, &[])?);
+            compiled.push(compile_one(&*isa, &stub, &p.funcs, &gfields, &gdfields, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va, &alloc::collections::BTreeSet::new(), &ret_str_list, alloc::collections::BTreeSet::new(), &str_list_fields, &[], gc_fn_index)?);
         }
     }
     let mut starts = Vec::with_capacity(compiled.len());
@@ -340,7 +413,7 @@ pub fn compile_program_elf_for(p: &Program, target: easy_elf::Target) -> Result<
     }
 }
 
-fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::collections::BTreeSet<alloc::string::String>, gdfields: &alloc::collections::BTreeSet<alloc::string::String>, ret_str: &alloc::collections::BTreeSet<u16>, ret_list: &alloc::collections::BTreeSet<u16>, ret_dict: &alloc::collections::BTreeSet<u16>, ret_rec: &alloc::collections::BTreeMap<u16, (alloc::vec::Vec<alloc::string::String>, bool)>, field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, strs: &BTreeMap<String, (u64,u64)>, data_va: u64, my_str_params: &alloc::collections::BTreeSet<usize>, ret_str_list: &alloc::collections::BTreeSet<u16>, my_str_list_params: alloc::collections::BTreeSet<usize>, str_list_fields: &alloc::collections::BTreeSet<alloc::string::String>, safe_points: &[easy_lang_ir::SafePoint]) -> Result<CompiledFn, String> {
+fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::collections::BTreeSet<alloc::string::String>, gdfields: &alloc::collections::BTreeSet<alloc::string::String>, ret_str: &alloc::collections::BTreeSet<u16>, ret_list: &alloc::collections::BTreeSet<u16>, ret_dict: &alloc::collections::BTreeSet<u16>, ret_rec: &alloc::collections::BTreeMap<u16, (alloc::vec::Vec<alloc::string::String>, bool)>, field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, strs: &BTreeMap<String, (u64,u64)>, data_va: u64, my_str_params: &alloc::collections::BTreeSet<usize>, ret_str_list: &alloc::collections::BTreeSet<u16>, my_str_list_params: alloc::collections::BTreeSet<usize>, str_list_fields: &alloc::collections::BTreeSet<alloc::string::String>, safe_points: &[easy_lang_ir::SafePoint], gc_fn_index: Option<u16>) -> Result<CompiledFn, String> {
     let nparams = f.blocks.get(0).map(|b| b.params.len()).unwrap_or(0);
     let mut sig = Signature::new(isa.default_call_conv());
     for _ in 0..nparams {
@@ -466,7 +539,7 @@ fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::col
             if let Some(sp) = sp {
                 emit_precise_roots(&mut fb, data_va, &sp.roots, &reg_val);
             }
-            emit_inst(&mut fb, &f.types, &mut reg_val, &mut slots, &mut clo_target, ins, &funcrefs, field_index, nfields, base, &list_set, &dict_set, strs, data_va, &str_set, &rec_slot, &lol_set, &str_list_set, &print_list_set, &lor_set)?;
+            emit_inst(&mut fb, &f.types, &mut reg_val, &mut slots, &mut clo_target, ins, &funcrefs, field_index, nfields, base, &list_set, &dict_set, strs, data_va, &str_set, &rec_slot, &lol_set, &str_list_set, &print_list_set, &lor_set, gc_fn_index)?;
             if sp.is_some() {
                 emit_clear_precise_roots(&mut fb, data_va);
             }
@@ -1560,7 +1633,7 @@ fn emit_dynamic_apply(fb: &mut FunctionBuilder, clo: ir::Value, args: &[ir::Valu
 fn emit_closure_value(fb: &mut FunctionBuilder, data_va: u64, code_sentinel: ir::Value, caps: &[ir::Value]) -> ir::Value {
     let n = caps.len() as i64;
     let sz = fb.ins().iconst(types::I64, (16 + 8 * n) as i64);
-    let blk = emit_obj_alloc(fb, data_va, sz);
+    let blk = emit_obj_alloc_kind(fb, data_va, sz, HeapKind::Closure);
     fb.ins().store(ir::MemFlags::new(), code_sentinel, blk, 0);
     let nv = fb.ins().iconst(types::I64, n);
     fb.ins().store(ir::MemFlags::new(), nv, blk, 8);
@@ -1570,7 +1643,46 @@ fn emit_closure_value(fb: &mut FunctionBuilder, data_va: u64, code_sentinel: ir:
     blk
 }
 
-fn emit_obj_alloc(fb: &mut FunctionBuilder, data_va: u64, n: ir::Value) -> ir::Value {
+/// Heap-block layout kinds. Every block allocated from the object heap carries a 16-byte header
+/// `[tag@0][size@8][payload@16..]`, so a collector (or any traversal) can walk the heap without
+/// prior knowledge of the block's type. `size` is the payload size in BYTES (header excluded).
+/// These are grouped so a moving collector can decide per block whether its payload words are
+/// references to rewrite or plain scalars to leave alone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeapKind {
+    /// `[refcount@0][field@8..]` — fields MAY hold references; a stack-map collector rewrites them.
+    Object,
+    /// `[len@0][elem@8..]` — elements are scalars. (Fixed tuple.)
+    Agg,
+    /// `[len@0][cap@8][elem@16..]` — scalars.
+    Vector,
+    /// `[cell0][cell1..]` — mutable locals; scalars.
+    Locals,
+    /// `[code][ncaps][caps..]` — closure/thunk; `code` is a function address, NOT a heap ref.
+    Closure,
+    /// `[tag][payload]` — Result; payload may be a scalar handle.
+    Result,
+    /// Raw records / misc — treated as scalars.
+    Raw,
+}
+
+impl HeapKind {
+    fn tag(self) -> i64 {
+        match self {
+            HeapKind::Object => 1,
+            HeapKind::Agg => 2,
+            HeapKind::Vector => 3,
+            HeapKind::Locals => 4,
+            HeapKind::Closure => 5,
+            HeapKind::Result => 6,
+            HeapKind::Raw => 7,
+        }
+    }
+}
+
+/// The original low-level bump allocator: returns the block HEADER address (do not use directly;
+/// callers go through [`emit_obj_alloc`], which adds the header and returns the payload).
+fn emit_obj_alloc_raw(fb: &mut FunctionBuilder, data_va: u64, n: ir::Value) -> ir::Value {
     const OBJ_HEAP_BASE: u64 = 8 * 1024 * 1024;
     let cursor_addr = data_va + OBJ_HEAP_BASE;
     let caddr = fb.ins().iconst(types::I64, cursor_addr as i64);
@@ -1578,10 +1690,32 @@ fn emit_obj_alloc(fb: &mut FunctionBuilder, data_va: u64, n: ir::Value) -> ir::V
     let is0 = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, cur, 0);
     let init = fb.ins().iconst(types::I64, (cursor_addr + 16) as i64);
     cur = fb.ins().select(is0, init, cur);
-    let ncur = fb.ins().iadd(cur, n);
+    // total block = 16-byte header (tag,size) + payload n
+    let total = fb.ins().iadd_imm(n, 16);
+    let ncur = fb.ins().iadd(cur, total);
     fb.ins().store(ir::MemFlags::new(), ncur, caddr, 0);
     cur
 }
+
+/// Allocate a heap block of payload size `n` bytes with kind `kind`. Writes the `[tag][size]`
+/// header and returns the PAYLOAD address (header + 16), so all payload-relative offsets are
+/// unchanged from before headers existed.
+fn emit_obj_alloc_kind(fb: &mut FunctionBuilder, data_va: u64, n: ir::Value, kind: HeapKind) -> ir::Value {
+    let hdr = emit_obj_alloc_raw(fb, data_va, n);
+    let tv = fb.ins().iconst(types::I64, kind.tag());
+    fb.ins().store(ir::MemFlags::new(), tv, hdr, 0);
+    fb.ins().store(ir::MemFlags::new(), n, hdr, 8);
+    fb.ins().iadd_imm(hdr, 16)
+}
+
+/// Allocate a block. Defaults to `HeapKind::Raw` so existing call sites keep working; call sites
+/// that know their layout pass a specific kind (object/agg/vector/closure/result).
+fn emit_obj_alloc(fb: &mut FunctionBuilder, data_va: u64, n: ir::Value) -> ir::Value {
+    emit_obj_alloc_kind(fb, data_va, n, HeapKind::Raw)
+}
+
+
+
 
 /// Spill the given live reference registers into the precise-GC root array and publish the count,
 /// so a collector that runs during the following allocation sees an EXACT root set
@@ -1612,7 +1746,7 @@ fn emit_clear_precise_roots(fb: &mut FunctionBuilder, data_va: u64) {
 /// starts at 1; fields are zero-initialised. Returns the object pointer.
 fn emit_new_obj(fb: &mut FunctionBuilder, data_va: u64, nfields: u32) -> ir::Value {
     let n = fb.ins().iconst(types::I64, ((nfields as i64) + 1) * 8);
-    let base = emit_obj_alloc(fb, data_va, n);
+    let base = emit_obj_alloc_kind(fb, data_va, n, HeapKind::Object);
     let one = fb.ins().iconst(types::I64, 1);
     fb.ins().store(ir::MemFlags::new(), one, base, 0); // refcount = 1
     for i in 0..nfields {
@@ -2954,7 +3088,7 @@ fn emit_list_copy(fb: &mut FunctionBuilder, dst: ir::Value, src: ir::Value, dst_
 /// Program-wide: field names that receive a DICT value in any function (a FieldSet/ObjSet of a
 /// dict). Lets a struct's map field (`s.m`) be read/printed as a dict (`s.m["a"]`, `print(s.m)`).
 
-fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut BTreeMap<u32, ir::Value>, slots: &mut BTreeMap<u32, ir::StackSlot>, clo_target: &mut BTreeMap<u32, (u16, Vec<u32>)>, ins: &Inst, funcrefs: &[ir::FuncRef], field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, list_set: &alloc::collections::BTreeSet<u32>, dict_set: &alloc::collections::BTreeSet<u32>, strs: &BTreeMap<String, (u64,u64)>, data_va: u64, str_set: &alloc::collections::BTreeSet<u32>, rec_slot: &alloc::collections::BTreeMap<u32, (alloc::vec::Vec<alloc::string::String>, bool)>, lol_set: &alloc::collections::BTreeSet<u32>, str_list_set: &alloc::collections::BTreeSet<u32>, print_list_set: &alloc::collections::BTreeSet<u32>, lor_set: &alloc::collections::BTreeSet<u32>) -> Result<(), String> {
+fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut BTreeMap<u32, ir::Value>, slots: &mut BTreeMap<u32, ir::StackSlot>, clo_target: &mut BTreeMap<u32, (u16, Vec<u32>)>, ins: &Inst, funcrefs: &[ir::FuncRef], field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, list_set: &alloc::collections::BTreeSet<u32>, dict_set: &alloc::collections::BTreeSet<u32>, strs: &BTreeMap<String, (u64,u64)>, data_va: u64, str_set: &alloc::collections::BTreeSet<u32>, rec_slot: &alloc::collections::BTreeMap<u32, (alloc::vec::Vec<alloc::string::String>, bool)>, lol_set: &alloc::collections::BTreeSet<u32>, str_list_set: &alloc::collections::BTreeSet<u32>, print_list_set: &alloc::collections::BTreeSet<u32>, lor_set: &alloc::collections::BTreeSet<u32>, gc_fn_index: Option<u16>) -> Result<(), String> {
     match ins {
         // Cooperative preemption point: call the scheduler hook (a fn pointer reg) if non-zero.
         // `hook` is a register holding the address; 0 means "no scheduler" (fresh programs, or a
@@ -3141,7 +3275,7 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
             // A fixed-length tuple: [len@0][e0@8][e1@16..] in the object heap.
             let n = vals.len() as i64;
             let sz = fb.ins().iconst(types::I64, (8 * (n + 1)).max(8));
-            let blk = emit_obj_alloc(fb, data_va, sz);
+            let blk = emit_obj_alloc_kind(fb, data_va, sz, HeapKind::Agg);
             let len = fb.ins().iconst(types::I64, n);
             fb.ins().store(ir::MemFlags::new(), len, blk, 0);
             for (i, v) in vals.iter().enumerate() {
@@ -3182,7 +3316,7 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
             let len = fb.ins().load(types::I64, ir::MemFlags::new(), a, 0);
             let sz = fb.ins().imul_imm(len, 8);
             let sz2 = fb.ins().iadd_imm(sz, 8);
-            let blk = emit_obj_alloc(fb, data_va, sz2);
+            let blk = emit_obj_alloc_kind(fb, data_va, sz2, HeapKind::Agg);
             fb.ins().store(ir::MemFlags::new(), len, blk, 0);
             let hdr = fb.create_block();
             fb.append_block_param(hdr, types::I64);
@@ -3292,6 +3426,57 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
             emit_send_msg(fb, data_va, t, v);
         }
         Inst::ObjRoot(_) | Inst::Schedule(_) => { /* gated out of native subset */ }
+        Inst::GcCompact(r, roots_reg) => {
+            // Lower to a CALL of the IR-built collector `__gc_compact` (see
+            // `easy_lang_ir::gc_collector`). That collector is ordinary IR, so it compiles through
+            // this same backend — no hand-emitted nested blocks, hence no dominator hazards.
+            //
+            // We fill a 10-word context block in the object heap, in the documented order, then
+            // call the collector with a pointer to it. The heap geometry is known here:
+            //   heap base cursor @ data_va+8MiB ; first payload @ cursor word value ; obj size.
+            let heap_base = (data_va + 8 * 1024 * 1024) as i64;
+            // First block header starts at heap_base+16 (bytes 0..16 are reserved), and a block
+            // header is 16 bytes, so the first PAYLOAD is at heap_base + 32.
+            let heap_lo: i64 = heap_base + 32;
+            // ctx = fresh 10-word block from the object heap (its own header included by alloc)
+            let csz = fb.ins().iconst(types::I64, 10 * 8);
+            let ctx = emit_obj_alloc(fb, data_va, csz);
+            // load current cursor (0 if unused) as the heap_hi
+            let cursor_ptr = fb.ins().iconst(types::I64, heap_base);
+            let cur = fb.ins().load(types::I64, ir::MemFlags::new(), cursor_ptr, 0);
+            let init = fb.ins().iconst(types::I64, heap_lo);
+            let unused = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, cur, 0);
+            let hi = fb.ins().select(unused, init, cur);
+            let lo_c = fb.ins().iconst(types::I64, heap_lo);
+            let rel = fb.ins().isub(hi, lo_c);
+            let osz = fb.ins().iconst(types::I64, ((nfields as i64) + 1) * 8);
+            let nslots = fb.ins().sdiv(rel, osz);
+            let markv = fb.ins().iconst(types::I64, (data_va + 22 * 1024 * 1024) as i64);
+            let remapv = fb.ins().iconst(types::I64, (data_va + 24 * 1024 * 1024) as i64);
+            let rootsv = get(reg_val, *roots_reg)?;
+            let capv = fb.ins().iconst(types::I64, 256);
+            let handv = fb.ins().iconst(types::I64, (data_va + HANDLE_TABLE_BASE) as i64);
+            // Fill the context block, in the documented order.
+            fb.ins().store(ir::MemFlags::new(), cursor_ptr, ctx, 0);   // CTX_CURSOR
+            fb.ins().store(ir::MemFlags::new(), lo_c, ctx, 8);         // CTX_HEAP_LO
+            fb.ins().store(ir::MemFlags::new(), hi, ctx, 16);          // CTX_HEAP_HI
+            fb.ins().store(ir::MemFlags::new(), osz, ctx, 24);         // CTX_OBJ_SIZE
+            fb.ins().store(ir::MemFlags::new(), markv, ctx, 32);       // CTX_MARK
+            fb.ins().store(ir::MemFlags::new(), nslots, ctx, 40);      // CTX_NSLOTS
+            fb.ins().store(ir::MemFlags::new(), remapv, ctx, 48);      // CTX_REMAP
+            fb.ins().store(ir::MemFlags::new(), rootsv, ctx, 56);      // CTX_ROOTS
+            fb.ins().store(ir::MemFlags::new(), capv, ctx, 64);        // CTX_HANDLE_CAP
+            fb.ins().store(ir::MemFlags::new(), handv, ctx, 72);       // CTX_HANDLES
+            // Call the collector. Its FuncRef is registered by name __gc_compact; look it up in the
+            // funcref table by matching the imported function list is not available here, so the
+            // call site is patched via a dedicated func ref appended in `all`.
+            let gi = gc_fn_index.expect("collector index must be provided");
+            let fr = *funcrefs.get(gi as usize)
+                .ok_or_else(|| alloc::format!("gc collector index {} out of range", gi))?;
+            let call = fb.ins().call(fr, &[ctx]);
+            let live = fb.inst_results(call)[0];
+            reg_val.insert(*r, live);
+        }
         Inst::HandleNew(r, ptr, slot) => {
             // Store the address into handle slot `slot` and yield the slot index as the handle.
             let p = get(reg_val, *ptr)?;
@@ -3593,7 +3778,7 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
             // A mutable locals array of `n` 8-byte cells in the object heap; the register holds its
             // address (LocalGet/LocalSet index into it). Zero-initialised.
             let sz = fb.ins().iconst(types::I64, ((*n as i64).max(1) * 8) as i64);
-            let blk = emit_obj_alloc(fb, data_va, sz);
+            let blk = emit_obj_alloc_kind(fb, data_va, sz, HeapKind::Locals);
             let zero = fb.ins().iconst(types::I64, 0);
             for c in 0..(i32::from(*n).max(1)) {
                 fb.ins().store(ir::MemFlags::new(), zero, blk, c * 8);
@@ -3617,7 +3802,7 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
             match op {
                 VecOp::New => {
                     let sz = fb.ins().iconst(types::I64, (16 + 8 * VCAP) as i64);
-                    let blk = emit_obj_alloc(fb, data_va, sz);
+                    let blk = emit_obj_alloc_kind(fb, data_va, sz, HeapKind::Vector);
                     let z = fb.ins().iconst(types::I64, 0);
                     fb.ins().store(ir::MemFlags::new(), z, blk, 0);
                     let c = fb.ins().iconst(types::I64, VCAP);
@@ -4384,7 +4569,7 @@ fn emit_builtin(
                 if rec_slot.contains_key(&args[1]) {
                     let n = nfields.max(1) as i64;
                     let sz = fb.ins().iconst(types::I64, n * 8);
-                    let dst = emit_obj_alloc(fb, data_va, sz);
+                    let dst = emit_obj_alloc_kind(fb, data_va, sz, HeapKind::Raw);
                     let mut off = 0i32;
                     while (off as i64) < n * 8 {
                         let w = fb.ins().load(types::I64, ir::MemFlags::new(), v, off);
@@ -4599,7 +4784,7 @@ fn emit_builtin(
                 // Result<T,E> as a 2-word heap block: [tag @0 (1=Ok/0=Err)][payload @8].
                 let payload = get(reg_val, args[0])?;
                 let sz = fb.ins().iconst(types::I64, 16);
-                let blk = emit_obj_alloc(fb, data_va, sz);
+                let blk = emit_obj_alloc_kind(fb, data_va, sz, HeapKind::Result);
                 let tag = fb.ins().iconst(types::I64, if matches!(b, easy_lang_ir::B::OkNew) { 1 } else { 0 });
                 fb.ins().store(ir::MemFlags::new(), tag, blk, 0);
                 fb.ins().store(ir::MemFlags::new(), payload, blk, 8);

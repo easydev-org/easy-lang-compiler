@@ -130,7 +130,37 @@ literal construction sites across crates/tests, and an enum change renumbers pos
   indirection plumbing without relocation risk.
 - **Test:** same programs; behaviour identical, handles resolve correctly.
 
-### Step 5 — Moving collector behind the handle table
+
+### Step 5 — Native moving collector, built as IR (DONE)
+
+**Status: implemented and tested on real machine code.**
+
+The earlier attempt hand-emitted nested cranelift blocks and repeatedly violated the dominator
+invariant. The fix was structural: **write the collector in the IR itself**
+(`easy_lang_ir::gc_collector::build_collector`) using the structured `while_loop`/`if_else`
+builders, then let the existing backend compile it like any user function. `GcCompact` lowers to
+"fill a small context block + `Call __gc_compact`", so the collector reuses the exact, well-tested
+IR→cranelift path.
+
+Prerequisite that shipped alongside: **heap-block headers**. Every object-heap block is now
+`[tag@0][size@8][payload@16..]` (`HeapKind::{Object,Agg,Vector,Locals,Closure,Result,Raw}`). The
+payload pointer is `header+16`, so no payload-relative offset changed — verified by the 27 demo
+languages still matching byte-for-byte. The header is what makes a traversal-based collector
+possible at all.
+
+The collector: marks from the precise-root array (step 3), follows object fields to a fixpoint,
+compacts survivors toward the heap base, records a `slot → new address` remap, then rewrites object
+fields, the precise-root array, and the handle table (step 4). Key correctness detail found while
+debugging: the first object's payload is at `heap_base + 32` (16 bytes reserved + a 16-byte block
+header), and the rewrite pass must read objects at their **new** address (`remap[k]`), not the old
+slot address.
+
+`tests/gc_compact.rs` executes real ELF and requires native output to equal the interpreter for:
+garbage reclamation, reachability through object fields (`a.x = b` keeps `b`), field survival
+across relocation, handle rewriting, a three-object chain, and the all-collected (no roots) case.
+```
+
+### Step 5b — Original plan text
 
 - Implement a compacting/generational collector that moves objects and repoints the handle table.
 - Because every safepoint root and every cross-object reference is a handle, relocation is safe.

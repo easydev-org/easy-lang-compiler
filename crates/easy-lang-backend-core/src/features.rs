@@ -68,6 +68,8 @@ pub enum Feature {
     /// Relocatable handles (`HandleNew`/`HandleGet`) for a moving collector. A backend without a
     /// handle table makes them the identity on the pointer.
     Handles,
+    /// Heap compaction (`GcCompact`) — a real moving collection.
+    Compaction,
 }
 
 impl Feature {
@@ -98,6 +100,7 @@ impl Feature {
             Feature::TypeTags => "type-tags",
             Feature::StringLength => "string-length",
             Feature::Handles => "handles",
+            Feature::Compaction => "compaction",
         }
     }
 }
@@ -167,6 +170,7 @@ fn classify(ins: &Inst, f: &mut BTreeSet<Feature>) {
         // silently emitting 0 (which is what the wasm and JS backends used to do).
         Inst::TyOf(..) => { f.insert(Feature::TypeTags); }
         Inst::HandleNew(..) | Inst::HandleGet(..) => { f.insert(Feature::Handles); }
+        Inst::GcCompact(..) => { f.insert(Feature::Handles); f.insert(Feature::Compaction); }
     }
 }
 
@@ -177,4 +181,5 @@ pub const ALL_FEATURES: &[Feature] = &[
     Feature::Maps, Feature::Closures, Feature::Generators, Feature::Messaging, Feature::Syscall,
     Feature::Memory, Feature::Atomics, Feature::Fibers, Feature::Locals, Feature::Thunks,
     Feature::ExternLink, Feature::TypeTags, Feature::StringLength, Feature::Handles,
+    Feature::Compaction,
 ];

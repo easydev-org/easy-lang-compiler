@@ -13,6 +13,7 @@ use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 
 pub mod liveness;
+pub mod gc_collector;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SsaError {
@@ -282,6 +283,15 @@ pub enum Inst {
     /// `dst = deref(handle)` — resolve a handle to its current address through the handle table
     /// (identity when no table is in use).
     HandleGet(Reg, Reg),
+    /// **Compact the object heap** (`docs/precise-gc-design.md` step 5). `roots` is a register
+    /// holding the base of `[count][root0..]` (the precise-root array); every root is treated as a
+    /// reference if it points into the object heap, and objects reachable from those roots are
+    /// MOVED toward the heap base, with the roots and every object's fields rewritten to the new
+    /// addresses. Unreachable objects are reclaimed. Yields the number of live objects.
+    ///
+    /// The handle table, if used, is rewritten too, so handles stay valid across compaction. This
+    /// is a real moving collector, not a simulation. Appended at the END (tag stability).
+    GcCompact(Reg, Reg),
 }
 
 /// Growable-vector operations (the stack IR's Vec*), stored in the cell arena as `SVal::Vec`.
@@ -410,7 +420,7 @@ impl Inst {
             Inst::GenNew(r, _, _) | Inst::SpawnTask(r, _, _) | Inst::Await(r, _) => Some(*r),
             Inst::GenStep(v, _, _) => Some(*v),
             Inst::SpawnDyn(r, _, _) => Some(*r),
-            Inst::HandleNew(r, _, _) | Inst::HandleGet(r, _) => Some(*r),
+            Inst::HandleNew(r, _, _) | Inst::HandleGet(r, _) | Inst::GcCompact(r, _) => Some(*r),
         }
     }
 }
@@ -477,6 +487,7 @@ impl Inst {
             Inst::SpawnDyn(_, _, args) => args.clone(),
             Inst::HandleNew(_, p, _) => alloc::vec![*p],
             Inst::HandleGet(_, h) => alloc::vec![*h],
+            Inst::GcCompact(_, roots) => alloc::vec![*roots],
         }
     }
 }
@@ -1110,6 +1121,14 @@ impl FnBuilder {
     pub fn handle_new(&mut self, ptr: Reg, slot: u32) -> Reg {
         let r = self.fresh(Ty::I64);
         self.push(Inst::HandleNew(r, ptr, slot));
+        r
+    }
+    /// `dst = gc_compact(roots)` — compact the object heap from the precise-root array at
+    /// `roots` (=`[count][root..]`). Survivors are moved toward the heap base and all references
+    /// (roots, handles, object fields) rewritten. Returns the live-object count.
+    pub fn gc_compact(&mut self, roots: Reg) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::GcCompact(r, roots));
         r
     }
     /// `dst = deref(handle)` — resolve a handle to its current address.

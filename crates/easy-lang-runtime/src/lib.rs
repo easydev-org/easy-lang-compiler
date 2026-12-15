@@ -1171,6 +1171,72 @@ impl Interp {
                 if b + i < self.cells.len() { self.cells[b + i] = v; }
                 Ok(())
             }
+            Inst::GcCompact(r, roots_reg) => {
+                // Real moving collection in the interpreter: mark from the given root array, then
+                // COMPACT the object arena — survivors are assigned dense new indices toward 0, and
+                // every reference to a moved object (in a root cell, a handle slot, or another
+                // object's field) is rewritten. Unreachable objects are dropped.
+                let rbase = self.get(regs, *roots_reg)?.as_int()? as usize;
+                const HANDLE_BASE: usize = 1 << 24;
+                // Read roots from the cell arena at [count, root0, root1, ...].
+                let count = match self.cells.get(rbase) { Some(SVal::Int(n)) => (*n).max(0) as usize, _ => 0 };
+                let mut mark = alloc::vec![false; self.objs.len()];
+                let mut work: alloc::vec::Vec<usize> = alloc::vec::Vec::new();
+                for k in 0..count {
+                    if let Some(SVal::Obj(o)) = self.cells.get(rbase + 1 + k) {
+                        work.push(*o);
+                    }
+                }
+                while let Some(o) = work.pop() {
+                    if o >= mark.len() || mark[o] { continue; }
+                    mark[o] = true;
+                    if let Some(fields) = self.objs.get(o) {
+                        for (_, v) in fields {
+                            if let SVal::Obj(j) = v { work.push(*j); }
+                        }
+                    }
+                }
+                // Build the compaction map: old index -> new index (dense, in original order).
+                let mut remap = alloc::vec![usize::MAX; self.objs.len()];
+                let mut next = 0usize;
+                for (i, m) in mark.iter().enumerate() {
+                    if *m { remap[i] = next; next += 1; }
+                }
+                // Rewrite a value's object reference through the map.
+                let rw = |remap: &alloc::vec::Vec<usize>, v: &mut SVal| {
+                    if let SVal::Obj(j) = v {
+                        if *j < remap.len() && remap[*j] != usize::MAX { *j = remap[*j]; }
+                    }
+                };
+                // Move surviving objects into a compacted arena.
+                let mut new_objs: alloc::vec::Vec<alloc::vec::Vec<(String, SVal)>> = alloc::vec::Vec::with_capacity(next);
+                let mut new_live = alloc::vec![true; next];
+                let mut new_rc: alloc::vec::Vec<i64> = alloc::vec::Vec::with_capacity(next);
+                for (i, m) in mark.iter().enumerate() {
+                    if !*m { continue; }
+                    let mut fields = self.objs.get(i).cloned().unwrap_or_default();
+                    for (_, v) in fields.iter_mut() { rw(&remap, v); }
+                    new_objs.push(fields);
+                    new_rc.push(self.obj_rc.get(i).copied().unwrap_or(1));
+                }
+                // Rewrite every root cell and handle slot.
+                for k in 0..count {
+                    if let Some(slot) = self.cells.get_mut(rbase + 1 + k) { rw(&remap, slot); }
+                }
+                let hbase = HANDLE_BASE;
+                let mut h = hbase;
+                while h < self.cells.len() {
+                    rw(&remap, &mut self.cells[h]);
+                    h += 1;
+                }
+                self.objs = new_objs;
+                self.obj_live = new_live;
+                self.obj_rc = new_rc;
+                self.obj_old = alloc::vec![false; next];
+                self.obj_roots = alloc::vec![true; next];
+                let n = next as i64;
+                self.set(regs, *r, SVal::Int(n))
+            }
             Inst::HandleNew(r, ptr, slot) => {
                 // Handle table in the cell arena: handle = base + slot, cell holds the current
                 // address. A moving collector rewrites the cell; the handle stays valid.

@@ -155,6 +155,22 @@ fn every_language_program_suite() {
         Case { lang: "cimo", progs: &[
             ("int main(){ int x = 1 < 2 ? 10 : 20; print(x); return 0; }", "10"),
         ]},
+        Case { lang: "jamo", progs: &[
+            ("int main(){ int[] a = [3,1,2]; print(a[0]+a[1]+a[2]); return 0; }", "6"),
+        ]},
+        Case { lang: "pyomo", progs: &[
+            ("def main():\n    a = [3, 1, 2]\n    print(a[0] + a[1] + a[2])\n", "6"),
+        ]},
+        Case { lang: "jsomo", progs: &[
+            ("function main(){ let a = [3,1,2]; console.log(a[0]+a[1]+a[2]) }", "6"),
+            ("function main(){ let s = \"hi\"; console.log(s) }", "hi"),
+        ]},
+        Case { lang: "komo", progs: &[
+            ("fun main(){ val a = [3,1,2]; print(a[0]+a[1]+a[2]) }", "6"),
+        ]},
+        Case { lang: "gomo", progs: &[
+            ("func main(){ a := [3,1,2]; fmt.Println(a[0]+a[1]+a[2]) }", "6"),
+        ]},
     ];
 
     suite(cases);

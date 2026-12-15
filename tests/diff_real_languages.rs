@@ -210,6 +210,12 @@ fn diff_c() {
         "int main() { int r=0; int i=0; while (i<6) { if (i%2==0) { r+=i; } else { r+=i*10; } i=i+1; } print(r); return 0; }",
         "#include <stdio.h>\nint main(){ int r=0; int i=0; while(i<6){ if(i%2==0){r+=i;}else{r+=i*10;} i=i+1;} printf(\"%d\\n\", r); return 0; }",
         "nested");
+    // struct fields (C struct, same in cimo)
+    check_c(
+        "struct P { int x; int y; };\nint main(){ struct P p; p.x=3; p.y=4; print(p.x*p.y); return 0; }",
+        "#include <stdio.h>\nstruct P { int x; int y; };\nint main(){ struct P p; p.x=3; p.y=4; printf(\"%d\\n\", p.x*p.y); return 0; }",
+        "struct");
+
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -225,6 +231,16 @@ fn diff_ruby() {
         "def fib(n)\n  if n < 2\n    return n\n  end\n  return fib(n-1) + fib(n-2)\nend\ndef main\n  puts fib(10)\nend\n",
         "def fib(n)\n  return n if n < 2\n  fib(n-1) + fib(n-2)\nend\nputs fib(10)\n",
         "ruby", &[], "rb", "fib");
+    // multi-output
+    check("rbomo",
+        "def main\n  a = 2\n  b = 3\n  puts a\n  puts b\n  puts a + b\n  puts a * b\nend\n",
+        "a = 2\nb = 3\nputs a\nputs b\nputs a + b\nputs a * b\n",
+        "ruby", &[], "rb", "multi");
+    // nested if inside a loop
+    check("rbomo",
+        "def main\n  r = 0\n  i = 0\n  while i < 6\n    if i < 3\n      r = r + i\n    else\n      r = r + i * 10\n    end\n    i = i + 1\n  end\n  puts r\nend\n",
+        "r = 0\ni = 0\nwhile i < 6\n  if i < 3\n    r = r + i\n  else\n    r = r + i * 10\n  end\n  i = i + 1\nend\nputs r\n",
+        "ruby", &[], "rb", "nested");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -236,6 +252,14 @@ fn diff_lua() {
         "function main()\n  local s = 0\n  local i = 1\n  while i <= 10 do\n    s = s + i\n    i = i + 1\n  end\n  print(s)\nend\n",
         "local s = 0\nlocal i = 1\nwhile i <= 10 do\n  s = s + i\n  i = i + 1\nend\nprint(s)\n",
         "lua5.4", &[], "lua", "sum");
+    check("lumo",
+        "function main()\n  local a = 2\n  local b = 3\n  print(a)\n  print(b)\n  print(a + b)\n  print(a * b)\nend\n",
+        "local a = 2\nlocal b = 3\nprint(a)\nprint(b)\nprint(a + b)\nprint(a * b)\n",
+        "lua5.4", &[], "lua", "multi");
+    check("lumo",
+        "function main()\n  local r = 0\n  local i = 0\n  while i < 6 do\n    if i < 3 then\n      r = r + i\n    else\n      r = r + i * 10\n    end\n    i = i + 1\n  end\n  print(r)\nend\n",
+        "local r = 0\nlocal i = 0\nwhile i < 6 do\n  if i < 3 then\n    r = r + i\n  else\n    r = r + i * 10\n  end\n  i = i + 1\nend\nprint(r)\n",
+        "lua5.4", &[], "lua", "nested");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -286,6 +310,10 @@ fn diff_php() {
         "function main() { $s = 0; $i = 1; while ($i <= 10) { $s = $s + $i; $i = $i + 1; } echo $s; }",
         "<?php $s = 0; $i = 1; while ($i <= 10) { $s = $s + $i; $i = $i + 1; } echo $s;\n",
         "php", &[], "php", "sum");
+    check("phamo",
+        "function main() { $a = 2; $b = 3; echo $a; echo $b; echo $a + $b; }",
+        "<?php $a = 2; $b = 3; echo $a, \"\\n\"; echo $b, \"\\n\"; echo $a + $b, \"\\n\";\n",
+        "php", &[], "php", "multi");
 }
 
 // ---------------------------------------------------------------------------------------------

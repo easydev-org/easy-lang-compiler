@@ -130,7 +130,10 @@ impl WasmPlugin {
     /// Run `easy_check(src)` in a fresh wasmi instance. Ok(()) when the plugin accepts (returns 0).
     pub fn check(&self, src: &str) -> Result<(), WasmError> {
         let r = crate::wasm_engine::run(self.bytes.as_slice(), src.as_bytes(), "easy_check", false)?;
-        if r < 0 { return Err(WasmError(alloc::format!("plugin `{}` rejected the program", self.name))); }
+        // `easy_check` returns 0 for accept; any non-zero (positive `reject()`=1, or negative) is a
+        // rejection. (Previously only `r < 0` was treated as error, so a plugin rejecting with the
+        // documented `reject()==1` was silently accepted.)
+        if r != 0 { return Err(WasmError(alloc::format!("plugin `{}` rejected the program", self.name))); }
         Ok(())
     }
 

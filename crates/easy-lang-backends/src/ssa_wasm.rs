@@ -1055,7 +1055,7 @@ fn emit_inst(out: &mut Vec<u8>, l: &Layout, f: &Func, ins: &Inst, clo: &mut allo
             out.push(OP_CALL); uleb(out, (l.func_base + tgt as u32) as u64);
             lset(out, lreg(l, *r));
         }
-        Inst::RecvTag(r, _) | Inst::RecvAny(r) | Inst::MapOp(r, _, _)
+        Inst::RecvTag(r, _) | Inst::RecvAny(r) | Inst::RecvMsg(r) | Inst::MapOp(r, _, _)
         | Inst::Syscall(r, _) | Inst::MemLoad(r, _) | Inst::MemLoadN(r, _, _) | Inst::MemAlloc(r, _) | Inst::AtomicOp(r, _, _) | Inst::FnAddr(r, _) | Inst::VecOp(r, _, _) | Inst::StrLenBytes(r, _) | Inst::StrCharCount(r, _) | Inst::LocalAlloc(r, _) | Inst::LocalGet(r, _, _) => { i64c(out, 0); lset(out, lreg(l, *r)); }
         Inst::LocalSet(_, _, _) => {}
         Inst::CtxSwitch(_, _) => {}
@@ -1139,9 +1139,21 @@ fn emit_inst(out: &mut Vec<u8>, l: &Layout, f: &Func, ins: &Inst, clo: &mut allo
             i64c(out, 1); out.push(OP_I64_ADD);
             out.push(OP_I64_STORE); uleb(out,3); uleb(out,0);
         }
-        Inst::TyOf(r, _) => { i64c(out, 0); lset(out, lreg(l, *r)); }
+        Inst::TyOf(r, a) => {
+            // Runtime type tag, derived from the register's static type (same convention as the
+            // native backend and the interpreter: 0 int, 1 bool, 3 other). Previously this emitted
+            // 0 unconditionally, so `ty_of(true)` returned 0 instead of 1 — a silent wrong answer.
+            let tag: i64 = match f.types.get(*a as usize) {
+                Some(easy_lang_ir::Ty::Bool) => 1,
+                Some(easy_lang_ir::Ty::I64) | Some(easy_lang_ir::Ty::I32)
+                | Some(easy_lang_ir::Ty::I16) | Some(easy_lang_ir::Ty::I8) => 0,
+                Some(_) => 3,
+                None => 0,
+            };
+            i64c(out, tag);
+            lset(out, lreg(l, *r));
+        }
         Inst::SendMsgTo(_, _) => { }
-        Inst::RecvMsg(r) => { i64c(out, 0); lset(out, lreg(l, *r)); }
         Inst::CallExtern(_, _, _) => { return Err("ssa: unresolved extern call (link before codegen)".into()); }
         Inst::Print(a) => {
             if l.str_set.contains(a) {
@@ -1421,7 +1433,7 @@ pub fn ssa_wasm_supported(p: &Program) -> bool {
             Inst::NewAgg(..) | Inst::AggGet(..) | Inst::AggSet(..)
             | Inst::MakeThunk(..) | Inst::Force(..)
             | Inst::ArrOp(..)
-            | Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) | Inst::ObjRelease(..) | Inst::ObjRetain(..) | Inst::ObjRoot(..) | Inst::Schedule(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MapOp(..)
+            | Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) | Inst::ObjRelease(..) | Inst::ObjRetain(..) | Inst::ObjRoot(..) | Inst::Schedule(..) | Inst::SendMsg(..) | Inst::RecvMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MapOp(..)
             | Inst::Syscall(..) | Inst::MemLoad(..) | Inst::MemLoadN(..) | Inst::MemStore(..) | Inst::MemStoreN(..) | Inst::MemAlloc(..) | Inst::AtomicOp(..) | Inst::FnAddr(..) | Inst::CtxSwitch(..) | Inst::VecOp(..) | Inst::StrLenBytes(..) | Inst::StrCharCount(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..))))
     })
 }

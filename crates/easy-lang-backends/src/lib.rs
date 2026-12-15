@@ -63,6 +63,15 @@ impl Backend for WasmSsaBackend {
     fn supports_program(&self, p: &Program) -> bool {
         crate::ssa_wasm::ssa_wasm_supported(p)
     }
+    /// The wasm subset: ints/bools/strings/lists/dicts/records/arrays/calls/closures/print. It
+    /// cannot encode messaging, syscalls, raw linear memory, atomics, fibers, lazy thunks, or
+    /// functional maps — declaring that makes `missing_features` explain *why* a program is
+    /// rejected instead of a vague "no backend can encode this program".
+    fn supported_features(&self) -> alloc::collections::BTreeSet<easy_lang_backend_core::Feature> {
+        use easy_lang_backend_core::Feature::*;
+        [ScalarArith, ControlFlow, Call, Print, Strings, Lists, Dicts, Records,
+         Arrays, Closures, Generators].into_iter().collect()
+    }
     fn compile(&self, program: &Program) -> Result<Vec<u8>, String> {
         crate::ssa_wasm::SsaWasmBackend.compile_ssa(program)
     }

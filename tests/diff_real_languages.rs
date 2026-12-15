@@ -873,12 +873,16 @@ fn strip_ansi(s: &str) -> String {
 #[test]
 fn diff_elm() {
     // Pure arithmetic both can evaluate: 20 + 22 = 42.
-    let mine = ours("elomo", "int main() { print(20 + 22); return 0 }").unwrap();
-    match elm_repl_eval("20 + 22") {
-        None => eprintln!("skip elm"),
-        Some(real) => {
-            let mine_v = mine.join(",");
-            assert_eq!(mine_v.trim(), real.trim(), "elomo / arith: our output != elm repl output");
+    // several pure-arithmetic expressions both can evaluate
+    for (i, expr) in ["20 + 22", "7 * 6", "100 - 58", "(3 + 4) * 6"].iter().enumerate() {
+        let src = format!("int main() {{ print({}); return 0 }}", expr);
+        let mine = ours("elomo", &src).unwrap();
+        match elm_repl_eval(expr) {
+            None => { eprintln!("skip elm"); return; }
+            Some(real) => {
+                let mine_v = mine.join(",");
+                assert_eq!(mine_v.trim(), real.trim(), "elomo / arith #{} ({}): mismatch", i, expr);
+            }
         }
     }
 }
@@ -913,5 +917,11 @@ fn diff_fsharp() {
     match fsharp_ref("let sq x = x * x\nprintfn \"%A\" (sq 7)\n", "fs2") {
         None => eprintln!("skip f#"),
         Some(real) => assert_eq!(mine2, real, "fsimo / sq: our output != F# output"),
+    }
+    // three-function composition: add then sq => (2+3)^2 = 25
+    let mine3 = ours("fsimo", "let add a b = a + b\n\nlet sq x = x * x\n\nlet main () = printfn \"%A\" (sq (add 2 3))\n").unwrap();
+    match fsharp_ref("let add a b = a + b\nlet sq x = x * x\nprintfn \"%A\" (sq (add 2 3))\n", "fs3") {
+        None => eprintln!("skip f#"),
+        Some(real) => assert_eq!(mine3, real, "fsimo / compose: our output != F# output"),
     }
 }

@@ -1006,6 +1006,18 @@ fn diff_typescript() {
         None => eprintln!("skip ts"),
         Some(real) => assert_eq!(mine_ho, real, "tsamo / higher-order: our output != tsc+node output"),
     }
+    // nested if-in-loop => 123
+    let mine_n = ours("tsamo", "function main(): void { let r = 0; let i = 0; while (i < 6) { if (i < 3) { r = r + i } else { r = r + i * 10 } i = i + 1 } console.log(r) }").unwrap();
+    match ts_ref("let r = 0; for (let i = 0; i < 6; i = i + 1) { if (i < 3) { r = r + i } else { r = r + i * 10 } } console.log(r);\n", "nested") {
+        None => eprintln!("skip ts"),
+        Some(real) => assert_eq!(mine_n, real, "tsamo / nested: our output != tsc+node output"),
+    }
+    // early return guard => 0, 14
+    let mine_e = ours("tsamo", "function check(n: number): number { if (n < 0) { return 0 } return n * 2 }\nfunction main(): void { console.log(check(-5)); console.log(check(7)) }").unwrap();
+    match ts_ref("function check(n: number): number { if (n < 0) { return 0 } return n * 2 }\nconsole.log(check(-5)); console.log(check(7));\n", "early") {
+        None => eprintln!("skip ts"),
+        Some(real) => assert_eq!(mine_e, real, "tsamo / early: our output != tsc+node output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1234,6 +1246,24 @@ fn diff_zig() {
         "fn add(a: i64, b: i64) i64 { return a + b; }\nfn sq(x: i64) i64 { return x * x; }\npub fn main() void { print(sq(add(2, 3))); }",
         "const std = @import(\"std\");\nfn add(a: i64, b: i64) i64 { return a + b; }\nfn sq(x: i64) i64 { return x * x; }\npub fn main() void { std.debug.print(\"{}\\n\", .{sq(add(2, 3))}); }\n",
         "zig", &[], "zig", "z4");
+    // nested if-in-loop => 123
+    let mine4 = ours("zimo", "pub fn main() void { var r = 0; var i = 0; while (i < 6) { if (i < 3) { r = r + i; } else { r = r + i * 10; } i = i + 1; } print(r); }").unwrap();
+    match zig_ref("const std = @import(\"std\");\npub fn main() void { var r: i64 = 0; var i: i64 = 0; while (i < 6) { if (i < 3) { r = r + i; } else { r = r + i * 10; } i = i + 1; } std.debug.print(\"{}\\n\", .{r}); }\n", "z4") {
+        None => eprintln!("skip zig"),
+        Some(real) => assert_eq!(mine4, real, "zimo / nested: our output != zig output"),
+    }
+    // early return guard => 0, 14
+    let mine5 = ours("zimo", "fn check(n: i64) i64 { if (n < 0) { return 0; } return n * 2; }\npub fn main() void { print(check(-5)); print(check(7)); }").unwrap();
+    match zig_ref("const std = @import(\"std\");\nfn check(n: i64) i64 { if (n < 0) { return 0; } return n * 2; }\npub fn main() void { std.debug.print(\"{}\\n\", .{check(-5)}); std.debug.print(\"{}\\n\", .{check(7)}); }\n", "z5") {
+        None => eprintln!("skip zig"),
+        Some(real) => assert_eq!(mine5, real, "zimo / early: our output != zig output"),
+    }
+    // multi-function composition => 25
+    let mine6 = ours("zimo", "fn add(a: i64, b: i64) i64 { return a + b; }\nfn sq(x: i64) i64 { return x * x; }\npub fn main() void { print(sq(add(2, 3))); }").unwrap();
+    match zig_ref("const std = @import(\"std\");\nfn add(a: i64, b: i64) i64 { return a + b; }\nfn sq(x: i64) i64 { return x * x; }\npub fn main() void { std.debug.print(\"{}\\n\", .{sq(add(2, 3))}); }\n", "z6") {
+        None => eprintln!("skip zig"),
+        Some(real) => assert_eq!(mine6, real, "zimo / compose: our output != zig output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1685,6 +1715,24 @@ fn diff_fsharp() {
     match fsharp_ref("let add a b = a + b\nlet sq x = x * x\nprintfn \"%A\" (sq (add 2 3))\n", "fs3") {
         None => eprintln!("skip f#"),
         Some(real) => assert_eq!(mine3, real, "fsimo / compose: our output != F# output"),
+    }
+    // multi-function composition: sq(add(2,3)) = 25
+    let m4 = ours("fsimo", "let add a b = a + b\n\nlet sq x = x * x\n\nlet main () = printfn \"%A\" (sq (add 2 3))\n").unwrap();
+    match fsharp_ref("let add a b = a + b\nlet sq x = x * x\nprintfn \"%A\" (sq (add 2 3))\n", "fs4") {
+        None => eprintln!("skip f#"),
+        Some(real) => assert_eq!(m4, real, "fsimo / compose: our output != F# output"),
+    }
+    // nested conditional: cls(5)+cls(15)+cls(-3) = 1+2+0 = 3
+    let m5 = ours("fsimo", "let cls x = if x > 10 then 2 else if x > 0 then 1 else 0\n\nlet main () = printfn \"%A\" (cls 5 + cls 15 + cls (-3))\n").unwrap();
+    match fsharp_ref("let cls x = if x > 10 then 2 else if x > 0 then 1 else 0\nprintfn \"%A\" (cls 5 + cls 15 + cls (-3))\n", "fs5") {
+        None => eprintln!("skip f#"),
+        Some(real) => assert_eq!(m5, real, "fsimo / nested: our output != F# output"),
+    }
+    // recursive factorial = 120
+    let m6 = ours("fsimo", "let rec fact n = if n < 2 then 1 else n * fact (n - 1)\n\nlet main () = printfn \"%A\" (fact 5)\n").unwrap();
+    match fsharp_ref("let rec fact n = if n < 2 then 1 else n * fact (n - 1)\nprintfn \"%A\" (fact 5)\n", "fs6") {
+        None => eprintln!("skip f#"),
+        Some(real) => assert_eq!(m6, real, "fsimo / fact: our output != F# output"),
     }
 }
 

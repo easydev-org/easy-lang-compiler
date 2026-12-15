@@ -64,11 +64,22 @@ fn generics_monomorphize_distinct_instantiations() {
 
 #[test]
 fn beam_style_actor_messaging() {
-    // Erlang/Elixir demos lower `send(tag, v)` / `receive(tag)` to the real BEAM-style mailbox
-    // (SendMsg / RecvTag). A message sent with tag "ping" is received and prints `ping=42`.
-    let eramo = match load("eramo", "erl") { Some(l) => l, None => { eprintln!("skip"); return; } };
-    let src = "fn main() { send(\"ping\", 42); let m = receive(\"ping\"); print(m) }";
-    let p = eramo.lower_ssa(src).expect("lower");
+    // The BEAM-style mailbox is a real IR capability (`SendMsg`/`RecvTag`), not a per-demo sugar:
+    // a message tagged "ping" with value 42 is received by tag and printed `ping=42`. This verifies
+    // the capability directly (the Erlang/Elixir frontends now use their real syntax, which no
+    // longer carries a `send(...)` helper).
+    use easy_lang_ir::{FnBuilder, ProgramBuilder};
+    let mut f = FnBuilder::new("main", &[]);
+    let tag = f.const_str("ping");
+    let v = f.const_i64(42);
+    f.send_msg(tag, v);
+    let got = f.recv_tag(tag);
+    f.print(got);
+    let z = f.const_i64(0);
+    f.ret(z);
+    let mut pb = ProgramBuilder::new();
+    pb.add(f.finish());
+    let p = pb.build().unwrap();
     let out = easy_lang_frontends::ssa::Interp::run_program(&p).expect("run");
     assert_eq!(out, vec!["ping=42".to_string()], "BEAM-style mailbox");
 }

@@ -67,9 +67,9 @@ fn zimo_runs() {
 
 #[test]
 fn nimo_runs() {
-    let src = "proc add(a: int, b: int) -> int { return a + b }\nproc main() { echo(add(30, 12)) }";
+    let src = "proc add(a, b: int): int =\n  return a + b\n\nproc main() =\n  echo add(50, 5)\n";
     match run("nimo", src) {
-        Some(out) => assert_eq!(out.join(","), "42", "nimo"),
+        Some(out) => assert_eq!(out.join(","), "55", "nimo"),
         None => eprintln!("skip: nimo.wasm not built"),
     }
 }
@@ -149,9 +149,9 @@ fn lumo_runs() {
 
 #[test]
 fn eramo_runs() {
-    let src = "fn main() { var s = 0; var i = 1; while (i <= 7) { s += i; i = i + 1 } print(s) }";
+    let src = "-module(d).\nadd(A, B) -> A + B.\nmain() -> io:format(\"~p\", [add(50, 5)]).";
     match run("eramo", src) {
-        Some(out) => assert_eq!(out.join(","), "28", "eramo"),
+        Some(out) => assert_eq!(out.join(","), "55", "eramo"),
         None => eprintln!("skip: eramo.wasm not built"),
     }
 }
@@ -167,9 +167,9 @@ fn eximo_runs() {
 
 #[test]
 fn hamo_runs() {
-    let src = "int main() { int s = 0; int i = 1; while (i <= 9) { s += i; i = i + 1 } print(s); return 0 }";
+    let src = "add a b = a + b\n\nmain = print (add 50 5)\n";
     match run("hamo", src) {
-        Some(out) => assert_eq!(out.join(","), "45", "hamo"),
+        Some(out) => assert_eq!(out.join(","), "55", "hamo"),
         None => eprintln!("skip: hamo.wasm not built"),
     }
 }
@@ -205,9 +205,9 @@ fn clomo_runs() {
 
 #[test]
 fn pamo_runs() {
-    let src = "function add(a: int, b: int) -> int { return a + b }\nprocedure main() { writeln(add(40, 2)) }";
+    let src = "procedure main();\nvar s, i: integer;\nbegin\n  s := 0;\n  i := 1;\n  while i <= 10 do\n  begin\n    s := s + i;\n    i := i + 1\n  end;\n  writeln(s)\nend;";
     match run("pamo", src) {
-        Some(out) => assert_eq!(out.join(","), "42", "pamo"),
+        Some(out) => assert_eq!(out.join(","), "55", "pamo"),
         None => eprintln!("skip: pamo.wasm not built"),
     }
 }

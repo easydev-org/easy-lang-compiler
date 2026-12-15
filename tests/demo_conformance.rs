@@ -26,7 +26,8 @@ fn run(name: &str, src: &str) -> Option<Vec<String>> {
 
 /// Languages with a REAL dedicated parser (not the shared brace config).
 fn has_real_parser(name: &str) -> bool {
-    matches!(name, "rkimo" | "clomo" | "pyomo" | "rbomo" | "lumo" | "jumo" | "eximo" | "cimo")
+    matches!(name, "rkimo" | "clomo" | "pyomo" | "rbomo" | "lumo" | "jumo" | "eximo"
+                 | "cimo" | "pamo" | "eramo" | "nimo" | "hamo")
 }
 
 macro_rules! conformance {
@@ -81,6 +82,16 @@ conformance!(conf_rumo, "rumo",
     "fn main() { let mut s = 0; let mut i = 1; while (i <= 10) { s = s + i; i = i + 1; } println(s); }");
 conformance!(conf_zimo, "zimo",
     "fn main() { var s = 0; var i = 1; while (i <= 10) { s = s + i; i = i + 1; } print(s); }");
+
+// ---- newly real-parsed languages (MUST pass) ----
+conformance!(conf_pamo, "pamo",
+    "procedure main();\nvar s, i: integer;\nbegin\n  s := 0;\n  i := 1;\n  while i <= 10 do\n  begin\n    s := s + i;\n    i := i + 1\n  end;\n  writeln(s)\nend;");
+conformance!(conf_eramo, "eramo",
+    "-module(d).\nadd(A, B) -> A + B.\nmain() -> io:format(\"~p\", [add(50, 5)]).");
+conformance!(conf_nimo, "nimo",
+    "proc add(a, b: int): int =\n  return a + b\n\nproc main() =\n  echo add(50, 5)\n");
+conformance!(conf_hamo, "hamo",
+    "add a b = a + b\n\nmain = print (add 50 5)\n");
 
 /// The whole point: a single test that reports which real-parser languages are done.
 #[test]

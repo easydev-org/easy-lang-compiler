@@ -38,7 +38,7 @@ fn rumo_native_matches() { check("rumo", "fn add(a: int, b: int) -> int { return
 fn zimo_native_matches() { check("zimo", "fn main() { var s = 0; var i = 1; while (i <= 5) { s += i; i = i + 1; } print(s); }", "15"); }
 
 #[test]
-fn nimo_native_matches() { check("nimo", "proc add(a: int, b: int) -> int { return a + b }\nproc main() { echo(add(30, 12)) }", "42"); }
+fn nimo_native_matches() { check("nimo", "proc add(a, b: int): int =\n  return a + b\n\nproc main() =\n  echo add(50, 5)\n", "55"); }
 
 #[test]
 fn pyomo_native_matches() { check("pyomo", "def fib(n):\n    if n < 2:\n        return n\n    return fib(n-1) + fib(n-2)\n\ndef main():\n    print(fib(10))\n", "55"); }
@@ -65,13 +65,16 @@ fn elomo_native_matches() { check("elomo", "int main() { int s = 0; int i = 1; w
 fn lumo_native_matches() { check("lumo", "function main()\n  print(42)\nend\n", "42"); }
 
 #[test]
-fn eramo_native_matches() { check("eramo", "fn main() { var s = 0; var i = 1; while (i <= 7) { s += i; i = i + 1 } print(s) }", "28"); }
+fn eramo_native_matches() { check("eramo", "-module(d).\nadd(A, B) -> A + B.\nmain() -> io:format(\"~p\", [add(50, 5)]).", "55"); }
 
 #[test]
 fn eximo_native_matches() { check("eximo", "def main\n  s = 0\n  i = 1\n  while i <= 8\n    s = s + i\n    i = i + 1\n  end\n  IO.puts s\nend\n", "36"); }
 
 #[test]
-fn hamo_native_matches() { check("hamo", "int main() { int s = 0; int i = 1; while (i <= 9) { s += i; i = i + 1 } print(s); return 0 }", "45"); }
+fn hamo_native_matches() { check("hamo", "add a b = a + b
+
+main = print (add 50 5)
+", "55"); }
 
 #[test]
 fn ocamo_native_matches() { check("ocamo", "let main() { let s = 0; let i = 1; while (i <= 4) { let_mut s = s + i; let_mut i = i + 1 } print(s) }", "10"); }
@@ -83,7 +86,18 @@ fn rkimo_native_matches() { check("rkimo", "(define (add a b) (+ a b))\n(define 
 fn clomo_native_matches() { check("clomo", "(defn add [a b] (+ a b))\n(defn main [] (println (add 40 2)))", "42"); }
 
 #[test]
-fn pamo_native_matches() { check("pamo", "function add(a: int, b: int) -> int { return a + b }\nprocedure main() { writeln(add(40, 2)) }", "42"); }
+fn pamo_native_matches() { check("pamo", "procedure main();
+var s, i: integer;
+begin
+  s := 0;
+  i := 1;
+  while i <= 10 do
+  begin
+    s := s + i;
+    i := i + 1
+  end;
+  writeln(s)
+end;", "55"); }
 
 #[test]
 fn jumo_native_matches() { check("jumo", "function main()\n  println(42)\nend\n", "42"); }

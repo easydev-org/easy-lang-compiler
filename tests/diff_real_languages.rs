@@ -145,6 +145,17 @@ fn diff_python() {
         "class BaseEx(Exception):\n    pass\nclass SubEx(BaseEx):\n    pass\ndef main():\n    try:\n        raise SubEx\n    except BaseEx as e:\n        print(1)\n    finally:\n        print(9)\n    print(2)\n",
         "class BaseEx(Exception): pass\nclass SubEx(BaseEx): pass\ndef main():\n    try:\n        raise SubEx()\n    except BaseEx as e:\n        print(1)\n    finally:\n        print(9)\n    print(2)\nmain()\n",
         "python3", &[], "py", "exception-subtype");
+    // NO catch-all: raising SubEx is NOT caught by an UNRELATED type OtherEx (both extend Exception),
+    // so only finally runs (9) and the exception propagates — no "1", no "2".
+    check("pyomo",
+        "class SubEx(Exception):\n    pass\nclass OtherEx(Exception):\n    pass\ndef main():\n    try:\n        raise SubEx\n    except OtherEx as e:\n        print(1)\n    finally:\n        print(9)\n    print(2)\n",
+        "class SubEx(Exception): pass\nclass OtherEx(Exception): pass\ndef main():\n    try:\n        raise SubEx()\n    except OtherEx as e:\n        print(1)\n    finally:\n        print(9)\n    print(2)\ntry:\n    main()\nexcept Exception:\n    pass\n",
+        "python3", &[], "py", "exception-no-catchall");
+    // A real base (Exception) DOES catch the subclass: 1, 9, 2.
+    check("pyomo",
+        "class SubEx(Exception):\n    pass\ndef main():\n    try:\n        raise SubEx\n    except Exception as e:\n        print(1)\n    finally:\n        print(9)\n    print(2)\n",
+        "class SubEx(Exception): pass\ndef main():\n    try:\n        raise SubEx()\n    except Exception as e:\n        print(1)\n    finally:\n        print(9)\n    print(2)\nmain()\n",
+        "python3", &[], "py", "exception-base-catches");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -168,6 +179,10 @@ fn diff_javascript() {
         "function main() { let t = 0; let i = 1; while (i <= 5) { t = t + i * i; i = i + 1 } console.log(t); }",
         "let t = 0; let i = 1; while (i <= 5) { t = t + i * i; i = i + 1 } console.log(t);",
         "node", &[], "js", "squares");
+    check("jsomo",
+        "function check(n) { if (n < 0) { return 0 } return n * 2 }\nfunction main() { console.log(check(-5)); console.log(check(7)) }",
+        "function check(n){ if (n<0){return 0} return n*2 } console.log(check(-5)); console.log(check(7));",
+        "node", &[], "js", "early");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -322,6 +337,11 @@ fn diff_c() {
         "#include <stdio.h>\nstruct P { int x; int y; };\nint main(){ struct P p; p.x=3; p.y=4; printf(\"%d\\n\", p.x*p.y); return 0; }",
         "struct");
 
+    // early return (guard clause) => 0, 14
+    check_c(
+        "int check(int n){ if (n < 0) { return 0; } return n * 2; }\nint main(){ print(check(-5)); print(check(7)); return 0; }",
+        "#include <stdio.h>\nint check(int n){ if (n < 0) { return 0; } return n * 2; }\nint main(){ printf(\"%d\\n\", check(-5)); printf(\"%d\\n\", check(7)); return 0; }",
+        "early");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -352,6 +372,10 @@ fn diff_ruby() {
         "def main\n  a = \"ab\"\n  b = \"cd\"\n  puts a + b\nend\n",
         "a = \"ab\"; b = \"cd\"; puts a + b\n",
         "ruby", &[], "rb", "string");
+    check("rbomo",
+        "def check(n)\n  if n < 0\n    return 0\n  end\n  return n * 2\nend\ndef main\n  puts check(-5)\n  puts check(7)\nend\n",
+        "def check(n); return 0 if n < 0; n*2; end\nputs check(-5); puts check(7)\n",
+        "ruby", &[], "rb", "early");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -381,6 +405,10 @@ fn diff_lua() {
         "function main()\n  local a = \"ab\"\n  local b = \"cd\"\n  print(a .. b)\nend\n",
         "a = \"ab\"; b = \"cd\"; print(a .. b)\n",
         "lua5.4", &[], "lua", "concat");
+    check("lumo",
+        "function check(n)\n  if n < 0 then\n    return 0\n  end\n  return n * 2\nend\nfunction main()\n  print(check(-5))\n  print(check(7))\nend\n",
+        "function check(n) if n<0 then return 0 end return n*2 end\nprint(check(-5)); print(check(7))\n",
+        "lua5.4", &[], "lua", "early");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -773,6 +801,10 @@ fn diff_elixir() {
         "def add(a, b)\n  return a + b\nend\ndef sq(x)\n  return x * x\nend\ndef main\n  IO.puts sq(add(2, 3))\nend\n",
         "defmodule T do\n  def add(a, b), do: a + b\n  def sq(x), do: x * x\nend\nIO.puts T.sq(T.add(2, 3))\n",
         "elixir", &[], "exs", "exs4");
+    check("eximo",
+        "def check(n)\n  if n < 0\n    return 0\n  end\n  return n * 2\nend\ndef main\n  IO.puts check(-5)\n  IO.puts check(7)\nend\n",
+        "defmodule T do\n  def check(n) do\n    if n < 0, do: (0), else: n * 2\n  end\nend\nIO.puts T.check(-5)\nIO.puts T.check(7)\n",
+        "elixir", &[], "exs", "early");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -847,6 +879,10 @@ fn diff_nim() {
         "proc main() =\n  let a = \"ab\"\n  let b = \"cd\"\n  echo a & b\n",
         "proc main() =\n  let a = \"ab\"\n  let b = \"cd\"\n  echo a & b\n\nmain()\n",
         "concat");
+    check_nim(
+        "proc check(n: int): int =\n  if n < 0:\n    return 0\n  return n * 2\n\nproc main() =\n  echo check(-5)\n  echo check(7)\n",
+        "proc check(n: int): int =\n  if n < 0:\n    return 0\n  return n * 2\n\nproc main() =\n  echo check(-5)\n  echo check(7)\n\nmain()\n",
+        "early");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1049,9 +1085,9 @@ fn diff_kotlin() {
         None => eprintln!("skip kotlin"),
         Some(real) => assert_eq!(mine8, real, "komo / poly: our output != kotlin output"),
     }
-    // try/catch: catch runs then control continues => 100, 200
-    let mine9 = ours("komo", "fun main() { try { throw 7 } catch (e: Int) { println(100) }; println(200) }").unwrap();
-    match kotlin_ref("fun main() { try { throw RuntimeException(\"x\") } catch (e: Exception) { println(100) }; println(200) }\n", "k9") {
+    // try/catch: catch runs then control continues => 100, 200 (matched exception type AppEx)
+    let mine9 = ours("komo", "class AppEx { }\nfun main() { try { throw \"AppEx\" } catch (e: AppEx) { println(100) }; println(200) }").unwrap();
+    match kotlin_ref("class AppEx : Exception()\nfun main() { try { throw AppEx() } catch (e: AppEx) { println(100) }; println(200) }\n", "k9") {
         None => eprintln!("skip kotlin"),
         Some(real) => assert_eq!(mine9, real, "komo / try: our output != kotlin output"),
     }

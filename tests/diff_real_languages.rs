@@ -400,3 +400,18 @@ fn diff_elixir() {
         "s = Enum.sum(1..10)\nIO.puts s\n",
         "elixir", &[], "exs", "sum");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Haskell — truth: runghc.  Our hamo is the same surface: `f x = e`, `main = print (...)`.
+// ---------------------------------------------------------------------------------------------
+#[test]
+fn diff_haskell() {
+    check("hamo",
+        "add a b = a + b\n\nmain = print (add 40 2)\n",
+        "add a b = a + b\nmain = print (add 40 2)\n",
+        "runghc", &[], "hs", "add");
+    check("hamo",
+        "sq x = x * x\n\nmain = print (sq 7)\n",
+        "sq x = x * x\nmain = print (sq 7)\n",
+        "runghc", &[], "hs", "sq");
+}

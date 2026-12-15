@@ -105,6 +105,11 @@ fn diff_python() {
         "def main():\n    s = \"abc\"\n    print(s)\n    print(len(s))\n",
         "s = \"abc\"\nprint(s)\nprint(len(s))\n",
         "python3", &[], "py", "strlen");
+    // string concatenation + length arithmetic
+    check("pyomo",
+        "def main():\n    a = \"ab\"\n    b = \"cd\"\n    print(a + b)\n    print(len(a) + len(b))\n",
+        "a = \"ab\"\nb = \"cd\"\nprint(a + b)\nprint(len(a) + len(b))\n",
+        "python3", &[], "py", "concat");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -170,6 +175,11 @@ fn diff_go() {
         "type P struct { n int }\nfunc (p P) sum() int { s := 0; i := 0; for i < p.n { s = s + i; i = i + 1 }; return s }\nfunc main() { p := P{5}; fmt.Println(p.sum()) }",
         "package main\nimport \"fmt\"\ntype P struct { n int }\nfunc (p P) sum() int { s := 0; i := 0; for i < p.n { s = s + i; i = i + 1 }; return s }\nfunc main() { p := P{5}; fmt.Println(p.sum()) }\n",
         "go", &["run"], "go", "method-loop");
+    // string concatenation + len arithmetic => "abcd", 4
+    check("gomo",
+        "func main() { a := \"ab\"; b := \"cd\"; fmt.Println(a + b); fmt.Println(len(a) + len(b)) }",
+        "package main\nimport \"fmt\"\nfunc main() { a := \"ab\"; b := \"cd\"; fmt.Println(a + b); fmt.Println(len(a) + len(b)) }\n",
+        "go", &["run"], "go", "string");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -469,6 +479,42 @@ fn diff_java() {
         let real3: Vec<String> = String::from_utf8_lossy(&o3.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         assert_eq!(mine3, real3, "jamo / early-return: our output != java output");
     }
+
+    // string concatenation + length arithmetic => "abcd", 4
+    let ours4 = "int main(){ String a = \"ab\"; String b = \"cd\"; print(a + b); print(len(a) + len(b)); return 0; }";
+    let pj4 = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let mine4 = easy_lang_frontends::ssa::Interp::run_program(&pj4.lower_ssa(ours4).unwrap()).unwrap();
+    std::fs::write("/tmp/Main4.java", "public class Main4 { public static void main(String[] a){ String x=\"ab\", y=\"cd\"; System.out.println(x+y); System.out.println(x.length()+y.length()); } }\n").unwrap();
+    let c4 = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main4.java").output().unwrap();
+    if c4.status.success() {
+        let o4 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main4").output().unwrap();
+        let real4: Vec<String> = String::from_utf8_lossy(&o4.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine4, real4, "jamo / string-concat: our output != java output");
+    }
+
+    // inheritance: subclass inherits a base method and overrides another.
+    let ours5 = "class A { int x; int val() { return 10; } };\nclass B extends A { int twice() { return this.val() * 2; } };\nint main(){ B b; print(b.twice()); return 0; }";
+    let pj5 = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let mine5 = easy_lang_frontends::ssa::Interp::run_program(&pj5.lower_ssa(ours5).unwrap()).unwrap();
+    std::fs::write("/tmp/Main5.java", "public class Main5 { static class A { int x; int val(){ return 10; } } static class B extends A { int twice(){ return val()*2; } } public static void main(String[] a){ B b = new B(); System.out.println(b.twice()); } }\n").unwrap();
+    let c5 = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main5.java").output().unwrap();
+    if c5.status.success() {
+        let o5 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main5").output().unwrap();
+        let real5: Vec<String> = String::from_utf8_lossy(&o5.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine5, real5, "jamo / inheritance: our output != java output");
+    }
+
+    // virtual dispatch: overriding method wins even through the subclass type.
+    let ours6 = "class A { int v() { return 1; } };\nclass B extends A { int v() { return 2; } };\nint main(){ B b; print(b.v()); return 0; }";
+    let pj6 = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let mine6 = easy_lang_frontends::ssa::Interp::run_program(&pj6.lower_ssa(ours6).unwrap()).unwrap();
+    std::fs::write("/tmp/Main6.java", "public class Main6 { static class A { int v(){ return 1; } } static class B extends A { int v(){ return 2; } } public static void main(String[] a){ B b = new B(); System.out.println(b.v()); } }\n").unwrap();
+    let c6 = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main6.java").output().unwrap();
+    if c6.status.success() {
+        let o6 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main6").output().unwrap();
+        let real6: Vec<String> = String::from_utf8_lossy(&o6.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine6, real6, "jamo / override: our output != java output");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -764,6 +810,24 @@ fn diff_kotlin() {
         None => eprintln!("skip kotlin"),
         Some(real) => assert_eq!(mine4, real, "komo / implicit-member: our output != kotlin output"),
     }
+    // string concat + length
+    let mine5 = ours("komo", "fun main() { val a = \"ab\"; val b = \"cd\"; println(a + b); println(len(a) + len(b)) }").unwrap();
+    match kotlin_ref("fun main() { val a = \"ab\"; val b = \"cd\"; println(a + b); println(a.length + b.length) }\n", "k5") {
+        None => eprintln!("skip kotlin"),
+        Some(real) => assert_eq!(mine5, real, "komo / string: our output != kotlin output"),
+    }
+    // inheritance + virtual override => 2
+    let mine6 = ours("komo", "open class A { open fun v(): Int { return 1 } }\nclass B : A() { override fun v(): Int { return 2 } }\nfun main() { val b = B(); println(b.v()) }").unwrap();
+    match kotlin_ref("open class A { open fun v(): Int { return 1 } }\nclass B : A() { override fun v(): Int { return 2 } }\nfun main() { val b = B(); println(b.v()) }\n", "k6") {
+        None => eprintln!("skip kotlin"),
+        Some(real) => assert_eq!(mine6, real, "komo / override: our output != kotlin output"),
+    }
+    // inherited method calling base => 20
+    let mine7 = ours("komo", "open class A { fun base(): Int { return 10 } }\nclass B : A() { fun twice(): Int { return base() * 2 } }\nfun main() { val b = B(); println(b.twice()) }").unwrap();
+    match kotlin_ref("open class A { fun base(): Int { return 10 } }\nclass B : A() { fun twice(): Int { return base() * 2 } }\nfun main() { val b = B(); println(b.twice()) }\n", "k7") {
+        None => eprintln!("skip kotlin"),
+        Some(real) => assert_eq!(mine7, real, "komo / inherit: our output != kotlin output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1020,6 +1084,18 @@ fn diff_csharp() {
 
     let ms = ours("chamo", "int main() { print(\"hi\"); return 0; }").unwrap();
     match csharp_ref("class P { static void Main() { System.Console.WriteLine(\"hi\"); } }\n", "cs5") { None => eprintln!("skip"), Some(real) => assert_eq!(ms, real, "chamo / str2"), }
+    // string concat + length
+    let ms2 = ours("chamo", "int main() { string a = \"ab\"; string b = \"cd\"; print(a + b); print(len(a) + len(b)); return 0; }").unwrap();
+    match csharp_ref("class P { static void Main() { string a = \"ab\"; string b = \"cd\"; System.Console.WriteLine(a + b); System.Console.WriteLine(a.Length + b.Length); } }\n", "cs6") {
+        None => eprintln!("skip c#"),
+        Some(real) => assert_eq!(ms2, real, "chamo / string: our output != C# output"),
+    }
+    // inheritance + virtual override => 2
+    let ms3 = ours("chamo", "class A { public virtual int v() { return 1; } };\nclass B : A { public override int v() { return 2; } };\nint main(){ B b; print(b.v()); return 0; }").unwrap();
+    match csharp_ref("class A { public virtual int v() { return 1; } }\nclass B : A { public override int v() { return 2; } }\nclass P { static void Main() { B b = new B(); System.Console.WriteLine(b.v()); } }\n", "cs7") {
+        None => eprintln!("skip c#"),
+        Some(real) => assert_eq!(ms3, real, "chamo / override: our output != C# output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1195,6 +1271,12 @@ fn diff_cpp_methods() {
     match cpp_ref("#include <cstdio>\nclass P { public: int x; int sq() { return x * x; } int quad() { return this->sq() * this->sq(); } };\nint main(){ P p; p.x=2; printf(\"%d\\n\", p.quad()); return 0; }\n", "cpx3") {
         None => eprintln!("skip c++"),
         Some(real) => assert_eq!(m3, real, "cimo / two-methods: our output != g++ output"),
+    }
+    // string concatenation + length (std::string) => "abcd", 4
+    let m5 = ours("cimo", "int main(){ String a = \"ab\"; String b = \"cd\"; String c = a + b; print(c); print(len(c)); return 0; }").unwrap();
+    match cpp_ref("#include <cstdio>\n#include <string>\nint main(){ std::string a=\"ab\", b=\"cd\"; std::string c=a+b; printf(\"%s\\n\", c.c_str()); printf(\"%d\\n\", (int)c.size()); return 0; }\n", "cpx5") {
+        None => eprintln!("skip c++"),
+        Some(real) => assert_eq!(m5, real, "cimo / string-concat: our output != g++ output"),
     }
     // method with a loop (nested control flow): sum 0..n
     let m4 = ours("cimo", "class P { int n; int sum() { int s = 0; int i = 0; while (i < this.n) { s = s + i; i = i + 1; } return s; } };\nint main(){ P p; p.n=5; print(p.sum()); return 0; }").unwrap();

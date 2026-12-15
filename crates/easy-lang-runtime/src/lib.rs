@@ -1123,7 +1123,9 @@ impl Interp {
                 self.set(regs, *r, SVal::Int(base as i64))
             }
             Inst::AtomicOp(r, op, args) => {
-                let addr = self.get(regs, args[0])?.as_int()? as usize;
+                if matches!(op, easy_lang_ir::AtomicOp::Fence) { self.set(regs, *r, SVal::Int(0))?; }
+                else {
+                let addr = match args.first() { Some(a) => self.get(regs, *a)?.as_int()? as usize, None => 0 };
                 let get = |m: &alloc::vec::Vec<u8>, a: usize| -> i64 {
                     let mut b = [0u8; 8];
                     for k in 0..8 { b[k] = m.get(a + k).copied().unwrap_or(0); }
@@ -1141,8 +1143,11 @@ impl Interp {
                     AtomicOp::Sub => { let v = self.get(regs, args[1])?.as_int()?; let old = get(&self.mem, addr); put(&mut self.mem, addr, old.wrapping_sub(v)); old }
                     AtomicOp::Xchg => { let v = self.get(regs, args[1])?.as_int()?; let old = get(&self.mem, addr); put(&mut self.mem, addr, v); old }
                     AtomicOp::Cas => { let expect = self.get(regs, args[1])?.as_int()?; let new = self.get(regs, args[2])?.as_int()?; let old = get(&self.mem, addr); if old == expect { put(&mut self.mem, addr, new); } old }
+                    AtomicOp::Fence => 0, // interpreter is single-threaded; a fence is a no-op
                 };
-                self.set(regs, *r, SVal::Int(out))
+                self.set(regs, *r, SVal::Int(out))?
+                }
+                Ok(())
             }
             Inst::FnAddr(r, _) => { self.set(regs, *r, SVal::Int(0)) }
             Inst::CtxSwitch(_, _) | Inst::Tick(_) => { /* fibers/preemption are native-only; interpreter no-ops */ Ok(()) }

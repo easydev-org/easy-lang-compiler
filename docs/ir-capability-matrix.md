@@ -203,6 +203,23 @@ borrow checking are **not** gaps — the frontend pays for them.
 
 Each is a standalone project (IR schema + every backend + ABI + tests), tracked against this doc.
 
+## 6. IR capabilities added from the demo work
+
+The 29-language demo set (`easy-lang-frontend-demos`) drove real IR/back-end additions:
+
+- **Lazy evaluation** (`Inst::MakeThunk`/`Force`): interpreter = real deferred evaluation (an
+  unforced thunk never runs, `tests/laziness.rs`). Native lowered from a stub to a deferred
+  `call_indirect`; `ProgramBuilder::build` now remaps `MakeThunk`/`SpawnTask`/`GenNew`/`FnAddr`
+  targets (bug fix — a reordered thunk previously called the wrong function and recursed).
+- **`AtomicOp::Fence`**: a real full (seq_cst) barrier; native lowers it to a `lock`-prefixed RMW on
+  a private scratch word, interpreter no-ops. Appended at the enum end (tag stability).
+- **BEAM messaging** (`SendMsg`/`RecvTag`/`RecvAny`): already real; now used by demos (`ping=42`).
+- **ARC refcount** (`ObjRetain`/`ObjRelease`): real; demos insert it (only object values own a ref),
+  and a released object prints `deinit` at rc==0.
+
+Remaining real gaps: precise stack maps, handle-based (moving) GC, OS-level preemption, runtime
+type-class dictionaries, exception unwind, reified generics, SIMD.
+
 ## 5. Using the gate today
 
 ```bash

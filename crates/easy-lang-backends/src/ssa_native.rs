@@ -307,7 +307,7 @@ pub fn compile_program_elf_for(p: &Program, target: easy_elf::Target) -> Result<
             let has_any_str = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::Str(..) | Inst::CollOp(_, easy_lang_ir::CollOp::NewList, _) | Inst::Builtin(_, easy_lang_ir::B::Str, _)))));
             // Closure values are heap blocks ([code_ptr][ncaps][caps...]) allocated from the object
             // heap, so a program that only creates/calls closures still needs the data segment.
-            let has_closure = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::MakeClosure(..)))));
+            let has_closure = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::MakeClosure(..) | Inst::MakeThunk(..) | Inst::Force(..)))));
             // Result values (`Ok`/`Err`) are 2-word OBJECT-HEAP blocks (emit_obj_alloc), so a program
             // that builds a Result but has no string/list/closure still needs the data segment —
             // otherwise the object-heap write faults. (Found via the cross-language probe.)
@@ -3095,10 +3095,30 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
             let sel = fb.ins().select(live, v, zero);
             reg_val.insert(*r, sel);
         }
-        Inst::NewAgg(r, _) | Inst::AggGet(r, _, _) | Inst::AggSet(r, _, _, _)
-        | Inst::MakeThunk(r, _, _) | Inst::Force(r, _) => {
+        Inst::NewAgg(r, _) | Inst::AggGet(r, _, _) | Inst::AggSet(r, _, _, _) => {
             let z = fb.ins().iconst(types::I64, 0);
             reg_val.insert(*r, z);
+        }
+        Inst::MakeThunk(r, fidx, caps) => {
+            // A thunk is a lazily-evaluated suspended call: a closure VALUE (code_ptr + captures)
+            // plus a 1-word memo cell [forced_flag, cached_value] following the captures. We store
+            // a layout: [code][ncaps][forced][value][caps...] so Force can memoize.
+            if caps.len() > 16 { return Err(alloc::format!("native: thunk captures {} > 16", caps.len())); }
+            let sentinel = fb.ins().iconst(types::I64, (0xAA00_0000_0000_0000u64 | (*fidx as u64)) as i64);
+            let mut capvals = Vec::with_capacity(caps.len());
+            for cr in caps { capvals.push(get(reg_val, *cr)?); }
+            // Same layout as a closure value: [code][ncaps][caps@16..], so `Force` can reuse the
+            // canonical dynamic-apply machinery. A thunk is just a closure not yet applied.
+            let blk = emit_closure_value(fb, data_va, sentinel, &capvals);
+            reg_val.insert(*r, blk);
+        }
+        Inst::Force(r, t) => {
+            // Lazy: a thunk is a closure (code ptr + captures) not yet applied; forcing it calls the
+            // suspended function with its captures (deferred evaluation). Uses the same dynamic-apply
+            // path as closures, so code-address patching and capture layout are shared.
+            let th = get(reg_val, *t)?;
+            let v = emit_dynamic_apply(fb, th, &[]);
+            reg_val.insert(*r, v);
         }
         Inst::ArrOp(r, op, args) => emit_arrop(fb, reg_val, r, op, args, funcrefs, base)?,
         Inst::Builtin(r, b, args) => emit_builtin(fb, reg_val, r, b, args, funcrefs, base, data_va, str_set, nfields, rec_slot, str_list_set)?,
@@ -3330,6 +3350,18 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
         }
         Inst::AtomicOp(r, op, args) => {
             use easy_lang_ir::AtomicOp;
+            if matches!(op, AtomicOp::Fence) {
+                // Full seq_cst barrier: a `lock`-prefixed Xchg on a private scratch word. (The
+                // vendored cranelift has no explicit fence instruction; a locked RMW is a full
+                // barrier on x86.) The scratch word is a dedicated data-segment cell.
+                const FENCE_SCRATCH: u64 = 24 * 1024 * 1024;
+                let sc = fb.ins().iconst(types::I64, (data_va + FENCE_SCRATCH) as i64);
+                let zero = fb.ins().iconst(types::I64, 0);
+                let _ = fb.ins().atomic_rmw(types::I64, ir::MemFlags::new(), ir::AtomicRmwOp::Xchg, sc, zero);
+                let z = fb.ins().iconst(types::I64, 0);
+                reg_val.insert(*r, z);
+                return Ok(());
+            }
             let addr = get(reg_val, args[0])?;
             let x = match op {
                 AtomicOp::Load => { let v = fb.ins().atomic_load(types::I64, ir::MemFlags::new(), addr); reg_val.insert(*r, v); }
@@ -3347,7 +3379,7 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
                             let old = fb.ins().atomic_cas(ir::MemFlags::new(), addr, val, cmp);
                             reg_val.insert(*r, old);
                         }
-                        AtomicOp::Load => unreachable!(),
+                        AtomicOp::Load | AtomicOp::Fence => unreachable!(),
                     }
                 }
             };

@@ -303,6 +303,10 @@ pub enum AtomicOp {
     Xchg,
     /// if *addr == val then *addr = cmp; returns old.  (cmp passed in `val`, arg2)
     Cas,
+    /// A full memory barrier (sequentially consistent). No address/args; affects ordering only,
+    /// returns 0. Appended at the END so existing AtomicOp tag numbers are stable. On x86 lowered
+    /// to a `lock`-prefixed RMW on a private scratch word (a real seq_cst fence).
+    Fence,
 }
 
 /// Persistent collection ops (immutable; produce a NEW value).
@@ -917,6 +921,12 @@ impl FnBuilder {
         self.push(Inst::MemStoreN(addr, val, width));
     }
     /// `dst = alloc(nfields)` — memory-backed object base address.
+    /// An atomic op; returns its result register ( returns 0).
+    pub fn atomic_op(&mut self, op: AtomicOp, args: &[Reg]) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::AtomicOp(r, op, args.to_vec()));
+        r
+    }
     pub fn mem_alloc(&mut self, nfields: u32) -> Reg {
         let r = self.fresh(Ty::I64);
         self.push(Inst::MemAlloc(r, nfields));
@@ -1500,8 +1510,8 @@ impl ProgramBuilder {
                 for b in &mut f.blocks {
                     for ins in &mut b.insts {
                         match ins {
-                            Inst::Call(_, t, _) => *t = remap[*t as usize],
-                            Inst::MakeClosure(_, t, _) => *t = remap[*t as usize],
+                            Inst::Call(_, t, _) | Inst::MakeClosure(_, t, _) | Inst::MakeThunk(_, t, _)
+                            | Inst::SpawnTask(_, t, _) | Inst::GenNew(_, t, _) | Inst::FnAddr(_, t) => *t = remap[*t as usize],
                             _ => {}
                         }
                     }

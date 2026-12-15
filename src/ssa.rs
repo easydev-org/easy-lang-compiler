@@ -37,9 +37,27 @@ pub type BlockId = u32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Ty {
     I64,
+    /// A 32-bit integer value (arithmetic on it stays 32-bit; a value stored/loaded compactly).
+    I32,
+    /// A 16-bit integer value.
+    I16,
+    /// An 8-bit integer value (byte/bool-sized).
+    I8,
+    /// A 32-bit IEEE-754 float.
+    F32,
+    /// A 64-bit IEEE-754 float.
+    F64,
     Bool,
     Str,
     Unit,
+}
+
+impl Ty {
+    /// Integer byte width of a scalar register type (1/2/4/8), or 8 for non-int.
+    pub fn int_width(&self) -> u8 {
+        match self { Ty::I8 => 1, Ty::I16 => 2, Ty::I32 => 4, _ => 8 }
+    }
+    pub fn is_float(&self) -> bool { matches!(self, Ty::F32 | Ty::F64) }
 }
 
 /// Binary operators (pure, register→register).
@@ -179,6 +197,12 @@ pub enum Inst {
     MemLoad(Reg, Reg),
     /// `store_i64(addr, val)` — write 8 bytes of host memory at `addr`.
     MemStore(Reg, Reg),
+    /// `dst = load_<width>(addr)` — read `width` bytes (1/2/4/8) from host memory, zero-extended
+    /// to i64. Width-aware so a compact struct field (bool/i8/u16/i32) reads only its own bytes.
+    /// Additive to the word-granular MemLoad (which is load-of-8).
+    MemLoadN(Reg, Reg, u8),
+    /// `store_<width>(addr, val)` — write the low `width` bytes (1/2/4/8) of `val` to host memory.
+    MemStoreN(Reg, Reg, u8),
     /// `dst = alloc(nfields)` — allocate a memory-backed object: `nfields` zeroed i64 slots
     /// in host memory; `dst = base address`. Enables addressable struct fields (`&s.f`).
     MemAlloc(Reg, u32),
@@ -336,9 +360,9 @@ impl Inst {
             Inst::RecvTag(r, _) => Some(*r),
             Inst::RecvAny(r) => Some(*r),
             Inst::MapOp(r, _, _) | Inst::CollOp(r, _, _) => Some(*r),
-            Inst::Syscall(r, _) | Inst::MemLoad(r, _) | Inst::MemAlloc(r, _) | Inst::AtomicOp(r, _, _) | Inst::FnAddr(r, _) | Inst::VecOp(r, _, _) | Inst::StrLenBytes(r, _) | Inst::StrCharCount(r, _) | Inst::TyOf(r, _) | Inst::LocalAlloc(r, _) | Inst::LocalGet(r, _, _) => Some(*r),
+            Inst::Syscall(r, _) | Inst::MemLoad(r, _) | Inst::MemLoadN(r, _, _) | Inst::MemAlloc(r, _) | Inst::AtomicOp(r, _, _) | Inst::FnAddr(r, _) | Inst::VecOp(r, _, _) | Inst::StrLenBytes(r, _) | Inst::StrCharCount(r, _) | Inst::TyOf(r, _) | Inst::LocalAlloc(r, _) | Inst::LocalGet(r, _, _) => Some(*r),
             Inst::LocalSet(_, _, _) => None,
-            Inst::MemStore(_, _) | Inst::CtxSwitch(_, _) => None,
+            Inst::MemStore(_, _) | Inst::MemStoreN(_, _, _) | Inst::CtxSwitch(_, _) => None,
             Inst::I64(r, _) | Inst::Bool(r, _) | Inst::Str(r, _) | Inst::Null(r)
             | Inst::Bin(r, _, _, _) | Inst::Neg(r, _) | Inst::Not(r, _)
             | Inst::Copy(r, _) | Inst::Builtin(r, _, _) | Inst::Call(r, _, _) | Inst::CallExtern(r, _, _) | Inst::RecvMsg(r) => Some(*r),
@@ -967,7 +991,7 @@ impl Interp {
             self.budget -= 1;
             let blk = f.blocks.get(cur as usize).ok_or(SsaError::BadBlock(cur))?;
             for ins in &blk.insts {
-                self.exec_inst(prog, &mut regs, ins)?;
+                self.exec_inst(prog, &f.types, &mut regs, ins)?;
             }
             match &blk.term {
                 Term::Jmp(t, a) => {
@@ -1031,7 +1055,7 @@ impl Interp {
                     self.tasks[tid].yielded = Some(v);
                     return Ok(Step::Yielded);
                 }
-                match self.exec_inst(prog, &mut regs, ins) {
+                match self.exec_inst(prog, &f.types, &mut regs, ins) {
                     Ok(()) => { pc += 1; }
                     Err(SsaError::Yield) => {
                         // Blocked on an empty mailbox: PAUSE at this exact instruction so it is
@@ -1101,7 +1125,7 @@ impl Interp {
         }
     }
 
-    fn exec_inst(&mut self, prog: &Program, regs: &mut [SVal], ins: &Inst) -> Result<(), SsaError> {
+    fn exec_inst(&mut self, prog: &Program, types: &[Ty], regs: &mut [SVal], ins: &Inst) -> Result<(), SsaError> {
         match ins {
             Inst::I64(r, v) => self.set(regs, *r, SVal::Int(*v)),
             Inst::Bool(r, v) => self.set(regs, *r, SVal::Bool(*v)),
@@ -1132,6 +1156,15 @@ impl Interp {
                     }
                 }
                 let out = eval_bin(*op, av, bv)?;
+                // Width-aware result: if the destination register is a narrow integer (I32/I16/I8),
+                // truncate+sign-extend the i64 result so 32-bit arithmetic wraps like the target
+                // (e.g. i32 overflow). i64/Float/Bool destinations are unchanged.
+                let out = match (types.get(*r as usize).unwrap_or(&Ty::I64), out) {
+                    (Ty::I32, SVal::Int(v)) => SVal::Int((v as i32) as i64),
+                    (Ty::I16, SVal::Int(v)) => SVal::Int((v as i16) as i64),
+                    (Ty::I8, SVal::Int(v)) => SVal::Int((v as i8) as i64),
+                    (_, other) => other,
+                };
                 self.set(regs, *r, out)
             }
             Inst::Builtin(r, b, args) => self.exec_builtin(regs, *r, b, args),
@@ -1523,6 +1556,21 @@ impl Interp {
                 let bytes = v.to_le_bytes();
                 if a + 8 > self.mem.len() { self.mem.resize(a + 8, 0); }
                 for k in 0..8 { self.mem[a + k] = bytes[k]; }
+                Ok(())
+            }
+            Inst::MemLoadN(r, addr, width) => {
+                let a = self.get(regs, *addr)?.as_int()? as usize;
+                let w = (*width as usize).clamp(1, 8);
+                let mut v: u64 = 0;
+                for k in 0..w { v |= (self.mem.get(a + k).copied().unwrap_or(0) as u64) << (8 * k); }
+                self.set(regs, *r, SVal::Int(v as i64))
+            }
+            Inst::MemStoreN(addr, val, width) => {
+                let a = self.get(regs, *addr)?.as_int()? as usize;
+                let v = self.get(regs, *val)?.as_int()? as u64;
+                let w = (*width as usize).clamp(1, 8);
+                if a + w > self.mem.len() { self.mem.resize(a + w, 0); }
+                for k in 0..w { self.mem[a + k] = (v >> (8 * k)) as u8; }
                 Ok(())
             }
             Inst::MemAlloc(r, n) => {
@@ -2862,6 +2910,16 @@ impl FnBuilder {
     /// `store_i64(addr, val)`.
     pub fn mem_store(&mut self, addr: Reg, val: Reg) {
         self.push(Inst::MemStore(addr, val));
+    }
+    /// `dst = load_<width>(addr)` — width ∈ {1,2,4,8}, zero-extended to i64.
+    pub fn mem_load_n(&mut self, addr: Reg, width: u8) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::MemLoadN(r, addr, width));
+        r
+    }
+    /// `store_<width>(addr, val)` — write the low `width` bytes of `val`.
+    pub fn mem_store_n(&mut self, addr: Reg, val: Reg, width: u8) {
+        self.push(Inst::MemStoreN(addr, val, width));
     }
     /// `dst = alloc(nfields)` — memory-backed object base address.
     pub fn mem_alloc(&mut self, nfields: u32) -> Reg {

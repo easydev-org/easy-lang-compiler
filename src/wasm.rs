@@ -23,8 +23,9 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-/// ABI version a wasm plugin must report.
-pub const PLUGIN_ABI: i32 = 2;
+/// ABI version a wasm plugin must report. Bump on any change to the serialized
+/// `ssa::Program`/`Inst` postcard schema (so a stale plugin fails loud, not silent).
+pub const PLUGIN_ABI: i32 = 3;
 /// Where the host places the source bytes in plugin memory.
 pub const SRC_BASE: usize = 8 * 1024 * 1024; // 8 MiB: above plugin static data / allocator arena
 /// Where the plugin must write lowered IR text.

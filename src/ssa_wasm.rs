@@ -1152,10 +1152,10 @@ fn emit_inst(out: &mut Vec<u8>, l: &Layout, f: &Func, ins: &Inst, clo: &mut allo
             lset(out, lreg(l, *r));
         }
         Inst::RecvTag(r, _) | Inst::RecvAny(r) | Inst::MapOp(r, _, _)
-        | Inst::Syscall(r, _) | Inst::MemLoad(r, _) | Inst::MemAlloc(r, _) | Inst::AtomicOp(r, _, _) | Inst::FnAddr(r, _) | Inst::VecOp(r, _, _) | Inst::StrLenBytes(r, _) | Inst::StrCharCount(r, _) | Inst::LocalAlloc(r, _) | Inst::LocalGet(r, _, _) => { i64c(out, 0); lset(out, lreg(l, *r)); }
+        | Inst::Syscall(r, _) | Inst::MemLoad(r, _) | Inst::MemLoadN(r, _, _) | Inst::MemAlloc(r, _) | Inst::AtomicOp(r, _, _) | Inst::FnAddr(r, _) | Inst::VecOp(r, _, _) | Inst::StrLenBytes(r, _) | Inst::StrCharCount(r, _) | Inst::LocalAlloc(r, _) | Inst::LocalGet(r, _, _) => { i64c(out, 0); lset(out, lreg(l, *r)); }
         Inst::LocalSet(_, _, _) => {}
         Inst::CtxSwitch(_, _) => {}
-        Inst::MemStore(_, _) => {}
+        Inst::MemStore(_, _) | Inst::MemStoreN(_, _, _) => {}
         Inst::CollOp(r, op, args) => emit_collop(out, l, r, op, args),
         Inst::GenNew(r, fidx, args) => {
             // Per-instance block from the bump heap. Layout: [count@0][cursor@8][values from 16].
@@ -1518,7 +1518,7 @@ pub fn ssa_wasm_supported(p: &Program) -> bool {
             | Inst::MakeThunk(..) | Inst::Force(..)
             | Inst::ArrOp(..)
             | Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) | Inst::ObjRelease(..) | Inst::ObjRetain(..) | Inst::ObjRoot(..) | Inst::Schedule(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MapOp(..)
-            | Inst::Syscall(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemAlloc(..) | Inst::AtomicOp(..) | Inst::FnAddr(..) | Inst::CtxSwitch(..) | Inst::VecOp(..) | Inst::StrLenBytes(..) | Inst::StrCharCount(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..))))
+            | Inst::Syscall(..) | Inst::MemLoad(..) | Inst::MemLoadN(..) | Inst::MemStore(..) | Inst::MemStoreN(..) | Inst::MemAlloc(..) | Inst::AtomicOp(..) | Inst::FnAddr(..) | Inst::CtxSwitch(..) | Inst::VecOp(..) | Inst::StrLenBytes(..) | Inst::StrCharCount(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..))))
     })
 }
 

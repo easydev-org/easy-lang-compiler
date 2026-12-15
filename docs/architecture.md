@@ -1,0 +1,145 @@
+# Architecture & repo-split plan (dependency map before surgery)
+
+This document is the **pre-split dependency map** of the single `easy-lang-compiler` crate.
+It exists so we split along *real* boundaries, not guessed ones. Every arrow below was measured
+from the actual `crate::` references in the source, not from intent.
+
+## 1. Measured module dependency graph
+
+`A -> {B,C}` means module A references `crate::B` / `crate::C`.
+
+```
+ir        -> {}                  (B builtin enum only; just a doc-mention of ssa)
+ssa       -> {ir, managed, nodule, opal}     <-- two roles mixed, see §3
+types     -> {}
+langspec  -> {}
+frontend  -> {}
+
+abi       -> {schema, types}
+schema    -> {lang0000_ty, types}
+marshal   -> {schema, types}
+library   -> {abi, frontend, lang0000_ty, types}
+stub      -> {json, marshal, schema, types}
+interop   -> {schema, types}
+
+target    -> {ssa, ssa_native, ssa_wasm}
+ssa_native-> {ir, ssa}                        <-- backend: NO frontend / NO abi deps
+ssa_wasm  -> {ir, ssa, ssa_native}            <-- only shares a helper with native
+
+wasm_engine-> {wasm}
+wasm      -> {lang0002, lang0005, managed, plugin, ssa, wasm_engine}
+plugin    -> {lang0000_ssa, lang0001..0005, langspec, managed, ssa, wasm, <probe langs>}
+
+managed   -> {caps, lang0004, nodule}
+nodule    -> {managed}
+earthvm   -> {compile_source_for, lang0004, lang0005, managed, nodule, opal, plugin, ssa}
+
+frontend  -> {}
+mono      -> {frontend}
+lang0000_ssa -> {frontend, ir, lang0000_str, mono, ssa}
+lang0001  -> {ir, library, managed, plugin, ssa, types}
+lang0002  -> {compile_source_for, ir, library, managed, plugin, ssa, types}
+lang0003  -> {ir, library, managed, plugin_ssa_lang, ssa, types}
+lang0004  -> {frontend, lang0005, library, ssa, types}
+lang0005  -> {ir, ssa}
+opal_ssa  -> {ir, opal, ssa}
+```
+
+### Key facts this graph proves
+- **Backends are cleanly isolated**: `ssa_native` and `ssa_wasm` depend only on `ir` + `ssa`
+  (the IR), plus their own toolchain (cranelift / wasmi). **Zero** frontend deps, **zero** abi deps.
+  → backends can be their own crate/repo today.
+- **Frontends depend only on `ir` + `ssa` (+ abi/types/library for the ABI-surface helpers, + managed
+  for GC policy)**. **Zero** backend deps. → frontends can be their own crate/repo today.
+- **`toolchain-agnostic IR hub = { ir, ssa-IR-portion }`** is what everything routes through.
+- **The only thing blocking a clean IR crate is that `ssa.rs` mixes two roles** (see §3).
+
+## 2. What is genuinely coupled (must move together)
+
+| cluster | modules | why coupled |
+|---|---|---|
+| **ABI / IDL** | `abi, types, schema, marshal, stub, library, interop, ddl, proto, net_idl, json, http, netserver` | the cross-language contract; `library` also pulls `frontend`/`lang0000_ty` for the ABI surface — that one edge must be inverted (pass a surface in, don't import the frontend) |
+| **runtime (EarthVM)** | `managed, nodule, caps, earthvm, ssa::Interp` | GC policy, mailboxes, domains; the interpreter is the reference runtime |
+| **backends** | `ssa_native, ssa_wasm, target` | share register-provenance analysis (`str_set`/`list_set`/`rec_slot`) — today duplicated; should share a `backend-common` |
+
+## 3. The one real fault line inside `ssa.rs`
+
+`src/ssa.rs` is two things in one file:
+
+- **lines ~102–493: the IR data model** — `Inst`, `Func`, `Block`, `Term`, `Ty`, `BinOp`, `Program`,
+  builders. Pure data. Depends on **nothing** except `ir::B` (which should move here).
+- **lines ~494–3458: the reference interpreter** — `SVal`, `Interp`, `eval_bin`, the EarthVM glue
+  (`nodule`/`opal`/`managed`). This is *runtime*, not IR.
+
+**This split is the whole reason we can (and must) have a standalone `easy-lang-ir` crate**: extract
+`Inst/Func/Block/Term/Ty/BinOp/Program/Builder` (+ `ir::B`) into IR; leave `SVal/Interp` in runtime.
+
+Note `ir.rs :: B` is referenced by `Inst::Builtin(Reg, crate::ir::B, …)`, and `ir::B` itself has no
+deps — so `B` belongs **inside** the IR crate (rename `ir` → the builtin module of `easy-lang-ir`).
+
+## 4. Proposed repo split (6 repos + internal crates)
+
+Design rule: **repo boundary = dependency boundary that is already clean.** Where two things must
+share logic (backends), keep them **one repo with several crates**, not several repos.
+
+```
+easy-lang-ir          [no_std]   IR data model: Inst/Func/Block/Term/Ty/BinOp/Program + B builtins
+                                 + serialization (postcard) + the IR schema version constant.
+                                 ← the hub; everything depends on it; semver-strict, ABI-tested.
+
+easy-abi              [no_std]   abi/types/schema/marshal/stub/library/ddl/proto/interop
+                                 + docs/abi-v1.md + conformance tests. The cross-language contract.
+                                 (library takes an ABI *surface* as input → no frontend dep.)
+
+easy-lang-runtime     [no_std]   SVal/Interp + managed/nodule/caps/earthvm + ARC + scheduler
+                                 + allocator + easy-elf (ELF writer). The reference runtime.
+
+easy-lang-backends    [mixed]    ONE repo, several crates:
+   ├─ backend-common  [no_std]   shared register analysis + builtin lowering (dedup native/wasm)
+   ├─ backend-native  [no_std]   cranelift → x86-64 ELF   (uses vendored cranelift-nostd)
+   ├─ backend-wasm    [no_std]   → .wasm
+   └─ backend-llvm    [std]      → LLVM IR via inkwell   (std only; LLVM needs libstd/C++ runtime)
+
+easy-lang-frontends   [no_std]   ONE repo, crate per language (already modelled this way):
+   ├─ lang-sdk                    the wasm-plugin SDK (ABI surface)
+   └─ lang0000..lang0005, frontend, mono, + probe langs
+   → optionally promoted to 5 repos later (crate boundaries are already clean).
+
+easy-lang-plugins     [wasm]     the built *.wasm artifacts + their build (or 5 tiny repos).
+                                 Depends only on lang-sdk's PLUGIN_ABI.
+
+easyc                 [bin]      the driver/CLI: wires frontends → IR → a chosen backend.
+```
+
+Why **not** three backend repos: `backend-native` and `backend-wasm` today duplicate the
+register-provenance analysis and builtin lowering (measured: native has 46 builtin arms, wasm 13).
+Splitting them into separate repos would force that shared code to be **duplicated across repos**
+(worse than today). `backend-common` in one repo lets the three backends share it.
+
+## 5. no_std policy
+
+- **cranelift & wasm paths are already no_std** (vendored `cranelift-nostd/`; `alloc::` throughout).
+  Keeping them `no_std` costs ~nothing today — it is a lint-level discipline, not a rewrite.
+- **LLVM path is the exception**: `inkwell`/`llvm-sys` need libstd + a C++ runtime + shared libs.
+  → `backend-llvm` is a **separate crate that is allowed `std`**. The rest stay `no_std`.
+- So "暂时不管 no_std" is unnecessary: no_std is free on native/wasm; only the LLVM crate opts out.
+  (If we ever hard-fork on easyos/no_std, `backend-llvm` simply isn't built for that target.)
+
+## 6. Migration order (do crate-first, promote to repos second)
+
+1. `easy-lang-ir`: split `ssa.rs` into `ir-model` (data) + keep `SVal/Interp` for runtime; move `ir::B`
+   into it. **No behavior change**; all tests must stay green.
+2. `easy-abi`: move the ABI/IDL cluster; invert the one `library → frontend` edge (take a surface).
+3. `easy-lang-runtime`: move `SVal/Interp/managed/nodule/earthvm` + `easy-elf`.
+4. `easy-lang-backends`: extract `backend-common` from the duplicated native/wasm analysis; wire it in.
+5. Frontends/plugins are **already crates** (`sdk/*-plugin`); promote per need.
+6. Only then, if we want `backend-llvm`, add it as a `std` crate in `easy-lang-backends`.
+
+Each step is a pure **move + re-export**, verified by the existing 1761-test suite — the IR/ABI
+semantics never change in these steps, which is what makes the split safe.
+
+## 7. Immediate hygiene
+
+- Root had **317 `core.*` dumps (62 GB)**; removed and already `gitignore`d (`/core`, `/core.*`).
+- Any IR-schema change (adding/removing an `Inst`/`Ty` variant) **must bump `PLUGIN_ABI`** (now 3) so a
+  stale prebuilt plugin fails loud ("ABI mismatch") instead of a cryptic "Serde Deserialization Error".

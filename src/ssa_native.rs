@@ -458,7 +458,7 @@ fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::col
             reg_val.insert(*p, *v);
         }
         for ins in &b.insts {
-            emit_inst(&mut fb, &mut reg_val, &mut slots, &mut clo_target, ins, &funcrefs, field_index, nfields, base, &list_set, &dict_set, strs, data_va, &str_set, &rec_slot, &lol_set, &str_list_set, &print_list_set, &lor_set)?;
+            emit_inst(&mut fb, &f.types, &mut reg_val, &mut slots, &mut clo_target, ins, &funcrefs, field_index, nfields, base, &list_set, &dict_set, strs, data_va, &str_set, &rec_slot, &lol_set, &str_list_set, &print_list_set, &lor_set)?;
         }
         match &b.term {
             Term::Jmp(t, args) => {
@@ -3616,7 +3616,7 @@ fn list_of_rec_regs(f: &Func, rec_slot: &alloc::collections::BTreeMap<u32, (allo
     out
 }
 
-fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, slots: &mut BTreeMap<u32, ir::StackSlot>, clo_target: &mut BTreeMap<u32, (u16, Vec<u32>)>, ins: &Inst, funcrefs: &[ir::FuncRef], field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, list_set: &alloc::collections::BTreeSet<u32>, dict_set: &alloc::collections::BTreeSet<u32>, strs: &BTreeMap<String, (u64,u64)>, data_va: u64, str_set: &alloc::collections::BTreeSet<u32>, rec_slot: &alloc::collections::BTreeMap<u32, (alloc::vec::Vec<alloc::string::String>, bool)>, lol_set: &alloc::collections::BTreeSet<u32>, str_list_set: &alloc::collections::BTreeSet<u32>, print_list_set: &alloc::collections::BTreeSet<u32>, lor_set: &alloc::collections::BTreeSet<u32>) -> Result<(), String> {
+fn emit_inst(fb: &mut FunctionBuilder, types: &[crate::ssa::Ty], reg_val: &mut BTreeMap<u32, ir::Value>, slots: &mut BTreeMap<u32, ir::StackSlot>, clo_target: &mut BTreeMap<u32, (u16, Vec<u32>)>, ins: &Inst, funcrefs: &[ir::FuncRef], field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, list_set: &alloc::collections::BTreeSet<u32>, dict_set: &alloc::collections::BTreeSet<u32>, strs: &BTreeMap<String, (u64,u64)>, data_va: u64, str_set: &alloc::collections::BTreeSet<u32>, rec_slot: &alloc::collections::BTreeMap<u32, (alloc::vec::Vec<alloc::string::String>, bool)>, lol_set: &alloc::collections::BTreeSet<u32>, str_list_set: &alloc::collections::BTreeSet<u32>, print_list_set: &alloc::collections::BTreeSet<u32>, lor_set: &alloc::collections::BTreeSet<u32>) -> Result<(), String> {
     match ins {
         Inst::Null(r) => { let z = fb.ins().iconst(types::I64, 0); reg_val.insert(*r, z); }
         Inst::I64(r, v) => {
@@ -3663,6 +3663,37 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
             reg_val.insert(*r, x);
         }
         Inst::Bin(r, op, a, b) => {
+            // Narrow-integer arithmetic: if the destination is I32/I16/I8, do the op at that
+            // width (cranelift iadd.i32 etc.) and sign/zero-extend back to i64 word storage, so
+            // 32-bit overflow wraps at 32 bits (matches the interpreter and the C/LLVM model).
+            let narrow = match types.get(*r as usize).copied().unwrap_or(crate::ssa::Ty::I64) {
+                crate::ssa::Ty::I32 => Some(types::I32),
+                crate::ssa::Ty::I16 => Some(types::I16),
+                crate::ssa::Ty::I8 => Some(types::I8),
+                _ => None,
+            };
+            if let Some(ity) = narrow {
+                if matches!(op, BinOp::Add|BinOp::Sub|BinOp::Mul|BinOp::BitAnd|BinOp::BitOr|BinOp::BitXor|BinOp::Shl|BinOp::Shr) {
+                    let av = get(reg_val, *a)?;
+                    let bv = get(reg_val, *b)?;
+                    let na = fb.ins().ireduce(ity, av);
+                    let nb = fb.ins().ireduce(ity, bv);
+                    let nv = match op {
+                        BinOp::Add => fb.ins().iadd(na, nb),
+                        BinOp::Sub => fb.ins().isub(na, nb),
+                        BinOp::Mul => fb.ins().imul(na, nb),
+                        BinOp::BitAnd => fb.ins().band(na, nb),
+                        BinOp::BitOr => fb.ins().bor(na, nb),
+                        BinOp::BitXor => fb.ins().bxor(na, nb),
+                        BinOp::Shl => fb.ins().ishl(na, nb),
+                        BinOp::Shr => fb.ins().sshr(na, nb),
+                        _ => unreachable!(),
+                    };
+                    let ext = fb.ins().sextend(types::I64, nv);
+                    reg_val.insert(*r, ext);
+                    return Ok(());
+                }
+            }
             let av = get(reg_val, *a)?;
             let bv = get(reg_val, *b)?;
             let str_cmp = str_set.contains(a) && str_set.contains(b)
@@ -3905,6 +3936,21 @@ fn emit_inst(fb: &mut FunctionBuilder, reg_val: &mut BTreeMap<u32, ir::Value>, s
             let a = get(reg_val, *addr)?;
             let v = get(reg_val, *val)?;
             fb.ins().store(ir::MemFlags::new(), v, a, 0);
+        }
+        Inst::MemLoadN(r, addr, width) => {
+            // Width-aware load (1/2/4/8 bytes), zero-extended to i64 — reads only a compact
+            // field's own bytes (a bool/i8/u16/i32 field, not the whole 8-byte word).
+            let a = get(reg_val, *addr)?;
+            let (ty, ext) = match width { 1 => (types::I8, true), 2 => (types::I16, true), 4 => (types::I32, true), _ => (types::I64, false) };
+            let v = fb.ins().load(ty, ir::MemFlags::new(), a, 0);
+            let x = if ext { fb.ins().uextend(types::I64, v) } else { v };
+            reg_val.insert(*r, x);
+        }
+        Inst::MemStoreN(addr, val, width) => {
+            let a = get(reg_val, *addr)?;
+            let v = get(reg_val, *val)?;
+            let sv = match width { 1 => fb.ins().ireduce(types::I8, v), 2 => fb.ins().ireduce(types::I16, v), 4 => fb.ins().ireduce(types::I32, v), _ => v };
+            fb.ins().store(ir::MemFlags::new(), sv, a, 0);
         }
         Inst::MemAlloc(r, n) => {
             // mmap(nr=9, addr=0, len=n*8, prot=3, flags=MAP_PRIVATE|MAP_ANON=34, fd=-1, off=0)

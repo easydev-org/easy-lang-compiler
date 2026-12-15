@@ -72,7 +72,9 @@ mod bump_alloc {
     }
 }
 
-pub const PLUGIN_ABI: i32 = 2; // v2: SRC_BASE=8MiB, OUT_BASE=12MiB (no longer collides with static data)
+pub const PLUGIN_ABI: i32 = 3; // v3: postcard schema of ssa::Inst changed (MemLoadN/MemStoreN added).
+// Bump whenever the serialized `ssa::Program`/`Inst` schema changes, so a stale plugin fails LOUD
+// (ABI mismatch) instead of a silent "Serde Deserialization Error".
 pub const SRC_BASE: usize = 8 * 1024 * 1024;
 pub const OUT_BASE: usize = 12 * 1024 * 1024;
 
@@ -171,7 +173,7 @@ mod tests {
 
     #[test]
     fn abi_constants() {
-        assert_eq!(PLUGIN_ABI, 2);
+        assert_eq!(PLUGIN_ABI, 3);
         assert!(OUT_BASE > SRC_BASE);
     }
 }

@@ -223,7 +223,7 @@ fn jumo_runs() {
 
 #[test]
 fn scamo_runs() {
-    let src = "def add(a: int, b: int) -> int { return a + b }\ndef main() { println(add(40, 2)) }";
+    let src = "def add(a: Int, b: Int): Int = { a + b }\ndef main() { println(add(40, 2)) }";
     match run("scamo", src) {
         Some(out) => assert_eq!(out.join(","), "42", "scamo"),
         None => eprintln!("skip: scamo.wasm not built"),
@@ -232,7 +232,7 @@ fn scamo_runs() {
 
 #[test]
 fn gromo_runs() {
-    let src = "def add(a: int, b: int) -> int { return a + b }\ndef main() { println(add(40, 2)) }";
+    let src = "def add(a, b) { a + b }\ndef main() { println add(40, 2) }";
     match run("gromo", src) {
         Some(out) => assert_eq!(out.join(","), "42", "gromo"),
         None => eprintln!("skip: gromo.wasm not built"),

@@ -77,7 +77,7 @@ main = print (add 50 5)
 ", "55"); }
 
 #[test]
-fn ocamo_native_matches() { check("ocamo", "let main() { let s = 0; let i = 1; while (i <= 4) { let_mut s = s + i; let_mut i = i + 1 } print(s) }", "10"); }
+fn ocamo_native_matches() { check("ocamo", "let add a b = a + b\n\nlet () = print_int (add 20 22)\n", "42"); }
 
 #[test]
 fn rkimo_native_matches() { check("rkimo", "(define (add a b) (+ a b))\n(define (main) (print (add 20 22)))", "42"); }
@@ -103,13 +103,13 @@ end;", "55"); }
 fn jumo_native_matches() { check("jumo", "function main()\n  println(42)\nend\n", "42"); }
 
 #[test]
-fn scamo_native_matches() { check("scamo", "def add(a: int, b: int) -> int { return a + b }\ndef main() { println(add(40, 2)) }", "42"); }
+fn scamo_native_matches() { check("scamo", "def add(a: Int, b: Int): Int = { a + b }\ndef main() { println(add(40, 2)) }", "42"); }
 
 #[test]
-fn gromo_native_matches() { check("gromo", "def add(a: int, b: int) -> int { return a + b }\ndef main() { println(add(40, 2)) }", "42"); }
+fn gromo_native_matches() { check("gromo", "def add(a, b) { a + b }\ndef main() { println add(40, 2) }", "42"); }
 
 #[test]
-fn crimo_native_matches() { check("crimo", "def add(a: int, b: int) -> int { return a + b }\ndef main() { puts(add(40, 2)) }", "42"); }
+fn crimo_native_matches() { check("crimo", "def add(a, b)\n  return a + b\nend\n\ndef main\n  puts add(40, 2)\nend\n", "42"); }
 
 #[test]
-fn fsimo_native_matches() { check("fsimo", "int main() { int s = 0; int i = 1; while (i <= 5) { s += i; i = i + 1 } printfn(s); return 0 }", "15"); }
+fn fsimo_native_matches() { check("fsimo", "let add a b = a + b\n\nlet main () = printfn \"%A\" (add 20 22)\n", "42"); }

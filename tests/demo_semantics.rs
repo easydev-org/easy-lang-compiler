@@ -22,7 +22,7 @@ fn static_language_rejects_type_error_dynamic_accepts() {
 
     // pyomo = Python-like (Dynamic): any value is fine (no static types).
     let py = match load("pyomo", "py") { Some(l) => l, None => { eprintln!("skip"); return; } };
-    let anyv = "def main() { let x = true; print(x) }";
+    let anyv = "def main():\n    x = True\n    print(x)\n";
     assert!(py.lower_ssa(anyv).is_ok(), "dynamic lang accepts any value");
 }
 

@@ -861,3 +861,36 @@ fn diff_elm() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// F# — truth: dotnet fsi.  Our fsimo: ML-family `let f x = e` + printfn.
+// ---------------------------------------------------------------------------------------------
+fn fsharp_ref(src: &str, name: &str) -> Option<Vec<String>> {
+    let dotnet = if std::path::Path::new("/tmp/dotnet/dotnet").exists() { "/tmp/dotnet/dotnet".to_string() } else { "dotnet".to_string() };
+    if !std::path::Path::new(&dotnet).exists() && !have("dotnet") { return None; }
+    let srcp = format!("/tmp/{}.fsx", name);
+    std::fs::write(&srcp, src).unwrap();
+    let o = std::process::Command::new(&dotnet)
+        .env("DOTNET_GCHeapHardLimit", "0x10000000")
+        .env("DOTNET_GCHeapHardLimitPercent", "50")
+        .env("DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "1")
+        .args(["fsi"]).arg(&srcp).output().ok()?;
+    if !o.status.success() { eprintln!("skip f#: {}", String::from_utf8_lossy(&o.stderr)); return None; }
+    // fsi prints a banner; take numeric lines only
+    Some(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty() && l.parse::<i64>().is_ok()).collect())
+}
+
+#[test]
+fn diff_fsharp() {
+    let mine = ours("fsimo", "let add a b = a + b\n\nlet main () = printfn \"%A\" (add 40 2)\n").unwrap();
+    match fsharp_ref("let add a b = a + b\nprintfn \"%A\" (add 40 2)\n", "fs1") {
+        None => eprintln!("skip f#"),
+        Some(real) => assert_eq!(mine, real, "fsimo / add: our output != F# output"),
+    }
+    let mine2 = ours("fsimo", "let sq x = x * x\n\nlet main () = printfn \"%A\" (sq 7)\n").unwrap();
+    match fsharp_ref("let sq x = x * x\nprintfn \"%A\" (sq 7)\n", "fs2") {
+        None => eprintln!("skip f#"),
+        Some(real) => assert_eq!(mine2, real, "fsimo / sq: our output != F# output"),
+    }
+}

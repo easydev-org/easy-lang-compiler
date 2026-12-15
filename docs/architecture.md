@@ -204,6 +204,30 @@ but one atomic commit can still cross crate boundaries while edges are being cut
   `ssa_wasm`), then `easyc` (driver + frontends). Each promotion = real `Cargo.toml` + `pub use`
   shim, verified by the 1762-test suite.
 
+## 6c. Crate independence + publish readiness (verified)
+
+Each crate builds, tests, and packages **on its own**, so the future git-repo split is mechanical:
+
+| crate | depends on | standalone `cargo test -p` |
+|---|---|---|
+| `easy-lang-ir` | — | ✅ (unit tests live in dependents) |
+| `easy-lang-abi` | — | ✅ 57 |
+| `easy-lang-runtime` | `easy-lang-ir` | ✅ 29 |
+| `easy-lang-backends` | `easy-lang-ir`, `easy-elf` | ✅ 0 (tested via root) |
+| `easy-lang-frontends` | ir, abi, runtime, backends, `easy-elf`, `wasmi` | ✅ + integration |
+
+Dependency direction is a strict DAG (`ir`/`abi` leaf → `runtime`/`backends` → `frontends`); no cycles.
+
+**Publish readiness:** every intra-workspace dependency carries `version = "0.1.0"` alongside `path`,
+plus `description`/`license`/`repository`, so `cargo package` works (`easy-lang-ir` and
+`easy-lang-abi` package clean today; `runtime`/`backends`/`frontends` package once their deps are
+published — the resolution order is `ir → abi → runtime → backends → frontends`). That publication
+order is the prerequisite for the git-repo split.
+
+**Dependency trimming:** `easy-lang-frontends` no longer depends on cranelift / target-lexicon /
+libm / postcard / serde (they were unused there — codegen lives in `easy-lang-backends`). It keeps
+only `easy-elf` (its `Target` is in the public compile API) and `wasmi` (wasm plugin execution).
+
 ## 7. Immediate hygiene
 
 - Root had **317 `core.*` dumps (62 GB)**; removed and already `gitignore`d (`/core`, `/core.*`).

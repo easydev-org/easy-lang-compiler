@@ -9,6 +9,7 @@ version = "0.1.0"
 edition = "2021"
 description = "easyos compiler: frontend + cranelift (no_std) backend emitting easyos ELF"
 license = "MIT"
+repository = "https://github.com/easydev-org/easy-lang-compiler"
 
 [lib]
 name = "easy_lang_frontends"
@@ -19,16 +20,9 @@ name = "easyc"
 path = "src/main.rs"
 
 [dependencies]
-easy-elf = { path = "elf" }
-easy-lang-ir = { path = "crates/easy-lang-ir" }
-easy-lang-abi = { path = "crates/easy-lang-abi" }
-easy-lang-runtime = { path = "crates/easy-lang-runtime" }
-easy-lang-backends = { path = "crates/easy-lang-backends" }
-# cranelift, no_std subset (see cranelift-nostd/ for the vendored patch set)
-cranelift-codegen = { version = "0.116", default-features = false, features = ["x86"] }
-target-lexicon = { version = "0.13", default-features = false }
-libm = { version = "0.2", default-features = false }
-cranelift-frontend = { version = "0.116", default-features = false }
+easy-elf = { version = "0.1.0", path = "elf" }
+easy-lang-ir = { version = "0.1.0", path = "crates/easy-lang-ir" }
+easy-lang-abi = { version = "0.1.0", path = "crates/easy-lang-abi" }
+easy-lang-runtime = { version = "0.1.0", path = "crates/easy-lang-runtime" }
+easy-lang-backends = { version = "0.1.0", path = "crates/easy-lang-backends" }
 wasmi = { version = "2.0.6", default-features = false, features = ["validate", "libm", "auto-dispatch"] }
-serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
-postcard = { version = "1", default-features = false, features = ["alloc"] }

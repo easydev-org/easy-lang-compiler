@@ -4,10 +4,11 @@ version = "0.1.0"
 edition = "2021"
 description = "Reference SSA runtime: interpreter, ARC, EarthVM domains/mailboxes, GC policy, host services"
 license = "MIT"
+repository = "https://github.com/easydev-org/easy-lang-compiler"
 
 [lib]
 name = "easy_lang_runtime"
 path = "src/lib.rs"
 
 [dependencies]
-easy-lang-ir = { path = "../easy-lang-ir" }
+easy-lang-ir = { version = "0.1.0", path = "../easy-lang-ir" }

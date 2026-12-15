@@ -657,6 +657,11 @@ fn diff_crystal() {
         None => eprintln!("skip crystal"),
         Some(real) => assert_eq!(mine2, real, "crimo / sq: our output != crystal output"),
     }
+    let mine3 = ours("crimo", "def main\n  s = 0\n  i = 1\n  while i <= 10\n    s = s + i\n    i = i + 1\n  end\n  puts s\nend\n").unwrap();
+    match crystal_ref("s = 0\ni = 1\nwhile i <= 10\n  s = s + i\n  i = i + 1\nend\nputs s\n", "c3") {
+        None => eprintln!("skip crystal"),
+        Some(real) => assert_eq!(mine3, real, "crimo / sum: our output != crystal output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -763,6 +768,11 @@ fn diff_racket() {
         None => eprintln!("skip racket"),
         Some(real) => assert_eq!(mine2, real, "rkimo / sq: our output != racket output"),
     }
+    let mine3 = ours("rkimo", "(define (fact n) (if (< n 2) 1 (* n (fact (- n 1)))))\n(define (main) (print (fact 5)))").unwrap();
+    match racket_ref("#lang racket\n(define (fact n) (if (< n 2) 1 (* n (fact (- n 1)))))\n(displayln (fact 5))\n", "r3") {
+        None => eprintln!("skip racket"),
+        Some(real) => assert_eq!(mine3, real, "rkimo / fact: our output != racket output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -788,6 +798,11 @@ fn diff_clojure() {
     match clojure_ref("(defn sq [x] (* x x))\n(println (sq 9))\n", "cl2") {
         None => eprintln!("skip clojure"),
         Some(real) => assert_eq!(mine2, real, "clomo / sq: our output != clojure output"),
+    }
+    let mine3 = ours("clomo", "(defn fact [n] (if (< n 2) 1 (* n (fact (- n 1)))))\n(defn main [] (println (fact 5)))").unwrap();
+    match clojure_ref("(defn fact [n] (if (< n 2) 1 (* n (fact (- n 1)))))\n(println (fact 5))\n", "cl3") {
+        None => eprintln!("skip clojure"),
+        Some(real) => assert_eq!(mine3, real, "clomo / fact: our output != clojure output"),
     }
 }
 

@@ -415,6 +415,10 @@ fn diff_php() {
         "function sq($x) { return $x * $x; }\nfunction main() { echo sq(6); }",
         "<?php function sq($x) { return $x * $x; } echo sq(6);\n",
         "php", &[], "php", "sq");
+    check("phamo",
+        "function add($a, $b) { return $a + $b; }\nfunction sq($x) { return $x * $x; }\nfunction main() { echo sq(add(2, 3)); }",
+        "<?php function add($a, $b) { return $a + $b; } function sq($x) { return $x * $x; } echo sq(add(2, 3));\n",
+        "php", &[], "php", "php4");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -522,6 +526,10 @@ fn diff_elixir() {
         "def main\n  IO.puts sq(7)\nend\ndef sq(x)\n  return x * x\nend\n",
         "defmodule T do\n  def sq(x), do: x * x\nend\nIO.puts T.sq(7)\n",
         "elixir", &[], "exs", "sq");
+    check("eximo",
+        "def add(a, b)\n  return a + b\nend\ndef sq(x)\n  return x * x\nend\ndef main\n  IO.puts sq(add(2, 3))\nend\n",
+        "defmodule T do\n  def add(a, b), do: a + b\n  def sq(x), do: x * x\nend\nIO.puts T.sq(T.add(2, 3))\n",
+        "elixir", &[], "exs", "exs4");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -582,6 +590,10 @@ fn diff_nim() {
         "proc sq(x: int): int =\n  return x * x\n\nproc main() =\n  echo sq(8)\n",
         "proc sq(x: int): int =\n  return x * x\n\nproc main() =\n  echo sq(8)\n\nmain()\n",
         "sq");
+    check_nim(
+        "proc add(a, b: int): int =\n  return a + b\n\nproc sq(x: int): int =\n  return x * x\n\nproc main() =\n  echo sq(add(2, 3))\n",
+        "proc add(a, b: int): int =\n  return a + b\n\nproc sq(x: int): int =\n  return x * x\n\nproc main() =\n  echo sq(add(2, 3))\n\nmain()\n",
+        "compose");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -699,6 +711,10 @@ fn diff_groovy() {
         None => eprintln!("skip groovy"),
         Some(real) => assert_eq!(mine3, real, "gromo / nested: our output != groovy output"),
     }
+    check("gromo",
+        "def add(a, b) { a + b }\ndef sq(x) { x * x }\ndef main() { println sq(add(2, 3)) }",
+        "def add(a, b) { a + b }\ndef sq(x) { x * x }\nprintln sq(add(2, 3))\n",
+        "groovy", &[], "gr", "g4");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -771,6 +787,10 @@ fn diff_crystal() {
         None => eprintln!("skip crystal"),
         Some(real) => assert_eq!(mine3, real, "crimo / sum: our output != crystal output"),
     }
+    check("crimo",
+        "def add(a, b)\n  return a + b\nend\ndef sq(x)\n  return x * x\nend\ndef main\n  puts sq(add(2, 3))\nend\n",
+        "def add(a, b)\n  return a + b\nend\ndef sq(x)\n  return x * x\nend\nputs sq(add(2, 3))\n",
+        "crystal", &[], "cr", "c4");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -805,6 +825,10 @@ fn diff_zig() {
         None => eprintln!("skip zig"),
         Some(real) => assert_eq!(mine3, real, "zimo / sq: our output != zig output"),
     }
+    check("zimo",
+        "fn add(a: i64, b: i64) i64 { return a + b; }\nfn sq(x: i64) i64 { return x * x; }\npub fn main() void { print(sq(add(2, 3))); }",
+        "const std = @import(\"std\");\nfn add(a: i64, b: i64) i64 { return a + b; }\nfn sq(x: i64) i64 { return x * x; }\npub fn main() void { std.debug.print(\"{}\\n\", .{sq(add(2, 3))}); }\n",
+        "zig", &[], "zig", "z4");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -836,6 +860,10 @@ fn diff_dart() {
         None => eprintln!("skip dart"),
         Some(real) => assert_eq!(mine3, real, "damo / nested: our output != dart output"),
     }
+    check("damo",
+        "int add(int a, int b) { return a + b; }\nint sq(int x) { return x * x; }\nvoid main() { print(sq(add(2, 3))); }",
+        "int add(int a, int b) { return a + b; }\nint sq(int x) { return x * x; }\nvoid main() { print(sq(add(2, 3))); }\n",
+        "dart", &[], "da", "d4");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -867,6 +895,10 @@ fn diff_julia() {
         None => eprintln!("skip julia"),
         Some(real) => assert_eq!(mine3, real, "jumo / nested: our output != julia output"),
     }
+    check("jumo",
+        "function add(a, b)\n  return a + b\nend\nfunction sq(x)\n  return x * x\nend\nfunction main()\n  println(sq(add(2, 3)))\nend\n",
+        "function add(a, b)\n  return a + b\nend\nfunction sq(x)\n  return x * x\nend\nprintln(sq(add(2, 3)))\n",
+        "julia", &[], "jl", "j4");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -963,7 +995,13 @@ fn diff_csharp() {
     match csharp_ref("class P { static void Main() { int r = 0; int i = 0; while (i < 6) { if (i < 3) { r = r + i; } else { r = r + i * 10; } i = i + 1; } System.Console.WriteLine(r); } }\n", "cs3") {
         None => eprintln!("skip c#"),
         Some(real) => assert_eq!(m3, real, "chamo / nested: our output != C# output"),
+    }    // multi-function call: sq(add(2,3)) = 25
+    let m4 = ours("chamo", "int add(int a, int b) { return a + b; }\nint sq(int x) { return x * x; }\nint main() { print(sq(add(2, 3))); return 0; }").unwrap();
+    match csharp_ref("class P { static int add(int a, int b) { return a + b; } static int sq(int x) { return x * x; } static void Main() { System.Console.WriteLine(sq(add(2, 3))); } }\n", "cs4") {
+        None => eprintln!("skip c#"),
+        Some(real) => assert_eq!(m4, real, "chamo / compose: our output != C# output"),
     }
+
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -995,6 +1033,10 @@ fn diff_swift() {
         None => eprintln!("skip swift"),
         Some(real) => assert_eq!(mine3, real, "simo / nested: our output != swift output"),
     }
+    check("simo",
+        "func add(a: Int, b: Int) -> Int { return a + b }\nfunc sq(x: Int) -> Int { return x * x }\nfunc main() { print(sq(add(2, 3))) }",
+        "func add(a: Int, b: Int) -> Int { return a + b }\nfunc sq(x: Int) -> Int { return x * x }\nprint(sq(add(2, 3)))\n",
+        "swift", &[], "sw", "s4");
 }
 
 // ---------------------------------------------------------------------------------------------

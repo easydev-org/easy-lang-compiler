@@ -185,7 +185,12 @@ but one atomic commit can still cross crate boundaries while edges are being cut
 - ✅ **`easy-lang-abi` is a real crate**: `crates/easy-lang-abi/` (no_std, only `serde`), 13
   ABI/IDL modules; root `pub use easy_lang_abi::{abi,types,schema,…}`. The ABI unit tests (57) moved
   with the code and run under `cargo test -p easy-lang-abi`.
-- Next crates to promote the same way: `easy-lang-runtime`
+- ✅ **`easy-lang-runtime` is a real crate**: `crates/easy-lang-runtime/` (no_std, dep only
+  `easy-lang-ir`). Its `lib.rs` is the former `ssa.rs` (SVal/Interp/eval + `pub use easy_lang_ir::*`),
+  plus `host`/`managed`/`nodule`/`caps` modules. Root re-exports them (`crate::ssa` = the runtime
+  crate root, `crate::host`/`managed`/`nodule`/`caps` = the sibling modules). The `managed` tag /
+  `MANAGED_RT` cross-check moved to `src/lang0004.rs` tests (runtime must not depend on a frontend).
+- Next crates to promote the same way: `easy-lang-backends`
   (`src/runtime/` + `host` + `elf`), `easy-lang-backends` (`backend_common` + `ssa_native` +
   `ssa_wasm`), then `easyc` (driver + frontends). Each promotion = real `Cargo.toml` + `pub use`
   shim, verified by the 1762-test suite.

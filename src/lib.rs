@@ -48,12 +48,9 @@ pub mod mono;
 pub mod boundary;
 pub mod borrow;
 pub mod version;
-#[path = "runtime/managed.rs"]
-pub mod managed;
-#[path = "runtime/nodule.rs"]
-pub mod nodule;
-#[path = "runtime/caps.rs"]
-pub mod caps;
+pub use easy_lang_runtime::managed;
+pub use easy_lang_runtime::nodule;
+pub use easy_lang_runtime::caps;
 pub mod ir;
 pub mod plugin;
 pub mod langspec;
@@ -75,13 +72,13 @@ pub mod mica;
 pub mod spinel;
 pub mod obsidian;
 pub mod target;
-pub mod host;
+pub use easy_lang_runtime::host;
 pub mod backend_common;
 // The IR data model is now the standalone `easy-lang-ir` crate (workspace crates/easy-lang-ir).
 // Re-export it as `crate::ir_model` so all existing paths keep resolving.
 pub use easy_lang_ir as ir_model;
-#[path = "runtime/ssa.rs"]
-pub mod ssa;
+// `crate::ssa` is the runtime crate root (Interp/SVal + it re-exports the IR crate).
+pub use easy_lang_runtime as ssa;
 pub mod ssa_wasm;
 pub mod ssa_native;
 pub mod lang0005;

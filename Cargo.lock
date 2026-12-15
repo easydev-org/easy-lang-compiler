@@ -140,6 +140,7 @@ dependencies = [
  "easy-elf",
  "easy-lang-abi",
  "easy-lang-ir",
+ "easy-lang-runtime",
  "libm",
  "postcard",
  "serde",
@@ -153,6 +154,13 @@ version = "0.1.0"
 dependencies = [
  "postcard",
  "serde",
+]
+
+[[package]]
+name = "easy-lang-runtime"
+version = "0.1.0"
+dependencies = [
+ "easy-lang-ir",
 ]
 
 [[package]]

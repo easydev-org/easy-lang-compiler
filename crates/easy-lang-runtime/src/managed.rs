@@ -473,9 +473,8 @@ mod tests {
         // Tags are distinct (no two kinds collide — so a reader can dispatch by tag).
         let all = [tags::VEC, tags::STR, tags::LIST, tags::DICT, tags::TUPLE, tags::INT, tags::BOOL, tags::CALLABLE];
         for i in 0..all.len() { for j in (i + 1)..all.len() { assert_ne!(all[i], all[j]); } }
-        // The freestanding Basalt runtime uses the SAME numeric values (BS_VEC/BS_STR).
-        let rt = crate::lang0004::MANAGED_RT;
-        assert!(rt.contains("return 86;"), "freestanding VEC tag matches tags::VEC (0x56)");
-        assert!(rt.contains("return 83;"), "freestanding STR tag matches tags::STR (0x53)");
+        // The freestanding Basalt runtime's cross-check (that its BS_VEC/BS_STR helpers match
+        // these tags) lives in the root crate's `lang0004` tests — the runtime crate must not
+        // depend on a frontend.
     }
 }

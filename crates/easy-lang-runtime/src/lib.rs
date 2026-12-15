@@ -23,6 +23,15 @@
 //! family uniformly, but the IR is *explicit and structured* so a static-typed frontend can
 //! annotate types and optimize strongly. Stack-machine tricks (implicit push/pop) are gone.
 
+#![no_std]
+#![allow(dead_code)]
+extern crate alloc;
+
+pub mod host;
+pub mod managed;
+pub mod nodule;
+pub mod caps;
+
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::string::ToString;
@@ -31,7 +40,7 @@ use alloc::vec::Vec;
 /// A virtual register id.
 // IR data model (Inst/Func/Block/Term/Ty/BinOp/Program/builders/SsaError) now lives in
 // `crate::ir_model` so it can be a standalone crate. Re-exported here for source compat.
-pub use crate::ir_model::*;
+pub use easy_lang_ir::*;
 
 
 // =====================================================================================
@@ -907,7 +916,7 @@ impl Interp {
                 self.set(regs, *r, out)
             }
             Inst::MapOp(r, op, args) => {
-                use crate::ssa::MapKind::*;
+                use crate::MapKind::*;
                 let out = match op {
                     New => {
                         let mut m: alloc::vec::Vec<(i64, i64)> = alloc::vec::Vec::new();
@@ -1155,7 +1164,7 @@ impl Interp {
                 self.set(regs, *r, SVal::Int(n))
             }
             Inst::VecOp(r, op, args) => {
-                use crate::ssa::VecOp::*;
+                use crate::VecOp::*;
                 // vectors live in the cell arena as SVal::Vec (mutable, by identity)
                 let out = match op {
                     New => { self.cells.push(SVal::Vec(alloc::vec::Vec::new())); SVal::Cell(self.cells.len() - 1) }
@@ -1230,7 +1239,7 @@ impl Interp {
 
     /// Interpreter for `Inst::CollOp` (split from `exec_inst` for readability).
     fn exec_collop(&mut self, regs: &mut [SVal], r: u32, op: &CollOp, args: &[u32]) -> Result<(), SsaError> {
-        use crate::ssa::CollOp::*;
+        use crate::CollOp::*;
         // Lists/dicts are cell-backed (identity) so in-place set is observable.
         let out = match op {
                     NewList => {
@@ -1363,10 +1372,10 @@ impl Interp {
     }
 
     /// Interpreter for `Inst::Builtin` (split from `exec_inst` for readability).
-    fn exec_builtin(&mut self, regs: &mut [SVal], r: u32, b: &crate::ir::B, args: &[u32]) -> Result<(), SsaError> {
+    fn exec_builtin(&mut self, regs: &mut [SVal], r: u32, b: &easy_lang_ir::B, args: &[u32]) -> Result<(), SsaError> {
                 // In-place list mutations operate on the cell-backed container directly.
                 match b {
-                    crate::ir::B::Append => {
+                    easy_lang_ir::B::Append => {
                         let cv = self.get(regs, args[0])?.clone();
                         let item = self.get(regs, args[1])?.clone();
                         if let SVal::Cell(i) = &cv {
@@ -1374,7 +1383,7 @@ impl Interp {
                         }
                         return self.set(regs, r, cv);
                     }
-                    crate::ir::B::Pop => {
+                    easy_lang_ir::B::Pop => {
                         let cv = self.get(regs, args[0])?.clone();
                         if let SVal::Cell(i) = &cv {
                             if let Some(SVal::List(v)) = self.cells.get_mut(*i) { let x = v.pop().unwrap_or(SVal::Unit); return self.set(regs, r, x); }
@@ -1382,7 +1391,7 @@ impl Interp {
                         return self.set(regs, r, SVal::Unit);
                     }
                     // DictPop: mutate the dict cell (remove key), return value or default.
-                    crate::ir::B::DictPop => {
+                    easy_lang_ir::B::DictPop => {
                         let cv = self.get(regs, args[0])?.clone();
                         let key = self.get(regs, args[1])?.clone();
                         let dflt = if args.len() > 2 { Some(self.get(regs, args[2])?.clone()) } else { None };
@@ -1396,7 +1405,7 @@ impl Interp {
                         return self.set(regs, r, found.or(dflt).unwrap_or(SVal::Unit));
                     }
                     // SetAdd: mutate the list cell (dedup by value).
-                    crate::ir::B::SetAdd => {
+                    easy_lang_ir::B::SetAdd => {
                         let cv = self.get(regs, args[0])?.clone();
                         let item = self.get(regs, args[1])?.clone();
                         if let SVal::Cell(i) = &cv {
@@ -1407,41 +1416,41 @@ impl Interp {
                         return self.set(regs, r, cv);
                     }
                     // SetNew: a cell-backed deduped list (so .add mutates in place).
-                    crate::ir::B::SetNew => {
+                    easy_lang_ir::B::SetNew => {
                         let cv = self.deep_resolve(self.get(regs, args[0])?);
                         let items = match cv { SVal::List(l) | SVal::Tuple(l) => dedup(l), SVal::Dict(d) => d.into_iter().map(|(k, _)| k).collect(), other => alloc::vec![other] };
                         self.cells.push(SVal::List(items));
                         return self.set(regs, r, SVal::Cell(self.cells.len() - 1));
                     }
                     // Network builtins route to the host (Opal net_*).
-                    crate::ir::B::NetConnect => {
+                    easy_lang_ir::B::NetConnect => {
                         let p = self.get(regs, args[0])?.as_int()?;
                         let res = match self.host.as_mut() { Some(h) => h.net_connect(p), None => -1 };
                         return self.set(regs, r, SVal::Res { ok: res >= 0, payload: alloc::boxed::Box::new(SVal::Int(res)) });
                     }
-                    crate::ir::B::NetSend => {
+                    easy_lang_ir::B::NetSend => {
                         let fd = self.get(regs, args[0])?.as_int()?;
                         let msg = self.get(regs, args[1])?.show();
                         let res = match self.host.as_mut() { Some(h) => h.net_send(fd, &msg), None => -1 };
                         return self.set(regs, r, SVal::Res { ok: res >= 0, payload: alloc::boxed::Box::new(SVal::Int(res)) });
                     }
-                    crate::ir::B::NetRecvLine => {
+                    easy_lang_ir::B::NetRecvLine => {
                         let fd = self.get(regs, args[0])?.as_int()?;
                         let line = match self.host.as_mut() { Some(h) => h.net_recv_line(fd), None => String::new() };
                         return self.set(regs, r, SVal::Res { ok: true, payload: alloc::boxed::Box::new(SVal::Str(line)) });
                     }
-                    crate::ir::B::NetClose => {
+                    easy_lang_ir::B::NetClose => {
                         let fd = self.get(regs, args[0])?.as_int()?;
                         if let Some(h) = self.host.as_mut() { let _ = h.net_close(fd); }
                         return self.set(regs, r, SVal::Int(0));
                     }
-                    crate::ir::B::NetTryRecv => {
+                    easy_lang_ir::B::NetTryRecv => {
                         let fd = self.get(regs, args[0])?.as_int()?;
                         let line = match self.host.as_mut() { Some(h) => h.net_try_recv_line(fd), None => None };
                         return self.set(regs, r, match line { Some(s) => SVal::Str(s), None => SVal::Unit });
                     }
                     // SetDefault: mutate the dict cell (insert if absent), return the value.
-                    crate::ir::B::SetDefault => {
+                    easy_lang_ir::B::SetDefault => {
                         let cv = self.get(regs, args[0])?.clone();
                         let key = self.get(regs, args[1])?.clone();
                         let dflt = self.get(regs, args[2])?.clone();
@@ -1454,7 +1463,7 @@ impl Interp {
                         return self.set(regs, r, outv);
                     }
                     // DictUpdate: mutate the dict cell (merge other into it).
-                    crate::ir::B::DictUpdate => {
+                    easy_lang_ir::B::DictUpdate => {
                         let cv = self.get(regs, args[0])?.clone();
                         let other = self.deep_resolve(self.get(regs, args[1])?);
                         if let SVal::Cell(i) = &cv {
@@ -1467,7 +1476,7 @@ impl Interp {
                         return self.set(regs, r, cv);
                     }
                     // Copy: shallow-copy the container into a fresh cell (independent).
-                    crate::ir::B::Copy => {
+                    easy_lang_ir::B::Copy => {
                         let cv = self.get(regs, args[0])?.clone();
                         let resolved = self.deep_resolve(&cv);
                         let newd = match resolved { SVal::Dict(d) => SVal::Dict(d), SVal::Tuple(t) => SVal::List(t), SVal::List(l) => SVal::List(l), other => other };
@@ -1486,8 +1495,8 @@ impl Interp {
     }
 
     /// Interpreter for `Inst::ArrOp` (split from `exec_inst` for readability).
-    fn exec_arrop(&mut self, regs: &mut [SVal], r: u32, op: &crate::ssa::ArrOp, args: &[u32]) -> Result<(), SsaError> {
-                use crate::ssa::ArrOp::*;
+    fn exec_arrop(&mut self, regs: &mut [SVal], r: u32, op: &crate::ArrOp, args: &[u32]) -> Result<(), SsaError> {
+                use crate::ArrOp::*;
                 let out = match op {
                     Zeros => {
                         let mut shape = Vec::with_capacity(args.len());
@@ -1598,8 +1607,8 @@ impl Interp {
     }
 }
 
-fn eval_builtin(b: crate::ir::B, args: &[SVal]) -> Result<SVal, SsaError> {
-    use crate::ir::B::*;
+fn eval_builtin(b: easy_lang_ir::B, args: &[SVal]) -> Result<SVal, SsaError> {
+    use easy_lang_ir::B::*;
     let arg = |i: usize| -> &SVal { args.get(i).unwrap_or(&SVal::Int(0)) };
     let s = |v: &SVal| -> String { v.show() };
     Ok(match b {
@@ -1744,7 +1753,7 @@ fn eval_builtin(b: crate::ir::B, args: &[SVal]) -> Result<SVal, SsaError> {
         EndsWith => SVal::Bool(s(arg(0)).ends_with(s(arg(1)).as_str())),
         Replace => SVal::Str(s(arg(0)).replace(s(arg(1)).as_str(), s(arg(2)).as_str())),
         Replace3 => SVal::Str(s(arg(0)).replace(s(arg(1)).as_str(), s(arg(2)).as_str())),
-        Format => { let fmt = s(arg(0)); SVal::Str(crate::ssa::format_template(&fmt, arg(1))) }
+        Format => { let fmt = s(arg(0)); SVal::Str(crate::format_template(&fmt, arg(1))) }
         // ---- sets (list-backed: dedup by value equality) ----
         SetNew => { let items = as_list_owned(arg(0)); SVal::List(dedup(items)) }
         SetAdd => { let mut items = as_list_owned(arg(0)); if !items.iter().any(|x| cmp_vals(x, arg(1)) == core::cmp::Ordering::Equal) { items.push(arg(1).clone()); } SVal::List(items) }

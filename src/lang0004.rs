@@ -953,6 +953,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn freestanding_rt_tags_match_family_table() {
+        // The freestanding Basalt runtime (MANAGED_RT) must use the SAME object-tag numeric
+        // values as the family's one tag table (`managed::tags`). This cross-check lives here
+        // (not in the runtime crate) because MANAGED_RT is a Basalt frontend artifact.
+        assert_eq!(crate::managed::tags::VEC, 0x56);
+        assert_eq!(crate::managed::tags::STR, 0x53);
+        assert!(MANAGED_RT.contains("return 86;"), "freestanding VEC tag matches tags::VEC (0x56)");
+        assert!(MANAGED_RT.contains("return 83;"), "freestanding STR tag matches tags::STR (0x53)");
+    }
+
+    #[test]
     fn ir_subset_runs_on_shared_jit() {
         // A Basalt program in the IR subset lowers to the mini IR language and runs on
         // the shared int63 JIT/interpreter (not the Flint AOT path).

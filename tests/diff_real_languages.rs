@@ -290,6 +290,11 @@ fn diff_lua() {
         "function main()\n  local r = 0\n  local i = 0\n  while i < 6 do\n    if i < 3 then\n      r = r + i\n    else\n      r = r + i * 10\n    end\n    i = i + 1\n  end\n  print(r)\nend\n",
         "local r = 0\nlocal i = 0\nwhile i < 6 do\n  if i < 3 then\n    r = r + i\n  else\n    r = r + i * 10\n  end\n  i = i + 1\nend\nprint(r)\n",
         "lua5.4", &[], "lua", "nested");
+    // user function with params
+    check("lumo",
+        "function sq(x)\n  return x * x\nend\nfunction main()\n  print(sq(7))\nend\n",
+        "local function sq(x) return x * x end\nprint(sq(7))\n",
+        "lua5.4", &[], "lua", "func");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -339,18 +344,27 @@ fn diff_pascal() {
 fn diff_erlang() {
     if !have("erl") || !have("erlc") { eprintln!("skip erlang: not available"); return; }
     use easy_lang_frontends::plugin::Language;
-    let ours_src = "-module(t).\nmain() -> io:format(\"~p\", [55]).";
     let bytes = std::fs::read("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/eramo.wasm").unwrap();
     let plugin = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "eramo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
-    let p = plugin.lower_ssa(ours_src).unwrap();
-    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap();
 
-    std::fs::write("/tmp/t.erl", "-module(t).\n-export([main/0]).\nmain() -> io:format(\"~p\", [55]).\n").unwrap();
-    let c = std::process::Command::new("erlc").arg("-o").arg("/tmp").arg("/tmp/t.erl").output().unwrap();
-    if !c.status.success() { eprintln!("skip erlang: erlc failed"); return; }
-    let out = std::process::Command::new("erl").args(["-noshell","-pa","/tmp","-s","t","main","-s","init","stop"]).output().unwrap();
-    let real: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
-    assert_eq!(mine, real, "eramo: our output != erlang output");
+    // (ours_src, real_erl_source, expected)
+    let cases: &[(&str, &str, &str)] = &[
+        ("-module(t).\nmain() -> io:format(\"~p\", [55]).",
+         "-module(t).\n-export([main/0]).\nmain() -> io:format(\"~p\", [55]).\n", "55"),
+        ("-module(t).\nadd(A, B) -> A + B.\nmain() -> io:format(\"~p\", [add(20, 22)]).",
+         "-module(t).\n-export([main/0]).\nadd(A, B) -> A + B.\nmain() -> io:format(\"~p\", [add(20, 22)]).\n", "42"),
+    ];
+    for (ours_src, real_src, want) in cases {
+        let p = plugin.lower_ssa(ours_src).unwrap();
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap();
+        assert_eq!(mine.join(","), *want, "eramo interp");
+        std::fs::write("/tmp/t.erl", real_src).unwrap();
+        let c = std::process::Command::new("erlc").arg("-o").arg("/tmp").arg("/tmp/t.erl").output().unwrap();
+        if !c.status.success() { eprintln!("skip erlang: erlc failed"); return; }
+        let out = std::process::Command::new("erl").args(["-noshell","-pa","/tmp","-s","t","main","-s","init","stop"]).output().unwrap();
+        let real: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine, real, "eramo: our output != erlang output ({})", want);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

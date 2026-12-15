@@ -170,6 +170,23 @@ semantics never change in these steps, which is what makes the split safe.
   flag (native true, wasm false). Verified on node: `[1,2]+[3,4]` is a list on wasm (was broken),
   and `s[i]` stays a byte. `tests/wasm_backend_common.rs`.
 
+## 6b. Workspace progress (crate-first, git-repo later)
+
+We chose **Cargo workspace now, separate git repos later** (independent compile/test/CI per crate,
+but one atomic commit can still cross crate boundaries while edges are being cut). Status:
+
+- ✅ **`easy-lang-ir` is a real crate**: `crates/easy-lang-ir/` (no_std, only `serde`+`postcard`),
+  builds standalone (`cargo build -p easy-lang-ir --target x86_64-unknown-none`). The root crate
+  depends on it (`easy-lang-ir = { path = "crates/easy-lang-ir" }`) and re-exports it as
+  `crate::ir_model`, so every existing `crate::ssa::{Inst,…}` path is unchanged.
+- Root `Cargo.toml` is now a `[workspace]` (members: `crates/easy-lang-ir`; `elf` joins as a path
+  dep). The wasm plugin crates under `sdk/*` are `exclude`d — they build independently for
+  `wasm32-unknown-unknown`.
+- Next crates to promote the same way: `easy-lang-abi` (`src/lang_abi/`), `easy-lang-runtime`
+  (`src/runtime/` + `host` + `elf`), `easy-lang-backends` (`backend_common` + `ssa_native` +
+  `ssa_wasm`), then `easyc` (driver + frontends). Each promotion = real `Cargo.toml` + `pub use`
+  shim, verified by the 1762-test suite.
+
 ## 7. Immediate hygiene
 
 - Root had **317 `core.*` dumps (62 GB)**; removed and already `gitignore`d (`/core`, `/core.*`).

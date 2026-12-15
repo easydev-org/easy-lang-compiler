@@ -90,7 +90,9 @@ pub mod obsidian;
 pub mod target;
 pub mod host;
 pub mod backend_common;
-pub mod ir_model;
+// The IR data model is now the standalone `easy-lang-ir` crate (workspace crates/easy-lang-ir).
+// Re-export it as `crate::ir_model` so all existing paths keep resolving.
+pub use easy_lang_ir as ir_model;
 #[path = "runtime/ssa.rs"]
 pub mod ssa;
 pub mod ssa_wasm;

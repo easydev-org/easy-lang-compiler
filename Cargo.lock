@@ -131,11 +131,20 @@ dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
  "easy-elf",
+ "easy-lang-ir",
  "libm",
  "postcard",
  "serde",
  "target-lexicon",
  "wasmi",
+]
+
+[[package]]
+name = "easy-lang-ir"
+version = "0.1.0"
+dependencies = [
+ "postcard",
+ "serde",
 ]
 
 [[package]]

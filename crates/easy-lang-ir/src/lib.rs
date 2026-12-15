@@ -1,8 +1,10 @@
 //! Canonical SSA **IR data model** (target-agnostic) — the hub every frontend lowers to and every
 //! backend consumes. Extracted from `ssa.rs` so it can become a standalone `easy-lang-ir` crate;
-//! `ssa` re-exports it (`pub use crate::ir_model::*`). Contains ONLY pure data + builders + SsaError;
+//! The root crate re-exports it as `crate::ssa::*`. Contains ONLY pure data + builders + SsaError;
 //! the interpreter/runtime (`SVal`/`Interp`/EarthVM) stays in `ssa`.
+#![no_std]
 #![allow(dead_code)]
+extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use alloc::string::ToString;

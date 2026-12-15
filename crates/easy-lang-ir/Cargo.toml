@@ -1,0 +1,14 @@
+[package]
+name = "easy-lang-ir"
+version = "0.1.0"
+edition = "2021"
+description = "Canonical SSA IR data model shared by every easy-lang frontend and backend"
+license = "MIT"
+
+[lib]
+name = "easy_lang_ir"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }

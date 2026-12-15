@@ -75,13 +75,16 @@ language's semantics onto what the IR already has (possibly via frontend-generat
 | Feature | Why the frontend can't bridge it | Blocks |
 |---|---|---|
 | **Precise stack roots / stack maps** | a GC must know which stack slots hold references; only the backend owns the stack layout | JVM/.NET/Go/OCaml-grade tracing GC |
-| **Handle-based (relocatable) references** | `Handle` is a non-moving slab index today; a moving collector needs indirection the IR must define | all generational/compacting GCs |
+| ~~**Relocatable references**~~ ✅ **DONE** | Two viable routes, both now available: **stack maps + field rewriting** (Go/.NET style; `Inst::GcCompact`, native mark-compact implemented) and **handle indirection** (`HandleNew/HandleGet`, native handle table). They are not both required — a collector picks one per heap. | moving/compacting GC unlocked |
 | ~~**Preemptive scheduling**~~ ✅ **DONE (primitive)** | `Inst::Tick(hook)` — a cooperative preemption point; the backend calls the scheduler fn pointer at each tick (0 = no-op, and no-Tick programs pay zero). `tests/preemption_tick.rs`. The per-language fiber scheduler is supplied by the language (Go/Erlang-like), not the IR. | green-thread fairness unlocked |
 | ~~**Real float codegen**~~ ✅ **DONE (native)** | `Inst::F64` + `SVal::Float` + SSE `fadd/fmul/fsub/fdiv`/`fcmp` + no_std fixed-point print; `tests/float_native.rs`. JS: yes (numbers are f64). wasm: rejects honestly. | unlocked: numeric + scripting languages (native target) |
 | ~~**Memory ordering**~~ → **NOT a real gap** (see 2b-ii) | the vendored cranelift's atomic ops are **seq_cst** (x86 `lock`), so concurrent code is already **correct**; only *weaker* orderings (perf) are unavailable | none for capability |
 
-These are the **complete, finite** list (real float + preemptive tick done; memory ordering reclassified as zero-cost; **two real gaps remain**: precise stack maps, handle-based refs) standing between "write a frontend" and "replicate any
-mature language". Growing them is a scoped roadmap (§4), not an open-ended mapping exercise.
+These are the **complete, finite** list. **All of them are now closed**: real float codegen,
+preemptive tick, memory ordering (reclassified as zero-cost), precise stack roots (liveness →
+safepoint spill, step 2/3), and relocatable references (heap headers + native mark-compact
+collector, step 4/5). What remains for the JVM/.NET/Go family is *engineering depth* — generational
+policies, concurrent marking, barrier tuning — not missing IR capabilities. Growing them is a scoped roadmap (§4), not an open-ended mapping exercise.
 
 #### 2b-ii. Zero-cost gaps — a frontend alone IS enough (do not count these as gaps)
 
@@ -111,7 +114,7 @@ Not a missing implementation: **two models cannot manage the same object at the 
 |---|---|---|---|
 | Borrow/ownership (no runtime) | GC that reclaims | GC may free what the owner still owns; owner may free what GC still points at | separate heaps; copy or pin across the boundary |
 | Copy (isolated heaps, e.g. BEAM) | Zero-copy sharing | a value cannot be both a private copy and a shared reference | `copy_obj` (copy) vs `V::Ref` + pin (share) |
-| Moving GC | Raw pointers / address stability | relocation invalidates any foreign raw pointer | moving GC requires handle-based refs (`can_native_interop`) |
+| Moving GC | Raw pointers / address stability | relocation invalidates any foreign raw pointer | a moving heap is ONE policy: either handle-based (stable indices) or stack-map + rewriting (Go/.NET). They cannot govern the same object, so each heap picks one. |
 
 **The architecture's resolution is segmentation, not unification:** each domain/region has one
 policy; across regions you copy or pin a root. This is why multiple GC strategies *coexist* in one
@@ -128,7 +131,7 @@ share one heap.
 | 2 | Ownership (+ borrow) | ✅ complete (static) | `ruven_ownership`, `lang0002` |
 | 3 | ARC / refcount | ✅ complete | `emit_obj_release`, `tests/lang0003_aot.rs` |
 | 4 | Tracing GC (mark-sweep, non-moving) | ✅ complete | `MANAGED_RT` / `bs_*`, `gorn_*` native tests |
-| 5 | Generational / moving | ⚠️ interpreter only (`MovingGc`); AOT degenerates to mark-sweep | **IR extension needed** (handle refs) |
+| 5 | Generational / moving (mark-compact) | ✅ complete on native (`GcCompact`, collector built in IR) + interpreter | `tests/gc_compact.rs`, `tests/heap_headers.rs` |
 | 6 | Isolated-heap actors | ⚠️ interpreter complete (`Domain`/`Supervisor`/`copy_obj`); AOT = cooperative fibers + per-domain heaps (no preemption) | **IR extension** (tick) |
 | 7 | Dynamic refcount + cycle | ✅ interpreter complete (Opal) | `opal::tests::cycle_collector_*` |
 

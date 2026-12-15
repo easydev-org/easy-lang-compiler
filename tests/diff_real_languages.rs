@@ -802,3 +802,62 @@ fn diff_swift() {
         Some(real) => assert_eq!(mine2, real, "simo / sum: our output != swift output"),
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Elm — truth: `elm repl` (evaluates expressions to a value).  Our elomo is brace-syntax; compare
+// on a pure integer expression that both can evaluate. (Elm has no stdout print; the repl shows the
+// value of the last expression, which is the closest analogue.)
+// ---------------------------------------------------------------------------------------------
+fn elm_repl_eval(expr: &str) -> Option<String> {
+    if !have("elm") { return None; }
+    let elm = if std::path::Path::new("/tmp/elm").exists() { "/tmp/elm".to_string() } else { "elm".to_string() };
+    // Run the repl in a clean dir (no elm.json) so it evaluates plain expressions.
+    let dir = "/tmp/elmclean";
+    let _ = std::fs::create_dir_all(dir);
+    let mut child = std::process::Command::new(&elm).arg("repl").current_dir(dir)
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+        .spawn().ok()?;
+    use std::io::Write;
+    {
+        let stdin = child.stdin.as_mut()?;
+        let _ = writeln!(stdin, "{}", expr);
+    }
+    let out = child.wait_with_output().ok()?;
+    let stripped = strip_ansi(&String::from_utf8_lossy(&out.stdout));
+    // the evaluated value line looks like `> 42 : number`
+    for line in stripped.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix('>') {
+            let v = rest.trim();
+            if !v.is_empty() {
+                return Some(v.split(':').next().unwrap_or("").trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            // skip until 'm'
+            while let Some(&n) = chars.peek() { chars.next(); if n == 'm' { break; } }
+        } else { out.push(c); }
+    }
+    out
+}
+
+#[test]
+fn diff_elm() {
+    // Pure arithmetic both can evaluate: 20 + 22 = 42.
+    let mine = ours("elomo", "int main() { print(20 + 22); return 0 }").unwrap();
+    match elm_repl_eval("20 + 22") {
+        None => eprintln!("skip elm"),
+        Some(real) => {
+            let mine_v = mine.join(",");
+            assert_eq!(mine_v.trim(), real.trim(), "elomo / arith: our output != elm repl output");
+        }
+    }
+}

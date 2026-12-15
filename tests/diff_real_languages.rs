@@ -341,6 +341,11 @@ fn diff_ruby() {
         "def main\n  r = 0\n  i = 0\n  while i < 6\n    if i < 3\n      r = r + i\n    else\n      r = r + i * 10\n    end\n    i = i + 1\n  end\n  puts r\nend\n",
         "r = 0\ni = 0\nwhile i < 6\n  if i < 3\n    r = r + i\n  else\n    r = r + i * 10\n  end\n  i = i + 1\nend\nputs r\n",
         "ruby", &[], "rb", "nested");
+    // string concatenation => "abcd"
+    check("rbomo",
+        "def main\n  a = \"ab\"\n  b = \"cd\"\n  puts a + b\nend\n",
+        "a = \"ab\"; b = \"cd\"; puts a + b\n",
+        "ruby", &[], "rb", "string");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -449,6 +454,12 @@ fn diff_erlang() {
          "-module(t).\n-export([main/0]).\nsq(X) -> X * X.\nmain() -> io:format(\"~p\", [sq(7)]).\n", "49"),
         ("-module(t).\nmain() -> io:format(\"~p\", [10 + 32]).",
          "-module(t).\n-export([main/0]).\nmain() -> io:format(\"~p\", [10 + 32]).\n", "42"),
+        // multi-function composition sq(add(2,3)) = 25
+        ("-module(t).\nmain() -> io:format(\"~p\", [sq(add(2, 3))]).\nadd(A, B) -> A + B.\nsq(X) -> X * X.",
+         "-module(t).\n-export([main/0]).\nmain() -> io:format(\"~p\", [sq(add(2, 3))]).\nadd(A, B) -> A + B.\nsq(X) -> X * X.\n", "25"),
+        // three-function chain c(4) = b(a(4)) = (4+1)*3 = 15
+        ("-module(t).\nmain() -> io:format(\"~p\", [c(4)]).\na(X) -> X + 1.\nb(X) -> X * 3.\nc(X) -> b(a(X)).",
+         "-module(t).\n-export([main/0]).\nmain() -> io:format(\"~p\", [c(4)]).\na(X) -> X + 1.\nb(X) -> X * 3.\nc(X) -> b(a(X)).\n", "15"),
     ];
     for (ours_src, real_src, want) in cases {
         let p = plugin.lower_ssa(ours_src).unwrap();
@@ -755,6 +766,11 @@ fn diff_haskell() {
         "fib n = if n < 2 then n else fib (n-1) + fib (n-2)\n\nmain = print (fib 10)\n",
         "fib n = if n < 2 then n else fib (n-1) + fib (n-2)\nmain = print (fib 10)\n",
         "runghc", &[], "hs", "fib");
+    // string concatenation => "abcd"
+    check("hamo",
+        "let main () = putStrLn (\"ab\" ++ \"cd\")\n",
+        "main = putStrLn (\"ab\" ++ \"cd\")\n",
+        "runghc", &[], "hs", "string");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1220,6 +1236,18 @@ fn diff_racket() {
         None => eprintln!("skip racket"),
         Some(real) => assert_eq!(mine3, real, "rkimo / fact: our output != racket output"),
     }
+    // nested conditional: (if (> x 0) (if (> x 10) 2 1) 0) => 1,2,0
+    let mine4 = ours("rkimo", "(define (cls x) (if (> x 0) (if (> x 10) 2 1) 0))\n(define (main) (print (cls 5)) (print (cls 15)) (print (cls -3)))").unwrap();
+    match racket_ref("#lang racket\n(define (cls x) (if (> x 0) (if (> x 10) 2 1) 0))\n(displayln (cls 5)) (displayln (cls 15)) (displayln (cls -3))\n", "r4") {
+        None => eprintln!("skip racket"),
+        Some(real) => assert_eq!(mine4, real, "rkimo / nested: our output != racket output"),
+    }
+    // recursion sum 1..10 => 55
+    let mine5 = ours("rkimo", "(define (sum n) (if (= n 0) 0 (+ n (sum (- n 1)))))\n(define (main) (print (sum 10)))").unwrap();
+    match racket_ref("#lang racket\n(define (s n) (if (= n 0) 0 (+ n (s (- n 1)))))\n(displayln (s 10))\n", "r5") {
+        None => eprintln!("skip racket"),
+        Some(real) => assert_eq!(mine5, real, "rkimo / sumrec: our output != racket output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1250,6 +1278,18 @@ fn diff_clojure() {
     match clojure_ref("(defn fact [n] (if (< n 2) 1 (* n (fact (- n 1)))))\n(println (fact 5))\n", "cl3") {
         None => eprintln!("skip clojure"),
         Some(real) => assert_eq!(mine3, real, "clomo / fact: our output != clojure output"),
+    }
+    // nested conditional => 1,2,0
+    let mine4 = ours("clomo", "(defn cls [x] (if (> x 0) (if (> x 10) 2 1) 0))\n(defn main [] (println (cls 5)) (println (cls 15)) (println (cls -3)))").unwrap();
+    match clojure_ref("(defn cls [x] (if (> x 0) (if (> x 10) 2 1) 0))\n(println (cls 5)) (println (cls 15)) (println (cls -3))\n", "cl4") {
+        None => eprintln!("skip clojure"),
+        Some(real) => assert_eq!(mine4, real, "clomo / nested: our output != clojure output"),
+    }
+    // recursion sum => 55
+    let mine5 = ours("clomo", "(defn sum [n] (if (= n 0) 0 (+ n (sum (- n 1)))))\n(defn main [] (println (sum 10)))").unwrap();
+    match clojure_ref("(defn s [n] (if (= n 0) 0 (+ n (s (- n 1)))))\n(println (s 10))\n", "cl5") {
+        None => eprintln!("skip clojure"),
+        Some(real) => assert_eq!(mine5, real, "clomo / sumrec: our output != clojure output"),
     }
 }
 

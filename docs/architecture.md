@@ -87,7 +87,7 @@ easy-lang-ir          [no_std]   IR data model: Inst/Func/Block/Term/Ty/BinOp/Pr
                                  + serialization (postcard) + the IR schema version constant.
                                  ← the hub; everything depends on it; semver-strict, ABI-tested.
 
-easy-abi              [no_std]   abi/types/schema/marshal/stub/library/ddl/proto/interop
+easy-lang-abi              [no_std]   abi/types/schema/marshal/stub/library/ddl/proto/interop
                                  + docs/abi-v1.md + conformance tests. The cross-language contract.
                                  (library takes an ABI *surface* as input → no frontend dep.)
 
@@ -129,7 +129,7 @@ Splitting them into separate repos would force that shared code to be **duplicat
 
 1. `easy-lang-ir`: split `ssa.rs` into `ir-model` (data) + keep `SVal/Interp` for runtime; move `ir::B`
    into it. **No behavior change**; all tests must stay green.
-2. `easy-abi`: move the ABI/IDL cluster; invert the one `library → frontend` edge (take a surface).
+2. `easy-lang-abi`: move the ABI/IDL cluster; invert the one `library → frontend` edge (take a surface).
 3. `easy-lang-runtime`: move `SVal/Interp/managed/nodule/earthvm` + `easy-elf`.
 4. `easy-lang-backends`: extract `backend-common` from the duplicated native/wasm analysis; wire it in.
 5. Frontends/plugins are **already crates** (`sdk/*-plugin`); promote per need.
@@ -137,6 +137,18 @@ Splitting them into separate repos would force that shared code to be **duplicat
 
 Each step is a pure **move + re-export**, verified by the existing 1761-test suite — the IR/ABI
 semantics never change in these steps, which is what makes the split safe.
+
+### Progress
+- ✅ **Step 1 (IR)** — done (commit `3793442`): `src/ir_model.rs` is the self-contained IR model
+  (Ty/Inst/Block/Func/Program/builders/SsaError + `B`/`CORE_STDLIB`), zero `crate::` code deps;
+  `ssa.rs` keeps only the runtime and re-exports it via `pub use crate::ir_model::*`.
+- ✅ **Step 2 (ABI cluster laid out)** — the 13 self-contained ABI/IDL modules now live in
+  `src/lang_abi/` (`abi/types/schema/marshal/stub/interop/ddl/proto/net_idl/json/http/netserver/
+  lang0000_ty` + `library` seam), wired with `#[path]` in `lib.rs`; the cluster's only external
+  `crate::` deps are *within* the cluster (verified) — i.e. it is already `easy-lang-abi`-shaped.
+  The `library → frontend` edge is only in `#[cfg(test)]` + the Flint adapters
+  (`surface_from_flint`/`library_abi`/`type_text_to_shared`), which will move to a
+  `frontend-adapter` seam when the physical crate is cut.
 
 ## 7. Immediate hygiene
 

@@ -132,12 +132,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "easy-lang-backend-core"
+version = "0.1.0"
+dependencies = [
+ "easy-lang-ir",
+]
+
+[[package]]
 name = "easy-lang-backends"
 version = "0.1.0"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
  "easy-elf",
+ "easy-lang-backend-core",
  "easy-lang-ir",
  "target-lexicon",
 ]
@@ -148,6 +156,7 @@ version = "0.1.0"
 dependencies = [
  "easy-elf",
  "easy-lang-abi",
+ "easy-lang-backend-core",
  "easy-lang-backends",
  "easy-lang-ir",
  "easy-lang-runtime",

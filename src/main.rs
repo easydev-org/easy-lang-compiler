@@ -612,7 +612,7 @@ fn cmd_wasm(argv: &[String]) {
             None => { eprintln!("unknown language: {}", lang); std::process::exit(2); }
         };
         let prog = match ssa { Ok(p) => p, Err(e) => { eprintln!("compile error: {}", e); std::process::exit(1); } };
-        let bytes = match easy_lang_frontends::target::compile_to(&prog, easy_lang_frontends::target::Output::Wasm) {
+        let bytes = match easy_lang_frontends::compile_to(&prog, easy_lang_frontends::target::Output::Wasm) {
             Ok(b) => b,
             Err(e) => { eprintln!("wasm backend: {}", e); std::process::exit(1); }
         };

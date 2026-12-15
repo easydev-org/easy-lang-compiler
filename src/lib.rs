@@ -71,7 +71,10 @@ pub mod slate;
 pub mod mica;
 pub mod spinel;
 pub mod obsidian;
-pub mod target;
+// The Backend trait + registry now live in `easy-lang-backend-core`; the concrete impls (and the
+// default set) live in `easy-lang-backends`. Re-export the seam so `crate::target::*` keeps resolving.
+pub use easy_lang_backend_core as target;
+pub use easy_lang_backends::compile_to;
 pub use easy_lang_runtime::host;
 pub use easy_lang_backends::backend_common;
 // The IR data model is now the standalone `easy-lang-ir` crate (workspace crates/easy-lang-ir).

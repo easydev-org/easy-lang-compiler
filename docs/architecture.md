@@ -228,6 +228,36 @@ order is the prerequisite for the git-repo split.
 libm / postcard / serde (they were unused there — codegen lives in `easy-lang-backends`). It keeps
 only `easy-elf` (its `Target` is in the public compile API) and `wasmi` (wasm plugin execution).
 
+## 6d. Backend layering: core seam vs concrete targets
+
+The `Backend` trait + `Backends` registry now live in their own crate so "add a target" is a
+leaf-only change:
+
+```
+easy-lang-ir
+     ↑
+easy-lang-backend-core   Backend/Output/Tier + Backends registry + compile_to_with
+     ↑            ↑        (deps: easy-lang-ir only — no cranelift, no wasm)
+easy-backend-cranelift   easy-backend-wasm   (future: -js, -jvm/-dex, -llvm)
+```
+
+- `easy-lang-backend-core` = the seam (trait + registry). Zero concrete targets, zero codegen.
+- `easy-lang-backends` = the concrete generators today (`backend_common` provenance analysis +
+  `ssa_native` cranelift/ELF + `ssa_wasm`) plus `default_set()` / `compile_to()`.
+- Root `crate::target` is a re-export of `easy-lang-backend-core` (so `target::{Backend, Output,
+  Backends}` keep resolving); `crate::compile_to` delegates to `easy-lang-backends`.
+
+**What "add a backend" really means per target:**
+
+| target | kind | effort |
+|---|---|---|
+| Web / JS | output-format variant | ✅ new leaf crate (`ssa_js`) implementing `Backend`; deps = `easy-lang-ir` + core |
+| Android dex / JVM bytecode | output-format variant (stack machine) | ✅ new leaf; needs an internal SSA→stack lowering, invisible to others |
+| macOS / iOS native | ⚠️ NOT a new backend — a **platform port inside the cranelift leaf**: AArch64 ISA + Mach-O object writer (today `easy-elf` is ELF-only) + Darwin syscall ABI (today `SYSCALL_STUB` is x86-64 Linux `syscall`, `_start` is `mov rax,60`) | real porting work |
+
+So the trait makes output-format targets cheap; native OS/ABI is target-parameterisation *inside*
+the native backend, not a free new impl.
+
 ## 7. Immediate hygiene
 
 - Root had **317 `core.*` dumps (62 GB)**; removed and already `gitignore`d (`/core`, `/core.*`).

@@ -336,3 +336,46 @@ fn diff_java() {
     let real: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
     assert_eq!(mine, real, "jamo: our output != java output");
 }
+
+// ---------------------------------------------------------------------------------------------
+// OCaml — truth: ocaml (toplevel).  Our ocamo is the ML family; compare `let f x = e` + print_int.
+// ---------------------------------------------------------------------------------------------
+fn check_ml(lang: &str, ours_src: &str, real_src: &str, cmd: &str, ext: &str, case: &str) {
+    let mine = ours(lang, ours_src).unwrap_or_else(|| panic!("{} / {}", lang, case));
+    match external(cmd, &[], case, real_src, ext) {
+        None => eprintln!("skip {} / {}: {} missing", lang, case, cmd),
+        Some(real) => {
+            if real.first().map(|s| s.starts_with("__ERROR__")).unwrap_or(false) { eprintln!("skip {} / {}", lang, case); return; }
+            assert_eq!(mine, real, "{} / {}: our output != reference", lang, case);
+        }
+    }
+}
+
+#[test]
+fn diff_ocaml() {
+    check_ml("ocamo",
+        "let add a b = a + b\n\nlet () = print_int (add 40 2)\n",
+        "let add a b = a + b\nlet () = print_int (add 40 2)\n",
+        "ocaml", "ml", "add");
+    check_ml("ocamo",
+        "let sq x = x * x\n\nlet () = print_int (sq 7)\n",
+        "let sq x = x * x\nlet () = print_int (sq 7)\n",
+        "ocaml", "ml", "sq");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Elixir — truth: elixir.  Our eximo uses `def f(x)..end`; Elixir needs a module wrapper.
+// ---------------------------------------------------------------------------------------------
+#[test]
+fn diff_elixir() {
+    // add(a,b) => 42
+    check("eximo",
+        "def main\n  IO.puts add(40, 2)\nend\ndef add(a, b)\n  return a + b\nend\n",
+        "defmodule T do\n  def add(a, b), do: a + b\nend\nIO.puts T.add(40, 2)\n",
+        "elixir", &[], "exs", "add");
+    // loop sum 1..10 => 55
+    check("eximo",
+        "def main\n  s = 0\n  i = 1\n  while i <= 10\n    s = s + i\n    i = i + 1\n  end\n  IO.puts s\nend\n",
+        "s = Enum.sum(1..10)\nIO.puts s\n",
+        "elixir", &[], "exs", "sum");
+}

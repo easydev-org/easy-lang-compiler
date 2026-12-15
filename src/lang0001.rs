@@ -324,6 +324,8 @@ impl P {
         match self.bump() { Some(T::Sym(x)) if x == s => Ok(()), o => Err(format!("expected `{}`, got {:?}", s, o)) }
     }
     fn at_sym(&self, s: &str) -> bool { matches!(self.peek(), Some(T::Sym(x)) if x == s) }
+    /// Return-type introducer: `-> T` (family form) or `: T` (Kotlin idiom), both mean the same.
+    fn at_ret_arrow(&self) -> bool { self.at_sym("->") || self.at_sym(":") }
     fn at_kw(&self, s: &str) -> bool { matches!(self.peek(), Some(T::Kw(x)) if x == s) }
 
 
@@ -352,7 +354,7 @@ impl P {
                     if self.at_sym(",") { self.bump(); }
                 }
                 self.eat_sym(")")?;
-                let ret = if self.at_sym("->") { self.bump(); self.parse_type()? } else { Ty::Void };
+                let ret = if self.at_ret_arrow() { self.bump(); self.parse_type()? } else { Ty::Void };
                 self.eat_sym("{")?;
                 let body = self.parse_block()?;
                 funcs.push(Func { name: alloc::format!("__obj_{}_{}", owner, mname), params, ret, body, bounds: BTreeMap::new(), type_params: Vec::new(), is_gen: false, is_async: false, defaults, ext_recv: None });
@@ -525,7 +527,7 @@ impl P {
                                 if self.at_sym(",") { self.bump(); }
                             }
                             self.eat_sym(")")?;
-                            let ret = if self.at_sym("->") { self.bump(); self.parse_type()? } else { Ty::Void };
+                            let ret = if self.at_ret_arrow() { self.bump(); self.parse_type()? } else { Ty::Void };
                             self.eat_sym("{")?;
                             let body = self.parse_block()?;
                             self.type_params = saved_tp;
@@ -601,7 +603,7 @@ impl P {
                             if self.at_sym(",") { self.bump(); }
                         }
                         self.eat_sym(")")?;
-                        let ret = if self.at_sym("->") { self.bump(); self.parse_type()? } else { Ty::Void };
+                        let ret = if self.at_ret_arrow() { self.bump(); self.parse_type()? } else { Ty::Void };
                         methods.push((mname, argtys, ret));
                     }
                     self.eat_sym("}")?;
@@ -635,7 +637,7 @@ impl P {
                                 if self.at_sym(",") { self.bump(); }
                             }
                             self.eat_sym(")")?;
-                            let ret = if self.at_sym("->") { self.bump(); self.parse_type()? } else { Ty::Void };
+                            let ret = if self.at_ret_arrow() { self.bump(); self.parse_type()? } else { Ty::Void };
                             self.eat_sym("{")?;
                             let body = self.parse_block()?;
                             funcs.push(Func { name: alloc::format!("{}_{}", name, mname), params: mparams, ret, body, bounds: self.type_bounds.clone(), type_params: Vec::new(), is_gen: false, is_async: false, defaults: Vec::new(), ext_recv: None });
@@ -716,7 +718,7 @@ impl P {
                                     if self.at_sym(",") { self.bump(); }
                                 }
                                 self.eat_sym(")")?;
-                                let ret = if self.at_sym("->") { self.bump(); self.parse_type()? } else { Ty::Void };
+                                let ret = if self.at_ret_arrow() { self.bump(); self.parse_type()? } else { Ty::Void };
                                 self.eat_sym("{")?;
                                 let body = self.parse_block()?;
                                 funcs.push(Func { name: alloc::format!("{}_{}", name, mname), params: mparams, ret, body, bounds: self.type_bounds.clone(), type_params: Vec::new(), is_gen: false, is_async: false, defaults: Vec::new(), ext_recv: None });
@@ -777,7 +779,7 @@ impl P {
                                 if self.at_sym(",") { self.bump(); }
                             }
                             self.eat_sym(")")?;
-                            let ret = if self.at_sym("->") { self.bump(); self.parse_type()? } else { Ty::Void };
+                            let ret = if self.at_ret_arrow() { self.bump(); self.parse_type()? } else { Ty::Void };
                             self.eat_sym("{")?;
                             let body = self.parse_block()?;
                             funcs.push(Func { name: alloc::format!("{}_{}", name, mname), params: mparams, ret, body, bounds: self.type_bounds.clone(), type_params: Vec::new(), is_gen: false, is_async: false, defaults: Vec::new(), ext_recv: None });
@@ -839,7 +841,7 @@ impl P {
                         if self.at_sym(",") { self.bump(); }
                     }
                     self.eat_sym(")")?;
-                    let ret = if self.at_sym("->") { self.bump(); self.parse_type()? } else { Ty::Void };
+                    let ret = if self.at_ret_arrow() { self.bump(); self.parse_type()? } else { Ty::Void };
                     // optional `where T : A, B, ...` multi-bound clause
                     let whereb = self.parse_where_clause()?;
                     let mut tbounds = tbounds; for (k, v) in whereb { tbounds.entry(k).or_default().extend(v); }
@@ -1301,7 +1303,7 @@ impl P {
                     while !self.at_sym("}") {
                         if self.at_kw("else") {
                             self.bump();
-                            let e = if self.at_sym("->") { self.bump(); self.parse_expr()? }
+                            let e = if self.at_ret_arrow() { self.bump(); self.parse_expr()? }
                                     else { self.eat_sym("{")?; let x = self.parse_expr()?; self.eat_sym("}")?; x };
                             els = Some(e);
                         } else {
@@ -1314,7 +1316,7 @@ impl P {
                                 let c2 = self.parse_expr()?;
                                 c = Expr::Bin("||".to_string(), Box::new(c), Box::new(c2));
                             }
-                            let e = if self.at_sym("->") { self.bump(); self.parse_expr()? }
+                            let e = if self.at_ret_arrow() { self.bump(); self.parse_expr()? }
                                     else { self.eat_sym("{")?; let x = self.parse_expr()?; self.eat_sym("}")?; x };
                             arms.push((c, e));
                         }
@@ -1343,14 +1345,14 @@ impl P {
                         let hi_cmp = if inclusive { "<=" } else { "<" };
                         let le = Expr::Bin(hi_cmp.to_string(), Box::new(subject.clone()), Box::new(hi));
                         let cond = Expr::Bin("&&".to_string(), Box::new(ge), Box::new(le));
-                        let e = if self.at_sym("->") { self.bump(); self.parse_expr_no_is()? }
+                        let e = if self.at_ret_arrow() { self.bump(); self.parse_expr_no_is()? }
                                 else { self.eat_sym("{")?; let x = self.parse_expr_no_is()?; self.eat_sym("}")?; x };
                         arms.push((Some(cond), e));
                         continue;
                     }
                     if self.at_kw("else") {
                         self.bump();
-                        let e = if self.at_sym("->") { self.bump(); self.parse_expr()? }
+                        let e = if self.at_ret_arrow() { self.bump(); self.parse_expr()? }
                                 else { self.eat_sym("{")?; let x = self.parse_expr()?; self.eat_sym("}")?; x };
                         arms.push((None, e));
                         seen_else = true;
@@ -1367,7 +1369,7 @@ impl P {
                         };
                         let mut conds = alloc::vec![parse_arm_cond(self)?];
                         while self.at_sym(",") { self.bump(); conds.push(parse_arm_cond(self)?); }
-                        if self.at_sym("->") {
+                        if self.at_ret_arrow() {
                             self.bump();
                             let e = self.parse_expr_no_is()?;
                             for c in conds { arms.push((Some(c), e.clone())); }
@@ -1498,7 +1500,7 @@ impl P {
                 }
                 // lambda: `{ x -> expr }` or `{ a, b -> expr }` (multi-param, for fold)
                 let mut params = alloc::vec::Vec::new();
-                while !self.at_sym("->") {
+                while !self.at_ret_arrow() {
                     match self.bump() { Some(T::Id(n)) => params.push(n), o => return Err(format!("lambda param, got {:?}", o)) }
                     if self.at_sym(",") { self.bump(); }
                 }

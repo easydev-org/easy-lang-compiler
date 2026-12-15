@@ -1791,9 +1791,38 @@ fn go_sorted(b: &mut FnBuilder, ci: &mut Ci, n: &str, m: &str, recv: Reg, mut q:
 
 /// Parse a Gorn `for` statement (split from `stmt`).
 fn go_stmt_for(b: &mut FnBuilder, ci: &mut Ci, p: usize) -> Result<usize, String> {
-        // `for x in list { body }` (Go/for-each) vs C-style `for init; cond; post { }`.
+        // Go `for i := range xs { .. }` / `for i, v := range xs { .. }`: rewrite the `:= range`
+        // (or `= range`) token pair to the canonical `in` so the existing for-each logic handles
+        // it unchanged. Pure surface alias — no new semantics.
         {
             let mut k = p + 1;
+            if matches!(ci.peek(k), Some(Tk::Id(x)) if x == "let" || x == "var" || x == "val") { k += 1; }
+            // one-name form: `id := range xs` — Go binds the INDEX here (unlike the `in` form
+            // which binds the element). Rewrite to a two-name `id, __rng_v := range xs` so the
+            // index goes to `id`; the second name is a synthesized discard.
+            if matches!(ci.peek(k), Some(Tk::Id(_)))
+                && matches!(ci.peek(k+1), Some(Tk::Op(o)) if o == ":=" || o == "=")
+                && matches!(ci.peek(k+2), Some(Tk::Id(w)) if w == "range") {
+                // Before: [k]=id [k+1]:=[k+2]=range xs...
+                // After inserting `,` and `__rng_discard` at k+1: [k]=id [,]=, [k+2]=__rng [k+3]:=[k+4]=range
+                ci.toks.insert(k+1, Tk::Op(",".to_string()));
+                ci.toks.insert(k+2, Tk::Id("__rng_discard".to_string()));
+                ci.toks.remove(k+4);                       // drop `range`
+                ci.toks[k+3] = Tk::Id("in".to_string());   // `:=` -> `in`: `id , __rng_discard in xs`
+            }
+            // two-name form: `k, v := range`
+            else if matches!(ci.peek(k), Some(Tk::Id(_)))
+                && matches!(ci.peek(k+1), Some(Tk::Op(o)) if o == ",")
+                && matches!(ci.peek(k+2), Some(Tk::Id(_)))
+                && matches!(ci.peek(k+3), Some(Tk::Op(o)) if o == ":=" || o == "=")
+                && matches!(ci.peek(k+4), Some(Tk::Id(w)) if w == "range") {
+                ci.toks[k+3] = Tk::Id("in".to_string());
+                ci.toks.remove(k+4);
+            }
+        }
+        {
+            let mut k = p + 1;
+            if matches!(ci.peek(k), Some(Tk::Id(x)) if x == "let" || x == "var" || x == "val") { k += 1; }
             if matches!(ci.peek(k), Some(Tk::Id(x)) if x == "let" || x == "var" || x == "val") { k += 1; }
             // Two-variable range: `for k, v in coll { .. }` (Go: key,value for maps; index,elem
             // for lists). Detect `Id , Id in` before the single-variable form.

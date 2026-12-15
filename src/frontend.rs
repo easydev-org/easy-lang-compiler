@@ -235,7 +235,7 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
                 while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') { i += 1; }
                 let w = core::str::from_utf8(&b[s..i]).unwrap();
                 out.push(match w {
-                    "export" => Tok::Export, "defer" => Tok::Defer, "fn" => Tok::Fn, "let" => Tok::Let, "if" => Tok::If, "else" => Tok::Else,
+                    "export" => Tok::Export, "defer" => Tok::Defer, "fn" => Tok::Fn, "let" => Tok::Let, "var" => Tok::Let, "if" => Tok::If, "else" => Tok::Else,
                     "while" => Tok::While, "return" => Tok::Return, "yield" => Tok::Yield, "async" => Tok::Async, "await" => Tok::Await,
                     "switch" => Tok::Switch, "case" => Tok::Case, "default" => Tok::Default,
                     "for" => Tok::For, "break" => Tok::Break, "continue" => Tok::Continue,

@@ -628,12 +628,12 @@ if we ever want to raise the compatibility number without importing debt:
 
 | gap | benchmark form | cost | recommend? |
 |---|---|---|---|
-| Kael return `: T` vs `-> T` | `fun f(): Int` | **low** — accept `:` as an alias for `->` at the return position | **yes, optional** — pure sugar, no semantics |
+| ~~Kael return `: T` vs `-> T`~~ ✅ done | `fun f(): Int` | `:` accepted as `->` at the return position (`at_ret_arrow`) | **done** — `tests/kael_colon_return.rs` |
 | Sylth semicolon-free statements | `print("hi")` | **low** — ASI on newline | **no** — newline-sensitivity is exactly a class of parser bug we avoid; `;` is one rule |
 | Kael `data class P(val x: Int)` | `val` in ctor params | **low** — accept `val`/`var` before ctor field | **maybe** — matches Kotlin idiom, no semantics added |
-| Gorn `for i := range xs` | Go range | **low** — alias `range` → the existing `for k, v in` | **yes, optional** — Go's most-used loop |
+| ~~Gorn `for i := range xs`~~ ✅ done | Go range | rewrites `:= range` to the for-each form; single name binds the INDEX (Go semantics), two names bind index+element | **done** — `tests/gorn_range_alias.rs` |
 | Gorn receiver method `(p P)` | `func (p P) m()` | **low** — parse-and-attach receiver | **maybe** — currently methods are free `func m(p P)` |
-| Faleth Zig `var` | `var x: i64` | **low** — alias `var` → `let`+mutable | **maybe** — Zig users expect it |
+| ~~Faleth Zig `var`~~ ✅ done | `var x: i64` | `var` tokenizes as `let` (mutable binding) | **done** — `tests/faleth_var_alias.rs` |
 
 The gaps we should **keep closed** (rationale, not laziness):
 - **Kotlin `List<Int>`** — we use `[i64]`; accepting `List<Int>` implies a generic-type spelling we do

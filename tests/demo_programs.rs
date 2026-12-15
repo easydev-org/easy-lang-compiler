@@ -41,7 +41,7 @@ fn suite(cases: &[Case]) {
             }
         }
     }
-    assert!(checked >= 35, "expected a broad suite, only checked {checked}");
+    assert!(checked >= 40, "expected a broad suite, only checked {checked}");
 }
 
 #[test]
@@ -136,6 +136,24 @@ fn every_language_program_suite() {
         ]},
         Case { lang: "eramo", progs: &[
             ("-module(d).\nsq(X) -> X * X.\nmain() -> io:format(\"~p\", [sq(7)]).", "49"),
+        ]},
+        Case { lang: "jamo", progs: &[
+            ("int main(){ int x = (1 < 2) ? 10 : 20; print(x); return 0; }", "10"),
+        ]},
+        Case { lang: "jsomo", progs: &[
+            ("function main(){ let s=0; for (let i=0;i<5;i=i+1){ s=s+i } console.log(s) }", "10"),
+        ]},
+        Case { lang: "komo", progs: &[
+            ("fun main(){ val x=2; when(x){ 1 -> { print(20) }; 2 -> { print(20) }; else -> { print(0) } } }", "20"),
+        ]},
+        Case { lang: "rumo", progs: &[
+            ("fn main(){ let x = 2; match x { 1 => { println(10) }, 2 => { println(20) }, _ => { println(0) } } }", "20"),
+        ]},
+        Case { lang: "gomo", progs: &[
+            ("func main(){ x := 2; switch x { case 1: fmt.Println(10); case 2: fmt.Println(20) } }", "20"),
+        ]},
+        Case { lang: "cimo", progs: &[
+            ("int main(){ int x = 1 < 2 ? 10 : 20; print(x); return 0; }", "10"),
         ]},
     ];
 

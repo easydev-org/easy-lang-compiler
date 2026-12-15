@@ -595,3 +595,57 @@ fn diff_kotlin() {
         Some(real) => assert_eq!(mine2, real, "komo / sq: our output != kotlin output"),
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Crystal — truth: crystal run.  Our crimo: Ruby-like `def f(x)..end` + puts (end-block parser).
+// ---------------------------------------------------------------------------------------------
+fn crystal_ref(src: &str, name: &str) -> Option<Vec<String>> {
+    if !have("crystal") { return None; }
+    let srcp = format!("/tmp/{}.cr", name);
+    std::fs::write(&srcp, src).unwrap();
+    let o = std::process::Command::new("crystal").args(["run"]).arg(&srcp).output().ok()?;
+    if !o.status.success() { eprintln!("skip crystal: {}", String::from_utf8_lossy(&o.stderr)); return None; }
+    Some(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+#[test]
+fn diff_crystal() {
+    let mine = ours("crimo", "def add(a, b)\n  return a + b\nend\ndef main\n  puts add(40, 2)\nend\n").unwrap();
+    match crystal_ref("def add(a, b)\n  return a + b\nend\nputs add(40, 2)\n", "c1") {
+        None => eprintln!("skip crystal"),
+        Some(real) => assert_eq!(mine, real, "crimo / add: our output != crystal output"),
+    }
+    let mine2 = ours("crimo", "def sq(x)\n  return x * x\nend\ndef main\n  puts sq(6)\nend\n").unwrap();
+    match crystal_ref("def sq(x)\n  return x * x\nend\nputs sq(6)\n", "c2") {
+        None => eprintln!("skip crystal"),
+        Some(real) => assert_eq!(mine2, real, "crimo / sq: our output != crystal output"),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Zig — truth: zig run.  Our zimo: `fn f(a: i64) i64 { .. }` + `pub fn main() void { print(..) }`.
+// ---------------------------------------------------------------------------------------------
+fn zig_ref(src: &str, name: &str) -> Option<Vec<String>> {
+    if !have("zig") { return None; }
+    let srcp = format!("/tmp/{}.zig", name);
+    std::fs::write(&srcp, src).unwrap();
+    let o = std::process::Command::new("zig").args(["run"]).arg(&srcp).output().ok()?;
+    if !o.status.success() { eprintln!("skip zig: {}", String::from_utf8_lossy(&o.stderr)); return None; }
+    // std.debug.print writes to stderr; collect both so debug output is captured.
+    let combined = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    Some(combined.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+#[test]
+fn diff_zig() {
+    let mine = ours("zimo", "fn add(a: i64, b: i64) i64 { return a + b; }\npub fn main() void { print(add(40, 2)); }").unwrap();
+    match zig_ref("const std = @import(\"std\");\nfn add(a: i64, b: i64) i64 { return a + b; }\npub fn main() void { std.debug.print(\"{}\\n\", .{add(40, 2)}); }\n", "z1") {
+        None => eprintln!("skip zig"),
+        Some(real) => assert_eq!(mine, real, "zimo / add: our output != zig output"),
+    }
+    let mine2 = ours("zimo", "pub fn main() void { var s = 0; var i = 1; while (i <= 10) { s = s + i; i = i + 1; } print(s); }").unwrap();
+    match zig_ref("const std = @import(\"std\");\npub fn main() void { var s: i64 = 0; var i: i64 = 1; while (i <= 10) { s = s + i; i = i + 1; } std.debug.print(\"{}\\n\", .{s}); }\n", "z2") {
+        None => eprintln!("skip zig"),
+        Some(real) => assert_eq!(mine2, real, "zimo / sum: our output != zig output"),
+    }
+}

@@ -125,12 +125,20 @@ name = "easy-elf"
 version = "0.1.0"
 
 [[package]]
+name = "easy-lang-abi"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "easy-lang-compiler"
 version = "0.1.0"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
  "easy-elf",
+ "easy-lang-abi",
  "easy-lang-ir",
  "libm",
  "postcard",

@@ -182,7 +182,10 @@ but one atomic commit can still cross crate boundaries while edges are being cut
 - Root `Cargo.toml` is now a `[workspace]` (members: `crates/easy-lang-ir`; `elf` joins as a path
   dep). The wasm plugin crates under `sdk/*` are `exclude`d — they build independently for
   `wasm32-unknown-unknown`.
-- Next crates to promote the same way: `easy-lang-abi` (`src/lang_abi/`), `easy-lang-runtime`
+- ✅ **`easy-lang-abi` is a real crate**: `crates/easy-lang-abi/` (no_std, only `serde`), 13
+  ABI/IDL modules; root `pub use easy_lang_abi::{abi,types,schema,…}`. The ABI unit tests (57) moved
+  with the code and run under `cargo test -p easy-lang-abi`.
+- Next crates to promote the same way: `easy-lang-runtime`
   (`src/runtime/` + `host` + `elf`), `easy-lang-backends` (`backend_common` + `ssa_native` +
   `ssa_wasm`), then `easyc` (driver + frontends). Each promotion = real `Cargo.toml` + `pub use`
   shim, verified by the 1762-test suite.

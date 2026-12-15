@@ -1,0 +1,13 @@
+[package]
+name = "easy-lang-abi"
+version = "0.1.0"
+edition = "2021"
+description = "Cross-language ABI/IDL: canonical types, layout, schema, marshalling, boundary stubs"
+license = "MIT"
+
+[lib]
+name = "easy_lang_abi"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }

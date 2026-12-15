@@ -292,6 +292,10 @@ pub enum Inst {
     /// The handle table, if used, is rewritten too, so handles stay valid across compaction. This
     /// is a real moving collector, not a simulation. Appended at the END (tag stability).
     GcCompact(Reg, Reg),
+    /// `dst = cond ? a : b` — a branchless value select. `cond` is 0/1 (a bool). Both `a` and `b`
+    /// are already-evaluated register values; this picks between them with no control flow, so it
+    /// is safe to emit inside any block (Appended at the END for tag stability).
+    Select(Reg, Reg, Reg, Reg),
 }
 
 /// Growable-vector operations (the stack IR's Vec*), stored in the cell arena as `SVal::Vec`.
@@ -420,7 +424,7 @@ impl Inst {
             Inst::GenNew(r, _, _) | Inst::SpawnTask(r, _, _) | Inst::Await(r, _) => Some(*r),
             Inst::GenStep(v, _, _) => Some(*v),
             Inst::SpawnDyn(r, _, _) => Some(*r),
-            Inst::HandleNew(r, _, _) | Inst::HandleGet(r, _) | Inst::GcCompact(r, _) => Some(*r),
+            Inst::HandleNew(r, _, _) | Inst::HandleGet(r, _) | Inst::GcCompact(r, _) | Inst::Select(r, _, _, _) => Some(*r),
         }
     }
 }
@@ -488,6 +492,7 @@ impl Inst {
             Inst::HandleNew(_, p, _) => alloc::vec![*p],
             Inst::HandleGet(_, h) => alloc::vec![*h],
             Inst::GcCompact(_, roots) => alloc::vec![*roots],
+            Inst::Select(_, c, a, b) => alloc::vec![*c, *a, *b],
         }
     }
 }
@@ -1123,6 +1128,12 @@ impl FnBuilder {
         self.push(Inst::HandleNew(r, ptr, slot));
         r
     }
+    /// `dst = cond ? a : b` — branchless select (cond must be 0/1).
+    pub fn select(&mut self, cond: Reg, a: Reg, b: Reg) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::Select(r, cond, a, b));
+        r
+    }
     /// `dst = gc_compact(roots)` — compact the object heap from the precise-root array at
     /// `roots` (=`[count][root..]`). Survivors are moved toward the heap base and all references
     /// (roots, handles, object fields) rewritten. Returns the live-object count.
@@ -1221,6 +1232,50 @@ impl FnBuilder {
         // join
         self.enter_block(join_id, &pre_names, &join_params);
         Ok(())
+    }
+
+    /// `if cond then a else b` as a **value**: both arms compute a value, which is joined through a
+    /// block parameter and returned. The value is only produced by the taken branch at run time, so
+    /// the language's own control flow (e.g. recursion inside an arm) is respected. Variables live
+    /// before the branch are threaded through unchanged.
+    pub fn if_else_value<FT, FE>(&mut self, cond: Reg, then_f: FT, else_f: FE) -> Result<Reg, SsaError>
+    where
+        FT: FnOnce(&mut FnBuilder) -> Result<Reg, SsaError>,
+        FE: FnOnce(&mut FnBuilder) -> Result<Reg, SsaError>,
+    {
+        let pre = self.snapshot_env();
+        let pre_regs: Vec<Reg> = pre.iter().map(|(_, _, r)| *r).collect();
+        let mut then_names: Vec<(String, Ty)> = pre.iter().map(|(n, t, _)| (n.clone(), *t)).collect();
+        let mut else_names = then_names.clone();
+        then_names.push((String::from("__ifv"), Ty::I64));
+        else_names.push((String::from("__ifv"), Ty::I64));
+
+        let (then_id, then_params) = self.new_block(&then_names);
+        let (else_id, else_params) = self.new_block(&else_names);
+        let (join_id, join_params) = self.new_block(&[(String::from("__ifv"), Ty::I64)]);
+
+        // arm blocks carry one extra param (__ifv); supply a placeholder on entry.
+        let zero = self.const_i64(0);
+        let mut br_args = pre_regs.clone();
+        br_args.push(zero);
+        self.set_term(Term::Br(cond, then_id, br_args.clone(), else_id, br_args));
+
+        // then arm -> value
+        self.enter_block(then_id, &then_names, &then_params);
+        let tv = then_f(self)?;
+        if !self.terminated {
+            self.set_term(Term::Jmp(join_id, alloc::vec![tv]));
+        }
+        // else arm -> value
+        self.enter_block(else_id, &else_names, &else_params);
+        let ev = else_f(self)?;
+        if !self.terminated {
+            self.set_term(Term::Jmp(join_id, alloc::vec![ev]));
+        }
+
+        // join: the result is the join block's single parameter.
+        self.enter_block(join_id, &[(String::from("__ifv"), Ty::I64)], &join_params);
+        Ok(join_params[0])
     }
 
     /// `while cond { body }`.

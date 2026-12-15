@@ -3426,6 +3426,14 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
             emit_send_msg(fb, data_va, t, v);
         }
         Inst::ObjRoot(_) | Inst::Schedule(_) => { /* gated out of native subset */ }
+        Inst::Select(r, c, a, b) => {
+            let cv = get(reg_val, *c)?;
+            let av = get(reg_val, *a)?;
+            let bv = get(reg_val, *b)?;
+            let nz = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, cv, 0);
+            let v = fb.ins().select(nz, av, bv);
+            reg_val.insert(*r, v);
+        }
         Inst::GcCompact(r, roots_reg) => {
             // Lower to a CALL of the IR-built collector `__gc_compact` (see
             // `easy_lang_ir::gc_collector`). That collector is ordinary IR, so it compiles through

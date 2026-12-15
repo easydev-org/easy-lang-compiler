@@ -8,7 +8,6 @@
 //! `wasmi` is `#![no_std]` (with `alloc`), so this compiles for the host AND for wasm targets; the
 //! engine is only ever *used* on the host that loads plugin bytes.
 
-extern crate std;
 use alloc::vec::Vec;
 use crate::wasm::WasmError;
 use wasmi::{Engine, Module, Store, Linker, Memory};

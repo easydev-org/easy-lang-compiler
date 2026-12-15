@@ -1171,6 +1171,11 @@ impl Interp {
                 if b + i < self.cells.len() { self.cells[b + i] = v; }
                 Ok(())
             }
+            Inst::Select(r, c, a, b) => {
+                let cv = self.get(regs, *c)?.as_int()?;
+                let v = if cv != 0 { self.get(regs, *a)?.clone() } else { self.get(regs, *b)?.clone() };
+                self.set(regs, *r, v)
+            }
             Inst::GcCompact(r, roots_reg) => {
                 // Real moving collection in the interpreter: mark from the given root array, then
                 // COMPACT the object arena — survivors are assigned dense new indices toward 0, and

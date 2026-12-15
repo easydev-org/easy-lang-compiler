@@ -199,6 +199,9 @@ fn emit_inst(out: &mut String, f: &Func, ins: &Inst) -> Result<(), String> {
         Inst::Copy(r, a) => out.push_str(&format!("{}r{} = r{};\n", ind, r, a)),
         Inst::Neg(r, a) => out.push_str(&format!("{}r{} = -r{};\n", ind, r, a)),
         Inst::Not(r, a) => out.push_str(&format!("{}r{} = !__truthy(r{}) ? 1 : 0;\n", ind, r, a)),
+        Inst::Select(r, c, a, b) => {
+            out.push_str(&format!("{}r{} = (r{} !== 0) ? r{} : r{};\n", ind, r, c, a, b));
+        }
         Inst::Bin(r, op, a, b) => {
             let expr = bin_expr(f, *op, *a, *b)?;
             out.push_str(&format!("{}r{} = {};\n", ind, r, expr));
@@ -297,7 +300,7 @@ fn variant_name(i: &Inst) -> &'static str {
         Inst::FnAddr(..) => "FnAddr", Inst::CtxSwitch(..) => "CtxSwitch", Inst::VecOp(..) => "VecOp",
         Inst::LocalAlloc(..) => "LocalAlloc", Inst::LocalGet(..) => "LocalGet", Inst::LocalSet(..) => "LocalSet", Inst::Tick(..) => "Tick",
         Inst::TyOf(..) => "TyOf", Inst::StrLenBytes(..) => "StrLenBytes", Inst::StrCharCount(..) => "StrCharCount",
-        Inst::HandleNew(..) => "HandleNew", Inst::HandleGet(..) => "HandleGet", Inst::GcCompact(..) => "GcCompact",
+        Inst::HandleNew(..) => "HandleNew", Inst::HandleGet(..) => "HandleGet", Inst::GcCompact(..) => "GcCompact", Inst::Select(..) => "Select",
         Inst::Null(..) => "Null", Inst::Print(..) => "Print", Inst::GenNew(..) => "GenNew", Inst::GenStep(..) => "GenStep",
         Inst::Yield(..) => "Yield", Inst::SpawnTask(..) => "SpawnTask", Inst::Await(..) => "Await", Inst::SpawnDyn(..) => "SpawnDyn",
     }

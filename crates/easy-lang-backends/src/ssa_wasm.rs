@@ -954,6 +954,16 @@ fn emit_inst(out: &mut Vec<u8>, l: &Layout, f: &Func, ins: &Inst, clo: &mut allo
         Inst::Copy(r, a) => { lget(out, lreg(l, *a)); lset(out, lreg(l, *r)); }
         Inst::Neg(r, a) => { i64c(out, 0); lget(out, lreg(l, *a)); out.push(OP_I64_SUB); lset(out, lreg(l, *r)); }
         Inst::Not(r, a) => { lget(out, lreg(l, *a)); out.push(OP_I64_EQZ); out.push(OP_I64_EXTEND_I32_U); lset(out, lreg(l, *r)); }
+        Inst::Select(r, c, a, b) => {
+            // wasm `select`: push a, push b, push (cond != 0):i32, then select.
+            lget(out, lreg(l, *a));
+            lget(out, lreg(l, *b));
+            lget(out, lreg(l, *c));
+            i64c(out, 0);
+            out.push(OP_I64_NE);          // i32 (cond != 0)
+            out.push(0x1b);               // select
+            lset(out, lreg(l, *r));
+        }
         Inst::Bin(r, op, a, b) => {
             if l.str_set.contains(a) && l.str_set.contains(b) && matches!(op, BinOp::Eq|BinOp::Ne|BinOp::Lt|BinOp::Gt|BinOp::Le|BinOp::Ge) {
                 emit_str_cmp(out, l, *a, *b);

@@ -273,6 +273,15 @@ pub enum Inst {
     /// `faddr_of(sched)`); at a tick the backend calls `hook()` if non-zero, letting a green-thread
     /// scheduler switch coroutines. Zero cost when the program emits no Tick, or the hook is 0.
     Tick(Reg),
+    /// **Handle materialisation** (relocatable references, `docs/precise-gc-design.md` step 4).
+    /// `dst = handle_for(ptr, slot)` stores `ptr` into handle slot `slot` of the program's handle
+    /// table and yields the *handle* (a stable index). A moving collector rewrites the table, so
+    /// the handle never goes stale while `ptr` may. Interpreters/backends without a handle table
+    /// make this the identity on `ptr`. Appended at the END (tag stability).
+    HandleNew(Reg, Reg, u32),
+    /// `dst = deref(handle)` — resolve a handle to its current address through the handle table
+    /// (identity when no table is in use).
+    HandleGet(Reg, Reg),
 }
 
 /// Growable-vector operations (the stack IR's Vec*), stored in the cell arena as `SVal::Vec`.
@@ -401,6 +410,7 @@ impl Inst {
             Inst::GenNew(r, _, _) | Inst::SpawnTask(r, _, _) | Inst::Await(r, _) => Some(*r),
             Inst::GenStep(v, _, _) => Some(*v),
             Inst::SpawnDyn(r, _, _) => Some(*r),
+            Inst::HandleNew(r, _, _) | Inst::HandleGet(r, _) => Some(*r),
         }
     }
 }
@@ -465,6 +475,8 @@ impl Inst {
             Inst::SpawnTask(_, _, args) => args.clone(),
             Inst::Await(h, _) => alloc::vec![*h],
             Inst::SpawnDyn(_, _, args) => args.clone(),
+            Inst::HandleNew(_, p, _) => alloc::vec![*p],
+            Inst::HandleGet(_, h) => alloc::vec![*h],
         }
     }
 }
@@ -1090,6 +1102,20 @@ impl FnBuilder {
     pub fn str_char_count(&mut self, a: Reg) -> Reg {
         let r = self.fresh(Ty::I64);
         self.push(Inst::StrCharCount(r, a));
+        r
+    }
+    /// `dst = handle_for(ptr, slot)` — materialise a relocatable handle (step 4). The pointer is
+    /// stored in handle slot `slot`; the returned handle stays valid if a moving collector rewrites
+    /// the slot.
+    pub fn handle_new(&mut self, ptr: Reg, slot: u32) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::HandleNew(r, ptr, slot));
+        r
+    }
+    /// `dst = deref(handle)` — resolve a handle to its current address.
+    pub fn handle_get(&mut self, h: Reg) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::HandleGet(r, h));
         r
     }
     /// allocate a locals array of `n` cells; returns base index reg.

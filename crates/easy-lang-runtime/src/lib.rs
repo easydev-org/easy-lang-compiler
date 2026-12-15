@@ -1171,6 +1171,21 @@ impl Interp {
                 if b + i < self.cells.len() { self.cells[b + i] = v; }
                 Ok(())
             }
+            Inst::HandleNew(r, ptr, slot) => {
+                // Handle table in the cell arena: handle = base + slot, cell holds the current
+                // address. A moving collector rewrites the cell; the handle stays valid.
+                const HANDLE_BASE: usize = 1 << 24;
+                let p = self.get(regs, *ptr)?.clone();
+                let idx = HANDLE_BASE + *slot as usize;
+                while self.cells.len() <= idx { self.cells.push(SVal::Unit); }
+                self.cells[idx] = p;
+                self.set(regs, *r, SVal::Int(idx as i64))
+            }
+            Inst::HandleGet(r, h) => {
+                let hv = self.get(regs, *h)?.as_int()? as usize;
+                let v = self.cells.get(hv).cloned().unwrap_or(SVal::Unit);
+                self.set(regs, *r, v)
+            }
             Inst::StrLenBytes(r, a) => {
                 let v = self.get(regs, *a)?.clone();
                 let n = match v { SVal::Str(s) => s.len() as i64, _ => 0 };

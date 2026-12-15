@@ -65,6 +65,9 @@ pub enum Feature {
     TypeTags,
     /// String length queries (`StrLenBytes`/`StrCharCount`).
     StringLength,
+    /// Relocatable handles (`HandleNew`/`HandleGet`) for a moving collector. A backend without a
+    /// handle table makes them the identity on the pointer.
+    Handles,
 }
 
 impl Feature {
@@ -94,6 +97,7 @@ impl Feature {
             Feature::ExternLink => "extern-link",
             Feature::TypeTags => "type-tags",
             Feature::StringLength => "string-length",
+            Feature::Handles => "handles",
         }
     }
 }
@@ -162,6 +166,7 @@ fn classify(ins: &Inst, f: &mut BTreeSet<Feature>) {
         // `TyOf` is its own capability: a backend that does not tag values must say so instead of
         // silently emitting 0 (which is what the wasm and JS backends used to do).
         Inst::TyOf(..) => { f.insert(Feature::TypeTags); }
+        Inst::HandleNew(..) | Inst::HandleGet(..) => { f.insert(Feature::Handles); }
     }
 }
 
@@ -171,5 +176,5 @@ pub const ALL_FEATURES: &[Feature] = &[
     Feature::Lists, Feature::Dicts, Feature::Records, Feature::Arrays, Feature::Vectors,
     Feature::Maps, Feature::Closures, Feature::Generators, Feature::Messaging, Feature::Syscall,
     Feature::Memory, Feature::Atomics, Feature::Fibers, Feature::Locals, Feature::Thunks,
-    Feature::ExternLink, Feature::TypeTags, Feature::StringLength,
+    Feature::ExternLink, Feature::TypeTags, Feature::StringLength, Feature::Handles,
 ];

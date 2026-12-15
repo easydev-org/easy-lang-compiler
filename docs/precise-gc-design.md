@@ -106,7 +106,23 @@ literal construction sites across crates/tests, and an enum change renumbers pos
 - **Test:** a loop that allocates while holding a reference on the "stack" keeps the reference
   alive across a forced collection; garbage is still reclaimed. Differential vs interpreter.
 
-### Step 4 — Handle table (non-moving first, then moving)
+### Step 4 — Handle table, identity collector (DONE)
+
+**Status: implemented** (the plumbing; moving collection is step 5).
+
+- Two IR instructions, appended at the END of `Inst` (postcard tag stability):
+  `HandleNew(ptr, slot)` stores `ptr` into handle slot `slot` and yields the slot index as the
+  handle; `HandleGet(h)` resolves the handle to the current address.
+- Feature `Feature::Handles` (append-only). Native implements a real table at `data_va + 21 MiB`
+  (`slot -> address`), so the indirection is genuine — a collector that rewrites a slot makes the
+  handle follow. The interpreter uses cell-arena slots. **wasm rejects** them honestly (no table in
+  its subset); JS is not in the subset either.
+- `tests/handles_native.rs`: an object is read back *through a handle* (sum 42), two handles on one
+  object both resolve to it (14), and native agrees with the interpreter. The handle VALUE is
+  backend-specific, so the tests compare the dereferenced result.
+- `tests/backend_gate_consistency.rs` now covers `Handles` too.
+
+### Step 4b — Original plan text (kept for reference)
 
 - Introduce an indirection for cross-GC references: every heap reference stored in a root/safepoint
   slot is a **handle** (index into a table `slot -> current address`), not a raw pointer.

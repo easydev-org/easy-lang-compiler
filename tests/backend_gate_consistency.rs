@@ -57,6 +57,7 @@ fn gate_and_codegen_agree_on_every_feature_family() {
         ("AtomicOp", prog(|f| { f.atomic_op(AtomicOp::Fence, &[]); })),
         ("RecvMsg", prog(|f| { let m = f.recv_msg(); f.print(m); })),
         ("Syscall", prog(|f| { let a = f.const_i64(0); let r = f.syscall(&[a]); f.print(r); })),
+        ("Handles", prog(|f| { let o = f.new_obj(&["x"]); let h = f.handle_new(o, 0); let b = f.handle_get(h); let v = f.obj_get(b, "x"); f.print(v); })),
     ];
     for (label, p) in &cases {
         check(&set, label, p);

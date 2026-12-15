@@ -1056,6 +1056,7 @@ fn emit_inst(out: &mut Vec<u8>, l: &Layout, f: &Func, ins: &Inst, clo: &mut allo
             lset(out, lreg(l, *r));
         }
         Inst::RecvTag(r, _) | Inst::RecvAny(r) | Inst::RecvMsg(r) | Inst::MapOp(r, _, _)
+        | Inst::HandleNew(r, _, _) | Inst::HandleGet(r, _)
         | Inst::Syscall(r, _) | Inst::MemLoad(r, _) | Inst::MemLoadN(r, _, _) | Inst::MemAlloc(r, _) | Inst::AtomicOp(r, _, _) | Inst::FnAddr(r, _) | Inst::VecOp(r, _, _) | Inst::StrLenBytes(r, _) | Inst::StrCharCount(r, _) | Inst::LocalAlloc(r, _) | Inst::LocalGet(r, _, _) => { i64c(out, 0); lset(out, lreg(l, *r)); }
         Inst::LocalSet(_, _, _) => {}
         Inst::CtxSwitch(_, _) => {}
@@ -1434,6 +1435,7 @@ pub fn ssa_wasm_supported(p: &Program) -> bool {
             | Inst::MakeThunk(..) | Inst::Force(..)
             | Inst::ArrOp(..)
             | Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) | Inst::ObjRelease(..) | Inst::ObjRetain(..) | Inst::ObjRoot(..) | Inst::Schedule(..) | Inst::SendMsg(..) | Inst::RecvMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MapOp(..)
+            | Inst::HandleNew(..) | Inst::HandleGet(..)
             | Inst::Syscall(..) | Inst::MemLoad(..) | Inst::MemLoadN(..) | Inst::MemStore(..) | Inst::MemStoreN(..) | Inst::MemAlloc(..) | Inst::AtomicOp(..) | Inst::FnAddr(..) | Inst::CtxSwitch(..) | Inst::VecOp(..) | Inst::StrLenBytes(..) | Inst::StrCharCount(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..))))
     })
 }

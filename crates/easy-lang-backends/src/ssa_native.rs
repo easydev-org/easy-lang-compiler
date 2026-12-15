@@ -311,9 +311,10 @@ pub fn compile_program_elf_for(p: &Program, target: easy_elf::Target) -> Result<
             // Result values (`Ok`/`Err`) are 2-word OBJECT-HEAP blocks (emit_obj_alloc), so a program
             // that builds a Result but has no string/list/closure still needs the data segment —
             // otherwise the object-heap write faults. (Found via the cross-language probe.)
+            let has_handles = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::HandleNew(..) | Inst::HandleGet(..)))));
             let has_result_alloc = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
                 i, Inst::Builtin(_, easy_lang_ir::B::OkNew | easy_lang_ir::B::ErrNew, _)))));
-            let need_data = has_gen || has_obj || has_mbox || has_list_alloc || has_any_str || has_closure || has_result_alloc;
+            let need_data = has_gen || has_obj || has_mbox || has_list_alloc || has_any_str || has_closure || has_result_alloc || has_handles;
             let hdr = if need_data { HDR_WITH_DATA } else { HDR_PLAIN };
             let base = target.base() + hdr + STUB as u64;
             let data_va_aligned = target.base() + easy_elf::DATA_OFFSET;
@@ -1778,6 +1779,9 @@ const MBOX_BASE: u64 = 12 * 1024 * 1024;
 /// Lives in the data segment so it needs no allocation of its own.
 const PRECISE_ROOT_BASE: u64 = 20 * 1024 * 1024;
 const PRECISE_ROOT_CAP: i64 = 4096;
+/// Relocatable handle table (`docs/precise-gc-design.md` step 4): slot i -> current address, at
+/// `data_va + 21 MiB`. A moving collector rewrites a slot; a handle (its index) stays valid.
+const HANDLE_TABLE_BASE: u64 = 21 * 1024 * 1024;
 const MBOX_CAP: i64 = 1024;
 
 fn mbox_count_addr(data_va: u64) -> u64 { data_va + MBOX_BASE }
@@ -3288,6 +3292,23 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
             emit_send_msg(fb, data_va, t, v);
         }
         Inst::ObjRoot(_) | Inst::Schedule(_) => { /* gated out of native subset */ }
+        Inst::HandleNew(r, ptr, slot) => {
+            // Store the address into handle slot `slot` and yield the slot index as the handle.
+            let p = get(reg_val, *ptr)?;
+            let taddr = fb.ins().iconst(types::I64, (data_va + HANDLE_TABLE_BASE + (*slot as u64) * 8) as i64);
+            fb.ins().store(ir::MemFlags::new(), p, taddr, 0);
+            let h = fb.ins().iconst(types::I64, *slot as i64);
+            reg_val.insert(*r, h);
+        }
+        Inst::HandleGet(r, h) => {
+            // Resolve the handle (slot index) through the table to the current address.
+            let hv = get(reg_val, *h)?;
+            let off = fb.ins().ishl_imm(hv, 3);
+            let tbase = fb.ins().iconst(types::I64, (data_va + HANDLE_TABLE_BASE) as i64);
+            let addr = fb.ins().iadd(tbase, off);
+            let v = fb.ins().load(types::I64, ir::MemFlags::new(), addr, 0);
+            reg_val.insert(*r, v);
+        }
         Inst::LocalSet(base, idx, val) => {
             // Mutable local cell (used by frontends for captured mutable variables):
             // `+base` is a heap address, `+idx` a word index.

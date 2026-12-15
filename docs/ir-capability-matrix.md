@@ -223,6 +223,10 @@ The 29-language demo set (`easy-lang-frontend-demos`) drove real IR/back-end add
   interpreter implemented them. Now `LocalAlloc` bump-allocates zeroed cells in the object heap and
   get/set index them; interpreter and native agree on read, write and mutation visibility
   (`tests/mutable_locals.rs`).
+- **Persistent maps** (`MapOp` = `New`/`Assoc`/`Get`/`Count`): a 0-stub on native. Now built over
+  the same dict model as containers; `Assoc` copies then inserts, so the original map is unchanged
+  (real persistence). `tests/mapop_native.rs` checks build/count/get-hit/get-miss AND that assoc
+  leaves the original's count intact — native must equal the interpreter.
 - **Runtime type tags** (`TyOf`) + multiple dispatch: `TyOf` was a 0-stub on native, so a
   `dispatch_chain` over (int, bool) candidates always took the first. The tag is now derived from
   the argument register's static type (0 int, 1 bool, 3 other), matching the interpreter — the

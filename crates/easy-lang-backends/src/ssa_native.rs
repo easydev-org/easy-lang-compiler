@@ -292,7 +292,7 @@ pub fn compile_program_elf_for(p: &Program, target: easy_elf::Target) -> Result<
             const HDR_WITH_DATA: u64 = 64 + 2 * 56; // 176
             let has_gen = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::GenNew(..) | Inst::Yield(..)))));
             let has_obj = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::NewObj(..) | Inst::LocalAlloc(..) | Inst::VecOp(..)))));
-            let has_mbox = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..)))));
+            let has_mbox = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MapOp(..)))));
             let has_list_alloc = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
                 i,
                 Inst::Builtin(_, easy_lang_ir::B::Reversed | easy_lang_ir::B::Sorted | easy_lang_ir::B::Split
@@ -3280,8 +3280,46 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
             let v = emit_recv_any(fb, data_va);
             reg_val.insert(*r, v);
         }
-        Inst::MapOp(r, _, _)
-        | Inst::MakeClosure(r, _, _) | Inst::CallInd(r, _, _) | Inst::CallInd2(r, _, _, _) | Inst::Apply(r, _, _)
+        Inst::MapOp(r, op, args) => {
+            // Persistent maps (Slate): `New` builds, `Assoc` copies + inserts (original unchanged),
+            // `Get` looks up with 0 as the default, `Count` yields the entry count.
+            use easy_lang_ir::MapKind;
+            match op {
+                MapKind::New => {
+                    let d = emit_dict_new(fb, funcrefs);
+                    let mut i = 0;
+                    while i + 1 < args.len() {
+                        let k = get(reg_val, args[i])?;
+                        let v = get(reg_val, args[i + 1])?;
+                        emit_dict_insert(fb, d, k, v);
+                        i += 2;
+                    }
+                    reg_val.insert(*r, d);
+                }
+                MapKind::Assoc => {
+                    let src = get(reg_val, args[0])?;
+                    let k = get(reg_val, args[1])?;
+                    let v = get(reg_val, args[2])?;
+                    let d = emit_dict_new(fb, funcrefs);
+                    emit_dict_copy_into(fb, src, d);
+                    emit_dict_insert(fb, d, k, v);
+                    reg_val.insert(*r, d);
+                }
+                MapKind::Get => {
+                    let d = get(reg_val, args[0])?;
+                    let k = get(reg_val, args[1])?;
+                    let zero = fb.ins().iconst(types::I64, 0);
+                    let v = emit_dict_lookup(fb, d, k, zero);
+                    reg_val.insert(*r, v);
+                }
+                MapKind::Count => {
+                    let d = get(reg_val, args[0])?;
+                    let n = fb.ins().load(types::I64, ir::MemFlags::new(), d, 0);
+                    reg_val.insert(*r, n);
+                }
+            }
+        }
+        Inst::MakeClosure(r, _, _) | Inst::CallInd(r, _, _) | Inst::CallInd2(r, _, _, _) | Inst::Apply(r, _, _)
         | Inst::MakeThunk(r, _, _) | Inst::Force(r, _)
         | Inst::ArrOp(r, _, _) | Inst::NewAgg(r, _)
         | Inst::AggGet(r, _, _) | Inst::AggSet(r, _, _, _) | Inst::Str(r, _) | Inst::Builtin(r, _, _) => {
@@ -3740,6 +3778,58 @@ const _: Option<Arc<()>> = None;
 
 /// Native lowering of `Inst::CollOp` — a whole collection-operation family, split out of
 /// `emit_inst` for readability. Appends code to `fb` and records the result in `reg_val`.
+/// Allocate an EMPTY dict `[count@0][cap@8][k,v pairs from 16]` with a fixed capacity.
+/// The cap slot is tagged -2 so the printer can distinguish a dict from a list at runtime.
+fn emit_dict_new(fb: &mut FunctionBuilder, funcrefs: &[ir::FuncRef]) -> ir::Value {
+    const CAP: i64 = 4096;
+    let nf = funcrefs.len();
+    let fr = funcrefs[nf - 2]; // syscall stub (mmap)
+    let nr = fb.ins().iconst(types::I64, 9);
+    let a0 = fb.ins().iconst(types::I64, 0);
+    let lb = fb.ins().iconst(types::I64, (CAP * 2 + 2) * 8);
+    let prot = fb.ins().iconst(types::I64, 3);
+    let flags = fb.ins().iconst(types::I64, 34);
+    let fd = fb.ins().iconst(types::I64, -1);
+    let off = fb.ins().iconst(types::I64, 0);
+    let c = fb.ins().call(fr, &[nr, a0, lb, prot, flags, fd, off]);
+    let base = fb.inst_results(c)[0];
+    let zc = fb.ins().iconst(types::I64, 0);
+    fb.ins().store(ir::MemFlags::new(), zc, base, 0);
+    let capv = fb.ins().iconst(types::I64, -2);
+    fb.ins().store(ir::MemFlags::new(), capv, base, 8);
+    base
+}
+
+/// Copy every pair of `src` into the freshly-allocated `dst` (used by the *persistent*
+/// `MapKind::Assoc`, which must leave the original map unchanged).
+fn emit_dict_copy_into(fb: &mut FunctionBuilder, src: ir::Value, dst: ir::Value) {
+    let count = fb.ins().load(types::I64, ir::MemFlags::new(), src, 0);
+    let hdr = fb.create_block();
+    fb.append_block_param(hdr, types::I64);
+    let body = fb.create_block();
+    let exit = fb.create_block();
+    let zero = fb.ins().iconst(types::I64, 0);
+    fb.ins().jump(hdr, &[zero]);
+    fb.switch_to_block(hdr);
+    let i = fb.block_params(hdr)[0];
+    let cond = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, i, count);
+    fb.ins().brif(cond, body, &[], exit, &[]);
+    fb.switch_to_block(body);
+    let so = fb.ins().imul_imm(i, 16);
+    let saddr = fb.ins().iadd_imm(src, 16);
+    let sp = fb.ins().iadd(saddr, so);
+    let k = fb.ins().load(types::I64, ir::MemFlags::new(), sp, 0);
+    let v = fb.ins().load(types::I64, ir::MemFlags::new(), sp, 8);
+    let daddr = fb.ins().iadd_imm(dst, 16);
+    let dp = fb.ins().iadd(daddr, so);
+    fb.ins().store(ir::MemFlags::new(), k, dp, 0);
+    fb.ins().store(ir::MemFlags::new(), v, dp, 8);
+    let ni = fb.ins().iadd_imm(i, 1);
+    fb.ins().jump(hdr, &[ni]);
+    fb.switch_to_block(exit);
+    fb.ins().store(ir::MemFlags::new(), count, dst, 0);
+}
+
 /// Insert or update `key -> val` in a dict `[count@0][cap@8][k,v pairs from 16]`. Scans existing
 /// keys; on a match updates the value, else appends a new pair and bumps the count. Used by both
 /// DictSet and NewDict (so literal construction dedups repeated keys like the interpreter).
@@ -3808,31 +3898,7 @@ fn emit_collop(
             match op {
                 // Bounded list model in native: a list is a heap block [len, e0, e1, ...] (i64 words).
                 CollOp::NewDict => {
-                    // dict = [count@0][cap@8][k,v pairs from 16]; fixed cap for growth.
-                    const CAP: i64 = 4096;
-                    let npairs = (args.len() / 2) as i64;
-                    let nf = funcrefs.len();
-                    let fr = funcrefs[nf - 2];
-                    let nr = fb.ins().iconst(types::I64, 9);
-                    let a0 = fb.ins().iconst(types::I64, 0);
-                    let lb = fb.ins().iconst(types::I64, (CAP * 2 + 2) * 8);
-                    let prot = fb.ins().iconst(types::I64, 3);
-                    let flags = fb.ins().iconst(types::I64, 34);
-                    let fd = fb.ins().iconst(types::I64, -1);
-                    let off = fb.ins().iconst(types::I64, 0);
-                    let c = fb.ins().call(fr, &[nr, a0, lb, prot, flags, fd, off]);
-                    let base = fb.inst_results(c)[0];
-                    // Start EMPTY (count=0), then insert each pair through the SAME dedup path as
-                    // DictSet — so a literal with a repeated key (`{1: a, 1: b}`) keeps ONE entry
-                    // (last value wins), exactly like the interpreter. (Previously NewDict stored
-                    // every pair blindly, so `.size`/`.keys()` counted duplicates.)
-                    let zc = fb.ins().iconst(types::I64, 0);
-                    fb.ins().store(ir::MemFlags::new(), zc, base, 0);
-                    // Tag the (never-read) cap slot with -2 so the printer can tell a DICT from a
-                    // LIST at runtime (both are bare mmap pointers with no other type info).
-                    let capv = fb.ins().iconst(types::I64, -2);
-                    fb.ins().store(ir::MemFlags::new(), capv, base, 8);
-                    let _ = npairs;
+                    let base = emit_dict_new(fb, funcrefs);
                     let mut pi = 0;
                     while pi + 1 < args.len() {
                         let k = get(reg_val, args[pi])?;

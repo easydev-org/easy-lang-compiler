@@ -445,3 +445,36 @@ fn diff_haskell() {
         "fib n = if n < 2 then n else fib (n-1) + fib (n-2)\nmain = print (fib 10)\n",
         "runghc", &[], "hs", "fib");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Nim — truth: nim c -r.  Our nimo uses `proc f(x) =` + indentation + echo.
+// ---------------------------------------------------------------------------------------------
+fn nim_reference(src: &str, name: &str) -> Option<Vec<String>> {
+    if !have("nim") { return None; }
+    let srcp = format!("/tmp/{}.nim", name);
+    let bin = format!("/tmp/{}bin", name);
+    std::fs::write(&srcp, src).unwrap();
+    let c = std::process::Command::new("nim").args(["c", "-r", "--hints:off"]).arg(format!("-o:{}", bin)).arg(&srcp).output().ok()?;
+    if !c.status.success() { eprintln!("skip nim: compile failed: {}", String::from_utf8_lossy(&c.stderr)); return None; }
+    Some(String::from_utf8_lossy(&c.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+fn check_nim(ours_src: &str, real_src: &str, case: &str) {
+    let mine = ours("nimo", ours_src).unwrap_or_else(|| panic!("nimo / {}", case));
+    match nim_reference(real_src, case) {
+        None => eprintln!("skip nim / {}", case),
+        Some(real) => assert_eq!(mine, real, "nimo / {}: our output != nim output", case),
+    }
+}
+
+#[test]
+fn diff_nim() {
+    check_nim(
+        "proc add(a, b: int): int =\n  return a + b\n\nproc main() =\n  echo add(40, 2)\n",
+        "proc add(a, b: int): int =\n  return a + b\n\nproc main() =\n  echo add(40, 2)\n\nmain()\n",
+        "add");
+    check_nim(
+        "proc main() =\n  var s = 0\n  var i = 1\n  while i <= 10:\n    s = s + i\n    i = i + 1\n  echo s\n",
+        "proc main() =\n  var s = 0\n  var i = 1\n  while i <= 10:\n    s = s + i\n    i = i + 1\n  echo s\n\nmain()\n",
+        "sum");
+}

@@ -90,6 +90,16 @@ fn diff_python() {
         "def main():\n    a = 2\n    b = 3\n    print(a)\n    print(b)\n    print(a + b)\n    print(a * b)\n",
         "a = 2\nb = 3\nprint(a)\nprint(b)\nprint(a + b)\nprint(a * b)\n",
         "python3", &[], "py", "multi");
+    // numeric-key dict (real hash-map)
+    check("pyomo",
+        "def main():\n    o = {1: 10, 2: 20, 3: 30}\n    print(o[1] + o[2] + o[3])\n",
+        "o = {1: 10, 2: 20, 3: 30}\nprint(o[1] + o[2] + o[3])\n",
+        "python3", &[], "py", "dict_int");
+    // string output + concatenation of values
+    check("pyomo",
+        "def main():\n    name = \"hi\"\n    print(name)\n",
+        "name = \"hi\"\nprint(name)\n",
+        "python3", &[], "py", "str");
 }
 
 // ---------------------------------------------------------------------------------------------

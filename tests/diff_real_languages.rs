@@ -478,3 +478,59 @@ fn diff_nim() {
         "proc main() =\n  var s = 0\n  var i = 1\n  while i <= 10:\n    s = s + i\n    i = i + 1\n  echo s\n\nmain()\n",
         "sum");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Scala — truth: scalac + scala (JVM).  Our scamo: `def f(...): T = { ... }` + println.
+// ---------------------------------------------------------------------------------------------
+fn scala_ref(object_src: &str, cls: &str, case: &str) -> Option<Vec<String>> {
+    if !have("scalac") || !have("scala") { return None; }
+    let srcp = format!("/tmp/{}.scala", cls);
+    std::fs::write(&srcp, object_src).unwrap();
+    let c = std::process::Command::new("scalac").arg("-d").arg("/tmp").arg(&srcp).output().ok()?;
+    if !c.status.success() { eprintln!("skip scala: scalac failed: {}", String::from_utf8_lossy(&c.stderr)); return None; }
+    let o = std::process::Command::new("scala").args(["-cp", "/tmp", cls]).output().ok()?;
+    Some(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+#[test]
+fn diff_scala() {
+    let mine = ours("scamo", "def add(a: Int, b: Int): Int = { a + b }\ndef main() { println(add(40, 2)) }").unwrap();
+    match scala_ref("object S1 { def add(a: Int, b: Int): Int = { a + b }; def main(args: Array[String]): Unit = { println(add(40, 2)) } }\n", "S1", "scala") {
+        None => eprintln!("skip scala"),
+        Some(real) => assert_eq!(mine, real, "scamo / add: our output != scala output"),
+    }
+    let mine2 = ours("scamo", "def sq(x: Int): Int = { x * x }\ndef main() { println(sq(9)) }").unwrap();
+    match scala_ref("object S2 { def sq(x: Int): Int = { x * x }; def main(args: Array[String]): Unit = { println(sq(9)) } }\n", "S2", "scala2") {
+        None => eprintln!("skip scala"),
+        Some(real) => assert_eq!(mine2, real, "scamo / sq: our output != scala output"),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// TypeScript — truth: tsc + node.  Our tsamo: same surface (type annotations erased).
+// ---------------------------------------------------------------------------------------------
+fn ts_ref(ts_src: &str, name: &str) -> Option<Vec<String>> {
+    if !have("tsc") || !have("node") { return None; }
+    let dir = format!("/tmp/ts_{}", name);
+    let _ = std::fs::create_dir_all(&dir);
+    let srcp = format!("{}/m.ts", dir);
+    std::fs::write(&srcp, ts_src).unwrap();
+    let c = std::process::Command::new("tsc").args(["--outDir", &dir]).arg(&srcp).output().ok()?;
+    if !c.status.success() { eprintln!("skip ts: tsc failed: {}", String::from_utf8_lossy(&c.stderr)); return None; }
+    let o = std::process::Command::new("node").arg(format!("{}/m.js", dir)).output().ok()?;
+    Some(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+#[test]
+fn diff_typescript() {
+    let mine = ours("tsamo", "function add(a: number, b: number): number { return a + b }\nfunction main(): void { console.log(add(40, 2)) }").unwrap();
+    match ts_ref("function add(a: number, b: number): number { return a + b }\nconsole.log(add(40, 2));\n", "add") {
+        None => eprintln!("skip ts"),
+        Some(real) => assert_eq!(mine, real, "tsamo / add: our output != tsc+node output"),
+    }
+    let mine2 = ours("tsamo", "function main(): void { let s = 0; let i = 1; while (i <= 10) { s = s + i; i = i + 1 } console.log(s) }").unwrap();
+    match ts_ref("let s = 0; let i = 1; while (i <= 10) { s = s + i; i = i + 1 } console.log(s);\n", "sum") {
+        None => eprintln!("skip ts"),
+        Some(real) => assert_eq!(mine2, real, "tsamo / sum: our output != tsc+node output"),
+    }
+}

@@ -50,7 +50,7 @@ impl Backend for JsBackend {
         [
             Feature::ScalarArith, Feature::ControlFlow, Feature::Call, Feature::Print,
             Feature::Strings, Feature::Lists, Feature::Dicts, Feature::Records,
-            Feature::Arrays, Feature::Vectors, Feature::Maps,
+            Feature::Arrays, Feature::Vectors, Feature::Maps, Feature::TypeTags,
         ].into_iter().collect()
     }
     fn compile(&self, program: &Program) -> Result<Vec<u8>, String> {
@@ -79,6 +79,7 @@ pub fn compile_js(p: &Program) -> Result<String, String> {
 }
 
 const RUNTIME_PRELUDE: &str = "\
+const __strlenbytes = (s) => (typeof s !== 'string') ? 0 : new TextEncoder().encode(s).length;
 const __print = (x) => { if (typeof x === 'boolean') console.log(x ? 1 : 0); else if (x === null || x === undefined) console.log(0); else console.log(String(x)); };
 const __str = (x) => (x === null || x === undefined) ? '' : String(x);
 const __truthy = (x) => (typeof x === 'boolean') ? x : (x !== 0 && x !== null && x !== undefined);
@@ -252,6 +253,21 @@ fn emit_inst(out: &mut String, f: &Func, ins: &Inst) -> Result<(), String> {
             let e = builtin_expr(f, *bi, args)?;
             out.push_str(&format!("{}r{} = {};\n", ind, r, e));
         }
+        Inst::TyOf(r, a) => {
+            // Runtime type tag, same convention as the interpreter/native: 0 int/number,
+            // 1 bool, 2 array/list, 3 other (string/object/unit). JS has real runtime types.
+            out.push_str(&format!(
+                "{ind}r{r} = (typeof r{a} === 'boolean') ? 1 : (typeof r{a} === 'number') ? 0 : Array.isArray(r{a}) ? 2 : 3;\n",
+                ind = ind, r = r, a = a));
+        }
+        Inst::StrLenBytes(r, a) => {
+            // UTF-8 byte length (JS strings are UTF-16, so encode to bytes).
+            out.push_str(&format!("{ind}r{r} = __strlenbytes(r{a});\n", ind = ind, r = r, a = a));
+        }
+        Inst::StrCharCount(r, a) => {
+            // Character (code point) count.
+            out.push_str(&format!("{ind}r{r} = (typeof r{a} === 'string' ? Array.from(r{a}).length : 0);\n", ind = ind, r = r, a = a));
+        }
         Inst::CollOp(r, op, args) => {
             let e = coll_expr(f, *op, args)?;
             out.push_str(&format!("{}r{} = {};\n", ind, r, e));
@@ -279,8 +295,8 @@ fn variant_name(i: &Inst) -> &'static str {
         Inst::MemLoad(..) => "MemLoad", Inst::MemStore(..) => "MemStore", Inst::MemLoadN(..) => "MemLoadN",
         Inst::MemStoreN(..) => "MemStoreN", Inst::MemAlloc(..) => "MemAlloc", Inst::AtomicOp(..) => "AtomicOp",
         Inst::FnAddr(..) => "FnAddr", Inst::CtxSwitch(..) => "CtxSwitch", Inst::VecOp(..) => "VecOp",
-        Inst::StrLenBytes(..) => "StrLenBytes", Inst::StrCharCount(..) => "StrCharCount", Inst::TyOf(..) => "TyOf",
         Inst::LocalAlloc(..) => "LocalAlloc", Inst::LocalGet(..) => "LocalGet", Inst::LocalSet(..) => "LocalSet", Inst::Tick(..) => "Tick",
+        Inst::TyOf(..) => "TyOf", Inst::StrLenBytes(..) => "StrLenBytes", Inst::StrCharCount(..) => "StrCharCount",
         Inst::Null(..) => "Null", Inst::Print(..) => "Print", Inst::GenNew(..) => "GenNew", Inst::GenStep(..) => "GenStep",
         Inst::Yield(..) => "Yield", Inst::SpawnTask(..) => "SpawnTask", Inst::Await(..) => "Await", Inst::SpawnDyn(..) => "SpawnDyn",
     }
@@ -447,7 +463,8 @@ pub fn ssa_js_supported(p: &Program) -> bool {
                 | Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..)
                 | Inst::ObjRelease(..) | Inst::ObjRetain(..) | Inst::ObjRoot(..)
                 | Inst::VecOp(..) | Inst::MapOp(..)
-                | Inst::ArrOp(.., _, _)))
+                | Inst::ArrOp(.., _, _)
+                | Inst::TyOf(..) | Inst::StrLenBytes(..) | Inst::StrCharCount(..)))
         })
     })
 }

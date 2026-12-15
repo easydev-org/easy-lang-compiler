@@ -60,6 +60,9 @@ pub enum Feature {
     Thunks,
     /// External-symbol calls resolved at link time (`CallExtern`).
     ExternLink,
+    /// Runtime type tags (`TyOf`) for multiple dispatch. Appended at the END so ordering/tag
+    /// stability of the feature set is preserved.
+    TypeTags,
 }
 
 impl Feature {
@@ -87,6 +90,7 @@ impl Feature {
             Feature::Locals => "locals",
             Feature::Thunks => "thunks",
             Feature::ExternLink => "extern-link",
+            Feature::TypeTags => "type-tags",
         }
     }
 }
@@ -147,7 +151,10 @@ fn classify(ins: &Inst, f: &mut BTreeSet<Feature>) {
         Inst::CtxSwitch(..) => { f.insert(Feature::Fibers); }
         Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) => { f.insert(Feature::Locals); }
         Inst::RefNew(..) | Inst::RefGet(..) | Inst::RefSet(..) => { f.insert(Feature::Records); }
-        Inst::StrLenBytes(..) | Inst::StrCharCount(..) | Inst::TyOf(..) => { f.insert(Feature::Strings); }
+        Inst::StrLenBytes(..) | Inst::StrCharCount(..) => { f.insert(Feature::Strings); }
+        // `TyOf` is its own capability: a backend that does not tag values must say so instead of
+        // silently emitting 0 (which is what the wasm and JS backends used to do).
+        Inst::TyOf(..) => { f.insert(Feature::TypeTags); }
     }
 }
 
@@ -157,5 +164,5 @@ pub const ALL_FEATURES: &[Feature] = &[
     Feature::Lists, Feature::Dicts, Feature::Records, Feature::Arrays, Feature::Vectors,
     Feature::Maps, Feature::Closures, Feature::Generators, Feature::Messaging, Feature::Syscall,
     Feature::Memory, Feature::Atomics, Feature::Fibers, Feature::Locals, Feature::Thunks,
-    Feature::ExternLink,
+    Feature::ExternLink, Feature::TypeTags,
 ];

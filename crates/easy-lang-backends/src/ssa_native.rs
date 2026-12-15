@@ -291,7 +291,7 @@ pub fn compile_program_elf_for(p: &Program, target: easy_elf::Target) -> Result<
             const HDR_PLAIN: u64 = 64 + 56;       // 120
             const HDR_WITH_DATA: u64 = 64 + 2 * 56; // 176
             let has_gen = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::GenNew(..) | Inst::Yield(..)))));
-            let has_obj = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::NewObj(..)))));
+            let has_obj = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::NewObj(..) | Inst::LocalAlloc(..)))));
             let has_mbox = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..)))));
             let has_list_alloc = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
                 i,
@@ -3166,7 +3166,17 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
             let v = get(reg_val, *val)?;
             emit_send_msg(fb, data_va, t, v);
         }
-        Inst::ObjRoot(_) | Inst::Schedule(_) | Inst::LocalSet(_, _, _) => { /* gated out of native subset */ }
+        Inst::ObjRoot(_) | Inst::Schedule(_) => { /* gated out of native subset */ }
+        Inst::LocalSet(base, idx, val) => {
+            // Mutable local cell (used by frontends for captured mutable variables):
+            // `+base` is a heap address, `+idx` a word index.
+            let b = get(reg_val, *base)?;
+            let i = get(reg_val, *idx)?;
+            let v = get(reg_val, *val)?;
+            let off = fb.ins().ishl_imm(i, 3);
+            let addr = fb.ins().iadd(b, off);
+            fb.ins().store(ir::MemFlags::new(), v, addr, 0);
+        }
         Inst::MakeClosure(r, fidx, caps) => {
             if caps.len() > 16 { return Err(alloc::format!("native: closure captures {} variables; at most 16 are supported on this backend", caps.len())); }
             // Record the static target + its captured registers for same-function APPLY sites (which
@@ -3399,7 +3409,26 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
             let len = fb.ins().ushr_imm(az, 32);
             reg_val.insert(*r, len);
         }
-        Inst::VecOp(r, _, _) | Inst::LocalAlloc(r, _) | Inst::LocalGet(r, _, _) => {
+        Inst::LocalAlloc(r, n) => {
+            // A mutable locals array of `n` 8-byte cells in the object heap; the register holds its
+            // address (LocalGet/LocalSet index into it). Zero-initialised.
+            let sz = fb.ins().iconst(types::I64, ((*n as i64).max(1) * 8) as i64);
+            let blk = emit_obj_alloc(fb, data_va, sz);
+            let zero = fb.ins().iconst(types::I64, 0);
+            for c in 0..(i32::from(*n).max(1)) {
+                fb.ins().store(ir::MemFlags::new(), zero, blk, c * 8);
+            }
+            reg_val.insert(*r, blk);
+        }
+        Inst::LocalGet(r, base, idx) => {
+            let b = get(reg_val, *base)?;
+            let i = get(reg_val, *idx)?;
+            let off = fb.ins().ishl_imm(i, 3);
+            let addr = fb.ins().iadd(b, off);
+            let v = fb.ins().load(types::I64, ir::MemFlags::new(), addr, 0);
+            reg_val.insert(*r, v);
+        }
+        Inst::VecOp(r, _, _) => {
             let z = fb.ins().iconst(types::I64, 0);
             reg_val.insert(*r, z);
         }

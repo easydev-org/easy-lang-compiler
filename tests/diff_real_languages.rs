@@ -749,6 +749,18 @@ fn diff_java() {
         let real15: Vec<String> = String::from_utf8_lossy(&o15.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         assert_eq!(mine15, real15, "jamo / exception-subtype: our output != java output");
     }
+
+    // mutable object state: a method mutating `this.f` is visible to the caller => 3
+    let ours16 = "class Counter { int n; void inc() { this.n = this.n + 1; } int get() { return this.n; } };\nint main(){ Counter c = new Counter(); c.inc(); c.inc(); c.inc(); print(c.get()); return 0; }";
+    let pj16 = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let mine16 = easy_lang_frontends::ssa::Interp::run_program(&pj16.lower_ssa(ours16).unwrap()).unwrap();
+    std::fs::write("/tmp/Main16.java", "public class Main16 { static class Counter { int n; void inc(){ n=n+1; } int get(){ return n; } } public static void main(String[] a){ Counter c=new Counter(); c.inc(); c.inc(); c.inc(); System.out.println(c.get()); } }\n").unwrap();
+    let c16 = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main16.java").output().unwrap();
+    if c16.status.success() {
+        let o16 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main16").output().unwrap();
+        let real16: Vec<String> = String::from_utf8_lossy(&o16.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine16, real16, "jamo / mutable-object: our output != java output");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1498,6 +1510,12 @@ fn diff_csharp() {
     match csharp_ref("class BaseEx : System.Exception { }\nclass SubEx : BaseEx { }\nclass P { static void Main(){ try { throw new SubEx(); } catch (BaseEx e) { System.Console.WriteLine(1); } finally { System.Console.WriteLine(9); } System.Console.WriteLine(2); } }\n", "cs15") {
         None => eprintln!("skip c#"),
         Some(real) => assert_eq!(ms11, real, "chamo / exception-subtype: our output != C# output"),
+    }
+    // mutable object state => 3
+    let ms12 = ours("chamo", "class Counter { int n; void inc() { this.n = this.n + 1; } int get() { return this.n; } };\nint main(){ Counter c = new Counter(); c.inc(); c.inc(); c.inc(); print(c.get()); return 0; }").unwrap();
+    match csharp_ref("class Counter { int n; public void inc(){ n=n+1; } public int get(){ return n; } }\nclass P { static void Main(){ Counter c=new Counter(); c.inc(); c.inc(); c.inc(); System.Console.WriteLine(c.get()); } }\n", "cs16") {
+        None => eprintln!("skip c#"),
+        Some(real) => assert_eq!(ms12, real, "chamo / mutable-object: our output != C# output"),
     }
 }
 

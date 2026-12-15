@@ -61,3 +61,14 @@ fn generics_monomorphize_distinct_instantiations() {
     // A monomorphized instantiation shows up as a mangled function name.
     assert!(p.funcs.iter().any(|f| f.name.contains("twice__i64")), "expected a monomorphized `twice__i64`, got {:?}", p.funcs.iter().map(|f| &f.name).collect::<Vec<_>>());
 }
+
+#[test]
+fn beam_style_actor_messaging() {
+    // Erlang/Elixir demos lower `send(tag, v)` / `receive(tag)` to the real BEAM-style mailbox
+    // (SendMsg / RecvTag). A message sent with tag "ping" is received and prints `ping=42`.
+    let eramo = match load("eramo", "erl") { Some(l) => l, None => { eprintln!("skip"); return; } };
+    let src = "fn main() { send(\"ping\", 42); let m = receive(\"ping\"); print(m) }";
+    let p = eramo.lower_ssa(src).expect("lower");
+    let out = easy_lang_frontends::ssa::Interp::run_program(&p).expect("run");
+    assert_eq!(out, vec!["ping=42".to_string()], "BEAM-style mailbox");
+}

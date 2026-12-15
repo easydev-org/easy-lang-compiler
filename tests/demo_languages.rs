@@ -76,7 +76,8 @@ fn nimo_runs() {
 
 #[test]
 fn pyomo_runs() {
-    let src = "def fib(n: int) -> int { if (n < 2) { return n } return fib(n-1) + fib(n-2) }\ndef main() { print(fib(10)) }";
+    // Real Python: indentation blocks, `def f(x):`, `if:`, `for x in range(n):`.
+    let src = "def fib(n):\n    if n < 2:\n        return n\n    return fib(n-1) + fib(n-2)\n\ndef main():\n    print(fib(10))\n";
     match run("pyomo", src) {
         Some(out) => assert_eq!(out.join(","), "55", "pyomo"),
         None => eprintln!("skip: pyomo.wasm not built"),
@@ -184,18 +185,20 @@ fn ocamo_runs() {
 
 #[test]
 fn rkimo_runs() {
-    let src = "int main() { int s = 0; int i = 1; while (i <= 6) { s += i; i = i + 1 } print(s); return 0 }";
+    // Real Racket s-expressions: (define (f x) body), prefix operators, no braces.
+    let src = "(define (add a b) (+ a b))\n(define (main) (print (add 20 22)))";
     match run("rkimo", src) {
-        Some(out) => assert_eq!(out.join(","), "21", "rkimo"),
+        Some(out) => assert_eq!(out.join(","), "42", "rkimo"),
         None => eprintln!("skip: rkimo.wasm not built"),
     }
 }
 
 #[test]
 fn clomo_runs() {
-    let src = "int main() { int s = 0; int i = 1; while (i <= 5) { s += i; i = i + 1 } print(s); return 0 }";
+    // Real Clojure s-expressions: (defn f [x] body), binding vectors.
+    let src = "(defn add [a b] (+ a b))\n(defn main [] (println (add 40 2)))";
     match run("clomo", src) {
-        Some(out) => assert_eq!(out.join(","), "15", "clomo"),
+        Some(out) => assert_eq!(out.join(","), "42", "clomo"),
         None => eprintln!("skip: clomo.wasm not built"),
     }
 }

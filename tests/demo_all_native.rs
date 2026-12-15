@@ -41,7 +41,7 @@ fn zimo_native_matches() { check("zimo", "fn main() { var s = 0; var i = 1; whil
 fn nimo_native_matches() { check("nimo", "proc add(a: int, b: int) -> int { return a + b }\nproc main() { echo(add(30, 12)) }", "42"); }
 
 #[test]
-fn pyomo_native_matches() { check("pyomo", "def fib(n: int) -> int { if (n < 2) { return n } return fib(n-1) + fib(n-2) }\ndef main() { print(fib(10)) }", "55"); }
+fn pyomo_native_matches() { check("pyomo", "def fib(n):\n    if n < 2:\n        return n\n    return fib(n-1) + fib(n-2)\n\ndef main():\n    print(fib(10))\n", "55"); }
 
 #[test]
 fn rbomo_native_matches() { check("rbomo", "def add(a: int, b: int) -> int { return a + b }\ndef main() { puts(add(40, 2)) }", "42"); }
@@ -77,10 +77,10 @@ fn hamo_native_matches() { check("hamo", "int main() { int s = 0; int i = 1; whi
 fn ocamo_native_matches() { check("ocamo", "let main() { let s = 0; let i = 1; while (i <= 4) { let_mut s = s + i; let_mut i = i + 1 } print(s) }", "10"); }
 
 #[test]
-fn rkimo_native_matches() { check("rkimo", "int main() { int s = 0; int i = 1; while (i <= 6) { s += i; i = i + 1 } print(s); return 0 }", "21"); }
+fn rkimo_native_matches() { check("rkimo", "(define (add a b) (+ a b))\n(define (main) (print (add 20 22)))", "42"); }
 
 #[test]
-fn clomo_native_matches() { check("clomo", "int main() { int s = 0; int i = 1; while (i <= 5) { s += i; i = i + 1 } print(s); return 0 }", "15"); }
+fn clomo_native_matches() { check("clomo", "(defn add [a b] (+ a b))\n(defn main [] (println (add 40 2)))", "42"); }
 
 #[test]
 fn pamo_native_matches() { check("pamo", "function add(a: int, b: int) -> int { return a + b }\nprocedure main() { writeln(add(40, 2)) }", "42"); }

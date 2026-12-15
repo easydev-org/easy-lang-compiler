@@ -61,3 +61,14 @@ fn cimo_cpp_class_this_and_method() {
         None => eprintln!("skip: cimo.wasm not built"),
     }
 }
+
+#[test]
+fn chamo_csharp_class_this() {
+    // C#-like: class + this + method + new, on a value record (Tracing model).
+    let src = "class Box { int v; int get() { return this.v; } }\nint main() { Box b = new Box(); b.v = 9; print(b.get()); return 0; }";
+    let bytes = match std::fs::read("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/chamo.wasm") { Ok(b) => b, Err(_) => { eprintln!("skip: chamo.wasm not built"); return; } };
+    let lang = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "chamo", "cs", easy_lang_frontends::managed::GcPolicy::MarkSweep).expect("load");
+    let p = lang.lower_ssa(src).expect("lower");
+    let it = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap();
+    assert_eq!(it, vec!["9".to_string()]);
+}

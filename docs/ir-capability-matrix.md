@@ -216,6 +216,13 @@ The 29-language demo set (`easy-lang-frontend-demos`) drove real IR/back-end add
 - **BEAM messaging** (`SendMsg`/`RecvTag`/`RecvAny`): already real; now used by demos (`ping=42`).
 - **ARC refcount** (`ObjRetain`/`ObjRelease`): real; demos insert it (only object values own a ref),
   and a released object prints `deinit` at rc==0.
+- **Mutable local cells** (`LocalAlloc`/`LocalGet`/`LocalSet`): were a 0-stub on native while the
+  interpreter implemented them. Now `LocalAlloc` bump-allocates zeroed cells in the object heap and
+  get/set index them; interpreter and native agree on read, write and mutation visibility
+  (`tests/mutable_locals.rs`).
+- **Growable vectors** (`VecOp::New/Push/Len/Get/Set`): also a 0-stub on native. Now a bounded
+  `[len][cap][e..]` heap block; push appends while below cap, get/set index with an
+  out-of-bounds read returning 0 (matching the interpreter). `tests/vecop_native.rs`.
 
 Remaining real gaps: precise stack maps, handle-based (moving) GC, OS-level preemption, runtime
 type-class dictionaries, exception unwind, reified generics, SIMD.

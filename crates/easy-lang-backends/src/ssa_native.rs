@@ -291,7 +291,7 @@ pub fn compile_program_elf_for(p: &Program, target: easy_elf::Target) -> Result<
             const HDR_PLAIN: u64 = 64 + 56;       // 120
             const HDR_WITH_DATA: u64 = 64 + 2 * 56; // 176
             let has_gen = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::GenNew(..) | Inst::Yield(..)))));
-            let has_obj = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::NewObj(..) | Inst::LocalAlloc(..)))));
+            let has_obj = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::NewObj(..) | Inst::LocalAlloc(..) | Inst::VecOp(..)))));
             let has_mbox = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..)))));
             let has_list_alloc = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
                 i,
@@ -3428,9 +3428,92 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
             let v = fb.ins().load(types::I64, ir::MemFlags::new(), addr, 0);
             reg_val.insert(*r, v);
         }
-        Inst::VecOp(r, _, _) => {
-            let z = fb.ins().iconst(types::I64, 0);
-            reg_val.insert(*r, z);
+        Inst::VecOp(r, op, args) => {
+            // Growable i64 vector over the object heap, same bounded model as lists/dicts:
+            // layout [len@0][cap@8][e0@16..]. `cap` is fixed; pushes beyond it are dropped
+            // (documented bounded behaviour, like the native list model).
+            use easy_lang_ir::VecOp;
+            const VCAP: i64 = 1024;
+            match op {
+                VecOp::New => {
+                    let sz = fb.ins().iconst(types::I64, (16 + 8 * VCAP) as i64);
+                    let blk = emit_obj_alloc(fb, data_va, sz);
+                    let z = fb.ins().iconst(types::I64, 0);
+                    fb.ins().store(ir::MemFlags::new(), z, blk, 0);
+                    let c = fb.ins().iconst(types::I64, VCAP);
+                    fb.ins().store(ir::MemFlags::new(), c, blk, 8);
+                    reg_val.insert(*r, blk);
+                }
+                VecOp::Push => {
+                    let h = get(reg_val, args[0])?;
+                    let v = get(reg_val, args[1])?;
+                    let len = fb.ins().load(types::I64, ir::MemFlags::new(), h, 0);
+                    let cap = fb.ins().load(types::I64, ir::MemFlags::new(), h, 8);
+                    let room = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, len, cap);
+                    let do_b = fb.create_block();
+                    let merge = fb.create_block();
+                    fb.ins().brif(room, do_b, &[], merge, &[]);
+                    fb.switch_to_block(do_b);
+                    let off = fb.ins().ishl_imm(len, 3);
+                    let addr = fb.ins().iadd_imm(h, 16);
+                    let slot = fb.ins().iadd(addr, off);
+                    fb.ins().store(ir::MemFlags::new(), v, slot, 0);
+                    let one = fb.ins().iconst(types::I64, 1);
+                    let nl = fb.ins().iadd(len, one);
+                    fb.ins().store(ir::MemFlags::new(), nl, h, 0);
+                    fb.ins().jump(merge, &[]);
+                    fb.switch_to_block(merge);
+                    reg_val.insert(*r, h);
+                }
+                VecOp::Len => {
+                    let h = get(reg_val, args[0])?;
+                    let len = fb.ins().load(types::I64, ir::MemFlags::new(), h, 0);
+                    reg_val.insert(*r, len);
+                }
+                VecOp::Get => {
+                    // Out-of-bounds reads 0 — matching the interpreter's `unwrap_or(0)`.
+                    let h = get(reg_val, args[0])?;
+                    let i = get(reg_val, args[1])?;
+                    let out = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+                    let out_a = fb.ins().stack_addr(types::I64, out, 0);
+                    let zero = fb.ins().iconst(types::I64, 0);
+                    fb.ins().store(ir::MemFlags::new(), zero, out_a, 0);
+                    let len = fb.ins().load(types::I64, ir::MemFlags::new(), h, 0);
+                    let inb = fb.ins().icmp(ir::condcodes::IntCC::UnsignedLessThan, i, len);
+                    let ld_b = fb.create_block();
+                    let merge = fb.create_block();
+                    fb.ins().brif(inb, ld_b, &[], merge, &[]);
+                    fb.switch_to_block(ld_b);
+                    let off = fb.ins().ishl_imm(i, 3);
+                    let addr = fb.ins().iadd_imm(h, 16);
+                    let slot = fb.ins().iadd(addr, off);
+                    let v = fb.ins().load(types::I64, ir::MemFlags::new(), slot, 0);
+                    fb.ins().store(ir::MemFlags::new(), v, out_a, 0);
+                    fb.ins().jump(merge, &[]);
+                    fb.switch_to_block(merge);
+                    let res = fb.ins().load(types::I64, ir::MemFlags::new(), out_a, 0);
+                    reg_val.insert(*r, res);
+                }
+                VecOp::Set => {
+                    let h = get(reg_val, args[0])?;
+                    let i = get(reg_val, args[1])?;
+                    let v = get(reg_val, args[2])?;
+                    let len = fb.ins().load(types::I64, ir::MemFlags::new(), h, 0);
+                    let inb = fb.ins().icmp(ir::condcodes::IntCC::UnsignedLessThan, i, len);
+                    let st_b = fb.create_block();
+                    let merge = fb.create_block();
+                    fb.ins().brif(inb, st_b, &[], merge, &[]);
+                    fb.switch_to_block(st_b);
+                    let off = fb.ins().ishl_imm(i, 3);
+                    let addr = fb.ins().iadd_imm(h, 16);
+                    let slot = fb.ins().iadd(addr, off);
+                    fb.ins().store(ir::MemFlags::new(), v, slot, 0);
+                    fb.ins().jump(merge, &[]);
+                    fb.switch_to_block(merge);
+                    let z = fb.ins().iconst(types::I64, 0);
+                    reg_val.insert(*r, z);
+                }
+            }
         }
         Inst::CollOp(r, op, args) => emit_collop(fb, reg_val, r, op, args, funcrefs, base, data_va, str_set, dict_set)?,
         Inst::GenNew(r, fidx, args) => {

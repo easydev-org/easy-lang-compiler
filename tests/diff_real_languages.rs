@@ -609,6 +609,18 @@ fn diff_java() {
         let real11: Vec<String> = String::from_utf8_lossy(&o11.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         assert_eq!(mine11, real11, "jamo / foreach: our output != java output");
     }
+
+    // interface-typed polymorphic dispatch: I x = new C1(); x.a() => 1, then reassign => 2
+    let ours12 = "interface I { int a(); };\nclass C1 implements I { public int a() { return 1; } };\nclass C2 implements I { public int a() { return 2; } };\nint main(){ I x = new C1(); print(x.a()); x = new C2(); print(x.a()); return 0; }";
+    let pj12 = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let mine12 = easy_lang_frontends::ssa::Interp::run_program(&pj12.lower_ssa(ours12).unwrap()).unwrap();
+    std::fs::write("/tmp/Main12.java", "public class Main12 { interface I { int a(); } static class C1 implements I { public int a(){return 1;} } static class C2 implements I { public int a(){return 2;} } public static void main(String[] z){ I x=new C1(); System.out.println(x.a()); x=new C2(); System.out.println(x.a()); } }\n").unwrap();
+    let c12 = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main12.java").output().unwrap();
+    if c12.status.success() {
+        let o12 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main12").output().unwrap();
+        let real12: Vec<String> = String::from_utf8_lossy(&o12.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine12, real12, "jamo / interface-dispatch: our output != java output");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -776,6 +788,12 @@ fn diff_scala() {
     match scala_ref("object SI { def main(a: Array[String]): Unit = { val x = new B(); println(x.v()); val arr = List(3, 1, 4); println(arr(0) + arr(1) + arr(2)) } }\nclass A { def v(): Int = { 1 } }\nclass B extends A { override def v(): Int = { 2 } }\n", "SI", "scalaI") {
         None => eprintln!("skip scala"),
         Some(real) => assert_eq!(mi2, real, "scamo / inherit+list: our output != scala output"),
+    }
+    // for-comprehension `for (x <- a) { }` => 8
+    let mf = ours("scamo", "def main() { val a = [3, 1, 4]; var s = 0; for (x <- a) { s = s + x }; println(s) }").unwrap();
+    match scala_ref("object FS { def main(a: Array[String]): Unit = { val xs = List(3, 1, 4); var s = 0; for (x <- xs) { s = s + x }; println(s) } }\n", "FS", "scalaF") {
+        None => eprintln!("skip scala"),
+        Some(real) => assert_eq!(mf, real, "scamo / foreach: our output != scala output"),
     }
     // block-form recursive fact: if { return .. } else { return .. } => 120
     let mine4 = ours("scamo", "def fact(n: Int): Int = { if (n < 2) { return 1 } else { return n * fact(n - 1) } }\ndef main() { println(fact(5)) }").unwrap();
@@ -952,6 +970,12 @@ fn diff_kotlin() {
         None => eprintln!("skip kotlin"),
         Some(real) => assert_eq!(mine11, real, "komo / foreach: our output != kotlin output"),
     }
+    // interface-typed dispatch: two impls => 1, 2
+    let mine12 = ours("komo", "interface I { fun a(): Int }\nclass C1 : I { override fun a(): Int { return 1 } }\nclass C2 : I { override fun a(): Int { return 2 } }\nfun main() { val x: I = C1(); println(x.a()); val y: I = C2(); println(y.a()) }").unwrap();
+    match kotlin_ref("interface I { fun a(): Int }\nclass C1 : I { override fun a(): Int { return 1 } }\nclass C2 : I { override fun a(): Int { return 2 } }\nfun main() { val x: I = C1(); println(x.a()); val y: I = C2(); println(y.a()) }\n", "k12") {
+        None => eprintln!("skip kotlin"),
+        Some(real) => assert_eq!(mine12, real, "komo / interface-dispatch: our output != kotlin output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1055,6 +1079,11 @@ fn diff_dart() {
     match dart_ref("class A { int v() { return 1; } }\nclass B extends A { int v() { return 2; } }\nvoid main() { var a = [3, 1, 4]; print(a[0] + a[1] + a[2]); var b = B(); print(b.v()); }\n", "d4") {
         None => eprintln!("skip dart"),
         Some(real) => assert_eq!(mi, real, "damo / inherit+array: our output != dart output"),
+    }
+    let mf = ours("damo", "void main() { var a = [3, 1, 4]; var s = 0; for (var x in a) { s = s + x; } print(s); }").unwrap();
+    match dart_ref("void main() { var a = [3, 1, 4]; var s = 0; for (var x in a) { s = s + x; } print(s); }\n", "d5") {
+        None => eprintln!("skip dart"),
+        Some(real) => assert_eq!(mf, real, "damo / foreach: our output != dart output"),
     }
     let mine3 = ours("damo", "void main() { var r = 0; var i = 0; while (i < 6) { if (i < 3) { r = r + i; } else { r = r + i * 10; } i = i + 1; } print(r); }").unwrap();
     match dart_ref("void main() { var r = 0; var i = 0; while (i < 6) { if (i < 3) { r = r + i; } else { r = r + i * 10; } i = i + 1; } print(r); }\n", "d3") {
@@ -1255,6 +1284,12 @@ fn diff_csharp() {
         None => eprintln!("skip c#"),
         Some(real) => assert_eq!(ms8, real, "chamo / foreach: our output != C# output"),
     }
+    // interface-typed dispatch: two impls => 1, 2
+    let ms9 = ours("chamo", "interface I { int a(); }\nclass C1 : I { public int a() { return 1; } };\nclass C2 : I { public int a() { return 2; } };\nint main(){ I x = new C1(); print(x.a()); I y = new C2(); print(y.a()); return 0; }").unwrap();
+    match csharp_ref("interface I { int a(); }\nclass C1 : I { public int a() { return 1; } }\nclass C2 : I { public int a() { return 2; } }\nclass P { static void Main(){ I x=new C1(); System.Console.WriteLine(x.a()); I y=new C2(); System.Console.WriteLine(y.a()); } }\n", "cs13") {
+        None => eprintln!("skip c#"),
+        Some(real) => assert_eq!(ms9, real, "chamo / interface-dispatch: our output != C# output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1286,6 +1321,12 @@ fn diff_swift() {
     match swift_ref("class A { func v() -> Int { return 1 } }\nclass B: A { override func v() -> Int { return 2 } }\nlet a = [3, 1, 4]\nprint(a[0] + a[1] + a[2])\nlet b = B()\nprint(b.v())\n", "s4") {
         None => eprintln!("skip swift"),
         Some(real) => assert_eq!(mi, real, "simo / inherit+array: our output != swift output"),
+    }
+    // for-each: `for x in a { }` => 8
+    let mf = ours("simo", "func main() { let a = [3, 1, 4]; var s = 0; for x in a { s = s + x }; print(s) }").unwrap();
+    match swift_ref("let a = [3, 1, 4]\nvar s = 0\nfor x in a { s = s + x }\nprint(s)\n", "s5") {
+        None => eprintln!("skip swift"),
+        Some(real) => assert_eq!(mf, real, "simo / foreach: our output != swift output"),
     }
     let mine3 = ours("simo", "func main() { var r = 0; var i = 0; while (i < 6) { if (i < 3) { r = r + i } else { r = r + i * 10 }; i = i + 1 }; print(r) }").unwrap();
     match swift_ref("var r = 0\nvar i = 0\nwhile (i < 6) { if (i < 3) { r = r + i } else { r = r + i * 10 }; i = i + 1 }\nprint(r)\n", "s3") {

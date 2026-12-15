@@ -588,6 +588,12 @@ fn diff_scala() {
         None => eprintln!("skip scala"),
         Some(real) => assert_eq!(mine4, real, "scamo / block fact: our output != scala output"),
     }
+    // VALUE-IF recursion: val r = if (n<2) 1 else n*fact(n-1); return r  => 120
+    let mine5 = ours("scamo", "def fact(n: Int): Int = { val r = if (n < 2) 1 else n * fact(n - 1); return r }\ndef main() { println(fact(5)) }").unwrap();
+    match scala_ref("object S5 { def fact(n: Int): Int = { val r = if (n < 2) 1 else n * fact(n - 1); return r }; def main(a: Array[String]): Unit = { println(fact(5)) } }\n", "S5", "scala5") {
+        None => eprintln!("skip scala"),
+        Some(real) => assert_eq!(mine5, real, "scamo / value-if recursion: our output != scala output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

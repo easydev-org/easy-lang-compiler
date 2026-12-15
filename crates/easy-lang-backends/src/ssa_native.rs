@@ -3610,7 +3610,21 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
             let nc = fb.ins().iadd_imm(count, 1);
             fb.ins().store(ir::MemFlags::new(), nc, base_ptr, 0);
         }
-        Inst::TyOf(r, _) => { let z = fb.ins().iconst(types::I64, 0); reg_val.insert(*r, z); }
+        Inst::TyOf(r, a) => {
+            // Runtime type tag for multiple dispatch. Values are untagged i64s here, so derive the
+            // tag from the register's STATIC type (the dispatch arguments are statically typed by
+            // the frontend). Matches the interpreter's convention: 0 int, 1 bool, 2 arr/list,
+            // 3 otherwise (str/unit/object).
+            let tag: i64 = match types.get(*a as usize) {
+                Some(easy_lang_ir::Ty::Bool) => 1,
+                Some(easy_lang_ir::Ty::I64) | Some(easy_lang_ir::Ty::I32)
+                | Some(easy_lang_ir::Ty::I16) | Some(easy_lang_ir::Ty::I8) => 0,
+                Some(_) => 3,
+                None => 0,
+            };
+            let z = fb.ins().iconst(types::I64, tag);
+            reg_val.insert(*r, z);
+        }
         Inst::SendMsgTo(_, _) => { }
         Inst::RecvMsg(r) => { let z = fb.ins().iconst(types::I64, 0); reg_val.insert(*r, z); }
         Inst::CallExtern(_, _, _) => { return Err("ssa: unresolved extern call (link before codegen)".into()); }

@@ -223,6 +223,10 @@ The 29-language demo set (`easy-lang-frontend-demos`) drove real IR/back-end add
   interpreter implemented them. Now `LocalAlloc` bump-allocates zeroed cells in the object heap and
   get/set index them; interpreter and native agree on read, write and mutation visibility
   (`tests/mutable_locals.rs`).
+- **Runtime type tags** (`TyOf`) + multiple dispatch: `TyOf` was a 0-stub on native, so a
+  `dispatch_chain` over (int, bool) candidates always took the first. The tag is now derived from
+  the argument register's static type (0 int, 1 bool, 3 other), matching the interpreter — the
+  correct candidate runs (`tests/tyof_dispatch.rs`).
 - **Growable vectors** (`VecOp::New/Push/Len/Get/Set`): also a 0-stub on native. Now a bounded
   `[len][cap][e..]` heap block; push appends while below cap, get/set index with an
   out-of-bounds read returning 0 (matching the interpreter). `tests/vecop_native.rs`.

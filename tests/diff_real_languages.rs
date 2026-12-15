@@ -124,6 +124,11 @@ fn diff_python() {
         "def main():\n    try:\n        raise 7\n    except Exception as e:\n        print(100)\n    print(200)\n",
         "try:\n    raise ValueError(\"x\")\nexcept Exception as e:\n    print(100)\nprint(200)\n",
         "python3", &[], "py", "try");
+    // for-in over a list => 8
+    check("pyomo",
+        "def main():\n    a = [3, 1, 4]\n    s = 0\n    for x in a:\n        s = s + x\n    print(s)\n",
+        "a=[3,1,4]\ns=0\nfor x in a:\n    s+=x\nprint(s)\n",
+        "python3", &[], "py", "foreach");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -203,6 +208,11 @@ fn diff_go() {
         "func main() { a := []int{0,0,0}; a[1] = 5; fmt.Println(a[0]+a[1]+a[2]) }",
         "package main\nimport \"fmt\"\nfunc main() { a := []int{0,0,0}; a[1] = 5; fmt.Println(a[0]+a[1]+a[2]) }\n",
         "go", &["run"], "go", "array-set");
+    // for-range over a slice => 8
+    check("gomo",
+        "func main() { a := []int{3, 1, 4}; s := 0; for _, x := range a { s = s + x }; fmt.Println(s) }",
+        "package main\nimport \"fmt\"\nfunc main(){ a:=[]int{3,1,4}; s:=0; for _,x:=range a { s+=x }; fmt.Println(s) }\n",
+        "go", &["run"], "go", "range");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -575,6 +585,30 @@ fn diff_java() {
         let real9: Vec<String> = String::from_utf8_lossy(&o9.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         assert_eq!(mine9, real9, "jamo / try: our output != java output");
     }
+
+    // multiple interfaces: a class implements I1, I2; both methods are callable => 3.
+    let ours10 = "class I1 { int a() { return 1; } };\nclass I2 { int b() { return 2; } };\nclass C implements I1, I2 { int sum() { return this.a() + this.b(); } };\nint main(){ C c = new C(); print(c.sum()); return 0; }";
+    let pj10 = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let mine10 = easy_lang_frontends::ssa::Interp::run_program(&pj10.lower_ssa(ours10).unwrap()).unwrap();
+    std::fs::write("/tmp/Main10.java", "public class Main10 { interface I1 { int a(); } interface I2 { int b(); } static class C implements I1, I2 { public int a(){return 1;} public int b(){return 2;} int sum(){ return a()+b(); } } public static void main(String[] x){ C c=new C(); System.out.println(c.sum()); } }\n").unwrap();
+    let c10 = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main10.java").output().unwrap();
+    if c10.status.success() {
+        let o10 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main10").output().unwrap();
+        let real10: Vec<String> = String::from_utf8_lossy(&o10.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine10, real10, "jamo / multi-interface: our output != java output");
+    }
+
+    // for-each over an array => 8
+    let ours11 = "int main(){ int[] a = [3, 1, 4]; int s = 0; for (int x : a) { s = s + x; } print(s); return 0; }";
+    let pj11 = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let mine11 = easy_lang_frontends::ssa::Interp::run_program(&pj11.lower_ssa(ours11).unwrap()).unwrap();
+    std::fs::write("/tmp/Main11.java", "public class Main11 { public static void main(String[] a){ int[] x={3,1,4}; int s=0; for(int v:x){s=s+v;} System.out.println(s); } }\n").unwrap();
+    let c11 = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main11.java").output().unwrap();
+    if c11.status.success() {
+        let o11 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main11").output().unwrap();
+        let real11: Vec<String> = String::from_utf8_lossy(&o11.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine11, real11, "jamo / foreach: our output != java output");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -906,6 +940,18 @@ fn diff_kotlin() {
         None => eprintln!("skip kotlin"),
         Some(real) => assert_eq!(mine9, real, "komo / try: our output != kotlin output"),
     }
+    // multiple interfaces => 3
+    let mine10 = ours("komo", "interface I1 { fun a(): Int }\ninterface I2 { fun b(): Int }\nclass C : I1, I2 { override fun a(): Int { return 1 } override fun b(): Int { return 2 } fun sum(): Int { return this.a() + this.b() } }\nfun main() { val c = C(); println(c.sum()) }").unwrap();
+    match kotlin_ref("interface I1 { fun a(): Int }\ninterface I2 { fun b(): Int }\nclass C : I1, I2 { override fun a(): Int { return 1 } override fun b(): Int { return 2 } fun sum(): Int { return this.a() + this.b() } }\nfun main() { val c = C(); println(c.sum()) }\n", "k10") {
+        None => eprintln!("skip kotlin"),
+        Some(real) => assert_eq!(mine10, real, "komo / multi-interface: our output != kotlin output"),
+    }
+    // for-in => 8
+    let mine11 = ours("komo", "fun main() { val a = [3, 1, 4]; var s = 0; for (x in a) { s = s + x }; println(s) }").unwrap();
+    match kotlin_ref("fun main(){ val a= listOf(3,1,4); var s=0; for(x in a){s+=x}; println(s) }\n", "k11") {
+        None => eprintln!("skip kotlin"),
+        Some(real) => assert_eq!(mine11, real, "komo / foreach: our output != kotlin output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1196,6 +1242,18 @@ fn diff_csharp() {
     match csharp_ref("class P { static void Main() { try { throw new System.Exception(\"x\"); } catch (System.Exception e) { System.Console.WriteLine(100); } System.Console.WriteLine(200); } }\n", "cs10") {
         None => eprintln!("skip c#"),
         Some(real) => assert_eq!(ms6, real, "chamo / try: our output != C# output"),
+    }
+    // multiple interfaces => 3
+    let ms7 = ours("chamo", "interface I1 { int a(); }\ninterface I2 { int b(); }\nclass C : I1, I2 { public int a() { return 1; } public int b() { return 2; } public int sum() { return a() + b(); } };\nint main(){ C c = new C(); print(c.sum()); return 0; }").unwrap();
+    match csharp_ref("interface I1 { int a(); }\ninterface I2 { int b(); }\nclass C : I1, I2 { public int a() { return 1; } public int b() { return 2; } public int sum() { return a() + b(); } }\nclass P { static void Main() { C c = new C(); System.Console.WriteLine(c.sum()); } }\n", "cs11") {
+        None => eprintln!("skip c#"),
+        Some(real) => assert_eq!(ms7, real, "chamo / multi-interface: our output != C# output"),
+    }
+    // foreach => 8
+    let ms8 = ours("chamo", "int main(){ int[] a = [3, 1, 4]; int s = 0; foreach (int x in a) { s = s + x; } print(s); return 0; }").unwrap();
+    match csharp_ref("class P { static void Main(){ int[] a={3,1,4}; int s=0; foreach(int x in a){s+=x;} System.Console.WriteLine(s); } }\n", "cs12") {
+        None => eprintln!("skip c#"),
+        Some(real) => assert_eq!(ms8, real, "chamo / foreach: our output != C# output"),
     }
 }
 

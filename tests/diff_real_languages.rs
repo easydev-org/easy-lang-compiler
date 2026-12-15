@@ -150,6 +150,11 @@ fn diff_go() {
         "type P struct { x int; y int }\nfunc main() { p := P{3, 4}; fmt.Println(p.x * p.y) }",
         "package main\nimport \"fmt\"\ntype P struct { x int; y int }\nfunc main() { p := P{3, 4}; fmt.Println(p.x * p.y) }\n",
         "go", &["run"], "go", "struct");
+    // Go method with receiver: `func (p P) area() int { .. }`
+    check("gomo",
+        "type P struct { x int; y int }\nfunc (p P) area() int { return p.x * p.y }\nfunc main() { p := P{3, 4}; fmt.Println(p.area()) }",
+        "package main\nimport \"fmt\"\ntype P struct { x int; y int }\nfunc (p P) area() int { return p.x * p.y }\nfunc main() { p := P{3, 4}; fmt.Println(p.area()) }\n",
+        "go", &["run"], "go", "method");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -923,5 +928,28 @@ fn diff_fsharp() {
     match fsharp_ref("let add a b = a + b\nlet sq x = x * x\nprintfn \"%A\" (sq (add 2 3))\n", "fs3") {
         None => eprintln!("skip f#"),
         Some(real) => assert_eq!(mine3, real, "fsimo / compose: our output != F# output"),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// C++ methods (cimo): implicit member access inside a method (`x` == `this->x`), vs g++.
+// ---------------------------------------------------------------------------------------------
+fn cpp_ref(src: &str, case: &str) -> Option<Vec<String>> {
+    let cxx = if have("g++") { "g++" } else { return None; };
+    let srcp = format!("/tmp/{}.cpp", case);
+    let bin = format!("/tmp/{}bin", case);
+    std::fs::write(&srcp, src).unwrap();
+    let c = std::process::Command::new(cxx).arg(&srcp).arg("-o").arg(&bin).output().ok()?;
+    if !c.status.success() { eprintln!("skip c++: {}", String::from_utf8_lossy(&c.stderr)); return None; }
+    let o = std::process::Command::new(&bin).output().ok()?;
+    Some(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+#[test]
+fn diff_cpp_methods() {
+    let mine = ours("cimo", "class P { int x; int area() { return x * x; } };\nint main(){ P p; p.x=5; print(p.area()); return 0; }").unwrap();
+    match cpp_ref("#include <cstdio>\nclass P { public: int x; int area() { return x * x; } };\nint main(){ P p; p.x=5; printf(\"%d\\n\", p.area()); return 0; }\n", "cpx1") {
+        None => eprintln!("skip c++"),
+        Some(real) => assert_eq!(mine, real, "cimo / method: our output != g++ output"),
     }
 }

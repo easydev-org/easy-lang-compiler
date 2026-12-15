@@ -534,3 +534,64 @@ fn diff_typescript() {
         Some(real) => assert_eq!(mine2, real, "tsamo / sum: our output != tsc+node output"),
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Groovy — truth: groovy (JVM).  Needs JAVA_HOME.  Our gromo: `def f(x) { e }` implicit return.
+// ---------------------------------------------------------------------------------------------
+fn java_home() -> String {
+    let out = std::process::Command::new("sh").arg("-c").arg("dirname $(dirname $(readlink -f $(command -v javac)))").output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn groovy_ref(src: &str, name: &str) -> Option<Vec<String>> {
+    if !have("groovy") { return None; }
+    let srcp = format!("/tmp/{}.groovy", name);
+    std::fs::write(&srcp, src).unwrap();
+    let jh = java_home();
+    let o = std::process::Command::new("groovy").env("JAVA_HOME", &jh).arg(&srcp).output().ok()?;
+    if !o.status.success() { eprintln!("skip groovy: {}", String::from_utf8_lossy(&o.stderr)); return None; }
+    Some(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+#[test]
+fn diff_groovy() {
+    let mine = ours("gromo", "def add(a, b) { a + b }\ndef main() { println add(40, 2) }").unwrap();
+    match groovy_ref("def add(a, b) { a + b }\nprintln add(40, 2)\n", "g1") {
+        None => eprintln!("skip groovy"),
+        Some(real) => assert_eq!(mine, real, "gromo / add: our output != groovy output"),
+    }
+    let mine2 = ours("gromo", "def sq(x) { x * x }\ndef main() { println sq(8) }").unwrap();
+    match groovy_ref("def sq(x) { x * x }\nprintln sq(8)\n", "g2") {
+        None => eprintln!("skip groovy"),
+        Some(real) => assert_eq!(mine2, real, "gromo / sq: our output != groovy output"),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Kotlin — truth: kotlinc + java -jar.  Our komo: `fun f(x: T): T { .. }` + println.
+// ---------------------------------------------------------------------------------------------
+fn kotlin_ref(src: &str, name: &str) -> Option<Vec<String>> {
+    if !have("kotlinc") || !have("java") { return None; }
+    let jh = java_home();
+    let srcp = format!("/tmp/{}.kt", name);
+    let jar = format!("/tmp/{}.jar", name);
+    std::fs::write(&srcp, src).unwrap();
+    let c = std::process::Command::new("kotlinc").env("JAVA_HOME", &jh).arg(&srcp).args(["-include-runtime", "-d", &jar]).output().ok()?;
+    if !c.status.success() { eprintln!("skip kotlin: kotlinc failed: {}", String::from_utf8_lossy(&c.stderr)); return None; }
+    let o = std::process::Command::new("java").env("JAVA_HOME", &jh).args(["-jar", &jar]).output().ok()?;
+    Some(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+#[test]
+fn diff_kotlin() {
+    let mine = ours("komo", "fun add(a: Int, b: Int): Int { return a + b }\nfun main() { println(add(40, 2)) }").unwrap();
+    match kotlin_ref("fun add(a: Int, b: Int): Int { return a + b }\nfun main() { println(add(40, 2)) }\n", "k1") {
+        None => eprintln!("skip kotlin"),
+        Some(real) => assert_eq!(mine, real, "komo / add: our output != kotlin output"),
+    }
+    let mine2 = ours("komo", "fun sq(x: Int): Int { return x * x }\nfun main() { println(sq(7)) }").unwrap();
+    match kotlin_ref("fun sq(x: Int): Int { return x * x }\nfun main() { println(sq(7)) }\n", "k2") {
+        None => eprintln!("skip kotlin"),
+        Some(real) => assert_eq!(mine2, real, "komo / sq: our output != kotlin output"),
+    }
+}

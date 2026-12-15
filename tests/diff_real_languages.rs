@@ -529,6 +529,12 @@ fn diff_scala() {
         None => eprintln!("skip scala"),
         Some(real) => assert_eq!(mine2, real, "scamo / sq: our output != scala output"),
     }
+    // value-producing if expression
+    let mine3 = ours("scamo", "def main() { val x = if (1 < 2) 10 else 20; println(x); val y = if (5 < 2) 1 else 99; println(y) }").unwrap();
+    match scala_ref("object S3 { def main(a: Array[String]): Unit = { val x = if (1 < 2) 10 else 20; println(x); val y = if (5 < 2) 1 else 99; println(y) } }\n", "S3", "scala3") {
+        None => eprintln!("skip scala"),
+        Some(real) => assert_eq!(mine3, real, "scamo / value-if: our output != scala output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

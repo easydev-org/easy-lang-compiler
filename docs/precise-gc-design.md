@@ -52,14 +52,51 @@ literal construction sites across crates/tests, and an enum change renumbers pos
 - Old encodings decode (field absent → empty). No backend reads it yet.
 - **Test:** encode/decode round-trip with and without safepoints; existing suite unchanged.
 
-### Step 2 — Frontend emits safepoints (one language first)
+### Step 2 — Liveness → safepoints (DONE)
+
+**Status: implemented** in `easy-lang-ir::liveness`.
+
+- `Inst::uses()` — the complete operand list for every instruction (pairs with `Inst::dst()`),
+  making `use/def` derivable without a copy in each backend.
+- `liveness::analyze(&Func)` — iterative backward data-flow to a fixpoint. `live_out(b)` = union of
+  successors' `live_in` plus the phi arguments on each edge; `live_in(b)` = `use(b) ∪ (live_out \
+  def(b))`, with block parameters treated as defined at entry and used by predecessor jumps.
+  It also records `live_before[b][i]`, the live set immediately before each instruction.
+- `liveness::program_safepoints(&Program)` — one `SafePoint` per allocation site, whose `roots`
+  are exactly the live registers there.
+- **Key decision:** on an unboxed target all values are i64 words, so a heap pointer cannot be
+  distinguished from an integer statically. The root set therefore contains *every* live register,
+  and the collector does the heap-range test per root at scan time (the standard unboxed-runtime
+  approach — the Basalt `bs_trace` already gates on `OBJ_LO <= p < OBJ_HI`). That keeps the root
+  set *precise* (no more, no less than live) while remaining safe for scalars.
+
+### Step 2b — Original plan text (kept for reference)
 
 - In a language that allocates (Gorn/Basalt), compute the live reference registers at each
   allocation site (a small backward liveness pass over the SSA block) and record a `SafePoint`.
 - Still no backend use; **verify the safepoint set is correct on small programs** (unit test the
   liveness result, not execution).
 
-### Step 3 — Native backend: spill roots at safepoints (non-moving)
+### Step 3 — Native backend spills roots at safepoints (DONE)
+
+**Status: implemented** in `ssa_native`.
+
+- `compile_one` receives the function's `safe_points`. Before each recorded safepoint it calls
+  `emit_precise_roots`, which writes every live root to the root array
+  `[count@0][root0@8][root1@16..]` at `data_va + 20 MiB` — **values first, count last**, so a
+  collector that reads `count` never sees a half-published set. After the allocation it resets the
+  count (`emit_clear_precise_roots`).
+- `SafePoint` is the only new input; a program with no safepoints is byte-for-byte unchanged
+  (the spill loop is skipped entirely), so every other language/demo is unaffected.
+- `tests/precise_roots_native.rs` proves it end-to-end: liveness picks the right roots; native
+  output matches the interpreter with safepoints on; and the generated ELF contains the spill
+  stores (`mov ecx, <root array>` then `mov [rcx+off], imm` for the values and the count).
+- **Honest scope:** this is the *root side*. The native object heap still has no size header, so
+  the built-in path is still ARC, and a general sweep needs Step 4 (handles) + a heap with
+  per-object size metadata. The language-supplied collectors (e.g. Basalt's `bs_collect_roots`,
+  which already takes an arbitrary `(roots, n)`) can consume this exact root array today.
+
+### Step 3b — Original plan text (kept for reference)
 
 - At each safepoint, before the allocation, the backend stores the listed root registers into a
   contiguous **root array** (a stack slot / data page) whose base + count it passes to the

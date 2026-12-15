@@ -208,9 +208,9 @@ pub fn compile_program_at_base_data(p: &Program, base: u64, data_va: u64) -> Res
     for (i, f) in p.funcs.iter().enumerate() {
         if reachable.contains(&i) {
             let my_str_params = str_params.get(&(i as u16)).cloned().unwrap_or_default();
-            compiled.push(compile_one(&*isa, f, &p.funcs, &gfields, &gdfields, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va, &my_str_params, &ret_str_list, str_list_params.get(&(i as u16)).cloned().unwrap_or_default(), &str_list_fields)?);
+            compiled.push(compile_one(&*isa, f, &p.funcs, &gfields, &gdfields, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va, &my_str_params, &ret_str_list, str_list_params.get(&(i as u16)).cloned().unwrap_or_default(), &str_list_fields, p.safe_points.get(&(i as u16)).map(|v| v.as_slice()).unwrap_or(&[]))?);
         } else {
-            compiled.push(compile_one(&*isa, &stub, &p.funcs, &gfields, &gdfields, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va, &alloc::collections::BTreeSet::new(), &ret_str_list, alloc::collections::BTreeSet::new(), &str_list_fields)?);
+            compiled.push(compile_one(&*isa, &stub, &p.funcs, &gfields, &gdfields, &ret_str, &ret_list, &ret_dict, &ret_rec, &field_index, nfields, base, &str_off, data_va, &alloc::collections::BTreeSet::new(), &ret_str_list, alloc::collections::BTreeSet::new(), &str_list_fields, &[])?);
         }
     }
     let mut starts = Vec::with_capacity(compiled.len());
@@ -339,7 +339,7 @@ pub fn compile_program_elf_for(p: &Program, target: easy_elf::Target) -> Result<
     }
 }
 
-fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::collections::BTreeSet<alloc::string::String>, gdfields: &alloc::collections::BTreeSet<alloc::string::String>, ret_str: &alloc::collections::BTreeSet<u16>, ret_list: &alloc::collections::BTreeSet<u16>, ret_dict: &alloc::collections::BTreeSet<u16>, ret_rec: &alloc::collections::BTreeMap<u16, (alloc::vec::Vec<alloc::string::String>, bool)>, field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, strs: &BTreeMap<String, (u64,u64)>, data_va: u64, my_str_params: &alloc::collections::BTreeSet<usize>, ret_str_list: &alloc::collections::BTreeSet<u16>, my_str_list_params: alloc::collections::BTreeSet<usize>, str_list_fields: &alloc::collections::BTreeSet<alloc::string::String>) -> Result<CompiledFn, String> {
+fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::collections::BTreeSet<alloc::string::String>, gdfields: &alloc::collections::BTreeSet<alloc::string::String>, ret_str: &alloc::collections::BTreeSet<u16>, ret_list: &alloc::collections::BTreeSet<u16>, ret_dict: &alloc::collections::BTreeSet<u16>, ret_rec: &alloc::collections::BTreeMap<u16, (alloc::vec::Vec<alloc::string::String>, bool)>, field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, strs: &BTreeMap<String, (u64,u64)>, data_va: u64, my_str_params: &alloc::collections::BTreeSet<usize>, ret_str_list: &alloc::collections::BTreeSet<u16>, my_str_list_params: alloc::collections::BTreeSet<usize>, str_list_fields: &alloc::collections::BTreeSet<alloc::string::String>, safe_points: &[easy_lang_ir::SafePoint]) -> Result<CompiledFn, String> {
     let nparams = f.blocks.get(0).map(|b| b.params.len()).unwrap_or(0);
     let mut sig = Signature::new(isa.default_call_conv());
     for _ in 0..nparams {
@@ -458,8 +458,17 @@ fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::col
         for (p, v) in b.params.iter().zip(bparams.iter()) {
             reg_val.insert(*p, *v);
         }
-        for ins in &b.insts {
+        for (ii, ins) in b.insts.iter().enumerate() {
+            // Precise GC (step 3): if this instruction is a recorded safepoint, publish the exact
+            // live-root set FIRST, so a collector triggered by the allocation below scans it.
+            let sp = safe_points.iter().find(|sp| sp.block == bi as u32 && sp.inst == ii as u32);
+            if let Some(sp) = sp {
+                emit_precise_roots(&mut fb, data_va, &sp.roots, &reg_val);
+            }
             emit_inst(&mut fb, &f.types, &mut reg_val, &mut slots, &mut clo_target, ins, &funcrefs, field_index, nfields, base, &list_set, &dict_set, strs, data_va, &str_set, &rec_slot, &lol_set, &str_list_set, &print_list_set, &lor_set)?;
+            if sp.is_some() {
+                emit_clear_precise_roots(&mut fb, data_va);
+            }
         }
         match &b.term {
             Term::Jmp(t, args) => {
@@ -1573,6 +1582,30 @@ fn emit_obj_alloc(fb: &mut FunctionBuilder, data_va: u64, n: ir::Value) -> ir::V
     cur
 }
 
+/// Spill the given live reference registers into the precise-GC root array and publish the count,
+/// so a collector that runs during the following allocation sees an EXACT root set
+/// (`docs/precise-gc-design.md` step 3). Registers the backend never materialised are skipped.
+fn emit_precise_roots(fb: &mut FunctionBuilder, data_va: u64, roots: &[easy_lang_ir::Reg], reg_val: &BTreeMap<u32, ir::Value>) {
+    let base_addr = fb.ins().iconst(types::I64, (data_va + PRECISE_ROOT_BASE) as i64);
+    let mut n: i64 = 0;
+    for r in roots {
+        // A root whose value is not live in the codegen map cannot be a real root here.
+        let Some(v) = reg_val.get(&(*r as u32)) else { continue };
+        if n >= PRECISE_ROOT_CAP { break; }
+        fb.ins().store(ir::MemFlags::new(), *v, base_addr, 8 + 8 * n as i32);
+        n += 1;
+    }
+    let cnt = fb.ins().iconst(types::I64, n);
+    fb.ins().store(ir::MemFlags::new(), cnt, base_addr, 0);
+}
+
+/// Clear the precise root array (count = 0) after a safepoint's allocation completes.
+fn emit_clear_precise_roots(fb: &mut FunctionBuilder, data_va: u64) {
+    let base_addr = fb.ins().iconst(types::I64, (data_va + PRECISE_ROOT_BASE) as i64);
+    let zero = fb.ins().iconst(types::I64, 0);
+    fb.ins().store(ir::MemFlags::new(), zero, base_addr, 0);
+}
+
 /// `d = new object{fields}`: layout `[refcount: i64 @0][field_i @8 + 8*i]` using the SAME global field
 /// index as records (so ObjGet/ObjSet line up with FieldGet/FieldSet, just shifted by +8). Refcount
 /// starts at 1; fields are zero-initialised. Returns the object pointer.
@@ -1740,6 +1773,11 @@ fn emit_const_bytes(fb: &mut FunctionBuilder, data_va: u64, bytes: &[u8]) -> ir:
 /// One actor-mailbox entry: `[tag_packed: i64][val: i64]` (16 bytes). The mailbox is a static area in
 /// the data segment at DATA_OFFSET+12MiB: word 0 = count, then CAP entries.
 const MBOX_BASE: u64 = 12 * 1024 * 1024;
+/// Precise-GC root array: `[count@0][root0@8][root1@16..]`, maintained by the backend at every
+/// safepoint (docs/precise-gc-design.md step 3). The collector scans exactly `count` roots here.
+/// Lives in the data segment so it needs no allocation of its own.
+const PRECISE_ROOT_BASE: u64 = 20 * 1024 * 1024;
+const PRECISE_ROOT_CAP: i64 = 4096;
 const MBOX_CAP: i64 = 1024;
 
 fn mbox_count_addr(data_va: u64) -> u64 { data_va + MBOX_BASE }

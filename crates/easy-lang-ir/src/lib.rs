@@ -12,6 +12,8 @@ use alloc::format;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 
+pub mod liveness;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum SsaError {
     BadReg(Reg),
@@ -399,6 +401,70 @@ impl Inst {
             Inst::GenNew(r, _, _) | Inst::SpawnTask(r, _, _) | Inst::Await(r, _) => Some(*r),
             Inst::GenStep(v, _, _) => Some(*v),
             Inst::SpawnDyn(r, _, _) => Some(*r),
+        }
+    }
+}
+
+impl Inst {
+    /// The registers this instruction READS (its operands). Together with [`Inst::dst`] this is the
+    /// complete def/use summary a liveness or allocation analysis needs. `dst` is never also in
+    /// `uses` for an instruction that overwrites (SSA), so the two are disjoint.
+    pub fn uses(&self) -> Vec<Reg> {
+        match self {
+            Inst::Print(a) => alloc::vec![*a],
+            Inst::NewAgg(_, vs) => vs.clone(),
+            Inst::AggGet(_, a, b) => alloc::vec![*a, *b],
+            Inst::AggSet(_, a, b, c) => alloc::vec![*a, *b, *c],
+            Inst::NewRec(_, fields) => fields.iter().map(|(_, r)| *r).collect(),
+            Inst::FieldGet(_, r, _) => alloc::vec![*r],
+            Inst::FieldSet(_, r, _, v) => alloc::vec![*r, *v],
+            Inst::MakeClosure(_, _, caps) => caps.clone(),
+            Inst::CallInd(_, f, a) => alloc::vec![*f, *a],
+            Inst::CallInd2(_, f, a, b) => alloc::vec![*f, *a, *b],
+            Inst::Apply(_, f, args) => {
+                let mut v = alloc::vec![*f];
+                v.extend_from_slice(args);
+                v
+            }
+            Inst::MakeThunk(_, _, caps) => caps.clone(),
+            Inst::Force(_, t) => alloc::vec![*t],
+            Inst::RefNew(_, v) => alloc::vec![*v],
+            Inst::RefGet(_, c) => alloc::vec![*c],
+            Inst::RefSet(c, v) => alloc::vec![*c, *v],
+            Inst::ArrOp(_, _, args) => args.clone(),
+            Inst::NewObj(_, _) => alloc::vec![],
+            Inst::ObjGet(_, o, _) => alloc::vec![*o],
+            Inst::ObjSet(o, _, v) => alloc::vec![*o, *v],
+            Inst::ObjRelease(o) | Inst::ObjRetain(o) | Inst::ObjRoot(o) => alloc::vec![*o],
+            Inst::Schedule(r) => alloc::vec![*r],
+            Inst::SendMsg(t, v) => alloc::vec![*t, *v],
+            Inst::RecvTag(_, t) => alloc::vec![*t],
+            Inst::RecvAny(_) | Inst::Null(_) | Inst::RecvMsg(_) => alloc::vec![],
+            Inst::MapOp(_, _, args) | Inst::CollOp(_, _, args) | Inst::Syscall(_, args) => args.clone(),
+            Inst::MemLoad(_, a) | Inst::MemLoadN(_, a, _) | Inst::MemAlloc(_, a) => alloc::vec![*a],
+            Inst::MemStore(a, v) => alloc::vec![*a, *v],
+            Inst::MemStoreN(a, v, _) => alloc::vec![*a, *v],
+            Inst::AtomicOp(_, _, args) => args.clone(),
+            Inst::FnAddr(_, _) | Inst::Tick(_) => alloc::vec![],
+            Inst::VecOp(_, _, args) => args.clone(),
+            Inst::StrLenBytes(_, a) | Inst::StrCharCount(_, a) | Inst::TyOf(_, a) => alloc::vec![*a],
+            Inst::LocalAlloc(_, _) => alloc::vec![],
+            Inst::LocalGet(_, b, i) => alloc::vec![*b, *i],
+            Inst::LocalSet(b, i, v) => alloc::vec![*b, *i, *v],
+            Inst::CtxSwitch(a, b) => alloc::vec![*a, *b],
+            Inst::I64(_, _) | Inst::F64(_, _) | Inst::Bool(_, _) | Inst::Str(_, _) => alloc::vec![],
+            Inst::Bin(_, _, a, b) => alloc::vec![*a, *b],
+            Inst::Neg(_, a) | Inst::Not(_, a) | Inst::Copy(_, a) => alloc::vec![*a],
+            Inst::Builtin(_, _, args) => args.clone(),
+            Inst::Call(_, _, args) => args.clone(),
+            Inst::CallExtern(_, _, args) => args.clone(),
+            Inst::SendMsgTo(t, v) => alloc::vec![*t, *v],
+            Inst::Yield(v) => alloc::vec![*v],
+            Inst::GenNew(_, _, args) => args.clone(),
+            Inst::GenStep(v, g, _) => alloc::vec![*v, *g],
+            Inst::SpawnTask(_, _, args) => args.clone(),
+            Inst::Await(h, _) => alloc::vec![*h],
+            Inst::SpawnDyn(_, _, args) => args.clone(),
         }
     }
 }
@@ -1518,6 +1584,14 @@ impl ProgramBuilder {
                 }
                 reordered.push(f);
             }
+            // Reorder the safepoint table the same way, or every safepoint would be attached to
+            // the wrong function after the main-first reordering.
+            let mut sp = alloc::collections::BTreeMap::new();
+            for (old_i, list) in core::mem::take(&mut self.pending_safe_points) {
+                let new_i = remap.get(old_i as usize).copied().unwrap_or(old_i);
+                sp.insert(new_i, list);
+            }
+            self.pending_safe_points = sp;
             self.funcs = reordered;
         }
         Ok(Program { funcs: self.funcs, safe_points: self.pending_safe_points })

@@ -383,8 +383,10 @@ multi-domain concurrency, and OTP-style supervision) is covered by
   Kael, Ruven and Gorn; Sylth carries `T?` optionals but not `Result`/`?`; Faleth (systems tier) uses
   error-as-value (`syscall` errno) rather than the family `Result`. This is the intended per-language
   answer to errors, not a gap to close uniformly.
-- **Enums with payloads** are in Kael (sealed/data), Ruven (`enum E { A(i64) }` + `match`), and Sylth
-  (`enum E { case A(Int) }` + `switch`); Faleth and Gorn do not model enums.
+- **Enums**: C-style `enum E { A, B }` is in Faleth (ordinal tags, `tests/faleth_enum.rs`) and Gorn
+  (`iota`/const blocks); **enums with payloads** are first-class in Kael (sealed/data), Ruven
+  (`enum E { A(i64) }` + `match`) and Sylth (`enum E { case A(Int) }` + `switch`). Faleth expresses a
+  payload enum as a tagged struct (the ABI shape); `union` is rejected everywhere (unsafe punning).
 - **Tuples / multiple values**: Ruven and Gorn return multiple values; Kael has 2-tuples (`Pair`);
   Sylth and Faleth return a single value.
 - **`String(x)`/`Int(s)`-style conversions** exist where idiomatic (Kael `toString`/`toInt`, Ruven
@@ -677,9 +679,9 @@ real frontend.
 | `while (c) {}` | **S** | `while c { }` (no parens) |
 | `for (init; c; step)` (C) | **S** | `for i in a..b { }` (range) + `while c { … i = i+1 }`; the 3-clause form is **(R)** — the buggiest C statement, two clearer forms cover it |
 | `switch` with fallthrough | **S** | `switch x { case 1 { } default { } }`; no fallthrough (fallthrough is **(R)** — a top C footgun) |
-| `enum` (C-style, no payload) | **S** | plain `i64` tag constants (`let RED = 0;` + `switch`); no dedicated `enum` keyword, but the ABI models `enum E` as a bare `u32` tag anyway (abi-v1 §2) |
-| `enum` **with payload** (tagged sum type) | **S** | a **tagged struct**: `struct Option { tag: i64, val: i64 }` + `switch o.tag { case 1 { … } default { … } }`. Verified interp==native. This IS the ABI model — abi-v1 §2 says "Payload enums are modeled as a struct { tag, ... }; the ABI only sees the struct." So Faleth loses the *syntax*, not the *capability* (Kael/Ruven's `enum` sugar lowers to this same struct) |
-| `union` (unsafe type punning) | **R** | reinterpreting storage is the memory-safety class we remove; use a tagged struct (tag + active field), never overlay the same bytes |
+| `enum` (C-style, no payload) | ✔ | **implemented**: `enum Color { RED, GREEN, BLUE }` + `Color.RED`; variants are ordinals 0,1,2,… rewritten at compile time to `i64` tags (exactly the ABI's `enum E : { tag: u32 }`, abi-v1 §2; zero runtime cost) — `tests/faleth_enum.rs` |
+| `enum` **with payload** (tagged sum type) | **S** | a **tagged struct**: `struct Option { tag: i64, val: i64 }` + `switch o.tag { case 1 { … } default { … } }`. Verified interp==native. This IS the ABI model — abi-v1 §2: "Payload enums are modeled as a struct { tag, ... }; the ABI only sees the struct." Faleth loses the *syntax sugar*, not the *capability* (Kael/Ruven's `enum` lowers to this same struct) |
+| `union` (unsafe type punning) | **R** | deliberately NOT implemented: `union` is exactly the "reinterpret the same storage as different types" unsafety this language exists to remove (it is undefined behaviour in C, and the ABI has no union type — sum types are tagged structs). Use a tagged struct (tag + the one active field) |
 | `x as u8` cast | **R** | width is fixed per variable (`let y: u8 = …`); no implicit/dynamic cast — type confusion is a C bug class |
 | `sizeof`, `typedef`, varargs | **R** | not in the systems core; explicit widths + struct fields + `[T]`/fixed arrays instead |
 | `goto` / labels | **R** | unstructured; `defer` + `break` + `return` cover every real use |

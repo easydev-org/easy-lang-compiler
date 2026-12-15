@@ -164,7 +164,7 @@ pub enum BinOp { Add, Sub, Mul, Div, Rem, Eq, Ne, Lt, Gt, Le, Ge, BitAnd, BitOr,
 #[derive(Clone, PartialEq, Debug)]
 enum Tok {
     Fn, Let, If, Else, While, Return, Yield, Async, Await, True, False, Struct, Ref, Export, Defer,
-    Switch, Case, Default, For, Break, Continue, As, Import, Const,
+    Switch, Case, Default, For, Break, Continue, As, Import, Const, Enum,
     Ident(String), Int(i64), Str(String),
     LParen, RParen, LBrace, RBrace, LBracket, RBracket, Semi, Comma, Colon, Arrow,
     Plus, Minus, Star, Slash, Percent, Assign, Dot, Amp, Pipe, Caret, Shl, Shr,
@@ -239,7 +239,7 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
                     "while" => Tok::While, "return" => Tok::Return, "yield" => Tok::Yield, "async" => Tok::Async, "await" => Tok::Await,
                     "switch" => Tok::Switch, "case" => Tok::Case, "default" => Tok::Default,
                     "for" => Tok::For, "break" => Tok::Break, "continue" => Tok::Continue,
-                    "as" => Tok::As, "import" => Tok::Import, "const" => Tok::Const,
+                    "as" => Tok::As, "import" => Tok::Import, "const" => Tok::Const, "enum" => Tok::Enum,
                     "true" => Tok::True, "false" => Tok::False,
                     "struct" => Tok::Struct, "ref" => Tok::Ref,
                     _ => Tok::Ident(w.to_string()),
@@ -309,7 +309,28 @@ pub fn parse(src: &str) -> Result<Program, String> {
     let mut funcs = Vec::new();
     let mut structs = Vec::new();
     let mut consts: BTreeMap<String, i64> = BTreeMap::new();
+    // C-style enums: `enum Name { V0, V1, ... }` — variants get ordinals 0,1,2,...
+    // and every `Name.Vi` use site is rewritten to the integer ordinal (a plain i64 tag,
+    // exactly the ABI's `enum E : { tag: u32 }`; no runtime overhead, no new AST/SSA node).
+    let mut enums: BTreeMap<String, BTreeMap<String, i64>> = BTreeMap::new();
     while p.peek().is_some() {
+        if let Some(Tok::Enum) = p.peek() {
+            p.i += 1;
+            let name = p.ident()?;
+            p.eat(&Tok::LBrace)?;
+            let mut variants: BTreeMap<String, i64> = BTreeMap::new();
+            let mut ord: i64 = 0;
+            while p.peek() != Some(&Tok::RBrace) {
+                let v = p.ident()?;
+                variants.insert(v, ord);
+                ord += 1;
+                if let Some(Tok::Comma) = p.peek() { p.i += 1; }
+            }
+            p.eat(&Tok::RBrace)?;
+            let _ = p.eat(&Tok::Semi); // optional trailing semicolon
+            enums.insert(name, variants);
+            continue;
+        }
         if let Some(Tok::Const) = p.peek() {
             // `const NAME = <int-expr>;` — a compile-time integer constant.
             p.i += 1;
@@ -381,7 +402,7 @@ pub fn parse(src: &str) -> Result<Program, String> {
         funcs.push(Func { name, params, ret_ty, type_params, body, is_export, is_gen, is_async });
     }
     if funcs.is_empty() { return Err("faleth: no functions".to_string()); }
-    if !consts.is_empty() { for f in &mut funcs { subst_block(&mut f.body, &consts); } }
+    if !consts.is_empty() || !enums.is_empty() { for f in &mut funcs { subst_block(&mut f.body, &consts, &enums); } }
     Ok(Program { funcs, structs, entry_off: 0 })
 }
 
@@ -854,39 +875,48 @@ fn const_eval(e: &Expr, consts: &BTreeMap<String, i64>) -> Option<i64> {
     }
 }
 
-/// Replace `Var(name)` with `Int(value)` throughout a block (const substitution).
-fn subst_block(b: &mut Block, consts: &BTreeMap<String, i64>) {
-    for s in &mut b.stmts { subst_stmt(s, consts); }
+/// Replace `Var(name)` with `Int(value)` (const substitution) and `Enum.Variant` with `Int(ordinal)`
+/// (C-style enum members become plain integer tags) throughout a block.
+fn subst_block(b: &mut Block, consts: &BTreeMap<String, i64>, enums: &BTreeMap<String, BTreeMap<String, i64>>) {
+    for s in &mut b.stmts { subst_stmt(s, consts, enums); }
 }
-fn subst_stmt(s: &mut Stmt, consts: &BTreeMap<String, i64>) {
+fn subst_stmt(s: &mut Stmt, consts: &BTreeMap<String, i64>, enums: &BTreeMap<String, BTreeMap<String, i64>>) {
     match s {
-        Stmt::Let { init, .. } | Stmt::Assign { value: init, .. } | Stmt::Expr(init) | Stmt::Yield(init) => subst_expr(init, consts),
-        Stmt::Return(e) => { if let Some(e) = e { subst_expr(e, consts); } }
-        Stmt::FieldAssign { base, value, .. } => { subst_expr(base, consts); subst_expr(value, consts); }
-        Stmt::IndexAssign { base, idx, value } => { subst_expr(base, consts); subst_expr(idx, consts); subst_expr(value, consts); }
-        Stmt::If { cond, then, els } => { subst_expr(cond, consts); subst_block(then, consts); if let Some(e) = els { subst_block(e, consts); } }
-        Stmt::While { cond, body } => { subst_expr(cond, consts); subst_block(body, consts); }
-        Stmt::Switch { subject, arms } => { subst_expr(subject, consts); for a in arms { subst_block(&mut a.body, consts); } }
-        Stmt::For { start, end, body, .. } => { subst_expr(start, consts); subst_expr(end, consts); subst_block(body, consts); }
-        Stmt::ForIn { list, body, .. } => { subst_expr(list, consts); subst_block(body, consts); }
-        Stmt::Defer(inner) => subst_stmt(inner, consts),
-        Stmt::Block(b) => subst_block(b, consts),
+        Stmt::Let { init, .. } | Stmt::Assign { value: init, .. } | Stmt::Expr(init) | Stmt::Yield(init) => subst_expr(init, consts, enums),
+        Stmt::Return(e) => { if let Some(e) = e { subst_expr(e, consts, enums); } }
+        Stmt::FieldAssign { base, value, .. } => { subst_expr(base, consts, enums); subst_expr(value, consts, enums); }
+        Stmt::IndexAssign { base, idx, value } => { subst_expr(base, consts, enums); subst_expr(idx, consts, enums); subst_expr(value, consts, enums); }
+        Stmt::If { cond, then, els } => { subst_expr(cond, consts, enums); subst_block(then, consts, enums); if let Some(e) = els { subst_block(e, consts, enums); } }
+        Stmt::While { cond, body } => { subst_expr(cond, consts, enums); subst_block(body, consts, enums); }
+        Stmt::Switch { subject, arms } => { subst_expr(subject, consts, enums); for a in arms { subst_block(&mut a.body, consts, enums); } }
+        Stmt::For { start, end, body, .. } => { subst_expr(start, consts, enums); subst_expr(end, consts, enums); subst_block(body, consts, enums); }
+        Stmt::ForIn { list, body, .. } => { subst_expr(list, consts, enums); subst_block(body, consts, enums); }
+        Stmt::Defer(inner) => subst_stmt(inner, consts, enums),
+        Stmt::Block(b) => subst_block(b, consts, enums),
         _ => {}
     }
 }
-fn subst_expr(e: &mut Expr, consts: &BTreeMap<String, i64>) {
+fn subst_expr(e: &mut Expr, consts: &BTreeMap<String, i64>, enums: &BTreeMap<String, BTreeMap<String, i64>>) {
+    // `Enum.Variant` (a Field on a bare enum-type name) -> integer ordinal.
+    if let Expr::Field { base, field } = e {
+        if let Expr::Var(n) = &**base {
+            if let Some(vs) = enums.get(n) {
+                if let Some(ord) = vs.get(field) { *e = Expr::Int(*ord); return; }
+            }
+        }
+    }
     match e {
         Expr::Var(n) => { if let Some(v) = consts.get(n) { *e = Expr::Int(*v); } }
-        Expr::Binary { lhs, rhs, .. } => { subst_expr(lhs, consts); subst_expr(rhs, consts); }
-        Expr::Unary { e: inner, .. } | Expr::AddrOf(inner) | Expr::Await(inner) => subst_expr(inner, consts),
-        Expr::Field { base, .. } => subst_expr(base, consts),
-        Expr::Index { base, idx } => { subst_expr(base, consts); subst_expr(idx, consts); }
-        Expr::Call { args, .. } => for a in args { subst_expr(a, consts); },
-        Expr::Method { recv, args, .. } => { subst_expr(recv, consts); for a in args { subst_expr(a, consts); } }
-        Expr::PathCall { args, .. } => for a in args { subst_expr(a, consts); },
-        Expr::ArrayLit(xs) => for x in xs { subst_expr(x, consts); },
-        Expr::MapLit(kv) => for (k, v) in kv { subst_expr(k, consts); subst_expr(v, consts); },
-        Expr::Lambda(_, body) => subst_expr(body, consts),
+        Expr::Binary { lhs, rhs, .. } => { subst_expr(lhs, consts, enums); subst_expr(rhs, consts, enums); }
+        Expr::Unary { e: inner, .. } | Expr::AddrOf(inner) | Expr::Await(inner) => subst_expr(inner, consts, enums),
+        Expr::Field { base, .. } => subst_expr(base, consts, enums),
+        Expr::Index { base, idx } => { subst_expr(base, consts, enums); subst_expr(idx, consts, enums); }
+        Expr::Call { args, .. } => for a in args { subst_expr(a, consts, enums); },
+        Expr::Method { recv, args, .. } => { subst_expr(recv, consts, enums); for a in args { subst_expr(a, consts, enums); } }
+        Expr::PathCall { args, .. } => for a in args { subst_expr(a, consts, enums); },
+        Expr::ArrayLit(xs) => for x in xs { subst_expr(x, consts, enums); },
+        Expr::MapLit(kv) => for (k, v) in kv { subst_expr(k, consts, enums); subst_expr(v, consts, enums); },
+        Expr::Lambda(_, body) => subst_expr(body, consts, enums),
         _ => {}
     }
 }

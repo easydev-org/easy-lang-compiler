@@ -254,7 +254,7 @@ pub fn functions_str_ret_and_params(all: &[Func]) -> (alloc::collections::BTreeS
             let my_sp = sp.get(&(fi_idx as u16)).cloned().unwrap_or_default();
             let my_slp = slp.get(&(fi_idx as u16)).cloned().unwrap_or_default();
             for _ in 0..16 {
-                let ss = str_regs_p(f, &ret_str, &str_list_set, &alloc::collections::BTreeMap::new(), &my_sp);
+                let ss = str_regs_p(f, &ret_str, &str_list_set, &alloc::collections::BTreeMap::new(), &my_sp, true);
                 let sl = str_list_regs_pp(f, &ss, &ret_str_list, &my_slp, &str_list_fields);
                 let stable = ss == str_set && sl == str_list_set;
                 str_set = ss; str_list_set = sl;
@@ -347,13 +347,13 @@ pub fn functions_returning_list(all: &[Func]) -> alloc::collections::BTreeSet<u1
 }
 
 pub fn str_regs(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>, str_lists: &alloc::collections::BTreeSet<u32>, ret_param: &alloc::collections::BTreeMap<u16, Option<usize>>) -> alloc::collections::BTreeSet<u32> {
-    str_regs_p(f, ret_str, str_lists, ret_param, &alloc::collections::BTreeSet::new())
+    str_regs_p(f, ret_str, str_lists, ret_param, &alloc::collections::BTreeSet::new(), true)
 }
 
 /// Like `str_regs`, but also seeds entry parameters at the given indices as strings. Used so a
 /// lifted lambda parameter that receives a string element (e.g. `xs.filter { it.length > 2 }` where
 /// xs is a str-list) is typed as a string inside the lambda body.
-pub fn str_regs_p(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>, str_lists: &alloc::collections::BTreeSet<u32>, ret_param: &alloc::collections::BTreeMap<u16, Option<usize>>, str_params: &alloc::collections::BTreeSet<usize>) -> alloc::collections::BTreeSet<u32> {
+pub fn str_regs_p(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>, str_lists: &alloc::collections::BTreeSet<u32>, ret_param: &alloc::collections::BTreeMap<u16, Option<usize>>, str_params: &alloc::collections::BTreeSet<usize>, index_str_yields_str: bool) -> alloc::collections::BTreeSet<u32> {
     use crate::ssa::{Inst, Term};
     let mut is_str: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
     // Seed from the static register type table: any reg statically typed Str is a string (covers
@@ -392,7 +392,7 @@ pub fn str_regs_p(f: &Func, ret_str: &alloc::collections::BTreeSet<u16>, str_lis
                                 _ => false,
                             });
                             // A string receiver indexed (`s[i]`) yields a one-character string.
-                            if str_lists.contains(x) || str_valued || is_str.contains(x) { seeds.push(*r); }
+                            if str_lists.contains(x) || str_valued || (index_str_yields_str && is_str.contains(x)) { seeds.push(*r); }
                         }
                     },
                     // A string slice (substring) of a string is a string.

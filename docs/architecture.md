@@ -163,6 +163,12 @@ semantics never change in these steps, which is what makes the split safe.
   ONE analysis instead of divergent copies. (Next: switch `ssa_wasm`'s own `wasm_*_regs` copies to
   this module — it was missing the `BinOp::Add` list-concat rule, a latent wasm bug the shared
   version fixes.)
+- ✅ **Step 4b (wasm uses backend-common)** — done: `ssa_wasm` dropped its private `wasm_*_regs`
+  copies and calls `backend_common::{list_regs,dict_regs,str_regs_p,str_list_regs_pp}`. The one
+  semantic difference (native treats a str-index byte as a str because its *codegen* distinguishes;
+  wasm relies on the set, so the byte must stay int) is handled by a `index_str_yields_str: bool`
+  flag (native true, wasm false). Verified on node: `[1,2]+[3,4]` is a list on wasm (was broken),
+  and `s[i]` stays a byte. `tests/wasm_backend_common.rs`.
 
 ## 7. Immediate hygiene
 

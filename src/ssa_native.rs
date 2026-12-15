@@ -435,7 +435,7 @@ fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::col
         if let Some(b0) = f.blocks.get(0) { for p in &b0.params { str_list_set.insert(*p); } }
     }
     for _ in 0..64 {
-        let ss = str_regs_p(f, ret_str, &str_list_set, &ret_param, my_str_params);
+        let ss = str_regs_p(f, ret_str, &str_list_set, &ret_param, my_str_params, true);
         let sl = str_list_regs_pp(f, &ss, ret_str_list, &my_str_list_params, &str_list_fields);
         let stable = ss == str_set && sl == str_list_set;
         str_set = ss; str_list_set = sl;

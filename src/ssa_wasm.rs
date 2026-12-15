@@ -144,36 +144,6 @@ struct Layout<'a> {
 
 /// Registers that statically hold a LIST value: fixpoint over NewList/Concat (define), Copy/Jmp/Br
 /// (propagate), and operands of Len/ListGet/DictGet/Append (are lists). Mirrors native list_regs.
-fn wasm_list_regs(f: &Func) -> alloc::collections::BTreeSet<u32> {
-    use crate::ssa::{CollOp, Inst, Term};
-    let mut is_list: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
-    loop {
-        let mut changed = false;
-        let mut seeds: Vec<u32> = Vec::new();
-        for b in &f.blocks {
-            for ins in &b.insts {
-                match ins {
-                    Inst::CollOp(r, CollOp::NewList, _) | Inst::CollOp(r, CollOp::Concat, _) => seeds.push(*r),
-                    Inst::Copy(r, a) => if is_list.contains(a) { seeds.push(*r); },
-                    Inst::CollOp(_, CollOp::ListGet, a) => { if let Some(x) = a.first() { seeds.push(*x); } }
-                    Inst::Builtin(r, crate::ir::B::Append, a) => { if let Some(x) = a.first() { seeds.push(*x); } seeds.push(*r); }
-                    Inst::Builtin(r, crate::ir::B::Split, _) => seeds.push(*r),
-                    _ => {}
-                }
-            }
-            match &b.term {
-                Term::Jmp(t, args) => { let tp=&f.blocks[*t as usize].params; for (p,a) in tp.iter().zip(args){ if is_list.contains(a){ seeds.push(*p);} } }
-                Term::Br(_,t,ta,e,ea) => { let tp=&f.blocks[*t as usize].params; for (p,a) in tp.iter().zip(ta){ if is_list.contains(a){ seeds.push(*p);} } let ep=&f.blocks[*e as usize].params; for (p,a) in ep.iter().zip(ea){ if is_list.contains(a){ seeds.push(*p);} } }
-                _ => {}
-            }
-        }
-        for r in seeds { if is_list.insert(r) { changed = true; } }
-        if !changed { break; }
-    }
-    is_list
-}
-
-
 /// Emit `r = a ++ b` for lists (bump-allocated fixed-capacity block). Copies a then b element-wise.
 fn emit_concat_wasm(out: &mut Vec<u8>, l: &Layout, r: Reg, a: Reg, b: Reg) {
     const CAP: i64 = 4096;
@@ -230,33 +200,6 @@ fn emit_copy_list_wasm(out: &mut Vec<u8>, l: &Layout, dst: Reg, src: Reg) {
 }
 
 /// Registers holding a DICT value: NewDict defines; Copy/Jmp/Br propagate; DictSet returns its dict.
-fn wasm_dict_regs(f: &Func) -> alloc::collections::BTreeSet<u32> {
-    use crate::ssa::{CollOp, Inst, Term};
-    let mut is_dict: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
-    loop {
-        let mut changed = false;
-        let mut seeds: Vec<u32> = Vec::new();
-        for b in &f.blocks {
-            for ins in &b.insts {
-                match ins {
-                    Inst::CollOp(r, CollOp::NewDict, _) => seeds.push(*r),
-                    Inst::Copy(r, a) => if is_dict.contains(a) { seeds.push(*r); },
-                    Inst::CollOp(r, CollOp::DictSet, _) => seeds.push(*r),
-                    _ => {}
-                }
-            }
-            match &b.term {
-                Term::Jmp(t, args) => { let tp=&f.blocks[*t as usize].params; for (p,a) in tp.iter().zip(args){ if is_dict.contains(a){ seeds.push(*p);} } }
-                Term::Br(_,t,ta,e,ea) => { let tp=&f.blocks[*t as usize].params; for (p,a) in tp.iter().zip(ta){ if is_dict.contains(a){ seeds.push(*p);} } let ep=&f.blocks[*e as usize].params; for (p,a) in ep.iter().zip(ea){ if is_dict.contains(a){ seeds.push(*p);} } }
-                _ => {}
-            }
-        }
-        for r in seeds { if is_dict.insert(r) { changed = true; } }
-        if !changed { break; }
-    }
-    is_dict
-}
-
 /// Store reg `valreg` to absolute memory `addr`.
 fn store_cell(out: &mut Vec<u8>, l: &Layout, addr: i32, valreg: Reg) {
     i32c(out, addr); lget(out, lreg(l, valreg)); out.push(OP_I64_STORE); uleb(out, 3); uleb(out, 0);
@@ -296,65 +239,6 @@ fn emit_dict_lookup_wasm(out: &mut Vec<u8>, l: &Layout, dict: Reg, key: Reg, dfl
 
 /// Registers statically holding a STRING (packed ptr<<32|len): Str defines; Copy/Jmp/Br propagate;
 /// Bin(Add) of two strings yields a string.
-
-fn wasm_str_list_regs(f: &Func) -> alloc::collections::BTreeSet<u32> {
-    use crate::ssa::{Inst, Term};
-    let mut is_ls: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
-    loop {
-        let mut changed = false;
-        let mut seeds: Vec<u32> = Vec::new();
-        for b in &f.blocks {
-            for ins in &b.insts {
-                match ins {
-                    Inst::Builtin(r, crate::ir::B::Split, _) => seeds.push(*r),
-                    Inst::Copy(r, a) => if is_ls.contains(a) { seeds.push(*r); },
-                    _ => {}
-                }
-            }
-            match &b.term {
-                Term::Jmp(t, args) => { let tp=&f.blocks[*t as usize].params; for (p,a) in tp.iter().zip(args){ if is_ls.contains(a){ seeds.push(*p);} } }
-                Term::Br(_,t,ta,e,ea) => { let tp=&f.blocks[*t as usize].params; for (p,a) in tp.iter().zip(ta){ if is_ls.contains(a){ seeds.push(*p);} } let ep=&f.blocks[*e as usize].params; for (p,a) in ep.iter().zip(ea){ if is_ls.contains(a){ seeds.push(*p);} } }
-                _ => {}
-            }
-        }
-        for r in seeds { if is_ls.insert(r) { changed = true; } }
-        if !changed { break; }
-    }
-    is_ls
-}
-
-fn wasm_str_regs(f: &Func) -> alloc::collections::BTreeSet<u32> {
-    use crate::ssa::{CollOp, Inst, Term};
-    let str_lists = wasm_str_list_regs(f);
-    let mut is_str: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
-    loop {
-        let mut changed = false;
-        let mut seeds: Vec<u32> = Vec::new();
-        for b in &f.blocks {
-            for ins in &b.insts {
-                match ins {
-                    Inst::Str(r, _) => seeds.push(*r),
-                    Inst::Copy(r, a) => if is_str.contains(a) { seeds.push(*r); },
-                    Inst::CollOp(r, CollOp::ListGet, a) | Inst::CollOp(r, CollOp::DictGet, a) => { if let Some(x)=a.first() { if str_lists.contains(x) { seeds.push(*r); } } }
-                    Inst::Bin(r, BinOp::Add, a, b2) => if is_str.contains(a) && is_str.contains(b2) { seeds.push(*r); },
-                    Inst::CollOp(r, CollOp::Slice, a) => if let Some(x) = a.first() { if is_str.contains(x) { seeds.push(*r); } },
-                    Inst::Builtin(r, crate::ir::B::Upper | crate::ir::B::Lower | crate::ir::B::Strip | crate::ir::B::Replace, a) => if let Some(x) = a.first() { if is_str.contains(x) { seeds.push(*r); } },
-                    _ => {}
-                }
-            }
-            match &b.term {
-                Term::Jmp(t, args) => { let tp=&f.blocks[*t as usize].params; for (p,a) in tp.iter().zip(args){ if is_str.contains(a){ seeds.push(*p);} } }
-                Term::Br(_,t,ta,e,ea) => { let tp=&f.blocks[*t as usize].params; for (p,a) in tp.iter().zip(ta){ if is_str.contains(a){ seeds.push(*p);} } let ep=&f.blocks[*e as usize].params; for (p,a) in ep.iter().zip(ea){ if is_str.contains(a){ seeds.push(*p);} } }
-                _ => {}
-            }
-        }
-        for r in seeds { if is_str.insert(r) { changed = true; } }
-        if !changed { break; }
-    }
-    is_str
-}
-
-
 
 /// Unpack a packed string (in reg `sr`) into DICT_SCRATCH cells: ptr at `poff`, len at `poff+8`.
 fn unpack_str(out: &mut Vec<u8>, l: &Layout, sr: Reg, poff: i32) {
@@ -907,9 +791,24 @@ fn compile_func(f: &Func, field_index: &alloc::collections::BTreeMap<String, u32
     let nb = f.blocks.len() as u32;
     let pc_local = f.nregs() as u32;
     let ret_local = pc_local + 1;
-    let list_set = wasm_list_regs(f);
-    let dict_set = wasm_dict_regs(f);
-    let str_set = wasm_str_regs(f);
+    // Shared provenance analysis (`backend_common`) instead of wasm-local copies. Empty program-wide
+    // sets: wasm stays per-function (no cross-function return/param propagation), but still gets the
+    // FULL in-function rule set — including the `BinOp::Add` list-concat rule the old wasm copy was
+    // missing (a latent bug: `[1,2] + [3,4]` was not recognised as a list on wasm).
+    use alloc::collections::{BTreeSet, BTreeMap};
+    let empty_fi: BTreeSet<u16> = BTreeSet::new();
+    let empty_fields: BTreeSet<alloc::string::String> = BTreeSet::new();
+    let empty_map: BTreeMap<u16, Option<usize>> = BTreeMap::new();
+    let list_set = crate::backend_common::list_regs(f, &empty_fi, &empty_fields);
+    let dict_set = crate::backend_common::dict_regs(f, &empty_fi, &empty_fields);
+    // str / str-list fixpoint (per-function, empty extra sets).
+    let (mut str_set, mut str_list_set) = (BTreeSet::new(), BTreeSet::new());
+    for _ in 0..32 {
+        let ss = crate::backend_common::str_regs_p(f, &empty_fi, &str_list_set, &empty_map, &BTreeSet::new(), false);
+        let sl = crate::backend_common::str_list_regs_pp(f, &ss, &empty_fi, &BTreeSet::new(), &empty_fields);
+        if ss == str_set && sl == str_list_set { break; }
+        str_set = ss; str_list_set = sl;
+    }
     let layout = Layout { pc: pc_local, ret: ret_local, field_index, nfields, list_set: &list_set, dict_set: &dict_set, strings, str_set: &str_set, func_base };
     // Zero/static-target closures: register -> (target func index, captured regs).
     // Pre-scan every block (blocks are emitted in REVERSE order below, so a MakeClosure in an

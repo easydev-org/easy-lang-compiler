@@ -677,7 +677,7 @@ real frontend.
 | `while (c) {}` | **S** | `while c { }` (no parens) |
 | `for (init; c; step)` (C) | **S** | `for i in a..b { }` (range) + `while c { … i = i+1 }`; the 3-clause form is **(R)** — the buggiest C statement, two clearer forms cover it |
 | `switch` with fallthrough | **S** | `switch x { case 1 { } default { } }`; no fallthrough (fallthrough is **(R)** — a top C footgun) |
-| `enum` / `union` | **R** | Faleth does not model sum/union types (that is Kael/Ruven's job). Use plain structs + tags, or another language |
+| `enum` / `union` | **R** | Faleth (the systems tier) does not model sum types — enum-with-payloads lives in **Kael** (sealed/data) and **Ruven** (`enum E { A(i64) }`), and if Faleth needs one it encodes it by hand (a struct with a tag field + `switch`). `union` (unsafe type punning) is **R everywhere**: use a tagged struct, never overlay storage. |
 | `x as u8` cast | **R** | width is fixed per variable (`let y: u8 = …`); no implicit/dynamic cast — type confusion is a C bug class |
 | `sizeof`, `typedef`, varargs | **R** | not in the systems core; explicit widths + struct fields + `[T]`/fixed arrays instead |
 | `goto` / labels | **R** | unstructured; `defer` + `break` + `return` cover every real use |
@@ -776,3 +776,45 @@ ideas, a smaller regular surface* — they re-learn spelling (S), not semantics;
 they lose outright (R) are ones their benchmark itself considers legacy or dangerous, each with a
 named substitute or an explicit "use the other language in the family that owns this concern" (e.g.
 sum types → Kael/Ruven; raw memory → Faleth).
+
+### 15.7 Can Faleth use a library exported by Kael/Ruven (and vice-versa)? — the real linking rules
+
+There are **two different cross-language mechanisms**, and they do **not** have the same answer. Both
+were verified end-to-end (interp + native) while writing this section.
+
+**(A) The `export fn` ABI link — works in ANY caller direction, including Faleth-caller.**
+Every language can mark functions as ABI exports (Faleth `export fn f(..)`, and Kael/Ruven/Sylth/Gorn
+via the `export_<name>` convention). Each is lowered to SSA and **`Program::link("", lib)`** binds the
+caller's unresolved `CallExtern` to the callee's function **by bare name**. Verified working:
+`Kael -> Ruven` (print 42), `Gorn -> Ruven` (42), `Kael -> Kael` module (42), and the documented
+`Kael/Ruven/Sylth/Gorn -> Faleth` + `Faleth -> Faleth` suites (`tests/interop_static_link.rs`,
+`interop_kael_faleth.rs`, `interop_cross_language.rs`, `tests/xlang_*`). So **yes** — a caller in any
+of the five can call an `export fn` from any other of the five, in **one static ELF, direct call**.
+
+**(B) Source `--import module` — the caller must be able to PARSE the module's source.**
+When you `--import foo.<ext>`, the host lowers the module **by the file's extension** using that
+language's own frontend, *except* that the **Faleth host parses imported modules with the Faleth
+grammar only** (`lang0000_ssa::lower_ssa_with_modules` → `frontend::parse`). Measured consequences:
+
+| host \ module source | Faleth `.faleth` | Kael `.kael` | Ruven `.ruven` |
+|---|---|---|---|
+| **Kael / Ruven / Sylth / Gorn host** | ✔ (lowers as Faleth) | ✔ | ✔ |
+| **Faleth host** | ✔ | ✘ (`expected Fn, got fun`) | ✘ |
+
+So the asymmetry is precise: **the managed-language hosts (Kael/Ruven/Sylth/Gorn) can `--import` any
+language's *source* file**, but **a Faleth host can only `--import` Faleth source.** A Faleth program
+that wants to call a Kael/Ruven library must do it through the **`export fn` ABI link (path A)**, not
+source import — which is fine, because that is exactly the typed-boundary model: Faleth is the ABI
+endpoint, and Kael/Ruven publish `export fn` surfaces, not source.
+
+**Why this asymmetry is intentional (and not a bug):** Faleth is the *systems tier / ABI endpoint*.
+Its job is to be the stable, statically-linkable target every other language calls **into**, via the
+frozen ABI — not a consumer of every other language's grammar. Making the Faleth frontend parse Kael
+or Ruven source would couple the systems tier to the managed frontends (the exact wheel-reinvention
+the charter forbids). If a systems program needs Kael-authored logic, it either (i) calls the Kael
+module's `export fn` through the ABI, or (ii) that logic belongs in the managed tier that owns it.
+
+**Summary for the "refined languages" question:** cross-language reuse is real and one-directional-
+uniform for the *ABI* (any→any), and full for *source import* in the managed tiers (managed→any
+source); only the **Faleth-host + managed-source-file** combination is deliberately excluded, and it
+has a first-class substitute (the `export fn` link).

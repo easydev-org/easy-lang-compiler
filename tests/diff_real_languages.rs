@@ -374,6 +374,14 @@ fn diff_ocaml() {
         "let sq x = x * x\n\nlet () = print_int (sq 7)\n",
         "let sq x = x * x\nlet () = print_int (sq 7)\n",
         "ocaml", "ml", "sq");
+    check_ml("ocamo",
+        "let rec fact n = if n < 1 then 1 else n * fact (n-1)\n\nlet () = print_int (fact 5)\n",
+        "let rec fact n = if n < 1 then 1 else n * fact (n-1)\nlet () = print_int (fact 5)\n",
+        "ocaml", "ml", "fact");
+    check_ml("ocamo",
+        "let rec fib n = if n < 2 then n else fib (n-1) + fib (n-2)\n\nlet () = print_int (fib 10)\n",
+        "let rec fib n = if n < 2 then n else fib (n-1) + fib (n-2)\nlet () = print_int (fib 10)\n",
+        "ocaml", "ml", "fib");
 }
 
 // ---------------------------------------------------------------------------------------------

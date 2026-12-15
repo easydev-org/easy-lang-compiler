@@ -5,7 +5,7 @@
 //  * onEach(lambda) -> List    (runs the lambda per element, returns the list)
 //  * sumOf(lambda) -> Int      (folds the lambda's results by addition)
 //  * distinctBy(lambda) -> List (keeps the first element per distinct key)
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

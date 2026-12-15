@@ -1,9 +1,9 @@
-use easy_lang_compiler::spinel;
+use easy_lang_frontends::spinel;
 
 fn run_native(src: &str) -> i64 {
     // main returns the value instead of printing, so we can observe it natively.
     let p = spinel::lower_ssa(src).expect("lower");
-    let code = easy_lang_compiler::ssa_native::compile_program(&p).expect("native");
+    let code = easy_lang_frontends::ssa_native::compile_program(&p).expect("native");
     let len = code.len();
     let ret: isize;
     unsafe {

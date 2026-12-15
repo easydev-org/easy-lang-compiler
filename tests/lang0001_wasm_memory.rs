@@ -2,7 +2,7 @@
 // RefNew/RefGet/RefSet and NewRec/FieldGet/FieldSet lower to i64.load/store against a bump
 // allocator (global0 = stack pointer). If `node` is available we EXECUTE the wasm and check the
 // printed output; otherwise we at least assert the module compiles.
-use easy_lang_compiler::ssa::*;
+use easy_lang_frontends::ssa::*;
 
 fn run_wasm(w: &[u8], tag: &str) -> Option<Vec<String>> {
     let path = format!("/tmp/wasm_mem_{}.wasm", tag);
@@ -53,7 +53,7 @@ fn ref_cells_sum_loop() {
     ).unwrap();
     let s = f.load("sum").unwrap(); f.print(s);
     let mut pb = ProgramBuilder::new(); pb.add(f.finish()); let p = pb.build().unwrap();
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
     if have_node() {
         assert_eq!(run_wasm(&w, "refs").expect("node run"), vec!["10"]);
     }
@@ -72,7 +72,7 @@ fn records_field_get_set() {
     let sum = f.bin(BinOp::Add, x, y);
     f.print(sum);
     let mut pb = ProgramBuilder::new(); pb.add(f.finish()); let p = pb.build().unwrap();
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
     if have_node() {
         assert_eq!(run_wasm(&w, "rec").expect("node run"), vec!["13"]);
     }
@@ -87,7 +87,7 @@ fn refs_and_records_are_in_wasm_subset() {
     let rec = f.new_rec(&[("v", cell)]);
     let _ = f.field_get(rec, "v");
     let mut pb = ProgramBuilder::new(); pb.add(f.finish()); let p = pb.build().unwrap();
-    assert!(easy_lang_compiler::ssa_wasm::ssa_wasm_supported(&p));
+    assert!(easy_lang_frontends::ssa_wasm::ssa_wasm_supported(&p));
 }
 
 #[test]
@@ -103,7 +103,7 @@ fn zero_capture_closure_wasm() {
     main.print(out);
     let mut pb = ProgramBuilder::new(); pb.add(main.finish()); pb.add(lam.finish());
     let p = pb.build().unwrap();
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
     if have_node() {
         assert_eq!(run_wasm(&w, "clo0").expect("node run"), vec!["10"]);
     }
@@ -123,7 +123,7 @@ fn capturing_closure_wasm() {
     main.print(out);
     let mut pb = ProgramBuilder::new(); pb.add(main.finish()); pb.add(lam.finish());
     let p = pb.build().unwrap();
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
     if have_node() {
         assert_eq!(run_wasm(&w, "clo1").expect("node run"), vec!["15"]);
     }
@@ -142,7 +142,7 @@ fn list_len_and_index_wasm() {
     let sum = f.bin(BinOp::Add, e0, e2); f.print(sum);
     let mut pb = ProgramBuilder::new(); pb.add(f.finish());
     let p = pb.build().unwrap();
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
     if have_node() {
         assert_eq!(run_wasm(&w, "list").expect("node run"), vec!["3", "40"]);
     }
@@ -170,7 +170,7 @@ fn generator_yields_wasm() {
     let s = m.bin(BinOp::Add, v1, v2); let s2 = m.bin(BinOp::Add, s, v3); m.print(s2);
     let mut pb = ProgramBuilder::new(); pb.add(m.finish()); pb.add(g.finish());
     let p = pb.build().unwrap();
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
     if have_node() {
         assert_eq!(run_wasm(&w, "gen").expect("node run"), vec!["0", "1", "2", "3"]);
     }
@@ -190,7 +190,7 @@ fn async_task_await_wasm() {
     m.print(v);
     let mut pb = ProgramBuilder::new(); pb.add(m.finish()); pb.add(tf.finish());
     let p = pb.build().unwrap();
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
     if have_node() {
         assert_eq!(run_wasm(&w, "async").expect("node run"), vec!["42"]);
     }
@@ -213,7 +213,7 @@ fn list_concat_wasm() {
     let sum = f.bin(BinOp::Add, e0, e4); f.print(sum);
     let mut pb = ProgramBuilder::new(); pb.add(f.finish());
     let p = pb.build().unwrap();
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
     if have_node() {
         assert_eq!(run_wasm(&w, "cc").expect("node run"), vec!["5", "6"]);
     }
@@ -229,7 +229,7 @@ fn map_basic_wasm() {
     let len = f.coll_op(CollOp::Len, &[m]); f.print(len);
     let mut pb = ProgramBuilder::new(); pb.add(f.finish());
     let p = pb.build().unwrap();
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
     if have_node() {
         assert_eq!(run_wasm(&w, "mapget").expect("node run"), vec!["200", "2"]);
     }
@@ -246,7 +246,7 @@ fn map_insert_update_wasm() {
     let len = f.coll_op(CollOp::Len, &[m2]); f.print(len);
     let mut pb = ProgramBuilder::new(); pb.add(f.finish());
     let p = pb.build().unwrap();
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
     if have_node() {
         assert_eq!(run_wasm(&w, "mapins").expect("node run"), vec!["50", "2"]);
     }
@@ -259,7 +259,7 @@ fn map_insert_update_wasm() {
     let len = f.coll_op(CollOp::Len, &[m2]); f.print(len);
     let mut pb = ProgramBuilder::new(); pb.add(f.finish());
     let p = pb.build().unwrap();
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
     if have_node() {
         assert_eq!(run_wasm(&w, "mapupd").expect("node run"), vec!["99", "1"]);
     }
@@ -272,7 +272,7 @@ fn string_literal_wasm() {
     let s = f.const_str("hello"); f.print(s);
     let mut pb = ProgramBuilder::new(); pb.add(f.finish());
     let p = pb.build().unwrap();
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
     if have_node() {
         assert_eq!(run_wasm(&w, "slit").expect("node run"), vec!["hello"]);
     }
@@ -285,7 +285,7 @@ fn string_concat_wasm() {
     let a = f.const_str("ab"); let b = f.const_str("cd"); let c = f.bin(BinOp::Add, a, b); f.print(c);
     let mut pb = ProgramBuilder::new(); pb.add(f.finish());
     let p = pb.build().unwrap();
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
     if have_node() {
         assert_eq!(run_wasm(&w, "scat").expect("node run"), vec!["abcd"]);
     }
@@ -294,7 +294,7 @@ fn string_concat_wasm() {
     let d = f.bin(BinOp::Add, x, y); let e = f.bin(BinOp::Add, d, z); f.print(e);
     let mut pb = ProgramBuilder::new(); pb.add(f.finish());
     let p = pb.build().unwrap();
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
     if have_node() {
         assert_eq!(run_wasm(&w, "scat3").expect("node run"), vec!["xyz"]);
     }
@@ -305,14 +305,14 @@ fn string_len_wasm() {
     let mut f = FnBuilder::new("main", &[]);
     let s = f.const_str("hello"); let l = f.coll_op(CollOp::Len, &[s]); f.print(l);
     let mut pb = ProgramBuilder::new(); pb.add(f.finish());
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
     if have_node() { assert_eq!(run_wasm(&w, "slen").expect("node run"), vec!["5"]); }
     // concat then len
     let mut f = FnBuilder::new("main", &[]);
     let a = f.const_str("ab"); let b = f.const_str("cde"); let c = f.bin(BinOp::Add, a, b);
     let l = f.coll_op(CollOp::Len, &[c]); f.print(l);
     let mut pb = ProgramBuilder::new(); pb.add(f.finish());
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
     if have_node() { assert_eq!(run_wasm(&w, "slen2").expect("node run"), vec!["5"]); }
 }
 
@@ -331,7 +331,7 @@ fn string_compare_wasm() {
         let mut f = FnBuilder::new("main", &[]);
         let x = f.const_str(a); let y = f.const_str(b); let e = f.bin(*op, x, y); f.print(e);
         let mut pb = ProgramBuilder::new(); pb.add(f.finish());
-        let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
+        let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
         if have_node() {
             assert_eq!(run_wasm(&w, &format!("scmp{}", i)).expect("node run"), vec![*want]);
         }
@@ -345,14 +345,14 @@ fn string_index_and_substring_wasm() {
     let s = f.const_str("abc"); let i = f.const_i64(1);
     let c = f.coll_op(CollOp::DictGet, &[s, i]); f.print(c); // 'b' = 98
     let mut pb = ProgramBuilder::new(); pb.add(f.finish());
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
     if have_node() { assert_eq!(run_wasm(&w, "sidx").expect("node run"), vec!["98"]); }
 
     let mut f = FnBuilder::new("main", &[]);
     let s = f.const_str("hello"); let a = f.const_i64(1); let b = f.const_i64(4);
     let sub = f.coll_op(CollOp::Slice, &[s, a, b]); f.print(sub);
     let mut pb = ProgramBuilder::new(); pb.add(f.finish());
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
     if have_node() { assert_eq!(run_wasm(&w, "ssub").expect("node run"), vec!["ell"]); }
 
     // substring then len
@@ -360,7 +360,7 @@ fn string_index_and_substring_wasm() {
     let s = f.const_str("hello"); let a = f.const_i64(1); let b = f.const_i64(4);
     let sub = f.coll_op(CollOp::Slice, &[s, a, b]); let l = f.coll_op(CollOp::Len, &[sub]); f.print(l);
     let mut pb = ProgramBuilder::new(); pb.add(f.finish());
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
     if have_node() { assert_eq!(run_wasm(&w, "ssublen").expect("node run"), vec!["3"]); }
 }
 
@@ -368,27 +368,27 @@ fn string_index_and_substring_wasm() {
 fn string_case_and_trim_wasm() {
     // uppercase
     let mut f = FnBuilder::new("main", &[]);
-    let s = f.const_str("hello"); let u = f.builtin(easy_lang_compiler::ir::B::Upper, &[s], Ty::Str); f.print(u);
+    let s = f.const_str("hello"); let u = f.builtin(easy_lang_frontends::ir::B::Upper, &[s], Ty::Str); f.print(u);
     let mut pb = ProgramBuilder::new(); pb.add(f.finish());
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
     if have_node() { assert_eq!(run_wasm(&w, "up").expect("node run"), vec!["HELLO"]); }
     // lowercase
     let mut f = FnBuilder::new("main", &[]);
-    let s = f.const_str("HELLO"); let u = f.builtin(easy_lang_compiler::ir::B::Lower, &[s], Ty::Str); f.print(u);
+    let s = f.const_str("HELLO"); let u = f.builtin(easy_lang_frontends::ir::B::Lower, &[s], Ty::Str); f.print(u);
     let mut pb = ProgramBuilder::new(); pb.add(f.finish());
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
     if have_node() { assert_eq!(run_wasm(&w, "lo").expect("node run"), vec!["hello"]); }
     // trim
     let mut f = FnBuilder::new("main", &[]);
-    let s = f.const_str("  hi  "); let t = f.builtin(easy_lang_compiler::ir::B::Strip, &[s], Ty::Str); f.print(t);
+    let s = f.const_str("  hi  "); let t = f.builtin(easy_lang_frontends::ir::B::Strip, &[s], Ty::Str); f.print(t);
     let mut pb = ProgramBuilder::new(); pb.add(f.finish());
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
     if have_node() { assert_eq!(run_wasm(&w, "trim").expect("node run"), vec!["hi"]); }
     // trim of already-trimmed
     let mut f = FnBuilder::new("main", &[]);
-    let s = f.const_str("nospace"); let t = f.builtin(easy_lang_compiler::ir::B::Strip, &[s], Ty::Str); f.print(t);
+    let s = f.const_str("nospace"); let t = f.builtin(easy_lang_frontends::ir::B::Strip, &[s], Ty::Str); f.print(t);
     let mut pb = ProgramBuilder::new(); pb.add(f.finish());
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
     if have_node() { assert_eq!(run_wasm(&w, "trim2").expect("node run"), vec!["nospace"]); }
 }
 
@@ -403,9 +403,9 @@ fn string_find_wasm() {
     ].iter().enumerate() {
         let mut f = FnBuilder::new("main", &[]);
         let h = f.const_str(hay); let x = f.const_str(nee);
-        let idx = f.builtin(easy_lang_compiler::ir::B::Find, &[h, x], Ty::I64); f.print(idx);
+        let idx = f.builtin(easy_lang_frontends::ir::B::Find, &[h, x], Ty::I64); f.print(idx);
         let mut pb = ProgramBuilder::new(); pb.add(f.finish());
-        let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
+        let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
         if have_node() {
             assert_eq!(run_wasm(&w, &format!("find{}", i)).expect("node run"), vec![*want]);
         }
@@ -423,9 +423,9 @@ fn string_replace_wasm() {
     ].iter().enumerate() {
         let mut f = FnBuilder::new("main", &[]);
         let h = f.const_str(hay); let fr = f.const_str(from); let t = f.const_str(to);
-        let res = f.builtin(easy_lang_compiler::ir::B::Replace, &[h, fr, t], Ty::Str); f.print(res);
+        let res = f.builtin(easy_lang_frontends::ir::B::Replace, &[h, fr, t], Ty::Str); f.print(res);
         let mut pb = ProgramBuilder::new(); pb.add(f.finish());
-        let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
+        let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
         if have_node() {
             assert_eq!(run_wasm(&w, &format!("repl{}", i)).expect("node run"), vec![*want]);
         }
@@ -443,10 +443,10 @@ fn string_split_wasm() {
     ].iter().enumerate() {
         let mut f = FnBuilder::new("main", &[]);
         let h = f.const_str(hay); let s = f.const_str(sep);
-        let parts = f.builtin(easy_lang_compiler::ir::B::Split, &[h, s], Ty::Unit);
+        let parts = f.builtin(easy_lang_frontends::ir::B::Split, &[h, s], Ty::Unit);
         let l = f.coll_op(CollOp::Len, &[parts]); f.print(l);
         let mut pb = ProgramBuilder::new(); pb.add(f.finish());
-        let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
+        let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
         if have_node() {
             assert_eq!(run_wasm(&w, &format!("split{}", i)).expect("node run"), vec![*want]);
         }
@@ -454,11 +454,11 @@ fn string_split_wasm() {
     // content check: split("hello", ",")[0] is a 1-part string equal to "hello" (same ptr+len bytes).
     let mut f = FnBuilder::new("main", &[]);
     let h = f.const_str("hello"); let s = f.const_str(",");
-    let parts = f.builtin(easy_lang_compiler::ir::B::Split, &[h, s], Ty::Unit);
+    let parts = f.builtin(easy_lang_frontends::ir::B::Split, &[h, s], Ty::Unit);
     let i0 = f.const_i64(0); let e = f.coll_op(CollOp::ListGet, &[parts, i0]);
     let lit = f.const_str("hello"); let eq = f.bin(BinOp::Eq, e, lit); f.print(eq);
     let mut pb = ProgramBuilder::new(); pb.add(f.finish());
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
     if have_node() {
         assert_eq!(run_wasm(&w, "splitc").expect("node run"), vec!["1"]);
     }
@@ -469,11 +469,11 @@ fn split_elements_are_strings_wasm() {
     // split()[i] elements are treated as strings (list-of-str tracking).
     let mut f = FnBuilder::new("main", &[]);
     let h = f.const_str("x,y,z"); let sep = f.const_str(",");
-    let p = f.builtin(easy_lang_compiler::ir::B::Split, &[h, sep], Ty::Unit);
+    let p = f.builtin(easy_lang_frontends::ir::B::Split, &[h, sep], Ty::Unit);
     let i0 = f.const_i64(0); let e0 = f.coll_op(CollOp::ListGet, &[p, i0]); f.print(e0);
     let i1 = f.const_i64(1); let e1 = f.coll_op(CollOp::ListGet, &[p, i1]); f.print(e1);
     let mut pb = ProgramBuilder::new(); pb.add(f.finish());
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&pb.build().unwrap()).expect("wasm");
     if have_node() {
         assert_eq!(run_wasm(&w, "splitstr").expect("node run"), vec!["x", "y"]);
     }

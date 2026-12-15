@@ -9,7 +9,7 @@
 //
 // (Intriguingly the native backend compiled it anyway — its `.size` handling differed — so this was
 // an interp/native behavioral split, now closed.)
-use easy_lang_compiler::{lang0001, ssa, ssa_native};
+use easy_lang_frontends::{lang0001, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

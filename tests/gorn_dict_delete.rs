@@ -4,7 +4,7 @@
 // (the dict still had every key — a silent wrong-answer). Implemented as a new CollOp::DictRemove
 // (interpreter removes the pair from the dict cell; native shifts subsequent pairs left and
 // decrements the count).
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

@@ -8,7 +8,7 @@
 //
 // `union` (unsafe type punning / shared storage) is deliberately NOT implemented — that is the
 // memory-unsafety class this language exists to remove; use a tagged struct instead.
-use easy_lang_compiler::{lang0000_ssa, ssa, ssa_native};
+use easy_lang_frontends::{lang0000_ssa, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

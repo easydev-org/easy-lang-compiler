@@ -1,5 +1,5 @@
-use easy_lang_compiler::tourmaline;
-use easy_lang_compiler::ssa::Interp;
+use easy_lang_frontends::tourmaline;
+use easy_lang_frontends::ssa::Interp;
 
 fn interp(src: &str) -> Vec<String> {
     let p = tourmaline::lower_ssa(src).unwrap();

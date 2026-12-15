@@ -4,14 +4,14 @@ members = ["crates/easy-lang-ir", "crates/easy-lang-abi", "crates/easy-lang-runt
 exclude = ["sdk/lang0000-plugin", "sdk/lang0001-plugin", "sdk/lang0002-plugin", "sdk/lang0003-plugin", "sdk/lang0004-plugin", "sdk/example-calc", "sdk/easy-lang-sdk"]
 
 [package]
-name = "easy-lang-compiler"
+name = "easy-lang-frontends"
 version = "0.1.0"
 edition = "2021"
 description = "easyos compiler: frontend + cranelift (no_std) backend emitting easyos ELF"
 license = "MIT"
 
 [lib]
-name = "easy_lang_compiler"
+name = "easy_lang_frontends"
 path = "src/lib.rs"
 
 [[bin]]

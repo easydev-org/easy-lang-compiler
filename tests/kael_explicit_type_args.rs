@@ -4,7 +4,7 @@
 // variable id"). Fix: after an identifier, if `<` begins a valid type-argument list followed by
 // `(` , parse and discard the types (erased at runtime) and emit a normal call. If it is NOT a
 // type-arg call (e.g. `a < b`), rewind and parse as a comparison, so `<` / `>` semantics are intact.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

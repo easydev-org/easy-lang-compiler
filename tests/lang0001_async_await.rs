@@ -1,7 +1,7 @@
 // Jade: async/await task composition -- `async fun` declares a task function; `await f(args)`
 // spawns it as a task (SSA SpawnTask) and runs it to completion (Await), yielding its result.
 // Interpreter path (the task runtime lives there; AOT/wasm GenNew/Await remain stubs).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn await_basic() {

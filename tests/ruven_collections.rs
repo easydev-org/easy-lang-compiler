@@ -2,7 +2,7 @@
 // len/get/push/first/last/sum/min/max/contains/indexOf/count/reversed, all lowered to the shared SSA
 // CollOp/Append builtins so the interpreter and native AOT agree. (join is interpreter-only for now —
 // native has no string-join builtin yet; it is covered by a plain-language example below.)
-use easy_lang_compiler::{lang0002, ssa, ssa_native};
+use easy_lang_frontends::{lang0002, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     ssa::Interp::run_program(&lang0002::lower_ssa(src).expect("lower")).expect("run")

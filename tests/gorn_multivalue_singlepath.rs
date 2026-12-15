@@ -9,7 +9,7 @@
 //     full `compile_gorn`). They disagreed (e.g. `for k, v in` only worked via compile_gorn).
 //     `to_ssa` now routes straight to `compile_gorn`, so `--run gorn` and `--gorn` share one
 //     frontend.
-use easy_lang_compiler::{lang0004, lang0005, ssa};
+use easy_lang_frontends::{lang0004, lang0005, ssa};
 
 fn run_ssa(src: &str) -> Vec<String> {
     let p = lang0004::to_ssa(src).expect("lower");

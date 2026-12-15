@@ -2,7 +2,7 @@
 //
 // Previously `String(42)` failed ("no field `count` on type Int" — it didn't stringify) and
 // `Int(s)` was an unknown call. Now `String(x)` -> B::Str, `Int(s)` -> B::StrToInt, on interp+native.
-use easy_lang_compiler::{lang0003, ssa, ssa_native};
+use easy_lang_frontends::{lang0003, ssa, ssa_native};
 
 fn interp(src: &str) -> String {
     let p = lang0003::lower_ssa(src).expect("lower");

@@ -1,6 +1,6 @@
 // Jade: enum classes with constructor parameters and per-variant data.
 // `enum class Op(sym: str) { ADD("+"), SUB("-") }` — variants carry fields read via `.sym`.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn enum_class_string_param() {

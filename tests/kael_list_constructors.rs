@@ -5,7 +5,7 @@
 // core Kotlin list constructors didn't work. They now build a list literal (NewList) and type as a
 // list. `.size` / `.length` (Kotlin collection properties, no parens) were lowered as a FIELD access
 // ("field access on non-record"); they now lower to the length op.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

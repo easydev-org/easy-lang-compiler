@@ -5,7 +5,7 @@
 // Shl,Shr}`, lexer `^`, `<<`, `>>` (and `&`/`|` usable infix — they only appear prefix as addr-of/lambda),
 // parser levels (or < xor < and < shift, above comparison, below additive), typecheck (Int->Int) and
 // lowering to the shared SSA bitwise ops (native band/bor/bxor/ishl/sshr).
-use easy_lang_compiler::{lang0000_ssa, ssa, ssa_native};
+use easy_lang_frontends::{lang0000_ssa, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp_ret(src: &str) -> i64 {

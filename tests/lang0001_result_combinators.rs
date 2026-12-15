@@ -1,6 +1,6 @@
 // Jade: Result combinators as member methods, type-dispatched from list `.map`: a Result receiver's
 // `.map{}`/`.andThen{}` lower to Result combinators; a list's `.map{}` stays the list map.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn result_map_member() {

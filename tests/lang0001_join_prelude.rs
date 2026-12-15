@@ -1,6 +1,6 @@
 // Jade: `join(sep)` for [i64] is now implemented in the std PRELUDE as Jade source
 // (loop + toString + str concat), not a VM builtin.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn join_basic() {

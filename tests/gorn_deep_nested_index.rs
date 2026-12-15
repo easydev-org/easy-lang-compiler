@@ -7,7 +7,7 @@
 // tag in its cap slot (offset 8, written by NewDict); if the base is a bare pointer whose +8 word is
 // -2 it is a dict lookup, otherwise a list index. This resolves arbitrarily nested dict/list chains
 // correctly without static type inference.
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

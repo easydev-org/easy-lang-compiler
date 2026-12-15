@@ -5,7 +5,7 @@
 // Plus a fix: the prelude's sort/copy helpers no longer do `[] + self` (list concat with a function
 // *parameter*), which crashed on the native/wasm backends; they build the copy with an append loop
 // instead, so `sorted`/`sortedDescending`/`reversed` now run correctly AOT, not just in the interpreter.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 fn run(src: &str) -> Vec<String> { lang0001::run(src).unwrap() }
 

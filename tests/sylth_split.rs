@@ -4,7 +4,7 @@
 // default `Kind::Int` — `let xs: [Str] = s.split(",")` was rejected ("expected List, got Int") even
 // though the lowering (`Builtin(B::Split)`) produces a real string-list. Fix: `split` returns List.
 // (Its result is a str-list, so it also prints as text via the str-list whole-print path.)
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

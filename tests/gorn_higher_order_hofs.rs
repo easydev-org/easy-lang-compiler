@@ -5,7 +5,7 @@
 // `any`/`all`/`countIf` were missing entirely ("unknown method"), and `fold` only accepted the
 // init AFTER the lambda (`fold(|a,b| .., 0)`), so the natural `fold(0, |a,b| ..)` mis-parsed
 // ("`fold` needs a lambda |x| ..."). Both fixed here.
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

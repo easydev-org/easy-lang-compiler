@@ -5,7 +5,7 @@
 // `need_data = false`, so the ELF had no data segment and the object-heap write SEGFAULTED.
 // Found by the cross-language interp-vs-native probe. Fixed by counting OkNew/ErrNew as needing
 // the data segment.
-use easy_lang_compiler::{lang0004, ssa_native};
+use easy_lang_frontends::{lang0004, ssa_native};
 
 fn native(src: &str, tag: &str) -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};

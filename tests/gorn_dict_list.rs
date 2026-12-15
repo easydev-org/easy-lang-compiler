@@ -7,7 +7,7 @@
 //    value as indexable (so `m[1][0]` -> ListGet of the value);
 //  - a DictGet of a dict whose values are lists is recognised as a list for printing (the dict may be
 //    built via `NewDict([])` + `DictSet(dict, k, list)` — match DictSet's first operand).
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

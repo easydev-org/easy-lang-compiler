@@ -5,8 +5,8 @@
 //! recursion / if-else / given-resolution here; loop control flow is proven at the builder
 //! level in `tests/ssa_engines.rs` + `tests/ssa_native_run.rs` (which drive all 3 engines).
 
-use easy_lang_compiler::spinel;
-use easy_lang_compiler::ssa::{Interp, Program};
+use easy_lang_frontends::spinel;
+use easy_lang_frontends::ssa::{Interp, Program};
 
 fn interp_ssa(src: &str) -> Vec<String> {
     let p: Program = spinel::lower_ssa(src).unwrap();
@@ -51,8 +51,8 @@ fn ssa_given_resolution() {
 fn ssa_compiles_to_wasm_and_native() {
     let src = "fn fib(n: Int) -> Int {\nif n < 2 { return n }\nreturn fib(n - 1) + fib(n - 2)\n}\nfn main() {\nprintln(fib(10))\n}";
     let p = spinel::lower_ssa(src).unwrap();
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&p).expect("wasm");
     assert_eq!(&w[0..4], b"\0asm");
-    let elf = easy_lang_compiler::ssa_native::compile_program_elf(&p).expect("native");
+    let elf = easy_lang_frontends::ssa_native::compile_program_elf(&p).expect("native");
     assert_eq!(&elf[0..4], b"\x7fELF");
 }

@@ -1,6 +1,6 @@
 // Jade: fold(init, f) with a 2-arg lambda (via a new CallInd2) and zip(other) producing pairs
 // with `.first`/`.second` (via a new pair type).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn fold_sum_product_max() {

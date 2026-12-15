@@ -1,6 +1,6 @@
 // Basalt now compiles DIRECTLY to SSA (its go-like IR text goes through lang0005), so it no
 // longer needs the stack IR / stack_to_ssa to reach SSA. Parity with the old stack path.
-use easy_lang_compiler::{lang0004, ssa::Interp};
+use easy_lang_frontends::{lang0004, ssa::Interp};
 
 fn direct(src: &str) -> Vec<String> { Interp::run_program(&lang0004::to_ssa(src).unwrap()).unwrap() }
 

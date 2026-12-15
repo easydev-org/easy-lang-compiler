@@ -1,6 +1,6 @@
 // Jade: lambda parameter type inference at call/receiver sites -- in map/filter/forEach/let the
 // lambda parameter inherits the element (or receiver) type, so method calls on it resolve.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn map_param_is_element_type() {

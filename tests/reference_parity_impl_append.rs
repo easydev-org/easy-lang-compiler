@@ -3,7 +3,7 @@
 //  - Rust (Ruven): `impl Type { fn m(&self, ..) }` blocks -> methods callable as `x.m(..)`.
 //  - Swift (Sylth): `xs.append(v)` (alias of push).
 // Both were "unexpected at top level: impl" / "unknown method append" before.
-use easy_lang_compiler::{lang0002, lang0003, ssa, ssa_native};
+use easy_lang_frontends::{lang0002, lang0003, ssa, ssa_native};
 
 fn interp2(src: &str) -> String { let p = lang0002::lower_ssa(src).expect("lower"); ssa::Interp::run_program(&p).expect("run").join(",") }
 fn native2(src: &str, t: &str) -> String {

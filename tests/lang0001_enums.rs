@@ -1,6 +1,6 @@
 // Jade: enums -- `enum Color { RED, GREEN, BLUE }` with variant literals `Color.RED`,
 // `.name` / `.ordinal`, structural equality, and `when` matching.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn enum_name_and_ordinal() {

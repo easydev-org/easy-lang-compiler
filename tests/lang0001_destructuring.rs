@@ -1,6 +1,6 @@
 // Jade: destructuring declarations -- `val (a, b) = ...` desugars into a temp plus component
 // reads. Pairs read .first/.second; structs/data classes read fields by declaration order.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn pair_destructuring() {

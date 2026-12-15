@@ -1,5 +1,5 @@
-use easy_lang_compiler::obsidian;
-use easy_lang_compiler::ssa::Interp;
+use easy_lang_frontends::obsidian;
+use easy_lang_frontends::ssa::Interp;
 
 fn interp(src: &str) -> Vec<String> {
     let p = obsidian::lower_ssa(src).unwrap();

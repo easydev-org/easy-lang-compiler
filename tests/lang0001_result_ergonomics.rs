@@ -1,6 +1,6 @@
 // Jade: Result ergonomics -- isOk()/isErr()/okOr(default)/unwrapOr(default) alongside the `?`
 // propagation operator. Backed by the shared Result builtins (IsOk/IsErr/UnwrapOr).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn is_ok_is_err() {

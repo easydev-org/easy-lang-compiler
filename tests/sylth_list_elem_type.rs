@@ -6,7 +6,7 @@
 // now carries an element tag (`Kind::List(tag)`, tag: 0=Int, 1=Bool, 2=Str, 3=Class, 4=Struct), the
 // checker propagates it from the annotated list type / list literals / `split` (a str-list), and both the
 // checker (`Expr::Index` -> element kind) and lowering (`K::List` -> element `K`) use it.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

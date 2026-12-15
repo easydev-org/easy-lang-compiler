@@ -6,7 +6,7 @@
 //    the same chain-method path as variables.
 //  * `"a,b,c".split(",").len()` returned the SPLIT LIST, not its length: the `split` arm `return`ed
 //    immediately without chaining, so a following `.len()` / `[i]` was dropped. `split` now chains.
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

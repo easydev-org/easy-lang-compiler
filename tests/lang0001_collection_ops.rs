@@ -1,6 +1,6 @@
 // Jade: richer collection higher-order operators -- any/all (predicates), flatMap,
 // distinct, indexOf, take, drop (reusing the lambda/CallInd pipeline).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn any_and_all() {

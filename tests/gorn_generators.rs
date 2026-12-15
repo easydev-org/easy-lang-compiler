@@ -1,7 +1,7 @@
 // Gorn (Go-like) generators: a `func` containing `yield e;` is a generator; calling it returns the
 // collected sequence of yielded values (a list). Uses the shared SSA GenNew/GenStep/Yield ops.
 // Verified on the interpreter and native AOT.
-use easy_lang_compiler::{lang0004, ssa, ssa_native};
+use easy_lang_frontends::{lang0004, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     let p = lang0004::to_ssa(src).expect("gorn lower");

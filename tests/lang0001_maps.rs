@@ -1,6 +1,6 @@
 // Jade: a Map type -- mapOf(k,v,...) literal, m[k] lookup, m.keys/m.values, plus groupBy and
 // associateBy built on it. Maps lower to the shared dict runtime (NewDict/DictGet/DictSet).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn map_literal_and_lookup() {

@@ -7,7 +7,7 @@
 // printed ints. Fix: the list printer now dispatches EACH element at runtime through the same
 // printer used for dict values (int / packed string / bare list / tagged dict), recursing with a
 // depth cap so codegen stays finite.
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

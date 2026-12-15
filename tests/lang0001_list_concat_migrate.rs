@@ -1,6 +1,6 @@
 // Jade: (1) list concatenation `[T] + [T]` as a language primitive, and (2) `reversed` migrated
 // from a VM builtin to the Jade std prelude (implemented with `+`/index/len/while in Jade).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn list_concatenation() {

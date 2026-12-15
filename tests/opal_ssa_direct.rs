@@ -1,6 +1,6 @@
 // Opal lowers its bytecode DIRECTLY to the canonical SSA IR (no stack IR / stack_to_ssa)
 // for the scalar / control-flow / container subset, and runs on ssa::Interp.
-use easy_lang_compiler::{opal, ssa::Interp};
+use easy_lang_frontends::{opal, ssa::Interp};
 
 fn run(src: &str) -> Vec<String> {
     Interp::run_program(&opal::to_ssa(src).expect("opal->ssa")).unwrap()

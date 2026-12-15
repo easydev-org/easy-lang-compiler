@@ -6,7 +6,7 @@
 // the allocation — undefined garbage. The interpreter yields Unit (null) for out-of-range; the
 // documented native contract is "bounds-clamped -> 0". This pins that contract and that in-range
 // reads are unchanged.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 
 fn native(src: &str, tag: &str) -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};

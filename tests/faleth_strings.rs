@@ -10,7 +10,7 @@
 //   * `print(<str>)` routes to `str_print` when the arg is a literal, a `str`-typed local, or a call
 //     to a `str`-returning function;
 //   * the SSA interpreter now honours `write(fd,buf,count)` syscalls, so it emits the same text.
-use easy_lang_compiler::{lang0000_ssa, ssa, ssa_native};
+use easy_lang_frontends::{lang0000_ssa, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

@@ -1,5 +1,5 @@
 // Jade: integer math builtins abs / min / max.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn math_builtins() {

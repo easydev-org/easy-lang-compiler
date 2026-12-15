@@ -1,5 +1,5 @@
 // Jade: `is` type tests -- `x is Dog` checks the runtime type tag of a struct/enum value.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn struct_is() {

@@ -2,7 +2,7 @@
 // expression (desugared to Expr::StmtBlock). This lets `let`/lambda blocks use intermediate `val`s.
 // (Note: closures capture by value, so side effects on OUTER locals don't propagate; this affects
 // `also` for scalar mutation, which is documented rather than relied on here.)
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn let_with_intermediate_val() {

@@ -1,4 +1,4 @@
-use easy_lang_compiler::{lang0000_ssa, ssa::Interp};
+use easy_lang_frontends::{lang0000_ssa, ssa::Interp};
 #[test]
 fn flint_module_link() {
     let main = std::fs::read_to_string("examples/modules.fl").unwrap();

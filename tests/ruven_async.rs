@@ -1,7 +1,7 @@
 // Ruven (Rust-like) async/await: an `async fn` is spawned as a task and `await f(args)` runs it to
 // completion, yielding its declared return value. Uses the shared SSA SpawnTask/Await ops that Kael
 // uses. Verified on the interpreter and native AOT.
-use easy_lang_compiler::{lang0002, ssa, ssa_native};
+use easy_lang_frontends::{lang0002, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     ssa::Interp::run_program(&lang0002::lower_ssa(src).expect("lower")).expect("run")

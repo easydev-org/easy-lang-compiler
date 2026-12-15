@@ -12,11 +12,11 @@
 //
 // Note: Faleth (the C/Zig systems tier) has no string-literal support in its frontend at all, so
 // "Faleth string return" is not an ABI bug there — it is a separate, larger feature out of scope.
-use easy_lang_compiler::{lang0001, lang0005};
-use easy_lang_compiler::ssa_native;
+use easy_lang_frontends::{lang0001, lang0005};
+use easy_lang_frontends::ssa_native;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-fn native_out(p: easy_lang_compiler::ssa::Program, tag: &str) -> String {
+fn native_out(p: easy_lang_frontends::ssa::Program, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");
@@ -84,7 +84,7 @@ fn interpreter_agrees_for_both() {
     assert_eq!(lang0001::run("fun id(x: str) -> str { return x }\nfun main() { println(id(\"hi\")) }").unwrap(), vec!["hi"]);
     // Gorn's interpreter is the shared SSA interpreter.
     let p = lang0005::compile_gorn("func id(x: str) -> str { return x }\nfunc main() { print(id(\"hi\")) }").unwrap();
-    assert_eq!(easy_lang_compiler::ssa::Interp::run_program(&p).unwrap(), vec!["hi"]);
+    assert_eq!(easy_lang_frontends::ssa::Interp::run_program(&p).unwrap(), vec!["hi"]);
 }
 
 

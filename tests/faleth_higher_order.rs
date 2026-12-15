@@ -1,7 +1,7 @@
 // Faleth (systems tier) higher-order collection methods: map/filter/fold over an inline lambda
 // `|x| expr` / `|a, x| expr`, lowered as a loop so the interpreter and native AOT agree. Closes the
 // last big gap vs Kael — with this, all five core languages have map/filter/fold.
-use easy_lang_compiler::{lang0000_ssa, ssa, ssa_native};
+use easy_lang_frontends::{lang0000_ssa, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     let p = lang0000_ssa::lower_ssa(src).expect("faleth lower");

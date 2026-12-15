@@ -1,7 +1,7 @@
 // Opaque Handle: a u64 id that crosses the boundary as a plain integer; the object stays module-side.
 // This is how closures/async/class instances travel WITHOUT the ABI expressing their layout.
-use easy_lang_compiler::marshal::{self, Value};
-use easy_lang_compiler::types::{Type, TypeEnv};
+use easy_lang_frontends::marshal::{self, Value};
+use easy_lang_frontends::types::{Type, TypeEnv};
 
 #[test]
 fn handle_marshal_roundtrip() {

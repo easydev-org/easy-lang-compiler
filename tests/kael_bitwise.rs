@@ -4,7 +4,7 @@
 // they are parsed at a bitwise precedence level (below additive, above comparison) and lowered to the
 // shared BinOp::{BitAnd,BitOr,BitXor,Shl,Shr} (interpreter + native AOT + wasm), with checker typing
 // Int->Int.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

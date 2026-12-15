@@ -6,7 +6,7 @@
 //   existing IndexOf/Append builtins.
 // * `[1,2] + [3,4]` (list concatenation) printed a raw pointer on native: list-type inference did
 //   not track `BinOp::Add` of two lists, so the result wasn't recognised as a list for printing.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

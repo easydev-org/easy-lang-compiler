@@ -1,6 +1,6 @@
 // 乙: EarthVm hosts language domains through the CANONICAL SSA pipeline and runs them on the
 // SSA interpreter into its shared Nodule — no legacy stack VM involved.
-use easy_lang_compiler::earthvm::default_earthvm;
+use easy_lang_frontends::earthvm::default_earthvm;
 
 #[test]
 fn earthvm_hosts_languages_on_ssa() {

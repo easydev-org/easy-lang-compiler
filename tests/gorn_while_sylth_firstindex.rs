@@ -7,10 +7,10 @@
 // * Sylth `firstIndex(of: x)` (Swift spelling) and `index(of: x)` are aliases of `indexOf` (element
 //   index or -1). Swift's `??` nil-coalescing is not part of Sylth (no optional type), so the
 //   established -1 miss sentinel is used instead.
-use easy_lang_compiler::{lang0005, ssa, lang0003, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-fn native_p(p: &easy_lang_compiler::ssa::Program, tag: &str) -> String {
+fn native_p(p: &easy_lang_frontends::ssa::Program, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
     let elf = ssa_native::compile_program_elf_for(p, easy_elf::Target::Linux).expect("elf");

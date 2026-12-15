@@ -3,7 +3,7 @@
 // Both were unknown ("only defined on str or list"). Implemented as frontend SSA scans returning the
 // index (or -1 when none matches): indexOfFirst keeps the FIRST match (only sets while unset),
 // indexOfLast overwrites so the LAST match wins.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

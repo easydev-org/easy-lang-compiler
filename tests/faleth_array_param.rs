@@ -4,7 +4,7 @@
 // "index on unknown `xs`": a fixed-array parameter was `define`d as a scalar but never registered as
 // an aggregate, so `xs[i]` could not resolve its base. Array-typed parameters are now registered in
 // the aggregate table (Kind::Array with the known length), so element access works.
-use easy_lang_compiler::{compile_source_with_modules, lang0000_ssa, ssa, ssa_native};
+use easy_lang_frontends::{compile_source_with_modules, lang0000_ssa, ssa, ssa_native};
 use easy_elf::Target;
 
 fn interp_ret(src: &str) -> Result<i64, String> {

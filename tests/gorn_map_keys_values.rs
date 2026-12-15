@@ -3,7 +3,7 @@
 // These methods were unimplemented (\"unknown method `keys`\" / `values`). They now lower to the shared
 // `Keys` / `Values` builtins (returning a list), so element access, `.len()`, `.sum()`, etc. all work on
 // the interpreter and native AOT — mirroring the other languages' map key/value access.
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

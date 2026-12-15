@@ -1,7 +1,7 @@
 // Real cross-language calls in ONE static ELF (zero marshalling, direct call): a caller in one core
 // language calls an `export fn` from another. This is the documented in-process path of
 // docs/language-comparison.md §6 (the typed boundary: scalars by value, structs by pointer).
-use easy_lang_compiler::{compile_source_for, compile_source_with_modules, lang0004};
+use easy_lang_frontends::{compile_source_for, compile_source_with_modules, lang0004};
 use easy_elf::Target;
 
 fn run_main(src: &str, mods: &[(&str, &str)]) -> i32 {

@@ -7,7 +7,7 @@
 // keys at even operand positions — not `DictSet`. Fix: `str_list_regs` marks `Keys(dict)` as a
 // str-list when the dict was built (`NewDict` dest reg) with string keys, and a fixpoint resolves the
 // mutual dependency between `str_set` (a str-list's element is Str) and `str_list_set`.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

@@ -1,6 +1,6 @@
 // Ruven (lang0002) struct-update syntax `P { x: 9, ..base }` (Rust). Expands at parse time:
 // unlisted fields are taken from `base.<field>`; listed fields override. interp==native.
-use easy_lang_compiler::{lang0002, ssa, ssa_native};
+use easy_lang_frontends::{lang0002, ssa, ssa_native};
 
 fn interp(src: &str) -> String { let p = lang0002::lower_ssa(src).expect("lower"); ssa::Interp::run_program(&p).expect("run").join(",") }
 fn native(src: &str, t: &str) -> String {

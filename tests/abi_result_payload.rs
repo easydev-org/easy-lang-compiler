@@ -11,9 +11,9 @@ extern crate alloc;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
-use easy_lang_compiler::marshal::{decode, encode, roundtrip, Value};
-use easy_lang_compiler::{abi, json, schema};
-use easy_lang_compiler::types::{Type, TypeEnv};
+use easy_lang_frontends::marshal::{decode, encode, roundtrip, Value};
+use easy_lang_frontends::{abi, json, schema};
+use easy_lang_frontends::types::{Type, TypeEnv};
 
 fn rt_ty() -> Type {
     Type::Result(Box::new(Type::I64), Box::new(Type::Str))
@@ -72,7 +72,7 @@ fn json_result_ok_keeps_payload() {
 fn result_typed_rpc_reply_roundtrips_via_stub() {
     // A Result-returning RPC: the server encodes the reply, the client decodes it, tag+payload
     // survive for BOTH arms. Uses the same Interface/marshal path the net/cmd servers use.
-    use easy_lang_compiler::stub::Interface;
+    use easy_lang_frontends::stub::Interface;
     let e = schema::parse("interface Svc { compute(x: i64) -> Result<i64, str>; }").unwrap();
     let iface = Interface::new(&e, "Svc").unwrap();
 

@@ -5,7 +5,7 @@
 // returned false and `[1,0,1].all { x in x > 0 }` returned true. Fix: a dedicated boolean cell
 // accumulates OR (any, from false) / AND (all/allSatisfy, from true) across every element.
 // `allSatisfy` (Swift spelling) is an alias of `all`.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

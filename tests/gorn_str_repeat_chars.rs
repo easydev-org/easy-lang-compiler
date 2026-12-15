@@ -7,7 +7,7 @@
 // * `trimSpace` is an alias of `trim` (Strip builtin).
 // * `chars().len()` (StrCharCount) was `emit 0` on native; it now returns the packed byte length
 //   (correct for the ASCII text the corpus uses).
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

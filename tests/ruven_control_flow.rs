@@ -5,7 +5,7 @@
 //   - `loop { .. }`            -> parse error "expected ';', got '{'"
 //   - `if let Some(x) = o { }` -> parse error "unexpected in expr: Kw(let)"
 //   - `match r { Ok(v) => .. }` -> only literal / `_` patterns existed (no payload binding)
-use easy_lang_compiler::{lang0002, ssa, ssa_native};
+use easy_lang_frontends::{lang0002, ssa, ssa_native};
 
 fn interp(src: &str) -> String {
     let p = lang0002::lower_ssa(src).expect("lower");

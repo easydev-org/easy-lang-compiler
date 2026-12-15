@@ -6,7 +6,7 @@
 // of a nominally-typed hierarchy. Fixed by lowering `x is T` to a membership test over T's
 // transitive descendant set (built from the frontend's inheritance map), keeping the exact-match
 // fast path when T has no subtypes. interp==native.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

@@ -1,7 +1,7 @@
 // Float (f32/f64) in the canonical ABI + IPC marshal codec: additive v1 types. Layout is pinned in
 // tests/abi_v1.rs; here we verify the IPC byte encoding is little-endian and round-trips.
-use easy_lang_compiler::marshal::{self, Value};
-use easy_lang_compiler::types::{Type, TypeEnv};
+use easy_lang_frontends::marshal::{self, Value};
+use easy_lang_frontends::types::{Type, TypeEnv};
 
 #[test]
 fn f64_roundtrips_little_endian() {

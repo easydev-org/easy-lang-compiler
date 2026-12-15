@@ -9,21 +9,21 @@
 
 /// Build a language-independent `LibraryAbi` for a source file, dispatching by the file's
 /// language (family-name extension, legacy alias accepted). Any frontend can add a case here.
-fn library_abi_for_file(file: &str, src: &str) -> Result<easy_lang_compiler::library::LibraryAbi, String> {
-    use easy_lang_compiler::plugin::{lang_from_ext, display_name};
+fn library_abi_for_file(file: &str, src: &str) -> Result<easy_lang_frontends::library::LibraryAbi, String> {
+    use easy_lang_frontends::plugin::{lang_from_ext, display_name};
     let ext = std::path::Path::new(file).extension().and_then(|e| e.to_str()).unwrap_or("");
     let abi = match lang_from_ext(ext) {
-        Some("lang0001") => easy_lang_compiler::library::library_abi_from_surface(
-            &easy_lang_compiler::lang0001::abi_surface(src).map_err(|e| format!("{}: {}", display_name("lang0001"), e))?),
-        Some("lang0002") => easy_lang_compiler::library::library_abi_from_surface(
-            &easy_lang_compiler::lang0002::abi_surface(src).map_err(|e| format!("{}: {}", display_name("lang0002"), e))?),
-        Some("lang0003") => easy_lang_compiler::library::library_abi_from_surface(
-            &easy_lang_compiler::lang0003::abi_surface(src).map_err(|e| format!("{}: {}", display_name("lang0003"), e))?),
-        Some("lang0004") => easy_lang_compiler::library::library_abi_from_surface(
-            &easy_lang_compiler::lang0004::abi_surface(src).map_err(|e| format!("{}: {}", display_name("lang0004"), e))?),
+        Some("lang0001") => easy_lang_frontends::library::library_abi_from_surface(
+            &easy_lang_frontends::lang0001::abi_surface(src).map_err(|e| format!("{}: {}", display_name("lang0001"), e))?),
+        Some("lang0002") => easy_lang_frontends::library::library_abi_from_surface(
+            &easy_lang_frontends::lang0002::abi_surface(src).map_err(|e| format!("{}: {}", display_name("lang0002"), e))?),
+        Some("lang0003") => easy_lang_frontends::library::library_abi_from_surface(
+            &easy_lang_frontends::lang0003::abi_surface(src).map_err(|e| format!("{}: {}", display_name("lang0003"), e))?),
+        Some("lang0004") => easy_lang_frontends::library::library_abi_from_surface(
+            &easy_lang_frontends::lang0004::abi_surface(src).map_err(|e| format!("{}: {}", display_name("lang0004"), e))?),
         _ => {
-            let prog = easy_lang_compiler::frontend::parse(src)?;
-            easy_lang_compiler::library::library_abi(&prog)
+            let prog = easy_lang_frontends::frontend::parse(src)?;
+            easy_lang_frontends::library::library_abi(&prog)
         }
     };
     Ok(abi)
@@ -79,8 +79,8 @@ fn main() {
     if argv[0] == "--manifest" {
         let sp = match argv.get(1) { Some(a) => a, None => { eprintln!("usage: easyc --manifest <schema>"); std::process::exit(2); } };
         let src = std::fs::read_to_string(sp).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1) });
-        let env = easy_lang_compiler::schema::parse(&src).unwrap_or_else(|e| { eprintln!("schema: {}", e); std::process::exit(1) });
-        print!("{}", easy_lang_compiler::manifest::full_manifest(&env));
+        let env = easy_lang_frontends::schema::parse(&src).unwrap_or_else(|e| { eprintln!("schema: {}", e); std::process::exit(1) });
+        print!("{}", easy_lang_frontends::manifest::full_manifest(&env));
         return;
     }
 
@@ -95,10 +95,10 @@ fn main() {
     if argv[0] == "--check-conformance" {
         let sp = match argv.get(1) { Some(a) => a, None => { eprintln!("usage: easyc --check-conformance <schema>"); std::process::exit(2); } };
         let src = std::fs::read_to_string(sp).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        let env = match easy_lang_compiler::schema::parse(&src) {
+        let env = match easy_lang_frontends::schema::parse(&src) {
             Ok(env) => env, Err(e) => { eprintln!("schema: {}", e); std::process::exit(1); }
         };
-        match easy_lang_compiler::conformance::check_env(&env) {
+        match easy_lang_frontends::conformance::check_env(&env) {
             Ok(()) => println!("OK: {} type(s) conform (Result-not-throw, strong typed boundary, async/generics expressible)", env.names().count()),
             Err(vs) => { for v in &vs { eprintln!("conformance error: {:?}", v); } std::process::exit(1); }
         }
@@ -124,7 +124,7 @@ fn main() {
     if argv[0] == "--gorn-faleth" {
         let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --gorn-faleth <file.bas>"); std::process::exit(2); } };
         let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        match easy_lang_compiler::lang0004::to_flint(&src) { Ok(f) => print!("{}", f), Err(e) => { eprintln!("lang0004: {}", e); std::process::exit(1); } }
+        match easy_lang_frontends::lang0004::to_flint(&src) { Ok(f) => print!("{}", f), Err(e) => { eprintln!("lang0004: {}", e); std::process::exit(1); } }
         return;
     }
 
@@ -140,10 +140,10 @@ fn main() {
     // `live=` beacon for lang0003, which the SSA interpreter does not emit).
     if argv[0] == "--run-typed" {
         let lang_raw = argv.get(1).cloned().unwrap_or_default();
-        let lang = easy_lang_compiler::plugin::resolve_lang(&lang_raw).map(|s| s.to_string()).unwrap_or(lang_raw);
+        let lang = easy_lang_frontends::plugin::resolve_lang(&lang_raw).map(|s| s.to_string()).unwrap_or(lang_raw);
         let file = match argv.get(2) { Some(f) => f.clone(), None => { eprintln!("usage: easyc --run-typed <langNNNN> <file>"); std::process::exit(2); } };
         let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        match easy_lang_compiler::plugin::builtin_by_name(&lang) {
+        match easy_lang_frontends::plugin::builtin_by_name(&lang) {
             Some(pl) => match pl.run_typed(&src) { Ok(lines) => { for l in lines { println!("{}", l); } std::process::exit(0); } Err(e) => { eprintln!("{}: {}", lang, e); std::process::exit(1); } },
             None => { eprintln!("unknown language: {}", lang); std::process::exit(2); }
         }
@@ -163,7 +163,7 @@ fn main() {
     // --gc-stats: run a multi-language workload on one shared runtime and print each
     // domain's GC counters (live/alloc/freed/gc-runs/policy) — unified observability.
     if argv[0] == "--gc-stats" {
-        let mut g = easy_lang_compiler::earthvm::default_earthvm(5_000_000);
+        let mut g = easy_lang_frontends::earthvm::default_earthvm(5_000_000);
         let gd = g.submit("lang0005", "go", "print(6 * 7)").unwrap();
         let od = g.submit_opal("py", "let xs = [1,2,3,4,5]\nlet i = 0\nwhile i < 50 { let t = [i]\ni = i + 1 }\nprint(len(xs))").unwrap();
         g.run().unwrap();
@@ -188,7 +188,7 @@ fn main() {
     if argv[0] == "--earthvm-all" { cmd_earthvm_all(&argv); return; }
 
     if argv[0] == "--earthvm-demo" {
-        let mut g = easy_lang_compiler::earthvm::default_earthvm(1_000_000);
+        let mut g = easy_lang_frontends::earthvm::default_earthvm(1_000_000);
         println!("EarthVm hosts: {:?}", g.languages());
         // submit ALL jobs, then run once (the VM sees them together; messaging works)
         let doms = g.submit_domains(&[
@@ -212,7 +212,7 @@ fn main() {
     if argv[0] == "--opal-on-runtime" {
         let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --opal-on-runtime <file.op>"); std::process::exit(2); } };
         let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        match easy_lang_compiler::opal::run_on_nodule(&src, 50_000_000) {
+        match easy_lang_frontends::opal::run_on_nodule(&src, 50_000_000) {
             Ok((nod, d)) => { for line in nod.output(d) { println!("{}", line); } maybe_print_gc_stats(&nod); std::process::exit(0); }
             Err(e) => { eprintln!("opal error: {:?}", e); std::process::exit(1); }
         }
@@ -232,7 +232,7 @@ fn main() {
     if argv[0] == "--kael" {
         let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --kael <file.jad>"); std::process::exit(2); } };
         let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        match easy_lang_compiler::lang0001::run(&src) {
+        match easy_lang_frontends::lang0001::run(&src) {
             Ok(lines) => { for l in lines { println!("{}", l); } std::process::exit(0); }
             Err(e) => { eprintln!("kael error: {}", e); std::process::exit(1); }
         }
@@ -242,7 +242,7 @@ fn main() {
     if argv[0] == "--ruven" {
         let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --ruven <file.gra>"); std::process::exit(2); } };
         let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        let elf = match easy_lang_compiler::lang0002::compile(&src, easy_elf::Target::Linux) {
+        let elf = match easy_lang_frontends::lang0002::compile(&src, easy_elf::Target::Linux) {
             Ok(b) => b,
             Err(e) => { eprintln!("ruven error: {}", e); std::process::exit(1); }
         };
@@ -258,7 +258,7 @@ fn main() {
     if argv[0] == "--ruven-faleth" {
         let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --ruven-faleth <file.gra>"); std::process::exit(2); } };
         let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        match easy_lang_compiler::lang0002::to_flint(&src) {
+        match easy_lang_frontends::lang0002::to_flint(&src) {
             Ok(f) => { print!("{}", f); std::process::exit(0); }
             Err(e) => { eprintln!("ruven error: {}", e); std::process::exit(1); }
         }
@@ -267,7 +267,7 @@ fn main() {
     if argv[0] == "--sylth" {
         let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --sylth <file.qtz>"); std::process::exit(2); } };
         let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        match easy_lang_compiler::lang0003::run(&src) {
+        match easy_lang_frontends::lang0003::run(&src) {
             Ok(lines) => { for l in lines { println!("{}", l); } std::process::exit(0); }
             Err(e) => { eprintln!("sylth error: {}", e); std::process::exit(1); }
         }
@@ -294,7 +294,7 @@ fn main() {
     if argv[0] == "--opal-bc" {
         let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --opal-bc <file.op>"); std::process::exit(2); } };
         let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        match easy_lang_compiler::opal::compile_to_bytecode(&src) {
+        match easy_lang_frontends::opal::compile_to_bytecode(&src) {
             Ok((code, n)) => { for (i, ins) in code.iter().enumerate() { println!("{:4} {:?}", i, ins); } println!("({} slots)", n); }
             Err(e) => { eprintln!("opal error: {:?}", e); std::process::exit(1); }
         }
@@ -316,7 +316,7 @@ fn main() {
         let name = argv.get(2).cloned().unwrap_or_else(|| "module".to_string());
         let lang = argv.get(3).cloned().unwrap_or_else(|| "lang0000".to_string());
         let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        match easy_lang_compiler::module_ir_text(&name, &src, &lang) {
+        match easy_lang_frontends::module_ir_text(&name, &src, &lang) {
             Ok(t) => print!("{}", t),
             Err(e) => { eprintln!("module error: {}", e); std::process::exit(1); }
         }
@@ -363,30 +363,30 @@ fn main() {
     let ext = std::path::Path::new(input).extension().and_then(|e| e.to_str()).unwrap_or("");
     // SSA-based core languages (Kael/Ruven/Sylth): compile directly to SSA, link imported modules by
     // extension, and emit one ELF — so the plain `easyc <file> [--import lib]` form works for them.
-    let ssa_lang = match easy_lang_compiler::plugin::lang_from_ext(ext) {
+    let ssa_lang = match easy_lang_frontends::plugin::lang_from_ext(ext) {
         Some(l @ ("lang0001" | "lang0002" | "lang0003" | "lang0004")) => Some(l),
         _ => None,
     };
     if let Some(lang) = ssa_lang {
         let mut app = match lang {
-            "lang0002" => easy_lang_compiler::lang0002::lower_ssa(&src),
-            "lang0003" => easy_lang_compiler::lang0003::lower_ssa(&src),
-            "lang0004" => easy_lang_compiler::lang0004::to_ssa(&src),
-            _ => easy_lang_compiler::lang0001::lower_ssa(&src),
-        }.unwrap_or_else(|e| { eprintln!("{}: {}", easy_lang_compiler::plugin::display_name(lang), e); std::process::exit(1); });
+            "lang0002" => easy_lang_frontends::lang0002::lower_ssa(&src),
+            "lang0003" => easy_lang_frontends::lang0003::lower_ssa(&src),
+            "lang0004" => easy_lang_frontends::lang0004::to_ssa(&src),
+            _ => easy_lang_frontends::lang0001::lower_ssa(&src),
+        }.unwrap_or_else(|e| { eprintln!("{}: {}", easy_lang_frontends::plugin::display_name(lang), e); std::process::exit(1); });
         for ip in &imports {
             let msrc = std::fs::read_to_string(ip).unwrap_or_else(|e| { eprintln!("import read ({}): {}", ip, e); std::process::exit(1); });
             let mext = std::path::Path::new(ip).extension().and_then(|e| e.to_str()).unwrap_or("");
-            let lib = match easy_lang_compiler::plugin::lang_from_ext(mext) {
-                Some("lang0004") => easy_lang_compiler::lang0004::to_ssa(&msrc),
-                Some("lang0002") => easy_lang_compiler::lang0002::lower_ssa(&msrc),
-                Some("lang0003") => easy_lang_compiler::lang0003::lower_ssa(&msrc),
-                Some("lang0001") => easy_lang_compiler::lang0001::lower_ssa(&msrc),
-                _ => easy_lang_compiler::lang0000_ssa::lower_ssa(&msrc),
+            let lib = match easy_lang_frontends::plugin::lang_from_ext(mext) {
+                Some("lang0004") => easy_lang_frontends::lang0004::to_ssa(&msrc),
+                Some("lang0002") => easy_lang_frontends::lang0002::lower_ssa(&msrc),
+                Some("lang0003") => easy_lang_frontends::lang0003::lower_ssa(&msrc),
+                Some("lang0001") => easy_lang_frontends::lang0001::lower_ssa(&msrc),
+                _ => easy_lang_frontends::lang0000_ssa::lower_ssa(&msrc),
             }.unwrap_or_else(|e| { eprintln!("import lower ({}): {}", ip, e); std::process::exit(1); });
             app.link("", lib).unwrap_or_else(|e| { eprintln!("link ({}): {}", ip, e); std::process::exit(1); });
         }
-        let elf = easy_lang_compiler::ssa_native::compile_program_elf_for(&app, target).unwrap_or_else(|e| { eprintln!("compile: {}", e); std::process::exit(1); });
+        let elf = easy_lang_frontends::ssa_native::compile_program_elf_for(&app, target).unwrap_or_else(|e| { eprintln!("compile: {}", e); std::process::exit(1); });
         let stem = std::path::Path::new(input).file_stem().and_then(|s| s.to_str()).unwrap_or(input);
         let out = output.clone().unwrap_or_else(|| format!("{}.elf", stem));
         std::fs::write(&out, &elf).unwrap_or_else(|e| { eprintln!("write: {}", e); std::process::exit(1); });
@@ -394,8 +394,8 @@ fn main() {
         std::process::exit(0);
     }
 
-    let src = match easy_lang_compiler::plugin::lang_from_ext(ext) {
-        Some("lang0004") => match easy_lang_compiler::lang0004::to_flint(&src) { Ok(f) => f, Err(e) => { eprintln!("{}: {}", easy_lang_compiler::plugin::display_name("lang0004"), e); std::process::exit(1); } },
+    let src = match easy_lang_frontends::plugin::lang_from_ext(ext) {
+        Some("lang0004") => match easy_lang_frontends::lang0004::to_flint(&src) { Ok(f) => f, Err(e) => { eprintln!("{}: {}", easy_lang_frontends::plugin::display_name("lang0004"), e); std::process::exit(1); } },
         _ => src,
     };
 
@@ -405,16 +405,16 @@ fn main() {
             Ok(s) => s,
             Err(e) => { eprintln!("schema read error: {}", e); std::process::exit(1); }
         };
-        let env = match easy_lang_compiler::schema::parse(&schema_src) {
+        let env = match easy_lang_frontends::schema::parse(&schema_src) {
             Ok(env) => env,
             Err(e) => { eprintln!("schema error: {}", e); std::process::exit(1); }
         };
-        match easy_lang_compiler::interop::check_program(&src, &env) {
+        match easy_lang_frontends::interop::check_program(&src, &env) {
             Ok(lets) => {
                 println!("OK: {} annotation(s) type-check against {} ({} schema type(s)):",
                          lets.len(), sp, env.names().count());
                 for l in &lets {
-                    println!("  let {}: {}", l.name, easy_lang_compiler::types::type_name(&l.ty));
+                    println!("  let {}: {}", l.name, easy_lang_frontends::types::type_name(&l.ty));
                 }
             }
             Err(e) => { eprintln!("type error: {}", e); std::process::exit(1); }
@@ -428,7 +428,7 @@ fn main() {
     let src = if emit_abi_version {
         let mut s2 = src.clone();
         s2.push('\n');
-        s2.push_str(&easy_lang_compiler::library::abi_version_fn_src());
+        s2.push_str(&easy_lang_frontends::library::abi_version_fn_src());
         s2
     } else { src };
     let output = output.unwrap_or_else(|| {
@@ -439,12 +439,12 @@ fn main() {
         let schema_src = match std::fs::read_to_string(&sp) {
             Ok(s) => s, Err(e) => { eprintln!("schema read error: {}", e); std::process::exit(1); }
         };
-        match easy_lang_compiler::schema::parse(&schema_src) {
-            Ok(env) => easy_lang_compiler::compile_source_with_schema(&src, &env, target),
+        match easy_lang_frontends::schema::parse(&schema_src) {
+            Ok(env) => easy_lang_frontends::compile_source_with_schema(&src, &env, target),
             Err(e) => { eprintln!("schema error: {}", e); std::process::exit(1); }
         }
     } else if imports.is_empty() {
-        easy_lang_compiler::compile_source_for(&src, target)
+        easy_lang_frontends::compile_source_for(&src, target)
     } else {
         let mut sources = Vec::new();
         for path in &imports {
@@ -457,7 +457,7 @@ fn main() {
                 Err(e) => { eprintln!("import read error ({}): {}", path, e); std::process::exit(1); }
             }
         }
-        easy_lang_compiler::compile_source_with_modules(&src, &sources, target)
+        easy_lang_frontends::compile_source_with_modules(&src, &sources, target)
     };
     match result {
         Ok(elf) => {
@@ -486,10 +486,10 @@ fn cmd_gorn(argv: &[String]) {
                 other => { eprintln!("unknown arg: {}", other); std::process::exit(2); }
             }
         }
-        let faleth_src = match easy_lang_compiler::lang0004::to_flint(&src) { Ok(f) => f, Err(e) => { eprintln!("lang0004: {}", e); std::process::exit(1); } };
+        let faleth_src = match easy_lang_frontends::lang0004::to_flint(&src) { Ok(f) => f, Err(e) => { eprintln!("lang0004: {}", e); std::process::exit(1); } };
         let out = out.unwrap_or_else(|| format!("{}.elf", file.strip_suffix(".bas").unwrap_or(file)));
         let result = if imports.is_empty() {
-            easy_lang_compiler::compile_source_for(&faleth_src, target)
+            easy_lang_frontends::compile_source_for(&faleth_src, target)
         } else {
             let mut sources = Vec::new();
             for ip in &imports {
@@ -498,7 +498,7 @@ fn cmd_gorn(argv: &[String]) {
                     Err(e) => { eprintln!("import read ({}): {}", ip, e); std::process::exit(1); }
                 }
             }
-            easy_lang_compiler::compile_source_with_modules(&faleth_src, &sources, target)
+            easy_lang_frontends::compile_source_with_modules(&faleth_src, &sources, target)
         };
         match result {
             Ok(elf) => { if let Err(e) = std::fs::write(&out, &elf) { eprintln!("write: {}", e); std::process::exit(1); } println!("compiled {} -> {} ({} bytes, runtime included)", file, out, elf.len()); }
@@ -511,15 +511,15 @@ fn cmd_ssa(argv: &[String]) {
         // Languages are named by their magic family name (case-insensitive); the old short ids are
         // still accepted as aliases so existing scripts keep working.
         let raw = argv.get(1).cloned().unwrap_or_default();
-        let lang = easy_lang_compiler::plugin::resolve_lang(&raw).unwrap_or_else(|| { eprintln!("--ssa: unknown language `{}` — core names: Faleth|Kael|Ruven|Sylth|Gorn (+ frozen probe names)", raw); std::process::exit(2); }).to_string();
+        let lang = easy_lang_frontends::plugin::resolve_lang(&raw).unwrap_or_else(|| { eprintln!("--ssa: unknown language `{}` — core names: Faleth|Kael|Ruven|Sylth|Gorn (+ frozen probe names)", raw); std::process::exit(2); }).to_string();
         let file = match argv.get(2) { Some(f) => f.clone(), None => { eprintln!("usage: easyc --ssa <name> <file>"); std::process::exit(2); } };
         let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
         // Enable legacy probes when a (non-core) probe name/alias is requested.
-        let prog = match easy_lang_compiler::plugin::builtin_by_name(lang.as_str()) {
+        let prog = match easy_lang_frontends::plugin::builtin_by_name(lang.as_str()) {
             Some(pl) => pl.lower_ssa(&src).map_err(|e| format!("{}", e)),
             None => { eprintln!("--ssa: unknown language `{}`", raw); std::process::exit(2); }
         };
-        let mut prog = match prog { Ok(p) => p, Err(e) => { eprintln!("{}: {}", easy_lang_compiler::plugin::lang_label(&lang), e); std::process::exit(1); } };
+        let mut prog = match prog { Ok(p) => p, Err(e) => { eprintln!("{}: {}", easy_lang_frontends::plugin::lang_label(&lang), e); std::process::exit(1); } };
         // --import <file.fl> ... : link Flint-written modules into this program at the SSA
         // level (generic "any language reuses the Flint stdlib"). name = file stem.
         for j in 3..argv.len() {
@@ -527,20 +527,20 @@ fn cmd_ssa(argv: &[String]) {
                 if let Some(imp) = argv.get(j + 1) {
                     let msrc = match std::fs::read_to_string(imp) { Ok(x) => x, Err(e) => { eprintln!("import read ({}): {}", imp, e); std::process::exit(1); } };
                     let name = std::path::Path::new(imp).file_stem().and_then(|s| s.to_str()).unwrap_or("m").to_string();
-                    let module = match easy_lang_compiler::lang0000_ssa::lower_ssa(&msrc) { Ok(p) => p, Err(e) => { eprintln!("import lower ({}): {}", imp, e); std::process::exit(1); } };
+                    let module = match easy_lang_frontends::lang0000_ssa::lower_ssa(&msrc) { Ok(p) => p, Err(e) => { eprintln!("import lower ({}): {}", imp, e); std::process::exit(1); } };
                     if let Err(e) = prog.link(&format!("{}_", name), module) { eprintln!("link ({}): {}", imp, e); std::process::exit(1); }
                 }
             }
         }
         let ran = if lang == "lang0011" {
-            easy_lang_compiler::ssa::Interp::run_event_loop(&prog)
+            easy_lang_frontends::ssa::Interp::run_event_loop(&prog)
         } else {
-            easy_lang_compiler::ssa::Interp::run_program_full(&prog)
+            easy_lang_frontends::ssa::Interp::run_program_full(&prog)
         };
         match ran {
             Ok(it) => {
                 // Show the magic-ore display name alongside the stable id (e.g. "Emberhore Flint (faleth)").
-                eprintln!("[{}]", easy_lang_compiler::plugin::display_name(lang.as_str()));
+                eprintln!("[{}]", easy_lang_frontends::plugin::display_name(lang.as_str()));
                 for l in &it.output { println!("{}", l); }
                 if lang == "lang0003" { println!("live={}", it.live_objects()); }
                 if lang == "lang0011" { println!("young={} old={}", it.young_live(), it.old_live()); }
@@ -556,7 +556,7 @@ fn cmd_plugin_run(argv: &[String]) {
         let file = match argv.get(2) { Some(f) => f.clone(), None => { eprintln!("usage: easyc --plugin-run <name> <file>"); std::process::exit(2); } };
         let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
         // Build registry from plugins/ (manifests + wasm bytes) if present.
-        let mut reg = easy_lang_compiler::plugin::Registry::new();
+        let mut reg = easy_lang_frontends::plugin::Registry::new();
         let mut loaded_from_disk = false;
         if let Ok(rd) = std::fs::read_dir("plugins") {
             let mut files = Vec::new();
@@ -565,7 +565,7 @@ fn cmd_plugin_run(argv: &[String]) {
                 if let Ok(text) = std::fs::read_to_string(&p) { files.push((p.to_string_lossy().into_owned(), text)); }
             }
             if !files.is_empty() {
-                if let Ok(h) = easy_lang_compiler::plugin::PluginHost::from_manifests(&files) {
+                if let Ok(h) = easy_lang_frontends::plugin::PluginHost::from_manifests(&files) {
                     let mut wasm = Vec::new();
                     for m in &h.manifests { if m.entry.ends_with(".wasm") { if let Ok(b) = std::fs::read(format!("plugins/{}/{}", m.name, m.entry)) { wasm.push((m.name.clone(), b)); } } }
                     h.register_all(&mut reg, &wasm);
@@ -573,13 +573,13 @@ fn cmd_plugin_run(argv: &[String]) {
                 }
             }
         }
-        if !loaded_from_disk { let g = easy_lang_compiler::earthvm::default_earthvm(1_000_000); for n in g.plugins.names() { if let Some(p) = easy_lang_compiler::plugin::builtin_by_name(&n) { reg.add(p); } } }
+        if !loaded_from_disk { let g = easy_lang_frontends::earthvm::default_earthvm(1_000_000); for n in g.plugins.names() { if let Some(p) = easy_lang_frontends::plugin::builtin_by_name(&n) { reg.add(p); } } }
         // Prefer a built core-language wasm plugin for this name, if one exists. A present-but-
         // invalid .wasm is a hard error (don't silently fall back to the builtin).
         for (id, bytes) in &discover_core_wasm_plugins() {
             if *id == name {
-                let ext = easy_lang_compiler::plugin::ident_of(id);
-                match easy_lang_compiler::wasm::WasmLangPlugin::load(bytes, id, ext, easy_lang_compiler::managed::GcPolicy::MarkSweep) {
+                let ext = easy_lang_frontends::plugin::ident_of(id);
+                match easy_lang_frontends::wasm::WasmLangPlugin::load(bytes, id, ext, easy_lang_frontends::managed::GcPolicy::MarkSweep) {
                     Ok(p) => { reg.add(Box::new(p)); }
                     Err(e) => { eprintln!("wasm plugin `{}` failed to load: {}", id, e); std::process::exit(1); }
                 }
@@ -589,7 +589,7 @@ fn cmd_plugin_run(argv: &[String]) {
         if let Err(e) = plugin.check(&src) { eprintln!("{} rejected: {}", name, e); std::process::exit(1); }
         // Prefer the canonical SSA pipeline; fall back to the legacy stack IR, then run_typed.
         if let Ok(ssa) = plugin.lower_ssa(&src) {
-            match easy_lang_compiler::ssa::Interp::run_program(&ssa) {
+            match easy_lang_frontends::ssa::Interp::run_program(&ssa) {
                 Ok(lines) => { eprintln!("[plugin {} -> ssa]", name); for l in lines { println!("{}", l); } std::process::exit(0); }
                 Err(e) => { eprintln!("runtime: {}", e); std::process::exit(1); }
             }
@@ -604,15 +604,15 @@ fn cmd_plugin_run(argv: &[String]) {
 /// CLI: --wasm
 fn cmd_wasm(argv: &[String]) {
         let lang_raw = argv.get(1).cloned().unwrap_or_default();
-        let lang = easy_lang_compiler::plugin::resolve_lang(&lang_raw).map(|s| s.to_string()).unwrap_or(lang_raw);
+        let lang = easy_lang_frontends::plugin::resolve_lang(&lang_raw).map(|s| s.to_string()).unwrap_or(lang_raw);
         let file = match argv.get(2) { Some(f) => f.clone(), None => { eprintln!("usage: easyc --wasm <lang> <file> [-o out.wasm]"); std::process::exit(2); } };
         let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        let ssa: Result<easy_lang_compiler::ssa::Program, String> = match easy_lang_compiler::plugin::builtin_by_name(lang.as_str()) {
+        let ssa: Result<easy_lang_frontends::ssa::Program, String> = match easy_lang_frontends::plugin::builtin_by_name(lang.as_str()) {
             Some(pl) => pl.lower_ssa(&src).map_err(|e| format!("{}", e)),
             None => { eprintln!("unknown language: {}", lang); std::process::exit(2); }
         };
         let prog = match ssa { Ok(p) => p, Err(e) => { eprintln!("compile error: {}", e); std::process::exit(1); } };
-        let bytes = match easy_lang_compiler::target::compile_to(&prog, easy_lang_compiler::target::Output::Wasm) {
+        let bytes = match easy_lang_frontends::target::compile_to(&prog, easy_lang_frontends::target::Output::Wasm) {
             Ok(b) => b,
             Err(e) => { eprintln!("wasm backend: {}", e); std::process::exit(1); }
         };
@@ -630,18 +630,18 @@ fn cmd_run(argv: &[String]) {
         // them for this path (normal compile/ssa of core languages is unaffected).
         // Accept a family name (case-insensitive) or the legacy short id.
         let raw = argv.get(1).cloned().unwrap_or_default();
-        let lang = easy_lang_compiler::plugin::resolve_lang(&raw).unwrap_or_else(|| { eprintln!("--run: unknown language `{}` — core names: Faleth|Kael|Ruven|Sylth|Gorn", raw); std::process::exit(2); }).to_string();
-        eprintln!("[{}]", easy_lang_compiler::plugin::display_name(&lang));
+        let lang = easy_lang_frontends::plugin::resolve_lang(&raw).unwrap_or_else(|| { eprintln!("--run: unknown language `{}` — core names: Faleth|Kael|Ruven|Sylth|Gorn", raw); std::process::exit(2); }).to_string();
+        eprintln!("[{}]", easy_lang_frontends::plugin::display_name(&lang));
         let file = match argv.get(2) { Some(f) => f.clone(), None => { eprintln!("usage: easyc --run <name> <file>"); std::process::exit(2); } };
         let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
         // EVERY language lowers directly to SSA via its canonical frontend (no stack IR,
         // no per-language conversion). Opal falls back to its runtime only for the
         // generator/async/network subset that has no SSA model.
-        let ssa = match easy_lang_compiler::plugin::builtin_by_name(lang.as_str()) {
+        let ssa = match easy_lang_frontends::plugin::builtin_by_name(lang.as_str()) {
             Some(p) => match p.lower_ssa(&src) { Ok(prog) => prog, Err(e) => { eprintln!("compile error: {}", e); std::process::exit(1); } },
             None => { eprintln!("unknown language: {}", lang); std::process::exit(2); }
         };
-        match easy_lang_compiler::ssa::Interp::run_program(&ssa) {
+        match easy_lang_frontends::ssa::Interp::run_program(&ssa) {
             Ok(lines) => { eprintln!("[aot] (ssa)"); for l in lines { println!("{}", l); } std::process::exit(0); }
             Err(e) => { eprintln!("runtime error: {}", e); std::process::exit(1); }
         }
@@ -655,8 +655,8 @@ fn cmd_opal(argv: &[String]) {
         // interpreter. The scalar / control-flow / container subset covers ordinary scripts;
         // generators / async / network (which need suspendable continuations + a TCP host)
         // make `to_ssa` return `Err`, and we fall back to Opal's own runtime below.
-        if let Ok(ssa) = easy_lang_compiler::opal::to_ssa(&src) {
-            if let Ok(lines) = easy_lang_compiler::ssa::Interp::run_program(&ssa) {
+        if let Ok(ssa) = easy_lang_frontends::opal::to_ssa(&src) {
+            if let Ok(lines) = easy_lang_frontends::ssa::Interp::run_program(&ssa) {
                 eprintln!("[aot] (ssa)");
                 for line in lines { println!("{}", line); }
                 if std::env::var_os("EASYC_GC_STATS").is_some() {
@@ -668,7 +668,7 @@ fn cmd_opal(argv: &[String]) {
         // Container/network programs: Opal runs them on its own runtime (shared Nodule heap
         // + TCP host). Non-network programs already ran on the SSA pipeline above.
         let mut host = TcpHost;
-        match easy_lang_compiler::opal::run_with_host_nodule(&src, 50_000_000, &mut host) {
+        match easy_lang_frontends::opal::run_with_host_nodule(&src, 50_000_000, &mut host) {
             Ok((o, nod, _d)) => { for line in &o.stdout { println!("{}", line); } maybe_print_gc_stats(&nod); std::process::exit((o.exit & 0xff) as i32); }
             Err(e) => { eprintln!("opal error: {:?}", e); std::process::exit(1); }
         }
@@ -691,12 +691,12 @@ fn cmd_abi_check(argv: &[String]) {
             _ => { eprintln!("usage: easyc --abi-check <descriptor.txt> <host-major[.minor]>"); std::process::exit(2); }
         };
         let desc = std::fs::read_to_string(path).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        let (lib_major, lib_minor) = match easy_lang_compiler::library::parse_descriptor_version(&desc) {
+        let (lib_major, lib_minor) = match easy_lang_frontends::library::parse_descriptor_version(&desc) {
             Some(v) => v,
             None => { eprintln!("REJECT: descriptor has no abi_version line"); std::process::exit(4); }
         };
         // Build a host view of the library's ABI version and run the same rule the runtime uses.
-        let mut abi_view = easy_lang_compiler::library::library_abi(&easy_lang_compiler::frontend::Program { funcs: Vec::new(), structs: Vec::new(), entry_off: 0 });
+        let mut abi_view = easy_lang_frontends::library::library_abi(&easy_lang_frontends::frontend::Program { funcs: Vec::new(), structs: Vec::new(), entry_off: 0 });
         abi_view.major = lib_major; abi_view.minor = lib_minor;
         match abi_view.check_compatible(host_major, host_minor) {
             Ok(()) => println!("OK: library abi {}.{} compatible with host {}.{}", lib_major, lib_minor, host_major, host_minor),
@@ -711,13 +711,13 @@ fn cmd_layout(argv: &[String]) {
             _ => { eprintln!("usage: easyc --layout <schema> <type>"); std::process::exit(2); }
         };
         let src = std::fs::read_to_string(sp).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1) });
-        let env = easy_lang_compiler::schema::parse(&src).unwrap_or_else(|e| { eprintln!("schema: {}", e); std::process::exit(1) });
-        if let Some(easy_lang_compiler::types::TypeDef::Struct { fields, .. }) = env.get(tn) {
-            match easy_lang_compiler::abi::struct_layout(&env, tn, &mut Vec::new()) {
+        let env = easy_lang_frontends::schema::parse(&src).unwrap_or_else(|e| { eprintln!("schema: {}", e); std::process::exit(1) });
+        if let Some(easy_lang_frontends::types::TypeDef::Struct { fields, .. }) = env.get(tn) {
+            match easy_lang_frontends::abi::struct_layout(&env, tn, &mut Vec::new()) {
                 Ok(sl) => {
                     println!("struct {}  size={} align={}", tn, sl.layout.size, sl.layout.align);
                     for (f, off, t) in &sl.fields {
-                        println!("  +{:<3} {}: {}", off, f, easy_lang_compiler::types::type_name(t));
+                        println!("  +{:<3} {}: {}", off, f, easy_lang_frontends::types::type_name(t));
                     }
                 }
                 Err(e) => { eprintln!("layout error: {:?}", e); std::process::exit(1); }
@@ -725,7 +725,7 @@ fn cmd_layout(argv: &[String]) {
             let _ = fields;
         } else {
             // non-struct: just print size/align
-            match easy_lang_compiler::abi::layout_of(&env, &easy_lang_compiler::types::Type::Named(tn.to_string())) {
+            match easy_lang_frontends::abi::layout_of(&env, &easy_lang_frontends::types::Type::Named(tn.to_string())) {
                 Ok(l) => println!("{tn}  size={} align={}", l.size, l.align),
                 Err(e) => { eprintln!("layout error: {:?}", e); std::process::exit(1); }
             }
@@ -739,15 +739,15 @@ fn cmd_check_calls(argv: &[String]) {
             _ => { eprintln!("usage: easyc --check-calls <schema> <iface> <file.fl>"); std::process::exit(2); }
         };
         let schema_src = std::fs::read_to_string(sp).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1) });
-        let env = easy_lang_compiler::schema::parse(&schema_src).unwrap_or_else(|e| { eprintln!("schema: {}", e); std::process::exit(1) });
+        let env = easy_lang_frontends::schema::parse(&schema_src).unwrap_or_else(|e| { eprintln!("schema: {}", e); std::process::exit(1) });
         let prog = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1) });
         // derive bindings from `let <name>: <Iface>` let-annotations matching iface
-        let binds: Vec<(String, String)> = easy_lang_compiler::interop::scan_lets(&prog)
+        let binds: Vec<(String, String)> = easy_lang_frontends::interop::scan_lets(&prog)
             .unwrap_or_default()
             .into_iter()
-            .filter_map(|l| match l.ty { easy_lang_compiler::types::Type::Named(n) if &n == iname => Some((l.name, n)), _ => None })
+            .filter_map(|l| match l.ty { easy_lang_frontends::types::Type::Named(n) if &n == iname => Some((l.name, n)), _ => None })
             .collect();
-        match easy_lang_compiler::callcheck::check_calls(&env, &binds, &prog) {
+        match easy_lang_frontends::callcheck::check_calls(&env, &binds, &prog) {
             Ok(calls) => {
                 println!("OK: {} call(s) type-checked against interface {}", calls.len(), iname);
                 for c in &calls { println!("  {}.{}({} arg(s))", c.recv, c.method, c.args.len()); }
@@ -763,13 +763,13 @@ fn cmd_gen_stubs(argv: &[String]) {
             _ => { eprintln!("usage: easyc --gen-stubs <schema> <interface>"); std::process::exit(2); }
         };
         let schema_src = std::fs::read_to_string(sp).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1) });
-        let env = easy_lang_compiler::schema::parse(&schema_src).unwrap_or_else(|e| { eprintln!("schema: {}", e); std::process::exit(1) });
-        match easy_lang_compiler::stub::Interface::new(&env, iname) {
+        let env = easy_lang_frontends::schema::parse(&schema_src).unwrap_or_else(|e| { eprintln!("schema: {}", e); std::process::exit(1) });
+        match easy_lang_frontends::stub::Interface::new(&env, iname) {
             Ok(i) => {
                 println!("// generated client+server stubs for interface `{}` ({} methods)", iname, i.methods.len());
                 for (id, m) in i.methods.iter().enumerate() {
-                    let params: Vec<String> = m.params.iter().map(|(n,t)| format!("{}: {}", n, easy_lang_compiler::types::type_name(t))).collect();
-                    let ret = m.ret.as_ref().map(|t| easy_lang_compiler::types::type_name(t)).unwrap_or_else(|| "()".into());
+                    let params: Vec<String> = m.params.iter().map(|(n,t)| format!("{}: {}", n, easy_lang_frontends::types::type_name(t))).collect();
+                    let ret = m.ret.as_ref().map(|t| easy_lang_frontends::types::type_name(t)).unwrap_or_else(|| "()".into());
                     println!("//   {id}: {}({}) -> {}", m.name, params.join(", "), ret);
                 }
                 println!("// client: iface.client_encode(method_id, args) -> bytes; send over transport");
@@ -785,7 +785,7 @@ fn cmd_gen_stubs(argv: &[String]) {
 /// builds without them being part of the built-in registry.
 fn discover_core_wasm_plugins() -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
-    for id in easy_lang_compiler::plugin::CORE_LANGUAGES {
+    for id in easy_lang_frontends::plugin::CORE_LANGUAGES {
         for profile in ["release", "debug"] {
             let crate_name = format!("{}_plugin.wasm", id);
             let path = format!("sdk/{}-plugin/target/wasm32-unknown-unknown/{}/{}", id, profile, crate_name);
@@ -806,7 +806,7 @@ fn cmd_plugins(argv: &[String]) {
                 if let Ok(text) = std::fs::read_to_string(&p) { files.push((p.to_string_lossy().into_owned(), text)); }
             }
             if !files.is_empty() {
-                match easy_lang_compiler::plugin::PluginHost::from_manifests(&files) {
+                match easy_lang_frontends::plugin::PluginHost::from_manifests(&files) {
                     Ok(h) => host = Some(h),
                     Err(e) => eprintln!("manifest error: {}", e),
                 }
@@ -825,16 +825,16 @@ fn cmd_plugins(argv: &[String]) {
                         match std::fs::read(&path) { Ok(b) => wasm_bytes.push((m.name.clone(), b)), Err(e) => eprintln!("wasm {}: {}", path, e) }
                     }
                 }
-                let mut reg = easy_lang_compiler::plugin::Registry::new();
+                let mut reg = easy_lang_frontends::plugin::Registry::new();
                 h.register_all(&mut reg, &wasm_bytes);
                 // Override core languages with their wasm-plugin build when available.
                 for (id, bytes) in &core_wasm {
-                    let ext = easy_lang_compiler::plugin::ident_of(id);
-                    if let Ok(p) = easy_lang_compiler::wasm::WasmLangPlugin::load(bytes, id, ext, easy_lang_compiler::managed::GcPolicy::MarkSweep) {
+                    let ext = easy_lang_frontends::plugin::ident_of(id);
+                    if let Ok(p) = easy_lang_frontends::wasm::WasmLangPlugin::load(bytes, id, ext, easy_lang_frontends::managed::GcPolicy::MarkSweep) {
                         reg.add(Box::new(p));
                     }
                 }
-                println!("language plugins from plugins/ ({}); wasm engine: {}; core wasm plugins: {}", reg.count(), easy_lang_compiler::wasm::ENGINE, core_wasm.len());
+                println!("language plugins from plugins/ ({}); wasm engine: {}; core wasm plugins: {}", reg.count(), easy_lang_frontends::wasm::ENGINE, core_wasm.len());
                 for n in reg.names() {
                     let l = reg.get(&n).unwrap(); let r = l.runtime();
                     let m = h.find(&n).map(|m| m.entry.as_str()).unwrap_or("?");
@@ -842,7 +842,7 @@ fn cmd_plugins(argv: &[String]) {
                 }
             }
             None => {
-                let g = easy_lang_compiler::earthvm::default_earthvm(1_000_000);
+                let g = easy_lang_frontends::earthvm::default_earthvm(1_000_000);
                 println!("language plugins builtin ({}):", g.plugins.count());
                 for n in g.plugins.names() { let l = g.plugins.get(&n).unwrap(); let r = l.runtime(); println!("  {:<10} .{}  gc={}  kind={:?}", l.name(), l.ext(), r.gc.name(), r.kind); }
             }
@@ -855,15 +855,15 @@ fn run_script_lang(argv: &[String], flag: &str, modname: &str, ext: &str) {
     let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc {} <file.{}>", flag, ext); std::process::exit(2); } };
     let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
     let res = match modname {
-        "diamond" => easy_lang_compiler::diamond::run(&src),
-        "amber" => easy_lang_compiler::amber::run(&src),
-        "fluorite" => easy_lang_compiler::fluorite::run(&src),
-        "onyx" => easy_lang_compiler::onyx::run(&src),
-        "tourmaline" => easy_lang_compiler::tourmaline::run(&src),
-        "slate" => easy_lang_compiler::slate::run(&src),
-        "mica" => easy_lang_compiler::mica::run(&src),
-        "spinel" => easy_lang_compiler::spinel::run(&src),
-        "obsidian" => easy_lang_compiler::obsidian::run(&src),
+        "diamond" => easy_lang_frontends::diamond::run(&src),
+        "amber" => easy_lang_frontends::amber::run(&src),
+        "fluorite" => easy_lang_frontends::fluorite::run(&src),
+        "onyx" => easy_lang_frontends::onyx::run(&src),
+        "tourmaline" => easy_lang_frontends::tourmaline::run(&src),
+        "slate" => easy_lang_frontends::slate::run(&src),
+        "mica" => easy_lang_frontends::mica::run(&src),
+        "spinel" => easy_lang_frontends::spinel::run(&src),
+        "obsidian" => easy_lang_frontends::obsidian::run(&src),
         _ => { eprintln!("internal: unknown script language {}", modname); std::process::exit(1); }
     };
     match res {
@@ -874,7 +874,7 @@ fn run_script_lang(argv: &[String], flag: &str, modname: &str, ext: &str) {
 
 
 /// Print per-domain GC stats if `EASYC_GC_STATS` is set (any non-empty value).
-fn maybe_print_gc_stats(nod: &easy_lang_compiler::nodule::Nodule) {
+fn maybe_print_gc_stats(nod: &easy_lang_frontends::nodule::Nodule) {
     if std::env::var_os("EASYC_GC_STATS").is_none() { return; }
     for (name, st) in nod.all_stats() { eprintln!("[gc] {} {}", name, st.line()); }
 }
@@ -901,15 +901,15 @@ fn strip_return_types(src: &str) -> String {
 
 #[cfg(test)]
 mod integration_tests {
-    use easy_lang_compiler::{compile_source_with_modules, module_ir_text};
+    use easy_lang_frontends::{compile_source_with_modules, module_ir_text};
     use easy_elf::Target;
 
     fn run_linux(main_src: &str, mods: &[(&str, &str)]) -> i32 {
         let sources: Vec<(String, String)> = mods.iter().map(|(n, s)| ((*n).to_string(), (*s).to_string())).collect();
         // Unified SSA pipeline: faleth_ssa -> ssa_native Linux ELF; fall back to backend.rs
         // only for programs still outside faleth_ssa's coverage (kept honest, not miscompiled).
-        let elf = match easy_lang_compiler::lang0000_ssa::lower_ssa_with_modules(main_src, &sources) {
-            Ok(p) => easy_lang_compiler::ssa_native::compile_program_elf_for(&p, Target::Linux)
+        let elf = match easy_lang_frontends::lang0000_ssa::lower_ssa_with_modules(main_src, &sources) {
+            Ok(p) => easy_lang_frontends::ssa_native::compile_program_elf_for(&p, Target::Linux)
                 .unwrap_or_else(|_| compile_source_with_modules(main_src, &sources, Target::Linux).expect("compile ok")),
             Err(_) => compile_source_with_modules(main_src, &sources, Target::Linux).expect("compile ok"),
         };
@@ -924,8 +924,8 @@ mod integration_tests {
     /// Compile a Basalt program (via its Flint lowering incl. managed runtime) and
     /// run the resulting Linux ELF, returning its exit code.
     fn run_lang0004(src: &str) -> i32 {
-        let faleth_src = easy_lang_compiler::lang0004::to_flint(src).expect("lang0004 lowering");
-        let elf = easy_lang_compiler::compile_source_for(&faleth_src, Target::Linux).expect("compile ok");
+        let faleth_src = easy_lang_frontends::lang0004::to_flint(src).expect("lang0004 lowering");
+        let elf = easy_lang_frontends::compile_source_for(&faleth_src, Target::Linux).expect("compile ok");
         let path = format!("/tmp/easyc_bas_{}.elf", elf.len());
         std::fs::write(&path, &elf).unwrap();
         std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
@@ -1046,8 +1046,8 @@ mod integration_tests {
         // The hosted Nodule/MarkSweep heap and the freestanding Basalt MANAGED_RT are two
         // implementations of ONE contract. Build the SAME object graph in both and assert
         // they agree on alloc / trace / collect semantics.
-        use easy_lang_compiler::managed::{GcPolicy, Handle, Heap};
-        use easy_lang_compiler::nodule::Nodule;
+        use easy_lang_frontends::managed::{GcPolicy, Handle, Heap};
+        use easy_lang_frontends::nodule::Nodule;
 
         // ---- Instance A: hosted managed::MarkSweep (via Nodule) ----
         // graph: root -> a -> b  (3 live after alloc), plus garbage g.
@@ -1133,11 +1133,11 @@ mod integration_tests {
     #[test]
     fn gorn_strmap_and_result_facades() {
         // string-keyed map: put/get/len over managed-string keys
-        let faleth = easy_lang_compiler::lang0004::to_flint(
+        let faleth = easy_lang_frontends::lang0004::to_flint(
             "func main() -> i64 {\nbs_heap_init()\nlet m: SMap\ngorn_strmap.bsmap_new(m)\nlet k1 = \"go\"\nbs_root_push(k1)\nlet k2 = \"rust\"\nbs_root_push(k2)\ngorn_strmap.bsmap_put(m, k1, 10)\ngorn_strmap.bsmap_put(m, k2, 20)\nlet ok = 0\nif gorn_strmap.bsmap_get(m, k1) == 10 { ok = ok + 1 }\nif gorn_strmap.bsmap_get(m, k2) == 20 { ok = ok + 2 }\nif gorn_strmap.bsmap_len(m) == 2 { ok = ok + 4 }\ngorn_strmap.bsmap_free(m)\nreturn ok }").unwrap();
         let strmap = include_str!("../std/strmap.fl");
         let facade = include_str!("../std/gorn_strmap.fl");
-        let elf = easy_lang_compiler::compile_source_with_modules(&faleth,
+        let elf = easy_lang_frontends::compile_source_with_modules(&faleth,
             &[("strmap".to_string(), strmap.to_string()), ("gorn_strmap".to_string(), facade.to_string())],
             Target::Linux).expect("compile strmap");
         let path = format!("/tmp/easyc_bsm_{}.elf", elf.len());
@@ -1150,11 +1150,11 @@ mod integration_tests {
 
     #[test]
     fn gorn_result_facade() {
-        let faleth = easy_lang_compiler::lang0004::to_flint(
+        let faleth = easy_lang_frontends::lang0004::to_flint(
             "func main() -> i64 {\nlet ok = 0\nlet r = gorn_result.bres_ok(42)\nif gorn_result.bres_is_ok(r) == 1 { ok = ok + 1 }\nif gorn_result.bres_unwrap(r) == 42 { ok = ok + 2 }\nlet e = gorn_result.bres_err(5)\nif gorn_result.bres_is_err(e) == 1 { ok = ok + 4 }\nif gorn_result.bres_unwrap_or(e, 99) == 99 { ok = ok + 8 }\nif gorn_result.bres_unwrap_err(e) == 5 { ok = ok + 16 }\nreturn ok }").unwrap();
         let result = include_str!("../std/result.fl");
         let facade = include_str!("../std/gorn_result.fl");
-        let elf = easy_lang_compiler::compile_source_with_modules(&faleth,
+        let elf = easy_lang_frontends::compile_source_with_modules(&faleth,
             &[("result".to_string(), result.to_string()), ("gorn_result".to_string(), facade.to_string())],
             Target::Linux).expect("compile result");
         let path = format!("/tmp/easyc_bres_{}.elf", elf.len());
@@ -1168,11 +1168,11 @@ mod integration_tests {
     #[test]
     fn gorn_container_facade() {
         // Basalt uses the shared Flint map core via a thin go-style facade module.
-        let faleth = easy_lang_compiler::lang0004::to_flint(
+        let faleth = easy_lang_frontends::lang0004::to_flint(
             "func main() -> i64 { let m: GMap \n             gorn_containers.bmap_new(m) \n             gorn_containers.bmap_put(m, 3, 30) \n             gorn_containers.bmap_put(m, 5, 50) \n             let ok = 0 \n             if gorn_containers.bmap_len(m) == 2 { ok = ok + 1 } \n             if gorn_containers.bmap_get(m, 3) == 30 { ok = ok + 2 } \n             if gorn_containers.bmap_has(m, 5) == 1 { ok = ok + 4 } \n             gorn_containers.bmap_free(m) \n return ok }").unwrap();
         let hm = include_str!("../std/hashmap.fl");
         let facade = include_str!("../std/gorn_containers.fl");
-        let elf = easy_lang_compiler::compile_source_with_modules(&faleth,
+        let elf = easy_lang_frontends::compile_source_with_modules(&faleth,
             &[("hashmap".to_string(), hm.to_string()), ("gorn_containers".to_string(), facade.to_string())],
             Target::Linux).expect("compile");
         let path = format!("/tmp/easyc_bfac_{}.elf", elf.len());
@@ -1216,9 +1216,9 @@ mod integration_tests {
     fn gorn_result_channel() {
         // Basalt uses the same one-word Result channel (via std/result.fl aliases).
         let m = include_str!("../std/result.fl");
-        let faleth = easy_lang_compiler::lang0004::to_flint(
+        let faleth = easy_lang_frontends::lang0004::to_flint(
             "func main() -> i64 { let ok = 0 \n             let r = result.ok(42) \n if result.is_ok(r) == 1 { ok = ok + 1 } \n             if result.unwrap(r) == 42 { ok = ok + 2 } \n             let e = result.err(7) \n if result.is_err(e) == 1 { ok = ok + 4 } \n             if result.unwrap_err(e) == 7 { ok = ok + 8 } \n return ok }").unwrap();
-        let elf = easy_lang_compiler::compile_source_with_modules(&faleth, &[("result".to_string(), m.to_string())], Target::Linux).expect("compile");
+        let elf = easy_lang_frontends::compile_source_with_modules(&faleth, &[("result".to_string(), m.to_string())], Target::Linux).expect("compile");
         let path = format!("/tmp/easyc_bres_{}.elf", elf.len());
         std::fs::write(&path, &elf).unwrap();
         std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
@@ -1282,7 +1282,7 @@ mod integration_tests {
     fn cross_domain_object_message() {
         // Domain A builds a string and sends it to domain B over the SSA pipeline; B receives
         // it via the shared Nodule and prints its length.
-        use easy_lang_compiler::{ssa::{FnBuilder, ProgramBuilder, Interp}, managed::GcPolicy, nodule::Nodule};
+        use easy_lang_frontends::{ssa::{FnBuilder, ProgramBuilder, Interp}, managed::GcPolicy, nodule::Nodule};
         let mut a = FnBuilder::new("main", &[]);
         let s = a.const_str("hello");
         let one = a.const_i64(1);
@@ -1318,7 +1318,7 @@ mod integration_tests {
 
     #[test]
     fn schema_str_struct_roundtrips_marshalled_boundary() {
-        use easy_lang_compiler::{schema, marshal::{encode, decode, Value}, stub::{Interface, Transport, serve_one, Handler}};
+        use easy_lang_frontends::{schema, marshal::{encode, decode, Value}, stub::{Interface, Transport, serve_one, Handler}};
         // A schema struct that Flint cannot lay out as a plain value (str + optional)
         // crosses the language boundary by MARSHALLING, not by direct linking.
         let env = schema::parse(
@@ -1358,7 +1358,7 @@ mod integration_tests {
         assert_eq!(out, Some(Value::Bool(true)));
 
         // direct marshal sanity: encode/decode a User with None email too
-        let ty = easy_lang_compiler::types::Type::Named("User".into());
+        let ty = easy_lang_frontends::types::Type::Named("User".into());
         let mut buf = Vec::new();
         let u2 = Value::Struct(vec![Value::U64(9), Value::Str("bob".into()), Value::None]);
         encode(&env, &ty, &u2, &mut buf).unwrap();
@@ -1368,8 +1368,8 @@ mod integration_tests {
 
     #[test]
     fn json_over_stub_cross_language_roundtrip() {
-        use easy_lang_compiler::{schema, json, marshal::{Value}};
-        use easy_lang_compiler::stub::{Interface, Transport, serve_one, Handler};
+        use easy_lang_frontends::{schema, json, marshal::{Value}};
+        use easy_lang_frontends::stub::{Interface, Transport, serve_one, Handler};
         // One schema type, two "languages": the client (any family language) and
         // the server speak JSON of the SAME schema type across the interface; the
         // JSON structure is the shared codec (src/json.rs), written once.
@@ -1377,7 +1377,7 @@ mod integration_tests {
                           interface Repo { echo(u: User) -> User; }";
         let env = schema::parse(schema_src).unwrap();
         let iface = Interface::new(&env, "Repo").unwrap();
-        let user_ty = easy_lang_compiler::types::Type::Named("User".into());
+        let user_ty = easy_lang_frontends::types::Type::Named("User".into());
 
         let user = Value::Struct(vec![
             Value::U64(7),
@@ -1396,7 +1396,7 @@ mod integration_tests {
         impl Handler for Echo {
             fn invoke(&mut self, _m: u32, args: &[Value]) -> Option<Value> {
                 let env = schema::parse("struct User { id: u64, name: str, email: str?, roles: [str] } interface Repo { echo(u: User) -> User; }").unwrap();
-                let ty = easy_lang_compiler::types::Type::Named("User".into());
+                let ty = easy_lang_frontends::types::Type::Named("User".into());
                 // JSON round-trip of the incoming value (shared codec)
                 let j = json::to_string(&env, &ty, &args[0]).unwrap();
                 Some(json::decode(&env, &ty, &j).unwrap())
@@ -1427,7 +1427,7 @@ mod integration_tests {
     fn fiber_context_switch_runs() {
         // Compile + run the fiber example: two stacks, cooperative ctx_switch.
         let src = std::fs::read_to_string("examples/fiber.fl").unwrap();
-        let elf = easy_lang_compiler::compile_source_for(&src, easy_elf::Target::Linux).expect("compile");
+        let elf = easy_lang_frontends::compile_source_for(&src, easy_elf::Target::Linux).expect("compile");
         let path = format!("/tmp/easyc_fiber_{}.elf", elf.len());
         std::fs::write(&path, &elf).unwrap();
         std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
@@ -1438,9 +1438,9 @@ mod integration_tests {
 
     #[test]
     fn schema_rpc_over_http1() {
-        use easy_lang_compiler::{schema, marshal::Value};
-        use easy_lang_compiler::stub::{Interface, Transport, serve_one, Handler};
-        use easy_lang_compiler::http::{build_response, serve_http_request, parse_request, HttpTransport};
+        use easy_lang_frontends::{schema, marshal::Value};
+        use easy_lang_frontends::stub::{Interface, Transport, serve_one, Handler};
+        use easy_lang_frontends::http::{build_response, serve_http_request, parse_request, HttpTransport};
         // A schema interface spoken over HTTP/1.1: the SAME stub/marshal, only the
         // Transport changes. Proves the shared HTTP adapter reuses everything.
         let src = "struct User { id: u64, name: str } interface Repo { echo(u: User) -> User; }";
@@ -1467,7 +1467,7 @@ mod integration_tests {
         assert_eq!(out, Some(user));
 
         // sanity: the wire really was HTTP
-        let wire = easy_lang_compiler::http::build_request("POST", "/repo", "application/octet-stream", &[1,2,3]);
+        let wire = easy_lang_frontends::http::build_request("POST", "/repo", "application/octet-stream", &[1,2,3]);
         let req = parse_request(&wire).unwrap();
         assert_eq!(req.method, "POST");
         let _ = build_response(200, "x", b"y");
@@ -1475,10 +1475,10 @@ mod integration_tests {
 
     #[test]
     fn schema_rpc_over_real_tcp() {
-        use easy_lang_compiler::{schema, marshal::Value};
-        use easy_lang_compiler::stub::{Interface, Transport, Handler};
-        use easy_lang_compiler::netserver::{serve_http, NetClient};
-        use easy_lang_compiler::http::{build_request, parse_response};
+        use easy_lang_frontends::{schema, marshal::Value};
+        use easy_lang_frontends::stub::{Interface, Transport, Handler};
+        use easy_lang_frontends::netserver::{serve_http, NetClient};
+        use easy_lang_frontends::http::{build_request, parse_response};
         use std::io::{Read, Write};
         use std::net::{TcpListener, TcpStream};
 
@@ -1542,10 +1542,10 @@ mod integration_tests {
 
     #[test]
     fn netserver_serve_http_dispatches() {
-        use easy_lang_compiler::{schema, marshal::Value};
-        use easy_lang_compiler::stub::{Interface, Transport, Handler};
-        use easy_lang_compiler::netserver::serve_http;
-        use easy_lang_compiler::http::{build_request, parse_response, HttpTransport};
+        use easy_lang_frontends::{schema, marshal::Value};
+        use easy_lang_frontends::stub::{Interface, Transport, Handler};
+        use easy_lang_frontends::netserver::serve_http;
+        use easy_lang_frontends::http::{build_request, parse_response, HttpTransport};
         // Compose NetServer::serve_http into a Transport so Interface::call rides
         // through HTTP -> serve_http -> serve_one -> handler and back.
         let src = "struct User { id: u64, name: str } interface Repo { echo(u: User) -> User; }";
@@ -1579,8 +1579,8 @@ mod integration_tests {
 
     #[test]
     fn json_boundary_stub_roundtrip() {
-        use easy_lang_compiler::{schema, marshal::Value};
-        use easy_lang_compiler::stub::{Interface, TextTransport};
+        use easy_lang_frontends::{schema, marshal::Value};
+        use easy_lang_frontends::stub::{Interface, TextTransport};
         // Scheme 1: serialization happens AT the boundary. The SAME interface can
         // be spoken as JSON with no code generation and no local bindings.
         let env = schema::parse(
@@ -1627,8 +1627,8 @@ mod integration_tests {
     #[test]
     fn nodule_parallel_isolated_heaps() {
         // Nodule is Send (plain data); distinct runtimes on threads -> isolated heaps.
-        use easy_lang_compiler::nodule::Nodule;
-        use easy_lang_compiler::managed::GcPolicy;
+        use easy_lang_frontends::nodule::Nodule;
+        use easy_lang_frontends::managed::GcPolicy;
         let hs: Vec<_> = (0..4).map(|k| std::thread::spawn(move || {
             let mut n = Nodule::new();
             let d = n.spawn("d", GcPolicy::MarkSweep);
@@ -1648,8 +1648,8 @@ mod integration_tests {
     fn parallel_domains_run_concurrently() {
         // Each domain is isolated (own Nodule heap/mailbox), so distinct programs can
         // run on separate OS threads concurrently. Verify each computes correctly.
-        use easy_lang_compiler::lang0005;
-        use easy_lang_compiler::ssa::Interp;
+        use easy_lang_frontends::lang0005;
+        use easy_lang_frontends::ssa::Interp;
         let srcs: Vec<(&str, i64)> = vec![
             ("func main() { let s = 0\nlet i = 1\nwhile i <= 100 { s = s + i\ni = i + 1 }\nprint(s) }", 5050),
             ("func main() { print(6 * 7) }", 42),
@@ -1675,7 +1675,7 @@ mod integration_tests {
 
     #[test]
     fn earthvm_modes_jit_and_aot() {
-        use easy_lang_compiler::earthvm::{default_earthvm, Mode};
+        use easy_lang_frontends::earthvm::{default_earthvm, Mode};
         // Mode::Jit: whole-jittable program runs native, output captured.
         let mut g = default_earthvm(1_000_000);
         g.set_mode(Mode::Jit);
@@ -1701,7 +1701,7 @@ mod integration_tests {
     fn gorn_merged_into_earthvm_ir_tier() {
         // gorn5 is merged into Basalt: Basalt registers as a EarthVm language and runs on
         // the shared IR/JIT tier, AND keeps its AOT-to-ELF path.
-        use easy_lang_compiler::earthvm::{default_earthvm, Mode};
+        use easy_lang_frontends::earthvm::{default_earthvm, Mode};
         // JIT tier: multi-function Basalt program runs via the shared IR.
         let mut g = default_earthvm(1_000_000);
         let id = g.submit("lang0004", "bs", "func sq(x) { return x * x }\nfunc main() { print(sq(7) + sq(3)) }").unwrap();
@@ -1720,7 +1720,7 @@ mod integration_tests {
     fn opal_lists_bypass_private_vm() {
         // Opal list/dict/class/slice/generator/async/builtin programs lower DIRECTLY to the
         // canonical SSA IR (no private bytecode VM, no ir::Interp) and run on ssa::Interp.
-        use easy_lang_compiler::{opal, ssa::Interp};
+        use easy_lang_frontends::{opal, ssa::Interp};
         let run = |s: &str| Interp::run_program_opal(&opal::to_ssa(s).unwrap()).unwrap();
         assert_eq!(run("let xs = [1, 2, 3]\nlet d = {\"k\": 9}\nlet r = xs[1] + d[\"k\"]\nprint(r)"), vec!["11".to_string()]);
         assert_eq!(run("class P { fn get(self) { return self.x } }\nlet p = P()\np.x = 42\nprint(p.get())"), vec!["42".to_string()]);
@@ -1739,7 +1739,7 @@ mod integration_tests {
     fn opal_sends_list_to_ir_domain() {
         // Cross-domain: an Opal program (lowered to SSA) sends a list to another domain;
         // the receiver reads its elements from the shared Nodule — all on the SSA pipeline.
-        use easy_lang_compiler::{opal, ssa::Interp, managed::GcPolicy, nodule::Nodule};
+        use easy_lang_frontends::{opal, ssa::Interp, managed::GcPolicy, nodule::Nodule};
         let mut nod = Nodule::new();
         let d0 = nod.spawn("lang0006", GcPolicy::RefcountCycle);
         let d1 = nod.spawn("reader", GcPolicy::MarkSweep);
@@ -1752,8 +1752,8 @@ mod integration_tests {
 
     fn run_gorn5_native(src: &str) -> Vec<String> {
         // Unified SSA pipeline: gorn5 compiles straight to SSA (lang0005).
-        let ssa = easy_lang_compiler::lang0005::compile_gorn(src).unwrap();
-        easy_lang_compiler::ssa::Interp::run_program(&ssa).unwrap()
+        let ssa = easy_lang_frontends::lang0005::compile_gorn(src).unwrap();
+        easy_lang_frontends::ssa::Interp::run_program(&ssa).unwrap()
     }
 
     #[test]
@@ -1787,7 +1787,7 @@ mod integration_tests {
 
     #[test]
     fn three_surfaces_agree_on_width_layout() {
-        use easy_lang_compiler::{schema, ddl, proto, abi};
+        use easy_lang_frontends::{schema, ddl, proto, abi};
         let fields = "a: u8, b: u16, c: i32, d: u64, e: bool";
         let s_env = schema::parse(&format!("struct Packed {{ {} }}", fields)).unwrap();
         let d_env = ddl::parse(&format!("table Packed {{ {} }}", fields)).unwrap();
@@ -1812,8 +1812,8 @@ mod integration_tests {
         let a = module_ir_text("geo", src, "lang0000").unwrap();
         let b = module_ir_text("geo", src, "lang0001").unwrap();
         assert!(a.contains("lang lang0000") && b.contains("lang lang0001"));
-        let pa = easy_lang_compiler::module::ModuleIr::parse(&a).unwrap();
-        let pb = easy_lang_compiler::module::ModuleIr::parse(&b).unwrap();
+        let pa = easy_lang_frontends::module::ModuleIr::parse(&a).unwrap();
+        let pb = easy_lang_frontends::module::ModuleIr::parse(&b).unwrap();
         assert_eq!(pa.structs, pb.structs);
         assert_eq!(pa.funcs, pb.funcs);
     }
@@ -1821,7 +1821,7 @@ mod integration_tests {
     #[test]
     fn obsidian_hm_inference_modules() {        // Obsidian has REAL Hindley-Milner inference (unification, let-polymorphism, occurs
         // check) and module/functor semantics (field access through instantiation).
-        use easy_lang_compiler::obsidian;
+        use easy_lang_frontends::obsidian;
         // principal types
         assert_eq!(obsidian::infer_type_of("let id x = x", "id").unwrap(), "('a -> 'a)", "id is polymorphic");
         assert_eq!(obsidian::infer_type_of("let k x = fun y -> x", "k").unwrap(), "('a -> ('b -> 'a))", "K combinator typed");
@@ -1842,7 +1842,7 @@ mod integration_tests {
     fn spinel_implicit_typeclass_resolution() {
         // Spinel has REAL implicit/`given` resolution: a function requesting `using s: C[T]`
         // gets the in-scope `given C[T]` passed implicitly; no matching given is rejected.
-        use easy_lang_compiler::spinel;
+        use easy_lang_frontends::spinel;
         // resolution finds Show[Int] (the given's value 100 flows in as __dict)
         let ok = "given ShowInt: Show[Int] = 100\nfn showv(x: Int)(using s: Show[Int]) -> Str {\nreturn __dict\n}\nfn main() {\nprintln(showv(42))\n}";
         assert_eq!(spinel::run(ok).unwrap(), vec!["100".to_string()], "given Show[Int] resolved");
@@ -1859,7 +1859,7 @@ mod integration_tests {
     #[test]
     fn mica_structural_gradual_typing() {
         // Mica has REAL structural typing + gradual (optional) checking.
-        use easy_lang_compiler::mica;
+        use easy_lang_frontends::mica;
         // structural width subtyping: a wider object is assignable to a narrower type
         let ok = "function main() {\nlet p: {x: Int, y: Int} = {x: 1, y: 2, z: 3};\nconsole.log(p.x + p.y);\n}";
         assert_eq!(mica::run(ok).unwrap(), vec!["3".to_string()], "width subtyping accepted");
@@ -1877,7 +1877,7 @@ mod integration_tests {
     #[test]
     fn slate_persistent_stm() {
         // Slate has REAL persistent immutable structures + STM transactions with rollback.
-        use easy_lang_compiler::slate;
+        use easy_lang_frontends::slate;
         // persistent: assoc returns a NEW map; the original is unchanged
         let (v1, v2) = slate::persistent_demo();
         assert_eq!(v1, "{1 10}", "original map unchanged");
@@ -1902,7 +1902,7 @@ mod integration_tests {
     #[test]
     fn tourmaline_arrays_broadcast_multidispatch() {
         // Tourmaline has REAL n-dimensional arrays, broadcasting, and multiple dispatch.
-        use easy_lang_compiler::tourmaline;
+        use easy_lang_frontends::tourmaline;
         // n-dim array + element broadcast: [10,20,30] .+ 1 = [11 21 31]
         let a = "function main()\nlet a = zeros(3)\na[1] = 10\na[2] = 20\na[3] = 30\nlet b = a .+ 1\nprintln(b)\nend";
         assert_eq!(tourmaline::run(a).unwrap(), vec!["[11 21 31]".to_string()], "array broadcasting");
@@ -1922,7 +1922,7 @@ mod integration_tests {
     fn onyx_supervision_selective_receive() {
         // Onyx has isolated actor processes under a supervision tree (restart-on-failure)
         // and selective receive (wait for a specific tag, leaving others queued).
-        use easy_lang_compiler::onyx;
+        use easy_lang_frontends::onyx;
         // healthy actor under a supervisor: 0 restarts
         let ok = "actor Worker do\nprint(1)\nend\nsupervisor S { child = Worker, max = 3 }\ndef main do\nprint(0)\nend";
         assert_eq!(onyx::run(ok).unwrap(), vec!["1".to_string(), "0".to_string(), "supervisor S ok (0 restarts)".to_string()], "healthy supervision");
@@ -1945,7 +1945,7 @@ mod integration_tests {
     fn fluorite_algebraic_effects() {
         // Fluorite has a REAL algebraic-effect runtime: a `perform` suspends to the innermost
         // handler, and the handler's `resume k v` continues the suspended computation with v.
-        use easy_lang_compiler::fluorite;
+        use easy_lang_frontends::fluorite;
         // handler resumes with x+1 -> 41 perform -> 42
         let resume = "effect Ask { question : Int -> Int }\nfn main() {\nhandle Ask { question(x, k) => { resume k (x + 1) } } in {\nlet a: Int = perform question(41)\nprint(a)\n}\n}";
         assert_eq!(fluorite::run(resume).unwrap(), vec!["42".to_string()], "resume continues the computation");
@@ -1961,7 +1961,7 @@ mod integration_tests {
     fn amber_eventloop_generational_gc() {
         // Amber has a REAL event loop with a microtask queue (observable ordering) and a
         // generational GC (young survivors are promoted to the old generation).
-        use easy_lang_compiler::amber;
+        use easy_lang_frontends::amber;
         // microtasks run AFTER synchronous code: 1, 3 (sync) then 2 (microtask)
         assert_eq!(amber::run("func main() { print(1); scheduleMicrotask { print(2) }; print(3); }").unwrap(),
             vec!["1".to_string(), "3".to_string(), "2".to_string(), "young=0 old=0".to_string()], "microtask ordering");
@@ -1978,7 +1978,7 @@ mod integration_tests {
     fn diamond_typeclasses_laziness() {
         // Diamond has REAL type classes (instance resolution, rejecting missing instances),
         // static typing, and LAZY (call-by-need) evaluation.
-        use easy_lang_compiler::diamond;
+        use easy_lang_frontends::diamond;
         // type-class instance resolution: show Int -> "42"
         assert_eq!(diamond::run("class Show a where show : a -> Str\ninstance Show Int where show = 5\nfn main() { print(show 42) }").unwrap(),
             vec!["42".to_string()], "Show Int instance resolves");
@@ -1998,7 +1998,7 @@ mod integration_tests {
         // Quartz has REAL ARC: class instances are reference-counted and deinitialized at
         // scope exit (observable via the trailing `live=N` marker); structs have value
         // semantics; `weak` must target a class.
-        use easy_lang_compiler::lang0003;
+        use easy_lang_frontends::lang0003;
         // a class local is released at function exit -> live=0
         assert_eq!(lang0003::run("class Box { var v: Int\n}\nfunc main() { var a: Box = Box(); a.v = 5; print(a.v); }").unwrap(),
             vec!["5".to_string(), "live=0".to_string()], "ARC deinit at scope exit");
@@ -2015,7 +2015,7 @@ mod integration_tests {
     fn ruven_ownership_semantics() {
         // Graphite has a REAL ownership/borrow checker: memory-unsafe programs are
         // rejected before execution.
-        use easy_lang_compiler::lang0002;
+        use easy_lang_frontends::lang0002;
         // valid move runs
         assert_eq!(lang0002::run("fn main() { let a: str = \"hi\"; let b: str = a; print(b); }").unwrap(), vec!["hi".to_string()]);
         // use after move rejected
@@ -2046,7 +2046,7 @@ mod integration_tests {
     fn kael_typed_semantics() {
         // Jade has a REAL static type checker: ill-typed programs are rejected before
         // execution, and `Result` + `?` propagation is enforced.
-        use easy_lang_compiler::lang0001;
+        use easy_lang_frontends::lang0001;
         assert_eq!(lang0001::run("fun main() { val x: i64 = 6 * 7\nprint(x) }").unwrap(), vec!["42".to_string()]);
         assert!(lang0001::run("fun main() { val x: i64 = 1 + true\nprint(x) }").is_err(), "int+bool rejected");
         assert!(lang0001::run("fun f(x: i64?) -> i64 { return x + 1 }\nfun main() { }").is_err(), "unchecked nullable rejected");
@@ -2063,7 +2063,7 @@ mod integration_tests {
         // The full family: first batch (lang0000/lang0004/lang0006) + the 12 new languages. Each is
         // a real frontend with its own surface that lowers to the shared IR and runs on
         // EarthVm's shared runtime, producing 42 (or the language's own equivalent).
-        use easy_lang_compiler::earthvm::default_earthvm;
+        use easy_lang_frontends::earthvm::default_earthvm;
         // Each language runs its OWN real source (its genuine syntax + semantics), so this
         // exercises the real frontends registered with EarthVm — not a keyword-reskin shell.
         let cases: &[(&str, &str, &str)] = &[
@@ -2089,7 +2089,7 @@ mod integration_tests {
             assert_eq!(g.output(id), vec![want.to_string()], "language `{}` produced wrong output", lang);
         }
         // opal (separate script language) — runs on Opal's own runtime.
-        let o = easy_lang_compiler::opal::run("print(6*7)", 1_000_000).unwrap();
+        let o = easy_lang_frontends::opal::run("print(6*7)", 1_000_000).unwrap();
         assert_eq!(o.stdout, vec!["42".to_string()]);
     }
 
@@ -2129,7 +2129,7 @@ mod integration_tests {
     #[test]
     fn opal_semantics() {
         // Opal (first batch): Python-like script on the canonical SSA pipeline.
-        use easy_lang_compiler::{opal, ssa::Interp};
+        use easy_lang_frontends::{opal, ssa::Interp};
         let src = "fn fact(n) { if n <= 1 { return 1 }\nreturn n * fact(n - 1) }\n\
                    let xs = [10, 20, 30]\n\
                    print(fact(5))\n\
@@ -2144,7 +2144,7 @@ mod integration_tests {
 
 #[cfg(test)]
 mod wasm_plugin_bin_tests {
-    use easy_lang_compiler::plugin::Language;
+    use easy_lang_frontends::plugin::Language;
     #[test]
     fn core_language_wasm_plugins_run() {
         // If the core-language wasm plugins are built, they must load and run through the engine.
@@ -2152,8 +2152,8 @@ mod wasm_plugin_bin_tests {
         let found = super::discover_core_wasm_plugins();
         if found.is_empty() { return; }
         for (id, bytes) in found {
-            let ext = easy_lang_compiler::plugin::ident_of(&id);
-            let lang = easy_lang_compiler::wasm::WasmLangPlugin::load(&bytes, &id, ext, easy_lang_compiler::managed::GcPolicy::MarkSweep)
+            let ext = easy_lang_frontends::plugin::ident_of(&id);
+            let lang = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, &id, ext, easy_lang_frontends::managed::GcPolicy::MarkSweep)
                 .unwrap_or_else(|e| panic!("{id}: load failed: {e}"));
             // A trivial program per language that prints a known value.
             let (src, want) = match id.as_str() {
@@ -2165,7 +2165,7 @@ mod wasm_plugin_bin_tests {
                 _ => continue,
             };
             let prog = lang.lower_ssa(src).unwrap_or_else(|e| panic!("{id}: lower failed: {e}"));
-            let out = easy_lang_compiler::ssa::Interp::run_program(&prog).unwrap_or_else(|e| panic!("{id}: run failed: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&prog).unwrap_or_else(|e| panic!("{id}: run failed: {e}"));
             assert_eq!(out.join(","), want, "{id} via wasm plugin");
         }
     }
@@ -2175,7 +2175,7 @@ mod wasm_plugin_bin_tests {
         // engine (check + lower produce IR that runs on the shared runtime).
         let path = "plugins/calc/example_calc.wasm";
         let bytes = match std::fs::read(path) { Ok(b) => b, Err(_) => return };
-        let p = easy_lang_compiler::wasm::WasmPlugin::load(&bytes, "calc", "calc")
+        let p = easy_lang_frontends::wasm::WasmPlugin::load(&bytes, "calc", "calc")
             .expect("structural load of a valid wasm plugin");
         assert!(p.exports().iter().any(|n| n == "easy_lower"), "exports easy_lower");
         assert!(p.check("6 * 7").is_ok(), "easy_check accepts");
@@ -2187,7 +2187,7 @@ mod wasm_plugin_bin_tests {
 // A real TCP host for Opal scripts (its stdlib networking), used by --opal.
 // A real TCP host for Opal scripts (its stdlib networking), used by --opal.
 struct TcpHost;
-impl easy_lang_compiler::opal::Host for TcpHost {
+impl easy_lang_frontends::opal::Host for TcpHost {
     fn net_connect(&mut self, port: i64) -> i64 {
         use std::io::Write;
         match std::net::TcpStream::connect(("127.0.0.1", port as u16)) {
@@ -2253,14 +2253,14 @@ fn cmd_check_version(argv: &[String]) {        let (file, at) = match (argv.get(
             _ => { eprintln!("usage: easyc --check-version <deprecations> <major.minor> [present,items]"); std::process::exit(2); }
         };
         let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        let deps = match easy_lang_compiler::version::parse_all(&src) {
+        let deps = match easy_lang_frontends::version::parse_all(&src) {
             Ok(d) => d, Err(e) => { eprintln!("parse: {}", e); std::process::exit(1); }
         };
-        let at = match easy_lang_compiler::version::Version::parse(&at) {
+        let at = match easy_lang_frontends::version::Version::parse(&at) {
             Ok(v) => v, Err(e) => { eprintln!("version: {}", e); std::process::exit(1); }
         };
         let present: Vec<String> = argv.get(3).map(|s| s.split(',').filter(|x| !x.is_empty()).map(|x| x.to_string()).collect()).unwrap_or_default();
-        let problems = easy_lang_compiler::version::check(&deps, at, &present);
+        let problems = easy_lang_frontends::version::check(&deps, at, &present);
         if problems.is_empty() {
             println!("OK: {} deprecation(s) valid at {}.{} (window/window-length/removal)", deps.len(), at.major, at.minor);
         } else {
@@ -2275,14 +2275,14 @@ fn cmd_json_roundtrip(argv: &[String]) {        let (sp, tn) = match (argv.get(1
             _ => { eprintln!("usage: easyc --json-roundtrip <schema> <type>"); std::process::exit(2); }
         };
         let src = std::fs::read_to_string(&sp).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        let env = match easy_lang_compiler::schema::parse(&src) { Ok(e) => e, Err(e) => { eprintln!("schema: {}", e); std::process::exit(1); } };
-        let ty = easy_lang_compiler::types::Type::Named(tn.clone());
+        let env = match easy_lang_frontends::schema::parse(&src) { Ok(e) => e, Err(e) => { eprintln!("schema: {}", e); std::process::exit(1); } };
+        let ty = easy_lang_frontends::types::Type::Named(tn.clone());
         // Build a sample value of this type from its schema shape, then round-trip.
-        let v = match easy_lang_compiler::json::sample_value(&env, &ty) {
+        let v = match easy_lang_frontends::json::sample_value(&env, &ty) {
             Ok(v) => v, Err(e) => { eprintln!("sample: {:?}", e); std::process::exit(1); }
         };
-        let json = match easy_lang_compiler::json::to_string(&env, &ty, &v) { Ok(j) => j, Err(e) => { eprintln!("encode: {:?}", e); std::process::exit(1); } };
-        let back = match easy_lang_compiler::json::decode(&env, &ty, &json) { Ok(b) => b, Err(e) => { eprintln!("decode: {:?}", e); std::process::exit(1); } };
+        let json = match easy_lang_frontends::json::to_string(&env, &ty, &v) { Ok(j) => j, Err(e) => { eprintln!("encode: {:?}", e); std::process::exit(1); } };
+        let back = match easy_lang_frontends::json::decode(&env, &ty, &json) { Ok(b) => b, Err(e) => { eprintln!("decode: {:?}", e); std::process::exit(1); } };
         println!("type {}: {}", tn, json);
         if back == v {
             println!("OK: schema-driven JSON round-trip (structure decided once, shared by all languages)");
@@ -2298,15 +2298,15 @@ fn cmd_surface_layout(argv: &[String]) {        let (kind, file, tn) = match (ar
         };
         let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1) });
         let env = match kind.as_str() {
-            "ddl" => easy_lang_compiler::ddl::parse(&src),
-            "proto" => easy_lang_compiler::proto::parse(&src),
-            "schema" => easy_lang_compiler::schema::parse(&src),
+            "ddl" => easy_lang_frontends::ddl::parse(&src),
+            "proto" => easy_lang_frontends::proto::parse(&src),
+            "schema" => easy_lang_frontends::schema::parse(&src),
             other => { eprintln!("unknown surface: {}", other); std::process::exit(2); }
         }.unwrap_or_else(|e| { eprintln!("parse: {}", e); std::process::exit(1) });
-        match easy_lang_compiler::abi::struct_layout(&env, &tn, &mut Vec::new()) {
+        match easy_lang_frontends::abi::struct_layout(&env, &tn, &mut Vec::new()) {
             Ok(sl) => {
                 println!("[{}] struct {}  size={} align={}", kind, tn, sl.layout.size, sl.layout.align);
-                for (f, off, t) in &sl.fields { println!("  +{:<3} {}: {}", off, f, easy_lang_compiler::types::type_name(t)); }
+                for (f, off, t) in &sl.fields { println!("  +{:<3} {}: {}", off, f, easy_lang_frontends::types::type_name(t)); }
             }
             Err(e) => { eprintln!("layout error: {:?}", e); std::process::exit(1); }
         }
@@ -2329,24 +2329,24 @@ fn cmd_core_lang(argv: &[String]) {        let lang = match argv[0].as_str() { "
             }
         }
         let mut app = match lang {
-            "lang0002" => easy_lang_compiler::lang0002::lower_ssa(&src),
-            "lang0003" => easy_lang_compiler::lang0003::lower_ssa(&src),
-            "lang0004" => easy_lang_compiler::lang0004::to_ssa(&src),
-            _ => easy_lang_compiler::lang0001::lower_ssa(&src),
-        }.unwrap_or_else(|e| { eprintln!("{}: {}", easy_lang_compiler::plugin::display_name(lang), e); std::process::exit(1); });
+            "lang0002" => easy_lang_frontends::lang0002::lower_ssa(&src),
+            "lang0003" => easy_lang_frontends::lang0003::lower_ssa(&src),
+            "lang0004" => easy_lang_frontends::lang0004::to_ssa(&src),
+            _ => easy_lang_frontends::lang0001::lower_ssa(&src),
+        }.unwrap_or_else(|e| { eprintln!("{}: {}", easy_lang_frontends::plugin::display_name(lang), e); std::process::exit(1); });
         for ip in &imports {
             let msrc = std::fs::read_to_string(ip).unwrap_or_else(|e| { eprintln!("import read ({}): {}", ip, e); std::process::exit(1); });
             let mext = std::path::Path::new(ip).extension().and_then(|e| e.to_str()).unwrap_or("");
-            let lib = match easy_lang_compiler::plugin::lang_from_ext(mext) {
-                Some("lang0004") => easy_lang_compiler::lang0004::to_ssa(&msrc),
-                Some("lang0002") => easy_lang_compiler::lang0002::lower_ssa(&msrc),
-                Some("lang0003") => easy_lang_compiler::lang0003::lower_ssa(&msrc),
-                Some("lang0001") => easy_lang_compiler::lang0001::lower_ssa(&msrc),
-                _ => easy_lang_compiler::lang0000_ssa::lower_ssa(&msrc),
+            let lib = match easy_lang_frontends::plugin::lang_from_ext(mext) {
+                Some("lang0004") => easy_lang_frontends::lang0004::to_ssa(&msrc),
+                Some("lang0002") => easy_lang_frontends::lang0002::lower_ssa(&msrc),
+                Some("lang0003") => easy_lang_frontends::lang0003::lower_ssa(&msrc),
+                Some("lang0001") => easy_lang_frontends::lang0001::lower_ssa(&msrc),
+                _ => easy_lang_frontends::lang0000_ssa::lower_ssa(&msrc),
             }.unwrap_or_else(|e| { eprintln!("import lower ({}): {}", ip, e); std::process::exit(1); });
             app.link("", lib).unwrap_or_else(|e| { eprintln!("link ({}): {}", ip, e); std::process::exit(1); });
         }
-        let elf = easy_lang_compiler::ssa_native::compile_program_elf_for(&app, target).unwrap_or_else(|e| { eprintln!("compile: {}", e); std::process::exit(1); });
+        let elf = easy_lang_frontends::ssa_native::compile_program_elf_for(&app, target).unwrap_or_else(|e| { eprintln!("compile: {}", e); std::process::exit(1); });
         let out = out.unwrap_or_else(|| { let stem = std::path::Path::new(file).file_stem().and_then(|s| s.to_str()).unwrap_or(file); format!("{}.elf", stem) });
         std::fs::write(&out, &elf).unwrap_or_else(|e| { eprintln!("write: {}", e); std::process::exit(1); });
         println!("compiled {} -> {} ({} bytes)", file, out, elf.len());
@@ -2357,8 +2357,8 @@ fn print_help(argv: &[String]) {        eprintln!("easyc — the easy language f
         eprintln!("");
         // The five core languages, shown ONLY by their family name (no legacy ids).
         eprintln!("Core languages (active; first-priority five):");
-        for id in easy_lang_compiler::plugin::CORE_LANGUAGES {
-            eprintln!("  {:<9} — {} lineage", easy_lang_compiler::plugin::display_name(id), easy_lang_compiler::plugin::prototype(id));
+        for id in easy_lang_frontends::plugin::CORE_LANGUAGES {
+            eprintln!("  {:<9} — {} lineage", easy_lang_frontends::plugin::display_name(id), easy_lang_frontends::plugin::prototype(id));
         }
         eprintln!("  (other family languages are frozen/docs-only; legacy probes are off by default)");
         eprintln!("");
@@ -2385,13 +2385,13 @@ fn print_help(argv: &[String]) {        eprintln!("easyc — the easy language f
 /// CLI: --net-idl
 fn cmd_net_idl(argv: &[String]) {        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --net-idl <file.proto>"); std::process::exit(2); } };
         let src = std::fs::read_to_string(file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        match easy_lang_compiler::net_idl::parse(&src) {
+        match easy_lang_frontends::net_idl::parse(&src) {
             Ok(m) => {
                 println!("messages/enums: {} ; services: {}", m.env.names().count(), m.services.len());
                 for s in &m.services {
                     println!("service {}", s.name);
                     for meth in &s.methods {
-                        println!("  {} [{}] {} -> {}", meth.name, easy_lang_compiler::net_idl::NetService::kind_str(meth.kind), easy_lang_compiler::types::type_name(&meth.req), easy_lang_compiler::types::type_name(&meth.resp));
+                        println!("  {} [{}] {} -> {}", meth.name, easy_lang_frontends::net_idl::NetService::kind_str(meth.kind), easy_lang_frontends::types::type_name(&meth.req), easy_lang_frontends::types::type_name(&meth.resp));
                     }
                 }
             }
@@ -2406,11 +2406,11 @@ fn cmd_gen_handlers(argv: &[String]) {        let (file, svc) = match (argv.get(
         };
         let lang = argv.get(3).cloned().unwrap_or_else(|| "rust".to_string());
         let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        let m = match easy_lang_compiler::net_idl::parse(&src) { Ok(m) => m, Err(e) => { eprintln!("net: {}", e); std::process::exit(1); } };
+        let m = match easy_lang_frontends::net_idl::parse(&src) { Ok(m) => m, Err(e) => { eprintln!("net: {}", e); std::process::exit(1); } };
         match m.services.iter().find(|s| s.name == svc) {
             Some(s) => {
-                if lang == "client" { print!("{}", easy_lang_compiler::netserver::scaffold_client(s, "rust")); }
-                else { print!("{}", easy_lang_compiler::netserver::scaffold(s, &lang)); }
+                if lang == "client" { print!("{}", easy_lang_frontends::netserver::scaffold_client(s, "rust")); }
+                else { print!("{}", easy_lang_frontends::netserver::scaffold(s, &lang)); }
             }
             None => { eprintln!("service `{}` not found", svc); std::process::exit(1); }
         }
@@ -2424,7 +2424,7 @@ fn cmd_abi_check_sizes(argv: &[String]) {        let (dpath, fpath) = match (arg
         let desc = std::fs::read_to_string(dpath).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
         let src = std::fs::read_to_string(fpath).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
         let abi = library_abi_for_file(fpath, &src).unwrap_or_else(|e| { eprintln!("{}", e); std::process::exit(1); });
-        let drift = easy_lang_compiler::library::check_size_drift_abi(&desc, &abi);
+        let drift = easy_lang_frontends::library::check_size_drift_abi(&desc, &abi);
         if drift.is_empty() {
             println!("OK: descriptor sizes match current layout");
         } else {
@@ -2437,11 +2437,11 @@ fn cmd_abi_check_sizes(argv: &[String]) {        let (dpath, fpath) = match (arg
 fn cmd_gorn_jit(argv: &[String]) {        let file = match argv.get(1) { Some(f) => f, None => { eprintln!("usage: easyc --gorn-jit <file.bas>"); std::process::exit(2); } };
         let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
         // Unified SSA pipeline: Basalt lowers straight to SSA (go-like text -> lang0005).
-        let ssa = match easy_lang_compiler::lang0004::to_ssa(&src) {
+        let ssa = match easy_lang_frontends::lang0004::to_ssa(&src) {
             Ok(p) => p,
             Err(e) => { eprintln!("compile error: {}", e); std::process::exit(1); }
         };
-        if let Ok(lines) = easy_lang_compiler::ssa::Interp::run_program(&ssa) {
+        if let Ok(lines) = easy_lang_frontends::ssa::Interp::run_program(&ssa) {
             eprintln!("[aot] (ssa)");
             for line in lines { println!("{}", line); }
             std::process::exit(0);
@@ -2450,7 +2450,7 @@ fn cmd_gorn_jit(argv: &[String]) {        let file = match argv.get(1) { Some(f)
         std::process::exit(1);}
 
 /// CLI: --earthvm-all
-fn cmd_earthvm_all(argv: &[String]) {        let mut g = easy_lang_compiler::earthvm::default_earthvm(5_000_000);
+fn cmd_earthvm_all(argv: &[String]) {        let mut g = easy_lang_frontends::earthvm::default_earthvm(5_000_000);
         let doms = g.submit_domains(&[
             ("lang0004", "go", "print(6 * 7)"),
             ("lang0005", "kt", "println((1 + 2) * (3 + 4))"),
@@ -2482,7 +2482,7 @@ fn cmd_plugin_new(argv: &[String]) {        let name = match argv.get(1) { Some(
 
 /// CLI: --interp-demo
 fn cmd_interp_demo(argv: &[String]) {        // Three frontends on the SSA multi-domain scheduler (one Nodule), messaging + GC.
-        let mut g = easy_lang_compiler::earthvm::default_earthvm(1_000_000);
+        let mut g = easy_lang_frontends::earthvm::default_earthvm(1_000_000);
         let doms = g.submit_domains(&[
             ("lang0005", "lang0005", "recv got\nprint(got + 1)"),
             ("lang0005", "lang0005", "send 41 to 0\nprintln(100 + 21)"),

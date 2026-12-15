@@ -8,7 +8,7 @@
 // (empty). Fix: (a) remove that over-eager element seeding (a flat list's element is not a list), and
 // (b) use a PRINT-ONLY set (`builtin_list_regs`) so only Print treats builtin results as lists —
 // element access and Bin-Add semantics are untouched.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

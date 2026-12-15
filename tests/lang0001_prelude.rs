@@ -1,7 +1,7 @@
 // Jade std prelude: implicitly-injected Jade source (not VM builtins) implementing collection
 // helpers on top of the primitive operators. Also verifies first-class closures of any arity
 // (via the unified Apply instruction) and user override of a prelude name.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn prelude_total_average_product() {

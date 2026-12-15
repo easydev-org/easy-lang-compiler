@@ -2,7 +2,7 @@
 // closure (function pointer) and can be called indirectly (`f(21)`). Verified on the interpreter
 // and native AOT. Go's model is first-class functions (closures via function values), which is what
 // this provides; anonymous inline lambdas are covered separately by map/filter/fold.
-use easy_lang_compiler::{lang0004, ssa, ssa_native};
+use easy_lang_frontends::{lang0004, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     let p = lang0004::to_ssa(src).expect("gorn lower");

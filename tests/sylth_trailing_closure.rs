@@ -6,7 +6,7 @@
 // Now `recv.method { params in body }` (a brace whose contents are `ids in`) parses as a call with
 // the closure as the sole argument — while a real block after a call (`if xs.contains(2) { .. }`,
 // `while c { .. }`) is still a block (the brace does not look like a lambda).
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

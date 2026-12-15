@@ -6,7 +6,7 @@
 // are ERASED: a `T` is a wildcard the checker accepts for/from any concrete type, while the syntax,
 // arity, and bodies are fully checked. Programs then run identically on the interpreter and native
 // AOT (generics do not change codegen).
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> { lang0003::run(src).expect("run") }

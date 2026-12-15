@@ -8,7 +8,7 @@
 //      `retain-cycle: N object(s) leaked ...` diagnostic, and `weak` breaks the cycle (live=0).
 //
 // This is ARC, not GC — the point is to make the leak visible and point at `weak`, not to collect it.
-use easy_lang_compiler::lang0003;
+use easy_lang_frontends::lang0003;
 
 fn run(src: &str) -> Vec<String> { lang0003::run(src).expect("run") }
 
@@ -102,7 +102,7 @@ fn actor_field_holding_object_works() {
 #[test]
 fn native_nested_object_field_does_not_free_prematurely() {
     // Native AOT: q.p=P(); q.p.v=7 must read 7 (no premature free of the temp), exactly one deinit.
-    use easy_lang_compiler::{ssa_native};
+    use easy_lang_frontends::{ssa_native};
     let src = "class P { var v: Int; }\nclass Q { var p: P; }\nfunc main() { var q: Q = Q(); q.p = P(); q.p.v = 7; print(q.p.v); }";
     let p = lang0003::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");

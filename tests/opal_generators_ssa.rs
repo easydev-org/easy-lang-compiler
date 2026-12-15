@@ -1,6 +1,6 @@
 // Opal generators and async/await/spawn run on the canonical SSA IR (no stack IR): the SSA
 // interpreter models resumable coroutines (Yield/resume) and cooperative tasks.
-use easy_lang_compiler::{opal, ssa::Interp};
+use easy_lang_frontends::{opal, ssa::Interp};
 
 fn run(src: &str) -> Vec<String> {
     Interp::run_program(&opal::to_ssa(src).expect("opal->ssa")).unwrap()

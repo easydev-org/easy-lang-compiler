@@ -1,6 +1,6 @@
 // Jade: `when subj { v { expr } … else { expr } }` — Kotlin-style multi-branch expression.
 // First arm whose value equals the subject wins; `else` is the required catch-all.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn when_matches_branches() {

@@ -1,6 +1,6 @@
 // 乙 step 2: cross-domain messaging on the SSA scheduler (no stack VM).
 // kael5 `send 41 to 0` -> gorn5 `recv got; print(got+1)` = 42.
-use easy_lang_compiler::earthvm::default_earthvm;
+use easy_lang_frontends::earthvm::default_earthvm;
 
 #[test]
 fn ssa_cross_domain_send_recv() {

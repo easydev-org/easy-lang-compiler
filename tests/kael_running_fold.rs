@@ -3,7 +3,7 @@
 // `[1,2,3].runningFold(0) { a, b -> a + b }` was unknown. It returns [init, f(init,x0),
 // f(..,x1), ...] (len+1 elements): -> [0, 1, 3, 6]. `scan` is accepted as an alias. An empty list
 // yields just [init].
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

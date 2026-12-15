@@ -1,4 +1,4 @@
-use easy_lang_compiler::{lang0000_ssa, ssa_native};
+use easy_lang_frontends::{lang0000_ssa, ssa_native};
 #[test]
 fn os_arena_on_ssa_native() {
     let _p = format!("/tmp/osa_{}.elf", uniq_tmp());

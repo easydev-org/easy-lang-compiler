@@ -3,7 +3,7 @@
 // `sortedWith` was unknown ("only defined on str or list"). Implemented as a stable insertion sort
 // whose swap condition is `cmp(next, cur) > 0` (comparator returns a negative/zero/positive int, as in
 // Kotlin's `Comparator`): `{ a, b -> a - b }` sorts ascending, `{ a, b -> b - a }` descending.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

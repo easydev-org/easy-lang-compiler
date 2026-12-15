@@ -3,7 +3,7 @@
 // one another. The backends previously used a single shared yield buffer, so a nested inner generator
 // overwrote the outer one's yields (interpreter correct, native/wasm wrong). Verified on the
 // interpreter and native AOT; wasm in tests/jade_wasm_jade.rs.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 
 fn nat(src: &str) -> Vec<String> {
     use std::sync::atomic::{AtomicUsize, Ordering};

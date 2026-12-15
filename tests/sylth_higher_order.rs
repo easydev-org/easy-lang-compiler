@@ -1,7 +1,7 @@
 // Sylth (Swift-like) higher-order collection methods: map/filter/fold over an inline lambda
 // `{ x in ... }` / `{ a, x in ... }` (Swift closure-like), lowered as a loop so the ARC interpreter
 // and native AOT agree. Closes the last big gap vs Kael for Sylth.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     lang0003::run(src).expect("run")

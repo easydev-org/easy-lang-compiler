@@ -1,6 +1,6 @@
 // Jade: minimal interface via runtime type-tag dispatch. Different structs that define a
 // method with the same name are dispatched by the value's hidden __type tag.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn common_method_name_dispatches_by_type() {

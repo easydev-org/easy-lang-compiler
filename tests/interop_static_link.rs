@@ -1,7 +1,7 @@
 // All four non-systems core languages call a Faleth (systems) `export fn`, each linked into ONE static
 // ELF (direct call, zero marshalling). This completes the cross-language static-link matrix
 // (Gorn/Kael/Ruven/Sylth -> Faleth) from docs/language-comparison.md §6.
-use easy_lang_compiler::{lang0001, lang0002, lang0003, lang0000_ssa, ssa_native};
+use easy_lang_frontends::{lang0001, lang0002, lang0003, lang0000_ssa, ssa_native};
 use easy_elf::Target;
 
 fn run(app_is: &str, src: &str, lib_src: &str) -> i32 {

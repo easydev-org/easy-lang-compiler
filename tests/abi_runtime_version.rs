@@ -1,7 +1,7 @@
 // Runtime self-description: `easyc --emit-abi-version` appends a canonical `abi_version() -> i64`
 // returning the packed data-layout version (major<<16|minor). A compiled binary can therefore expose
 // its own ABI version (a host calls it) without parsing any text descriptor.
-use easy_lang_compiler::{lang0000_ssa, library, ssa_native};
+use easy_lang_frontends::{lang0000_ssa, library, ssa_native};
 
 fn run_native(src: &str) -> i32 {
     use std::sync::atomic::{AtomicUsize, Ordering};

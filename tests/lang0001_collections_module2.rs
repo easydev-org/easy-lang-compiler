@@ -1,6 +1,6 @@
 // Jade: more `import collections` higher-order algorithms written in Jade source --
 // sumOf, sortedBy, minBy, maxBy, countIf -- extending the Kotlin-style collection surface.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn sum_of() {

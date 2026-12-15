@@ -1,7 +1,7 @@
 // Jade is Kotlin/Swift-lineage: `val` = immutable binding, `var` = mutable binding (a real
 // distinction), plus ordinary imperative control flow (if/while). One form per construct:
 // `fun` (not `fn`); assignment only to `var`; null-safety (T?) + Result/? for errors.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn val_is_immutable_var_is_mutable() {

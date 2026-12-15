@@ -1,7 +1,7 @@
 // Opal send/recv now LOWER to SSA (SendMsgTo/RecvMsg). Full cross-domain container marshaling
 // (list objects on the shared Nodule heap) still uses the Nodule-backed runtime; this pins the
 // lowering so send/recv programs reach SSA.
-use easy_lang_compiler::opal;
+use easy_lang_frontends::opal;
 
 #[test]
 fn send_recv_lower_to_ssa() {

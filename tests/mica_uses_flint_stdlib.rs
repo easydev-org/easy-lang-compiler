@@ -1,6 +1,6 @@
 // A across-language reuse proof (甲): a **Mica** program calls a function from a **Flint**
 // standard-library module, linked at the SSA level (no shared parser, no shared AST).
-use easy_lang_compiler::{lang0000_ssa, mica, ssa::Interp};
+use easy_lang_frontends::{lang0000_ssa, mica, ssa::Interp};
 
 #[test]
 fn mica_links_flint_result_module() {

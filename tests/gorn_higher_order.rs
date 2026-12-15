@@ -2,7 +2,7 @@
 // `|a, x| expr`, lowered as a loop so the interpreter and native AOT agree. Closes the last big gap
 // vs Kael for Gorn. (Note: a method on a *method result* requires an intermediate variable in Gorn's
 // untyped IR — `let m = xs.map(...); m.filter(...)` — direct chaining is a follow-up.)
-use easy_lang_compiler::{lang0004, ssa, ssa_native};
+use easy_lang_frontends::{lang0004, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     let p = lang0004::to_ssa(src).expect("gorn lower");

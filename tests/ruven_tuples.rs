@@ -3,7 +3,7 @@
 // Previously `-> (i64, i64)`, `(a, b)` literals, `.0`/`.1` access, and `let (a, b) = ..`
 // destructuring all failed to parse ("expected type, got Sym(\"(\")"). Now tuples lower to a
 // list value; `.N` reads element N; `let (a, b) = ..` binds elements.
-use easy_lang_compiler::{lang0002, ssa, ssa_native};
+use easy_lang_frontends::{lang0002, ssa, ssa_native};
 
 fn interp(src: &str) -> String {
     let p = lang0002::lower_ssa(src).expect("lower");

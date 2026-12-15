@@ -1,4 +1,4 @@
-use easy_lang_compiler::{lang0000_ssa, ssa_native};
+use easy_lang_frontends::{lang0000_ssa, ssa_native};
 #[test]
 fn flint_atomic_on_ssa_native() {
     let _p = format!("/tmp/at_native_{}.elf", uniq_tmp());

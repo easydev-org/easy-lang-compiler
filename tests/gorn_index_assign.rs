@@ -4,7 +4,7 @@
 // assignable. Lists/dicts now lower to CollOp::DictSet: the interpreter's DictSet mutates a Dict
 // (update or append) or a List (set element), and native dispatches list-write vs dict-write at
 // runtime (a dict carries the -2 cap-slot tag). Fixed-array assignment is unchanged.
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

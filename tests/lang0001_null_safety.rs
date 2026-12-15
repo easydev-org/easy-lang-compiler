@@ -1,7 +1,7 @@
 // Jade: null-safe call `?.` and elvis `?:` -- the natural extension of T? / null-narrowing.
 // Null is the i64 sentinel 0; `a ?: b` yields b when a is null, else a; `a?.m()` yields
 // null (0) when a is null, else a.m().
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn elvis_operator() {

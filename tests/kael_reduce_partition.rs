@@ -6,7 +6,7 @@
 //   of raw pointers on native ("[138213393592320, ...]"): `list_of_list_regs` only recognised a
 //   list-of-list literal, not one assembled via Append. It now also marks a list that has a list
 //   appended to it, so nested results print recursively.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

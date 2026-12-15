@@ -2,7 +2,7 @@
 // whole sequence first. On the interpreter GenStep truly suspends/resumes, so an INFINITE generator
 // with `break` terminates (proving demand-driven evaluation). On native/wasm the finite yields are
 // still collected at GenNew but the loop drains them lazily, and early `break` works.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 
 fn nat(src: &str) -> Vec<String> {
     use std::sync::atomic::{AtomicUsize, Ordering};

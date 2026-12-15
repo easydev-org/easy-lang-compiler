@@ -1,7 +1,7 @@
 // EarthVM supervision for core languages (OTP-style): a supervised child domain that CRASHES (a
 // runtime trap, e.g. division by zero) is restarted up to a limit, then the supervisor escalates.
 // This brings supervision — previously only in the frozen actor probe — to the first-class runtime.
-use easy_lang_compiler::earthvm::default_earthvm;
+use easy_lang_frontends::earthvm::default_earthvm;
 
 #[test]
 fn healthy_child_runs_and_reports_ok() {

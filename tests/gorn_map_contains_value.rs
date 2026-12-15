@@ -1,7 +1,7 @@
 // Gorn: dict `containsValue(v)` (keys()/values()/get/len already covered elsewhere).
 //
 // `m.containsValue(v)` was an unknown method. Added it (lowers to values().contains(v)).
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

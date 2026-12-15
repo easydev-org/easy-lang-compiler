@@ -4,7 +4,7 @@
 // Probing this surfaced that Gorn itself had no bitwise operators (so the caller half of the
 // round-trip didn't even parse). With Gorn's `& | ^ << >>` now implemented, values pass through the
 // typed boundary unchanged and combine correctly on both sides.
-use easy_lang_compiler::{lang0004, compile_source_with_modules};
+use easy_lang_frontends::{lang0004, compile_source_with_modules};
 use easy_elf::Target;
 
 fn run(src: &str, mods: &[(&str, &str)]) -> i32 {

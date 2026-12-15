@@ -8,7 +8,7 @@
 //  2. A LIST stored as a map value (`print(m[1])` for `{Int:[Int]}`) printed the raw pointer.
 //     Fix: a DictGet of a dict whose VALUES are lists is a list (print-only set), so it renders
 //     `[10, 20]`.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

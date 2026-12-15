@@ -1,6 +1,6 @@
 // Jade: `for x in list { ... }` — iterate a list's elements in order (a common, idiomatic
 // loop; no deprecated/alternate forms).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn for_in_accumulates() {

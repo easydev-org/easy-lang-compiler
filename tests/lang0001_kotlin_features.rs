@@ -1,6 +1,6 @@
 // Jade: Kotlin-grade control-flow essentials -- break/continue, else-if chains,
 // compound assignment (+= -= *= /= %=), and type inference (val x = expr).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn break_and_continue_in_while() {

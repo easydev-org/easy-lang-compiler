@@ -6,7 +6,7 @@
 // adjacent memory. Both are memory-safety holes. The frontend now threads the known length to
 // `ArrOp::IndexBounded`/`SetBounded`, and native guards `1 <= idx <= N`: an OOB read yields 0 and an
 // OOB write is a no-op. The interpreter still raises an explicit "index out of bounds" error.
-use easy_lang_compiler::{lang0000_ssa, ssa, ssa_native};
+use easy_lang_frontends::{lang0000_ssa, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp_ret(src: &str) -> Result<i64, String> {

@@ -6,7 +6,7 @@
 // <=/ < hi`, and the checker/lowering treat boolean-guard arm conditions (comparisons / `&&` / `||` /
 // `!` / bool literals) as branch tests rather than values to equality-match against the subject.
 // Guarded `when { cond -> }` and nested `when` already worked and are pinned here too.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

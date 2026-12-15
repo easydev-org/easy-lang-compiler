@@ -14,7 +14,7 @@
 //     verifier "argument count" failure on native (`fib(n int)` could not be compiled). `name Type`
 //     (and shared `a, b int`) now bind correctly, including `str`/`bool`.
 // interp==native except bool->1/0 printing (a documented family normalization).
-use easy_lang_compiler::{lang0004, ssa, ssa_native};
+use easy_lang_frontends::{lang0004, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

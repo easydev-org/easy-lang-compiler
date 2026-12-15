@@ -5,7 +5,7 @@
 // The old wasm-local `wasm_list_regs` lacked the `BinOp::Add` list-concat rule, so the concat
 // result was treated as a scalar → wrong output. The shared `backend_common::list_regs` adds the
 // rule, and wasm now uses it. Runs the wasm module on node (skipped if node is absent).
-use easy_lang_compiler::{lang0001, ssa, ssa_wasm};
+use easy_lang_frontends::{lang0001, ssa, ssa_wasm};
 
 fn run_wasm(w: &[u8]) -> Option<Vec<String>> {
     std::fs::write("/tmp/wasm_concat.wasm", w).ok()?;

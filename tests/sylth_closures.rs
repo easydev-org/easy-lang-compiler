@@ -1,7 +1,7 @@
 // Sylth (Swift-like) first-class closures: a capture-free closure `{ x in expr }` bound to a variable
 // (`let f: Int = { x in x * 2 };`) is lifted to a top-level function and called indirectly (`f(21)`).
 // Verified on the ARC interpreter and native AOT (single, two-arg, and repeated calls).
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     lang0003::run(src).expect("run")

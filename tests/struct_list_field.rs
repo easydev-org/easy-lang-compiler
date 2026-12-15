@@ -5,7 +5,7 @@
 // field) was not recognised as a list. Fix: track which field NAMES receive a list value (any
 // FieldSet/ObjSet of a list), program-wide (so a struct returned from one function can have its
 // list field printed in another); a FieldGet/ObjGet of such a field is a list and prints `[...]`.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

@@ -3,7 +3,7 @@
 // `xs.getOrNull(1)` was unknown on a list ("only defined on str or list"). Added: the checker
 // accepts an i64 index and returns a nullable element; lowering is a list DictGet (out-of-range
 // yields Unit on the interpreter / 0 on native, i.e. the null marker).
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

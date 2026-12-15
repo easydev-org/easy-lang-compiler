@@ -4,7 +4,7 @@
 // representation for them at all (no `Ty::Result`, no `Ok(...)`/`Err(...)`/`Some`/`None`, no
 // `.isOk()`/`.unwrap()`/`.unwrapOr()`), so any such program failed to lower. This test pins both
 // the interpreter and the native AOT path, and that they agree.
-use easy_lang_compiler::{lang0002, ssa, ssa_native};
+use easy_lang_frontends::{lang0002, ssa, ssa_native};
 
 fn interp(src: &str) -> String {
     let p = lang0002::lower_ssa(src).expect("lower");

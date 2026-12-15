@@ -1,7 +1,7 @@
 // Faleth (systems tier) gains list literals `[a, b, c]` and collection methods
 // len/get/first/last/sum/min/max/contains/indexOf, alongside its existing fixed arrays `[T; N]`.
 // Lists are heap-backed (shared CollOp/NewList), and methods route to the shared SSA builtins.
-use easy_lang_compiler::{lang0000_ssa, ssa, ssa_native};
+use easy_lang_frontends::{lang0000_ssa, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     let p = lang0000_ssa::lower_ssa(src).expect("faleth lower");

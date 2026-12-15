@@ -1,7 +1,7 @@
 // Jade: inference fixes -- (1) a `var` list initialized from a function call keeps its real type
 // (not mis-boxed and not mistaken for an unknown), so its methods resolve; (2) a statement led by a
 // list literal (`[...].forEach { .. }`) parses and runs.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn var_list_from_call_keeps_type() {

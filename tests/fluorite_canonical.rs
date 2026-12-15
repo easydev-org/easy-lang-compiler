@@ -1,6 +1,6 @@
 // Fluorite enforces ONE canonical form per construct (focused language, not a C++-style
 // multi-way language): `fn` not `fun`, `let` not `val`/`var`.
-use easy_lang_compiler::fluorite;
+use easy_lang_frontends::fluorite;
 
 #[test]
 fn rejects_non_canonical_keywords() {

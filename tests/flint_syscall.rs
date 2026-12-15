@@ -1,4 +1,4 @@
-use easy_lang_compiler::{lang0000_ssa, ssa::Interp};
+use easy_lang_frontends::{lang0000_ssa, ssa::Interp};
 fn ret(src:&str)->i64{ let p=lang0000_ssa::lower_ssa(src).unwrap(); Interp::run_program_ret(&p).unwrap().1 }
 #[test]
 fn flint_syscall_mmap() {

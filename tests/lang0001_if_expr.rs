@@ -1,6 +1,6 @@
 // Jade: `if` works as both an expression (yields a value; both arms same type; needs else)
 // and a statement (blocks of statements). Kotlin-style.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn if_expression_yields_value() {

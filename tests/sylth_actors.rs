@@ -2,7 +2,7 @@
 // state is reachable only through methods (message-style calls), and direct field access from
 // outside is a compile error. Methods mutate the actor's own fields; a lifted `Actor_method(self,..)`
 // executes on the actor's identity object. Interpreter + native AOT.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 fn interp(src: &str) -> Vec<String> { lang0003::run(src).expect("run") }
 fn rejected(src: &str) -> bool { lang0003::check(src).is_err() }
 fn native(src: &str) -> String {

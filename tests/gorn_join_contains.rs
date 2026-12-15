@@ -5,7 +5,7 @@
 // separator first). On the native AOT backend `join` of an INT list previously produced an empty
 // string (the join helper only handled string elements) — the helper now renders each non-string
 // element to a packed string first. `join` results are also typed as strings so they print as text.
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

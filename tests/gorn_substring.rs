@@ -2,7 +2,7 @@
 //
 // `s.substring(a, b)` was an unknown method; it lowers to the shared Slice coll-op, which the native
 // backend already implements for packed strings (clamped to [0, len], empty when start > end).
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

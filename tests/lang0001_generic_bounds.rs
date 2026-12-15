@@ -1,6 +1,6 @@
 // Jade: generic upper bounds -- `fun f<T : Number>(x: T)` lets a constrained type param use // arithmetic and comparisons (erasure keeps the runtime unchanged; the bound is a check-time
 // capability). An unbounded T still cannot do arithmetic (correct, matches Kotlin).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn bounded_param_arithmetic() {

@@ -1,5 +1,5 @@
-use easy_lang_compiler::lang0002;
-use easy_lang_compiler::ssa::Interp;
+use easy_lang_frontends::lang0002;
+use easy_lang_frontends::ssa::Interp;
 
 fn interp(src: &str) -> Vec<String> {
     let p = lang0002::lower_ssa(src).unwrap();

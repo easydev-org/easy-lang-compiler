@@ -4,7 +4,7 @@
 // (a plain variable assign). Added `Stmt::FieldAssign` — parser (`base.field = e`), ownership checker
 // (mutates only a `mut` binding), and lowering (field_set on the record base, rebinding the var).
 // Reads (`p.x`) already worked.
-use easy_lang_compiler::{lang0002, ssa_native};
+use easy_lang_frontends::{lang0002, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

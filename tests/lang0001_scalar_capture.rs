@@ -1,7 +1,7 @@
 // Jade: scalar reference capture via boxing. A `var` scalar assigned inside a lambda is boxed into
 // a 1-element list (cell-backed, captured by reference), so writes propagate to the outer variable:
 // reads `c` -> `c[0]`, writes `c = e` -> `c[0] = e`.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn also_writes_outer_scalar() {

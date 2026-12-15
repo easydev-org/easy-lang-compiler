@@ -1,6 +1,6 @@
 // Opal's builtin-heavy programs (sum/min/max/sorted/enumerate/setops/strings/slicing/
 // result-helpers) lower to the canonical SSA IR and run on ssa::Interp — no stack IR.
-use easy_lang_compiler::{opal, ssa::Interp};
+use easy_lang_frontends::{opal, ssa::Interp};
 
 fn run(src: &str) -> Vec<String> {
     Interp::run_program(&opal::to_ssa(src).expect("opal->ssa")).unwrap()

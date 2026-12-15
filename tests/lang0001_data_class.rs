@@ -1,6 +1,6 @@
 // Jade: data class -- `data class Point(x: i64, y: i64)` auto-derives structural equality,
 // a Kotlin-style toString() ("Point(x=1, y=2)"), and copy(...) (full/empty/named/partial).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn positional_construction_and_fields() {

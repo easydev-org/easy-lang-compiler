@@ -1,7 +1,7 @@
 // Jade: scope functions -- `recv.let { x -> .. }` (like Kotlin's let): apply a function whose
 // parameter is the receiver, returning the body's value. The lambda parameter is bound to the
 // receiver's static type.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn let_on_int() {

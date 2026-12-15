@@ -1,4 +1,4 @@
-use easy_lang_compiler::{lang0000_ssa, ssa_native};
+use easy_lang_frontends::{lang0000_ssa, ssa_native};
 fn run_linux(src: &str) -> i32 {
     let p = lang0000_ssa::lower_ssa(src).expect("lower");
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");

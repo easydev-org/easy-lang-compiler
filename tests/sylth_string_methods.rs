@@ -5,7 +5,7 @@
 // Str-returning arm, so `let s: Str = x.trim()` was rejected ("expected Str, got Int") even though the
 // lowering returns STy::Str. Fix: trim/replace/upper/upper/lower/lowercase/join return Kind::Str.
 // `find`/`len` remain Int; chained string methods (`trim().upper()`) now propagate Str.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

@@ -6,7 +6,7 @@
 // a DictGet of a dict whose VALUES are dicts propagates the dict kind (dict_regs), and native now
 // also treats a ListGet whose base register is a KNOWN dict as a dict lookup. A dict-of-LIST
 // (`{"a":[10,20]}` -> `m["a"][0]`) is unaffected because the list value register is not a dict.
-use easy_lang_compiler::{lang0005, ssa_native};
+use easy_lang_frontends::{lang0005, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
@@ -24,7 +24,7 @@ fn native(src: &str, tag: &str) -> String {
 
 fn interp(src: &str) -> Vec<String> {
     let p = lang0005::compile_gorn(src).expect("gorn lower");
-    easy_lang_compiler::ssa::Interp::run_program(&p).expect("run")
+    easy_lang_frontends::ssa::Interp::run_program(&p).expect("run")
 }
 
 #[test]

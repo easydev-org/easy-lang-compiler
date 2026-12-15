@@ -5,7 +5,7 @@
 // `[T]` (no `; N`) this produced a zero-length array, so `let xs: [i64] = [1,2,3]` became `[]`
 // (interpreter) / garbage (native). Only `[T; N]` (with a size) should be zero-allocated; `[T]`
 // must fall through to parse its list-literal initializer.
-use easy_lang_compiler::{lang0004, ssa, ssa_native};
+use easy_lang_frontends::{lang0004, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

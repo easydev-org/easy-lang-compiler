@@ -2,7 +2,7 @@
 // mutating a captured list inside a lambda/higher-order body propagates to the outer variable.
 // This unlocks reference-style side effects (e.g. forEach writing into a captured list) and `also`
 // element mutations on the receiver.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn mutate_captured_list_in_for_each() {

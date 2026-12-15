@@ -4,7 +4,7 @@
 //   minByOrNull/maxByOrNull(lambda) -> element whose key(lambda) is smallest/largest (0 if empty)
 //   takeWhile(pred) -> longest prefix satisfying pred
 //   dropWhile(pred) -> the suffix after the first element that fails pred
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

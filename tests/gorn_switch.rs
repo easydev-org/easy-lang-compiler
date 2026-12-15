@@ -5,7 +5,7 @@
 // default: print(0) }` printed `10,20,0`. Fix: `switch` is lowered as an if/else chain comparing the
 // scrutinee (evaluated once) for equality against each case; `default` becomes the final else; each body
 // is its own scope. Verified on interpreter and native AOT.
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

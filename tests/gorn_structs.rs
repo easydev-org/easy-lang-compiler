@@ -2,7 +2,7 @@
 // backend"): declaration, `let p: Point;` + field set/read, struct literals `Point{x:3,y:4}`, and
 // `ref` struct parameters. Lowered to SSA records (new_rec/field_get/field_set in a ref cell).
 // Verified on the interpreter and native AOT.
-use easy_lang_compiler::{lang0004, ssa, ssa_native};
+use easy_lang_frontends::{lang0004, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     let p = lang0004::to_ssa(src).expect("gorn lower");

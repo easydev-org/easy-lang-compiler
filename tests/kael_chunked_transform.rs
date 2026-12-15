@@ -7,7 +7,7 @@
 //  * `chunked(n)` had no transform overload, and the lambda parameter was bound to the ELEMENT type
 //    instead of the CHUNK (list) type. Added the overload (map each chunk through the lambda) and
 //    bind the lambda parameter to `List<elem>`.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

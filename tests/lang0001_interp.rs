@@ -1,5 +1,5 @@
 // Jade: string interpolation -- "$name" and "${expr}" (Kotlin-style).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn interpolation_basics() {

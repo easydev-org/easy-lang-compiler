@@ -4,7 +4,7 @@
 // Previously `for (x in xs)` failed to parse ("for var, got `(`"): the parser only accepted a bare
 // identifier after `for`. Fix: accept an optional `(` before the loop variable (and an optional
 // `: Type` annotation, erased at runtime), closing the `)` before the body.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

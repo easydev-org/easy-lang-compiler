@@ -8,7 +8,7 @@
 //    (whose accumulator lost its str-list type on native, so the comparison fell back to integers).
 //  * `emit_list_sorted_native` now does a LEXICOGRAPHIC comparison when the element list is a string
 //    list (emit_str_cmp), emitted in a dedicated block so it doesn't straddle the sort's brif.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

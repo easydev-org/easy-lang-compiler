@@ -1,5 +1,5 @@
-use easy_lang_compiler::mica;
-use easy_lang_compiler::ssa::Interp;
+use easy_lang_frontends::mica;
+use easy_lang_frontends::ssa::Interp;
 
 fn interp(src: &str) -> Vec<String> {
     let p = mica::lower_ssa(src).unwrap();

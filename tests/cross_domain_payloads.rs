@@ -7,9 +7,9 @@
 // received struct prints correctly AND its fields are readable with `FieldGet`.
 //
 // These build the SSA directly (a frontend recv-then-`.` field read is a separate parse concern).
-use easy_lang_compiler::managed::GcPolicy;
-use easy_lang_compiler::nodule::Nodule;
-use easy_lang_compiler::ssa::{FnBuilder, Interp, ProgramBuilder};
+use easy_lang_frontends::managed::GcPolicy;
+use easy_lang_frontends::nodule::Nodule;
+use easy_lang_frontends::ssa::{FnBuilder, Interp, ProgramBuilder};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn run(recv: FnBuilder, send: FnBuilder, tag: &str) -> Vec<String> {
@@ -58,22 +58,22 @@ fn struct_crosses_domain_prints_whole() {
 fn list_crosses_domain_with_elements_readable() {
     let mut sb = FnBuilder::new("main", &[]);
     let a = sb.const_i64(10); let b = sb.const_i64(20); let c = sb.const_i64(30);
-    let lst = sb.coll_op(easy_lang_compiler::ssa::CollOp::NewList, &[a, b, c]);
+    let lst = sb.coll_op(easy_lang_frontends::ssa::CollOp::NewList, &[a, b, c]);
     let tor = sb.const_i64(0); sb.send_msg_to(tor, lst);
     let mut rb = FnBuilder::new("main", &[]);
     let got = rb.recv_msg();
     let zero = rb.const_i64(0); let one = rb.const_i64(1);
-    let e0 = rb.coll_op(easy_lang_compiler::ssa::CollOp::ListGet, &[got, zero]); rb.print(e0);
-    let e1 = rb.coll_op(easy_lang_compiler::ssa::CollOp::ListGet, &[got, one]); rb.print(e1);
+    let e0 = rb.coll_op(easy_lang_frontends::ssa::CollOp::ListGet, &[got, zero]); rb.print(e0);
+    let e1 = rb.coll_op(easy_lang_frontends::ssa::CollOp::ListGet, &[got, one]); rb.print(e1);
     assert_eq!(run(rb, sb, "r"), vec!["10".to_string(), "20".to_string()]);
 }
 
 #[test]
 fn dict_crosses_domain_with_lookup() {
     let mut sb = FnBuilder::new("main", &[]);
-    let m = sb.coll_op(easy_lang_compiler::ssa::CollOp::NewDict, &[]);
+    let m = sb.coll_op(easy_lang_frontends::ssa::CollOp::NewDict, &[]);
     let k = sb.const_i64(1); let v = sb.const_i64(99);
-    let m2 = sb.coll_op(easy_lang_compiler::ssa::CollOp::DictSet, &[m, k, v]);
+    let m2 = sb.coll_op(easy_lang_frontends::ssa::CollOp::DictSet, &[m, k, v]);
     sb.define("__m", m2);
     let tor = sb.const_i64(0);
     let mreg = sb.load("__m").unwrap();
@@ -81,7 +81,7 @@ fn dict_crosses_domain_with_lookup() {
     let mut rb = FnBuilder::new("main", &[]);
     let got = rb.recv_msg();
     let key = rb.const_i64(1);
-    let val = rb.coll_op(easy_lang_compiler::ssa::CollOp::DictGet, &[got, key]);
+    let val = rb.coll_op(easy_lang_frontends::ssa::CollOp::DictGet, &[got, key]);
     rb.print(val);
     assert_eq!(run(rb, sb, "r"), vec!["99".to_string()]);
 }

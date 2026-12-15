@@ -4,7 +4,7 @@
 // `5 & 3` failed to parse ("expected `)`, got `&`"). Added BinOp::{BitAnd,BitOr,BitXor,Shl,Shr} (SSA
 // interpreter + native Cranelift `band/bor/bxor/ishl/sshr` + wasm), lexer `<<`/`>>`, and parser levels
 // (or < xor < and < shift, above comparisons, below additive), with checker/lowering wiring.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

@@ -1,4 +1,4 @@
-use easy_lang_compiler::ssa::*;
+use easy_lang_frontends::ssa::*;
 
 fn sum_loop() -> Program {
     let mut f = FnBuilder::new("main", &[]);
@@ -20,7 +20,7 @@ fn sum_loop() -> Program {
 fn native_ssa_runs_loop_and_returns_55() {
     let p = sum_loop();
     // compile the function (no print wiring yet) and confirm the RETURN value is 55.
-    let code = easy_lang_compiler::ssa_native::compile_program(&p).expect("native");
+    let code = easy_lang_frontends::ssa_native::compile_program(&p).expect("native");
     let len = code.len();
     let ret: isize;
     unsafe {

@@ -8,7 +8,7 @@
 //   reduceIndexed { i, a, b -> .. }  -> seed = first element, index starts at 1
 //   foldIndexed(init) { i, a, b -> } -> fold with an explicit init
 //   flatMapIndexed { i, x -> list }  -> concatenated lists
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

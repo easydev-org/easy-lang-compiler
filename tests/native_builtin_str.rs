@@ -10,7 +10,7 @@
 //    conversion has no `Inst::Str` literal, so the ELF `need_data` check falsely concluded "no
 //    data segment needed" and omitted it — then `emit_int_to_str` wrote to an unmapped string heap
 //    and the binary SEGFAULTED. Fixed by counting `B::Str` as needing the data segment.
-use easy_lang_compiler::{lang0001, lang0002, ssa_native};
+use easy_lang_frontends::{lang0001, lang0002, ssa_native};
 
 fn native(id: &str, src: &str, tag: &str) -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};

@@ -1,6 +1,6 @@
 // Jade: `EnumName.values()` (and `.entries`) returns all variants as a list, enabling iteration,
 // indexing, and `len()` -- a core Kotlin enum capability.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn values_len() {

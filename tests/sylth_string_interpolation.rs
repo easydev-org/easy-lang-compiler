@@ -3,7 +3,7 @@
 // Previously `"n=\(n)"` printed the literal `n=\(n)` (no interpolation). Now a string containing
 // `\(..)` is split into literal + expression segments, each expression is stringified (B::Str) and
 // concatenated. Verified on interpreter and native AOT.
-use easy_lang_compiler::{lang0003, ssa, ssa_native};
+use easy_lang_frontends::{lang0003, ssa, ssa_native};
 
 fn interp(src: &str) -> String {
     let p = lang0003::lower_ssa(src).expect("lower");

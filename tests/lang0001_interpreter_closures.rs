@@ -1,7 +1,7 @@
 // Jade: the interpreter (the path used by `easyc --kael` and lang0001::run) fully supports closures,
 // generators and coroutines. This pins that the public execution path never silently routes through
 // the incomplete native AOT subset (which only covers scalar/record programs).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn interpreter_closure_call() {

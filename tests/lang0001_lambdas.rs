@@ -1,6 +1,6 @@
 // Jade: single-argument lambdas `{ x -> expr }` as first-class values, callable via f(arg),
 // capturing outer `val`s by value. (Kotlin-style closures; CallInd is 1-arg.)
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn lambda_literal_and_call() {

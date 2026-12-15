@@ -1,6 +1,6 @@
 // Jade: full nullable semantics -- null is a DISTINCT value, not the i64 sentinel 0,
 // so a real 0 is never mistaken for null.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn zero_is_not_null() {

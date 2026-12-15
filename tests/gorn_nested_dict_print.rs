@@ -7,7 +7,7 @@
 // the scalar printer, when it sees a bare pointer, probes that tag — a -2 means "dict", so it
 // recurses as `{k: v}` (depth-limited). Packed strings are excluded because a bare pointer's low
 // word is >= 4096 whereas a packed string's low word is a byte length < 4096.
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

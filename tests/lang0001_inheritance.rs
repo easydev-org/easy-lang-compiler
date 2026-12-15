@@ -1,7 +1,7 @@
 // Jade: single inheritance -- a struct extends ONE parent and inherits its fields and
 // methods; child literals supply inherited fields; methods can be overridden; the existing
 // __type dispatch picks the most-derived override.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn inherits_parent_fields() {

@@ -1,7 +1,7 @@
 // Gorn (Go-like) async/await: an `async func` returns its value as a task; `await f(args)` spawns it
 // as a task and waits for the result. Uses the shared SSA SpawnTask/Await ops. Verified on the
 // interpreter and native AOT.
-use easy_lang_compiler::{lang0004, ssa, ssa_native};
+use easy_lang_frontends::{lang0004, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     let p = lang0004::to_ssa(src).expect("gorn lower");

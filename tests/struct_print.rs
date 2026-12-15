@@ -9,7 +9,7 @@
 //     `record + field_index[f]*8`, in declaration order;
 //   * a program-wide fixpoint (`functions_returning_rec`) marks a call result as a rec-cell when its
 //     callee returns a struct, carrying the field-name list — so `print(f(...))` and wrappers work.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
@@ -62,7 +62,7 @@ fn struct_value_semantics_preserved() {
 // ---- Kael data classes print on native (record base directly, sorted fields, string __type) ----
 
 fn kael_native(src: &str, tag: &str) -> String {
-    use easy_lang_compiler::lang0001;
+    use easy_lang_frontends::lang0001;
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
     let p = lang0001::lower_ssa(src).expect("kael lower");
@@ -77,7 +77,7 @@ fn kael_native(src: &str, tag: &str) -> String {
 
 #[test]
 fn kael_data_class_prints_matching_interpreter() {
-    use easy_lang_compiler::lang0001;
+    use easy_lang_frontends::lang0001;
     let src = "data class P(x: i64, y: i64)\nfun main() { val p = P(3, 4)\nprintln(p) }";
     assert_eq!(lang0001::run(src).unwrap(), vec!["{__type: P, x: 3, y: 4}"]);
     assert_eq!(kael_native(src, "kdc"), "{__type: P, x: 3, y: 4}");

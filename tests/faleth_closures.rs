@@ -1,7 +1,7 @@
 // Faleth (systems tier) first-class closures: a capture-free lambda `|x| expr` bound to a variable
 // (`let f = |x| x * 2;`) is lifted to a top-level function and called indirectly (`f(21)`).
 // Verified on the interpreter and native AOT.
-use easy_lang_compiler::{lang0000_ssa, ssa, ssa_native};
+use easy_lang_frontends::{lang0000_ssa, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     let p = lang0000_ssa::lower_ssa(src).expect("faleth lower");

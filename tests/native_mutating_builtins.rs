@@ -4,7 +4,7 @@
 // and verified at the SSA level (interp==native), so no Opal/probe program that uses them needs to
 // be rejected. (Note: Opal's own native code path is independently incomplete/unexercised — no Opal
 // test targets AOT — so these are validated by building the IR directly, the way the backend sees it.)
-use easy_lang_compiler::{ir::B, ssa, ssa_native};
+use easy_lang_frontends::{ir::B, ssa, ssa_native};
 use ssa::{CollOp, FnBuilder, ProgramBuilder, Ty};
 use std::sync::atomic::{AtomicUsize, Ordering};
 

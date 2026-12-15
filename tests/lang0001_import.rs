@@ -1,6 +1,6 @@
 // Jade: a real module system -- `import std` (and std is included implicitly by default). The
 // std module is ordinary Jade source (extension functions), not VM builtins. Unknown modules error.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn std_is_implicit() {

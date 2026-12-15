@@ -3,7 +3,7 @@
 // Sylth only accepted the Rust-like `a..b` (half-open). Swift's canonical loop forms `0..<n`
 // (half-open) and `0...n` (inclusive) both failed to parse ("unexpected in expr: Sym(<)").
 // Now: `..` and `..<` are half-open; `...` is inclusive (lowered as hi+1 exclusive). interp==native.
-use easy_lang_compiler::{lang0003, ssa, ssa_native};
+use easy_lang_frontends::{lang0003, ssa, ssa_native};
 
 fn interp(src: &str) -> String {
     let p = lang0003::lower_ssa(src).expect("lower");

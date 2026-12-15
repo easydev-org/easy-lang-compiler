@@ -1,7 +1,7 @@
 // Sylth (Swift-like ARC/value) gains a real string value model: string literals + length and case/
 // trim/find/replace methods, wired through the shared SSA builtins. Previously Sylth's lexer skipped
 // string literals entirely ("strings unsupported in this core"); now `str` is a first-class value.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     lang0003::run(src).expect("run")

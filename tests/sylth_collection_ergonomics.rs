@@ -7,7 +7,7 @@
 //  * `xs.count` / `str.count` failed ("no field `count`"): Swift exposes length as a property.
 //    Added `.count`/`.length` -> length for list/str/map.
 //  * `xs.first` / `xs.last` failed for lists: added element properties (first element / last).
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

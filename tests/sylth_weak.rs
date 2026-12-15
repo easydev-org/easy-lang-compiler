@@ -15,7 +15,7 @@
 //
 // Each test below failed on the pre-refcount implementation (weak kept the target alive, so a
 // reassigned-away target stayed live=1 and its weak ref returned a stale field value).
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 
 fn interp(src: &str) -> Vec<String> { lang0003::run(src).expect("run") }
 fn rejected(src: &str) -> bool { lang0003::check(src).is_err() }

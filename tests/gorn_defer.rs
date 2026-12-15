@@ -5,7 +5,7 @@
 // a `defer <one statement>` records that statement's token range in a per-function shared stack; on
 // every `return` (and at function fall-through, when not already terminated) the registered statements
 // run in LIFO order on a clone of the current scope. Statement bounds are found structurally because // the lexer drops newlines (a statement ends at `;`, a balanced `(...)` call chain, or end of block).
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

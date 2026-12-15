@@ -1,7 +1,7 @@
 // Ruven (Rust-like) user-defined structs: `struct Point { x: i64, y: i64 }`, struct literals
 // `Point { x: 3, y: 4 }`, and field access `p.x`. Lowered to SSA records (new_rec/field_get).
 // Verified on the interpreter and native AOT.
-use easy_lang_compiler::{lang0002, ssa, ssa_native};
+use easy_lang_frontends::{lang0002, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     ssa::Interp::run_program(&lang0002::lower_ssa(src).expect("lower")).expect("run")

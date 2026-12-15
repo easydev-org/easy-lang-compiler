@@ -1,6 +1,6 @@
 // Jade: list `contains` migrated to the std prelude (Jade source), while string `contains`
 // keeps the string path. Type-aware dispatch lets the two same-named methods coexist.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn list_contains_via_prelude() {

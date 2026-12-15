@@ -1,5 +1,5 @@
 // Jade: ++ / -- increment/decrement statements (Kotlin-common; desugar to i = i +/- 1).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn increment_decrement() {

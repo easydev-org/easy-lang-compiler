@@ -6,7 +6,7 @@
 // inner struct kind and `o.i.v` fell back to the class/object path (`ObjGet` on a cell) instead of
 // chaining `field_get` into the inner record. Fix: `field_kind` also resolves STRUCT fields, so
 // `Expr::Field` returns the inner `K::Struct(ix)` and `o.i.v` reads the nested record correctly.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

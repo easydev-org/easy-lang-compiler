@@ -1,7 +1,7 @@
 // Kael (lang0001) `a..b` as a first-class IntRange value (Kotlin). Previously `1..5` was only
 // valid inside `for`, not as an expression valid to assign / chain. Now it lowers to a list
 // [a..=b] (B::Range) usable where a list is expected. interp==native.
-use easy_lang_compiler::{lang0001, ssa, ssa_native};
+use easy_lang_frontends::{lang0001, ssa, ssa_native};
 
 fn interp(src: &str) -> String { let p = lang0001::lower_ssa(src).expect("lower"); ssa::Interp::run_program(&p).expect("run").join(",") }
 fn native(src: &str, t: &str) -> String {

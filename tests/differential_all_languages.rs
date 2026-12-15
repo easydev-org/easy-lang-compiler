@@ -6,7 +6,7 @@
 // language, and the harness asserts interp == native for every language it can build. A shape that
 // a language cannot express (syntax) simply doesn't get a template — no false failures. This is the
 // long-term net that catches backend divergence across the whole family.
-use easy_lang_compiler::{lang0000_ssa, lang0001, lang0002, lang0003, lang0004, ssa, ssa_native};
+use easy_lang_frontends::{lang0000_ssa, lang0001, lang0002, lang0003, lang0004, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Rng(u64);
@@ -21,7 +21,7 @@ impl Rng {
 enum L { Faleth, Kael, Ruven, Sylth, Gorn }
 const ALL: &[L] = &[L::Faleth, L::Kael, L::Ruven, L::Sylth, L::Gorn];
 
-fn lower(lang: L, src: &str) -> Result<easy_lang_compiler::ssa::Program, String> {
+fn lower(lang: L, src: &str) -> Result<easy_lang_frontends::ssa::Program, String> {
     match lang {
         L::Faleth => lang0000_ssa::lower_ssa(src).map_err(|e| e.to_string()),
         L::Kael => lang0001::lower_ssa(src).map_err(|e| e.to_string()),

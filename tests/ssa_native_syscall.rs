@@ -1,4 +1,4 @@
-use easy_lang_compiler::{lang0000_ssa, ssa_native};
+use easy_lang_frontends::{lang0000_ssa, ssa_native};
 fn run_native(src: &str) -> i64 {
     let p = lang0000_ssa::lower_ssa(src).unwrap();
     let code = ssa_native::compile_program(&p).unwrap();

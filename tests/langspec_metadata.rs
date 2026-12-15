@@ -1,7 +1,7 @@
 // The single-source-of-truth language table: a language is identified by its `langNNNN` id, and its
 // display name / ident / extension come from `langspec::SPECS` — so renaming is a one-row edit.
-use easy_lang_compiler::langspec;
-use easy_lang_compiler::plugin::Language;
+use easy_lang_frontends::langspec;
+use easy_lang_frontends::plugin::Language;
 
 #[test]
 fn spec_table_resolves_by_id_ident_ext_and_display() {
@@ -18,8 +18,8 @@ fn spec_table_resolves_by_id_ident_ext_and_display() {
 
 #[test]
 fn plugin_metadata_comes_from_table() {
-    let p: Box<dyn Language> = easy_lang_compiler::langspec::spec("lang0002")
-        .map(|_| easy_lang_compiler::lang0002::plugin())
+    let p: Box<dyn Language> = easy_lang_frontends::langspec::spec("lang0002")
+        .map(|_| easy_lang_frontends::lang0002::plugin())
         .unwrap();
     assert_eq!(p.id(), "lang0002");
     assert_eq!(p.display(), "Ruven");   // from the table, not hard-coded in the impl

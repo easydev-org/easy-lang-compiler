@@ -7,12 +7,12 @@
 //   * an Ok arrives with isOk=true and its payload intact;
 //   * multiple Results keep FIFO order and independent tags;
 //   * a domain is isolated (a Result sent to one receiver doesn't appear in another).
-use easy_lang_compiler::managed::GcPolicy;
-use easy_lang_compiler::nodule::Nodule;
-use easy_lang_compiler::ir::{B, };
-use easy_lang_compiler::ssa::{FnBuilder, Interp, ProgramBuilder, Ty};
+use easy_lang_frontends::managed::GcPolicy;
+use easy_lang_frontends::nodule::Nodule;
+use easy_lang_frontends::ir::{B, };
+use easy_lang_frontends::ssa::{FnBuilder, Interp, ProgramBuilder, Ty};
 
-fn program(f: FnBuilder) -> easy_lang_compiler::ssa::Program {
+fn program(f: FnBuilder) -> easy_lang_frontends::ssa::Program {
     let mut pb = ProgramBuilder::new(); pb.add(f.finish()); pb.build().unwrap()
 }
 

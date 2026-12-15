@@ -1,6 +1,6 @@
 // Jade: multi-module std. `abs/min/max` are now Jade source in the always-imported `std` module
 // (no longer VM builtins), and a second opt-in module `math` (import math) provides gcd/clamp.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn abs_min_max_are_jade_std() {

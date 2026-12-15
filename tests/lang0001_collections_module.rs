@@ -1,6 +1,6 @@
 // Jade: a third std module `import collections` providing extra higher-order list operators written
 // in Jade: scan, takeWhile, dropWhile, partition (returns a Partition struct), countBy.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn scan_running_accumulation() {

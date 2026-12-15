@@ -2,7 +2,7 @@
 // *parameter*). Moving them to builtins means the key lambda is an inline lambda that CallInd can
 // statically resolve, so they now run on native AOT and wasm (previously "Apply on non-static
 // closure"). Also fixed: the sort's `&&` guard must not index arr[-1]/call the key on a Unit, because // the interpreter's `&&` is not short-circuiting.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 
 fn nat(src: &str) -> Vec<String> {
     use std::sync::atomic::{AtomicUsize, Ordering};

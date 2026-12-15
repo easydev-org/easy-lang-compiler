@@ -4,7 +4,7 @@
 // so an operation the wasm backend lacked (e.g. list `lastIndexOf` -> LastIndex) produced a wrong
 // value with no signal. The fallback now returns a compile error, so an unsupported operation is a
 // clear failure (mirroring the native/interpreted "outside subset" behaviour).
-use easy_lang_compiler::{lang0001, ssa_wasm};
+use easy_lang_frontends::{lang0001, ssa_wasm};
 
 #[test]
 fn unimplemented_builtin_is_a_compile_error() {

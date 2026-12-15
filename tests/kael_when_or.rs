@@ -4,7 +4,7 @@
 // Previously `when { x < 0, x > 100 -> 0 ... }` failed to parse ("expected `{`, got `,`"). Fix: after
 // the first condition, consume `, cond` repeats and fold them into `||`, so the arm's condition is the
 // disjunction.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

@@ -2,7 +2,7 @@
 // core languages, wired to the shared SSA builtins + inline loops so interpreter and native AOT
 // agree. (Gorn's untyped IR does not yet track list-of-list element types, so zip/enumerate results
 // are covered here via len(); reading a pair's inner element is a documented follow-up.)
-use easy_lang_compiler::{lang0004, ssa, ssa_native};
+use easy_lang_frontends::{lang0004, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     let p = lang0004::to_ssa(src).expect("gorn lower");

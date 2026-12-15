@@ -1,7 +1,7 @@
 // Gorn (Go-like) string methods — the shared SSA string builtins (upper/lower/trim/find/replace/split)
 // exposed on Gorn's surface, so its stdlib breadth catches up. Verified on the interpreter and native
 // AOT (same B:: builtins as every language).
-use easy_lang_compiler::{lang0004, ssa, ssa_native};
+use easy_lang_frontends::{lang0004, ssa, ssa_native};
 
 fn run_interp(src: &str) -> Vec<String> {
     let p = lang0004::to_ssa(src).expect("gorn lower");

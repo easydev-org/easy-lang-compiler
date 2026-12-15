@@ -1,7 +1,7 @@
 // Sylth (Swift-like) collections: list literals `[a, b, c]`, indexing `xs[i]`, and methods
 // len/get/first/last/sum/min/max/contains/indexOf/reversed, lowered to the shared SSA
 // CollOp/Append builtins so the ARC interpreter and native AOT agree.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     lang0003::run(src).expect("run")

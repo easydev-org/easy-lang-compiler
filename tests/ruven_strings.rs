@@ -1,7 +1,7 @@
 // Ruven (Rust-like, ownership) gains method-call syntax + string methods (upper/lower/trim/find/
 // replace) wired to the shared SSA builtins — closing the "no method syntax" gap so Ruven's string
 // breadth catches up. Verified on the owning interpreter, the SSA pipeline, and native AOT.
-use easy_lang_compiler::{lang0002, ssa, ssa_native};
+use easy_lang_frontends::{lang0002, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     ssa::Interp::run_program(&lang0002::lower_ssa(src).expect("lower")).expect("run")

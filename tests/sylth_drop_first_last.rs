@@ -3,7 +3,7 @@
 // Both were unknown. `dropFirst()` returns elements [1..len); `dropLast()` returns [0..len-1)
 // (empty when the source is empty). Built with an Append loop like take/drop — the native Slice op
 // only handles strings, so slicing through it produced empty results on native.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

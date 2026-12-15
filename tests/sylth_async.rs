@@ -1,7 +1,7 @@
 // Sylth (Swift-like) async/await: an `async func` returns its value as a task; `await f(args)` spawns
 // it as a task and waits for the result. Uses the shared SSA SpawnTask/Await ops. Verified on the ARC
 // interpreter and native AOT.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     lang0003::run(src).expect("run")

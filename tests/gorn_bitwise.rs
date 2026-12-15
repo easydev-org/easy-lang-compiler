@@ -4,7 +4,7 @@
 // (Gorn→Flint) lexer rejected `^` outright ("unexpected byte 0x5e"), so `12 ^ 10` was a parse error.
 // Added the operators in both lexers plus a bitwise precedence level (| < ^ < & < shift) between the
 // additive and comparison levels, lowering to the shared BinOp::* bitwise ops.
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

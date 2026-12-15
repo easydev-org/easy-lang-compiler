@@ -1,7 +1,7 @@
 // Jade: object singletons -- `object Config { val x = ..; fun f().. }` with static member
 // access `Config.x` / `Config.f(...)`. `val`s are inlined at use; `fun`s lower to top-level
 // `__obj_<obj>_<name>` functions.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn object_val_members() {

@@ -3,7 +3,7 @@
 // These were missing from the checker (the lowering already had `min`/`max`/`join` builtins):
 // `reduce(init) { .. }` -> fold; `min()`/`max()` -> MinList/MaxList; `joined(separator: s)` -> Join
 // (`joined` is the Swift spelling, `join` the family alias). Verified on interpreter + native.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

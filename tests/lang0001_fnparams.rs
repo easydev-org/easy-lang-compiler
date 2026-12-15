@@ -1,6 +1,6 @@
 // Jade: function-typed parameters `f: (T) -> U` let the JS-source std prelude express generic
 // higher-order helpers (sumBy / anyMatch) written directly in Jade, calling the lambda as f(x).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn function_typed_param_applied() {

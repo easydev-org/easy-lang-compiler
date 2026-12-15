@@ -5,7 +5,7 @@
 // add `Stmt::Break` / `Stmt::Continue`, parse `break;` / `continue;`, accept them in the checker, and
 // lower to the SSA builder's `break_loop` / `continue_loop` (which jump to the innermost loop's exit /
 // head, threading the loop's live variables). Verified on the interpreter and native AOT.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

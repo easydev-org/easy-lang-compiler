@@ -5,7 +5,7 @@
 // so `let ks: [Str] = m.keys()` was rejected ("expected List, got Int") even though the lowering
 // produces a real list. Fix: keys/values return Kind::List. (Int-keyed keys/values — the common
 // numeric case — index correctly on native; string-key element printing remains a display concern.)
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

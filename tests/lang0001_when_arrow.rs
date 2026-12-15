@@ -1,6 +1,6 @@
 // Jade: Kotlin-style `when` arms -- `value -> expr` and multi-value `a, b -> expr`,
 // alongside the existing `value { expr }` form.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn when_arrow_arms() {

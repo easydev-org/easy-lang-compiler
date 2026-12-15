@@ -1,6 +1,6 @@
 // Jade: `sorted()` for [i64] migrated to the Jade std prelude (insertion sort in Jade), and list
 // `+` now yields a fresh, MUTABLE list (so a sorted() copy doesn't mutate the source).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn sorted_via_prelude() {

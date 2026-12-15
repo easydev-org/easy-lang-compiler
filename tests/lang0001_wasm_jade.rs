@@ -3,7 +3,7 @@
 // windowed/associate/zipWithNext/groupBy/distinct/indexOf/contains) and the collection properties
 // (.size/.isEmpty). Fixes exercised: static-closure resolution across blocks (pre-scan), reachability
 // stubbing of unreachable higher-order helpers, and the i64.rem_s opcode (was div_u).
-use easy_lang_compiler::{lang0001, ssa_wasm};
+use easy_lang_frontends::{lang0001, ssa_wasm};
 
 fn have_node() -> bool {
     std::process::Command::new("node").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)

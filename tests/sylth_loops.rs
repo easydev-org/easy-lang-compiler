@@ -1,6 +1,6 @@
 // Sylth (Swift-like) for-range loops: `for i in lo..hi { }` lowered to a while_loop counter.
 // Interpreter + native AOT agree.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 
 fn interp(src: &str) -> Vec<String> { lang0003::run(src).expect("run") }
 fn native(src: &str) -> String {

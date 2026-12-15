@@ -1,6 +1,6 @@
 # Architecture & repo-split plan (dependency map before surgery)
 
-This document is the **pre-split dependency map** of the single `easy-lang-compiler` crate.
+This document is the **pre-split dependency map** of the single `easy-lang-frontends` crate.
 It exists so we split along *real* boundaries, not guessed ones. Every arrow below was measured
 from the actual `crate::` references in the source, not from intent.
 
@@ -195,7 +195,11 @@ but one atomic commit can still cross crate boundaries while edges are being cut
   `backend_common` (shared provenance analysis), `ssa_native` (cranelift -> easyos ELF), and
   `ssa_wasm` (wasm codegen). Root re-exports all three by name. `tests/native_builtin_coverage.rs`
   now reads the moved `ssa_native.rs` path.
-- Last crate to promote: `easyc` (driver + frontends).
+- ✅ **Root crate renamed to `easy-lang-frontends`** (`crates/` layout unchanged): package
+  `easy-lang-frontends`, lib `easy_lang_frontends`; the `easyc` binary stays in the same package
+  (`src/main.rs`). All `easy_lang_compiler::*` imports (845 refs across tests/src/sdk) became
+  `easy_lang_frontends::*`. The **git repo name stays `easy-lang-compiler`** (only the crate was
+  renamed). This completes the crate split: ir / abi / runtime / backends / frontends(+easyc).
   (`src/runtime/` + `host` + `elf`), `easy-lang-backends` (`backend_common` + `ssa_native` +
   `ssa_wasm`), then `easyc` (driver + frontends). Each promotion = real `Cargo.toml` + `pub use`
   shim, verified by the 1762-test suite.

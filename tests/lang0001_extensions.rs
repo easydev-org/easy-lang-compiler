@@ -1,7 +1,7 @@
 // Jade: extension functions -- `fun Recv.name(...) { ... }` add methods to existing types
 // (String/Int/struct) without modifying them. `recv.name(...)` lowers to a mangled call with
 // the receiver as the first argument; works with args, defaults, and custom receivers.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn string_extension() {

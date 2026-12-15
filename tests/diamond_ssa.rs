@@ -1,5 +1,5 @@
-use easy_lang_compiler::diamond;
-use easy_lang_compiler::ssa::Interp;
+use easy_lang_frontends::diamond;
+use easy_lang_frontends::ssa::Interp;
 
 fn interp(src: &str) -> Vec<String> {
     let p = diamond::lower_ssa(src).unwrap();

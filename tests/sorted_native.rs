@@ -5,7 +5,7 @@
 // `s[0]` indexing dereferenced a null pointer (SIGSEGV, empty output). Fix: `emit_list_sorted_native`
 // copies the input into a fresh heap list then insertion-sorts it ascending, so `s[0..]` indexes a
 // real sorted list. Works for Sylth (and Kael, whose `.sorted()` also reaches this builtin).
-use easy_lang_compiler::{lang0001, lang0003, ssa_native};
+use easy_lang_frontends::{lang0001, lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

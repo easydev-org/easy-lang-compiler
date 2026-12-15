@@ -2,7 +2,7 @@
 // `|x| expr` / `|acc, x| expr`, lowered INLINE (a loop) rather than through closure machinery, so
 // both the interpreter and native AOT agree. This closes the last big gap vs Kael (which had
 // map/filter/fold only).
-use easy_lang_compiler::{lang0002, ssa, ssa_native};
+use easy_lang_frontends::{lang0002, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     ssa::Interp::run_program(&lang0002::lower_ssa(src).expect("lower")).expect("run")

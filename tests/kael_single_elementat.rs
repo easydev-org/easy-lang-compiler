@@ -5,7 +5,7 @@
 // All implemented as frontend SSA (single/elementAt via an index guard; sortedDescending as
 // Sorted + Reversed). Note: like `sorted()`, descending string sort relies on the same string-compare
 // path (out of scope for this fix; ints are covered).
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

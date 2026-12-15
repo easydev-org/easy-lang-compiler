@@ -1,6 +1,6 @@
 // Jade: exhaustive `when` over enums -- omitting `else` is allowed when every variant is covered;
 // a missing variant is a compile error; non-enum subjects still require `else`.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn exhaustive_enum_when() {

@@ -2,7 +2,7 @@
 // `fun id<T>(x: T) -> T` and `struct Box<T> { v: T }`; `Box<i64>` / `S<str>` applications.
 // The runtime is dynamically tagged (SVal), so type params are erased to wildcards at check
 // time: they accept any concrete type while still catching structural mismatches.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn generic_identity_function() {

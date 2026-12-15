@@ -5,7 +5,7 @@
 // lower to the shared OkNew/ErrNew builtins (a tag+payload block), and `isOk`/`isErr`/`unwrap`/
 // `unwrapOr` lower to the Result builtins, with lang0005 accepting the methods on a variable receiver.
 // Verified on interpreter and native AOT.
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

@@ -2,8 +2,8 @@
 // docs/abi-v1.md. If any of these change, the canonical cross-language layout changed and every
 // family language's boundary agreement breaks. Do NOT edit these numbers to make a change pass:
 // fix the layout, or bump to ABI v2 with a migration story. This is the "frozen v1" contract.
-use easy_lang_compiler::abi;
-use easy_lang_compiler::types::{Type, TypeEnv};
+use easy_lang_frontends::abi;
+use easy_lang_frontends::types::{Type, TypeEnv};
 
 fn i(bits: u8, signed: bool) -> Type { Type::Int { bits, signed } }
 
@@ -61,7 +61,7 @@ fn result_layouts() {
 
 #[test]
 fn enum_is_u32_tag() {
-    let env = easy_lang_compiler::schema::parse("enum E { A, B, C }").unwrap();
+    let env = easy_lang_frontends::schema::parse("enum E { A, B, C }").unwrap();
     let l = abi::layout_of(&env, &Type::Named("E".into())).unwrap();
     assert_eq!((l.size, l.align), (4, 4));
 }
@@ -69,7 +69,7 @@ fn enum_is_u32_tag() {
 #[test]
 fn struct_field_offsets_and_total() {
     // id@0(8), flag@8(1), name aligned to 8 @16(16) -> end 32, align 8
-    let env = easy_lang_compiler::schema::parse("struct U { id: i64, flag: bool, name: str }").unwrap();
+    let env = easy_lang_frontends::schema::parse("struct U { id: i64, flag: bool, name: str }").unwrap();
     let u = abi::struct_layout(&env, "U", &mut Vec::new()).unwrap();
     assert_eq!(u.fields[0], ("id".to_string(), 0, Type::I64));
     assert_eq!(u.fields[1].1, 8, "flag @8");
@@ -80,7 +80,7 @@ fn struct_field_offsets_and_total() {
 #[test]
 fn nested_struct_aligns_and_strides() {
     // Inner: a@0(8), b@8(1) -> size 16 align 8. Outer: x@0(1), inner aligned 8 @8 -> size 24 align 8.
-    let env = easy_lang_compiler::schema::parse(
+    let env = easy_lang_frontends::schema::parse(
         "struct Inner { a: i64, b: bool } struct Outer { x: bool, inner: Inner }").unwrap();
     let outer = abi::struct_layout(&env, "Outer", &mut Vec::new()).unwrap();
     assert_eq!(outer.fields[0].1, 0);
@@ -91,7 +91,7 @@ fn nested_struct_aligns_and_strides() {
 #[test]
 fn size_is_multiple_of_align_everywhere() {
     // Invariant (§3): every layout's size is a multiple of its align (enables tight array strides).
-    let env = easy_lang_compiler::schema::parse(
+    let env = easy_lang_frontends::schema::parse(
         "struct A { a: i64, b: u8, c: u16 } struct B { x: bool, y: A, z: [i64] } enum E { P, Q }").unwrap();
     let mut tys = vec![
         Type::Bool, Type::Str, Type::I64, Type::U64,
@@ -120,7 +120,7 @@ fn float_layouts_f32_f64() {
 #[test]
 fn struct_with_floats_fields_offsets() {
     // struct F { a: f32, b: f64, c: i32 } -> a@0(4), b aligned 8 @8(8), c @16(4) -> size 24 align 8
-    let env = easy_lang_compiler::schema::parse("struct F { a: f32, b: f64, c: i32 }").unwrap();
+    let env = easy_lang_frontends::schema::parse("struct F { a: f32, b: f64, c: i32 }").unwrap();
     let f = abi::struct_layout(&env, "F", &mut Vec::new()).unwrap();
     assert_eq!(f.fields[0].1, 0);
     assert_eq!(f.fields[1].1, 8);
@@ -139,7 +139,7 @@ fn handle_is_opaque_u64_8_8() {
 #[test]
 fn struct_with_handle_field() {
     // struct H { id: i64, res: handle } -> id@0(8), res@8(8) -> size 16 align 8
-    let env = easy_lang_compiler::schema::parse("struct H { id: i64, res: handle }").unwrap();
+    let env = easy_lang_frontends::schema::parse("struct H { id: i64, res: handle }").unwrap();
     let h = abi::struct_layout(&env, "H", &mut Vec::new()).unwrap();
     assert_eq!(h.fields[0].1, 0);
     assert_eq!(h.fields[1].1, 8);

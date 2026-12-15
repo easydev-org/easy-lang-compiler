@@ -1,7 +1,7 @@
 // Faleth (systems tier) async/await: an `async fn` returns its value as a task; `await f(args)` spawns
 // it as a task and waits for the result. Uses the shared SSA SpawnTask/Await ops. Verified on the
 // interpreter and native AOT. With this, all five core languages have async/await.
-use easy_lang_compiler::{lang0000_ssa, ssa, ssa_native};
+use easy_lang_frontends::{lang0000_ssa, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     let p = lang0000_ssa::lower_ssa(src).expect("faleth lower");

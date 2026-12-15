@@ -1,7 +1,7 @@
 // Jade: `takeIf` / `takeUnless` scope functions (Kotlin) -- `recv.takeIf { p -> .. }` returns recv
 // when p(recv) is true, else null; `takeUnless` is the negation. The result is nullable, so it pairs
 // naturally with `?:` / `?.`.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn take_if_true_returns_receiver() {

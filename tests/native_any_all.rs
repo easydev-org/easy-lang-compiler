@@ -5,7 +5,7 @@
 // `xs.any(|x| ..)` were already lowered inline by the frontend and were fine.) Now native folds
 // the list: any = OR of (elem != 0), all = AND of (elem != 0) — matching the interpreter's
 // truthiness over int elements.
-use easy_lang_compiler::{lang0002, ssa, ssa_native};
+use easy_lang_frontends::{lang0002, ssa, ssa_native};
 
 fn interp(src: &str) -> String {
     let p = lang0002::lower_ssa(src).expect("lower");

@@ -1,8 +1,8 @@
 // The canonical cross-language string ABI is a (ptr:u64, len:u64) pair = 16 bytes, align 8, defined
 // once in src/abi.rs. This pins it so every family language (Flint [len][bytes], Jade/wasm packed
 // registers, the interpreter) agrees at any boundary. See docs/strings-abi.md.
-use easy_lang_compiler::abi;
-use easy_lang_compiler::types::{Type, TypeEnv};
+use easy_lang_frontends::abi;
+use easy_lang_frontends::types::{Type, TypeEnv};
 
 #[test]
 fn str_abi_is_ptr_len_16_bytes() {

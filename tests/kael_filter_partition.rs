@@ -7,7 +7,7 @@
 //   rewritten to element accessors (a struct field of the same name is unaffected), and the
 //   list-of-list inference now follows a `ListGet` of a list-of-lists across blocks (and a ref-cell
 //   holding a list), so the inner lists print as lists.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

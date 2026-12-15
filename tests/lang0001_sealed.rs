@@ -1,6 +1,6 @@
 // Jade: sealed hierarchies -- `sealed struct Base` restricts subclasses to the same file and
 // enables exhaustive `when(x) { is A -> ..; is B -> .. }` (no `else` needed when all covered).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn sealed_exhaustive_when() {

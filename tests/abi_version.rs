@@ -1,7 +1,7 @@
 // ABI v1 version handshake — the library descriptor carries `abi_version: MAJOR.MINOR`, return
 // types are honored (not hard-coded i64), and a host can verify compatibility before linking
 // (same data-layout MAJOR required; minor is additive). See docs/abi-v1.md §5/§6.
-use easy_lang_compiler::library::{self, ABI_MAJOR, ABI_MINOR, AbiCompatError, AbiTy};
+use easy_lang_frontends::library::{self, ABI_MAJOR, ABI_MINOR, AbiCompatError, AbiTy};
 
 const LIB: &str = "
     struct Counter { n: i64 }
@@ -13,7 +13,7 @@ const LIB: &str = "
 
 #[test]
 fn descriptor_has_version_and_sizes_types() {
-    let prog = easy_lang_compiler::frontend::parse(LIB).unwrap();
+    let prog = easy_lang_frontends::frontend::parse(LIB).unwrap();
     let abi = library::library_abi(&prog);
     let text = abi.render("counter");
     // version line present and parseable
@@ -27,7 +27,7 @@ fn descriptor_has_version_and_sizes_types() {
 
 #[test]
 fn abi_ty_classifies_return_types() {
-    let prog = easy_lang_compiler::frontend::parse(LIB).unwrap();
+    let prog = easy_lang_frontends::frontend::parse(LIB).unwrap();
     let abi = library::library_abi(&prog);
     let ok = abi.functions.iter().find(|f| f.name == "counter_ok").unwrap();
     assert_eq!(ok.ret, AbiTy::Bool);
@@ -38,7 +38,7 @@ fn abi_ty_classifies_return_types() {
 
 #[test]
 fn host_accepts_same_major_and_rejects_different_major() {
-    let prog = easy_lang_compiler::frontend::parse(LIB).unwrap();
+    let prog = easy_lang_frontends::frontend::parse(LIB).unwrap();
     let abi = library::library_abi(&prog);
     // host at/above the library's minor is compatible (additive minor)
     assert!(abi.check_compatible(ABI_MAJOR, ABI_MINOR).is_ok());
@@ -57,7 +57,7 @@ fn host_accepts_same_major_and_rejects_different_major() {
 
 #[test]
 fn descriptor_carries_per_value_sizes() {
-    let prog = easy_lang_compiler::frontend::parse(LIB).unwrap();
+    let prog = easy_lang_frontends::frontend::parse(LIB).unwrap();
     let abi = library::library_abi(&prog);
     let text = abi.render("counter");
     // i64 and Counter{n:i64} are both 8 bytes; bool is 1.
@@ -71,7 +71,7 @@ fn descriptor_carries_per_value_sizes() {
 #[test]
 fn size_drift_is_detected_before_link() {
     // Descriptor from the original Counter { n: i64 }.
-    let orig = easy_lang_compiler::frontend::parse(LIB).unwrap();
+    let orig = easy_lang_frontends::frontend::parse(LIB).unwrap();
     let desc = library::library_abi(&orig).render("counter");
     // Same source -> no drift.
     assert!(library::check_size_drift(&desc, &orig).is_empty());
@@ -82,7 +82,7 @@ fn size_drift_is_detected_before_link() {
         export fn counter_inc(c: ref Counter, by: i64) -> i64 { c.n = c.n + by; return c.n; }
         export fn counter_ok() -> bool { return true; }
     ";
-    let changed = easy_lang_compiler::frontend::parse(changed_src).unwrap();
+    let changed = easy_lang_frontends::frontend::parse(changed_src).unwrap();
     let drift = library::check_size_drift(&desc, &changed);
     assert!(!drift.is_empty(), "must detect struct-layout change");
     assert!(drift.iter().any(|d| d.contains("counter_inc") && d.contains("@16")),
@@ -93,8 +93,8 @@ fn size_drift_is_detected_before_link() {
 fn additive_minor_semantics() {
     // A library at 1.1 (f32/f64/handle added additively) is usable by hosts at minor >= 1,
     // rejected by a 1.0 host that predates those types, and the major must match.
-    use easy_lang_compiler::library::{AbiCompatError, LibraryAbi};
-    let prog = easy_lang_compiler::frontend::parse(LIB).unwrap();
+    use easy_lang_frontends::library::{AbiCompatError, LibraryAbi};
+    let prog = easy_lang_frontends::frontend::parse(LIB).unwrap();
     let mut abi = library::library_abi(&prog);
     abi.major = 1; abi.minor = 1;
     assert!(abi.check_compatible(1, 1).is_ok(), "host 1.1 == lib 1.1");

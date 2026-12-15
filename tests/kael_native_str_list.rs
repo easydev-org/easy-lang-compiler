@@ -17,7 +17,7 @@
 //     header load so a packed string is never dereferenced as a pointer (that segfaulted
 //     `str-list.filter { it.length > 2 }`).
 // interp==native throughout.
-use easy_lang_compiler::{lang0001, ssa, ssa_native};
+use easy_lang_frontends::{lang0001, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

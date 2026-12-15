@@ -1,7 +1,7 @@
 // Jade: `&&`/`||` now short-circuit. The right operand is not evaluated when the left already
 // decides the result -- so `j > 0 && r[j-1] > r[j]` and `j <= 0 || r[j-1] > r[j]` are safe at
 // j == 0 (no out-of-range access), without nested-if workarounds.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn and_or_truth_tables() {

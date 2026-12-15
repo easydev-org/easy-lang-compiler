@@ -4,7 +4,7 @@
 //   infix level that lowers to `__pair(a, b)`, so `associate { it to it*10 }`, `3 to 30`, etc. work.
 // * `groupingBy { }.eachCount()` was unknown. groupingBy lowers like groupBy (Map<K, List>), and
 //   eachCount() rebuilds a Map<K, Int> of group sizes.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

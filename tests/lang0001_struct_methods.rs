@@ -1,6 +1,6 @@
 // Jade: struct member methods -- defined inside `struct`, with `self` bound to the receiver,
 // called as `value.method(args)`. Lowered to mangled `Struct_method(self, ...)` functions.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn method_no_args() {

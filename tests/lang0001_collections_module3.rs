@@ -4,7 +4,7 @@
 //     Kotlin's Map.size); a STRUCT field named `size` is NOT hijacked (the receiver type disambiguates);
 //   * `zipWithNext()` -> [(T,T)] adjacent pairs;
 //   * Map `.size`/`.isEmpty`/`.isNotEmpty` for groupBy/associateBy results.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 fn run(src: &str) -> Vec<String> { lang0001::run(src).unwrap() }
 

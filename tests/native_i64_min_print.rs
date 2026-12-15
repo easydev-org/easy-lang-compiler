@@ -6,7 +6,7 @@
 // with UNSIGNED div/rem (the abs bit-pattern of MIN is 2^63 unsigned). This test pins it.
 //
 // It also checks the i64::MIN -> string conversion path (`emit_int_to_str`) which shared the bug.
-use easy_lang_compiler::{lang0001, ssa, ssa_native};
+use easy_lang_frontends::{lang0001, ssa, ssa_native};
 
 fn native(src: &str, tag: &str) -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};

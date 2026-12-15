@@ -1,6 +1,6 @@
 // Jade: subject-less `when { cond -> expr ... else -> expr }` -- the idiomatic Kotlin
 // replacement for if/else-if chains. First true condition wins; conditions must be bool.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn subjectless_when_conditions() {

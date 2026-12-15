@@ -12,7 +12,7 @@
 //
 // The five CORE frontends (Faleth/Kael/Ruven/Sylth/Gorn) only emit builtins the native backend
 // handles, so the rejection never affects them (full core suite stays green).
-use easy_lang_compiler::{opal, ssa, ssa_native};
+use easy_lang_frontends::{opal, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

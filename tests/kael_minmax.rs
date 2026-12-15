@@ -2,7 +2,7 @@
 //
 // `[3,1,2].minOrNull()` was unknown. It lowers to the shared MinList/MaxList builtins (nullable
 // result; an empty list gives the null/0 marker). `min`/`max` are accepted as aliases.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

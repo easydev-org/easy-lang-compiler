@@ -1,6 +1,6 @@
 // Jade: a fourth std module `import strings` with Jade-source string helpers:
 // isBlank, capitalize, repeatTimes, padStart, padEnd.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn is_blank() {

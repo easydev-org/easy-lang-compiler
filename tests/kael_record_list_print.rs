@@ -5,7 +5,7 @@
 // a list whose elements are records (a NewList of records, or an empty NewList that only has record
 // values appended) is now recognised and printed element-by-element as `{f: v, ..}` (each element is
 // an independent heap copy, deep-copied at Append time, so no aliasing).
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

@@ -5,7 +5,7 @@
 // call path fixed in `tests/kael_higher_order.rs`: before the fix they failed to parse (implicit
 // `it`), failed to check, or crashed the native backend ("Apply on non-static closure"). Now they
 // parse, type-check, and run to the same results on interpreter and AOT.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

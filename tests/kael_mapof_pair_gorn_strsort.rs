@@ -6,7 +6,7 @@
 //   str-list tracking didn't propagate through Sorted/Reversed. It now does (element type is
 //   unchanged). NOTE: the native insertion sort still compares by the packed word (not lexicographic
 //   for strings), so string ORDER may differ from the interpreter; only printing/typing is asserted.
-use easy_lang_compiler::{lang0001, lang0005, ssa_native};
+use easy_lang_frontends::{lang0001, lang0005, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn kael_native(src: &str, tag: &str) -> String {

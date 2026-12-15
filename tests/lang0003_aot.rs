@@ -1,7 +1,7 @@
 // Quartz (Swift-like ARC / value semantics). Its signature mechanism is ARC: `class` = reference
 // with refcount, `struct` = VALUE type copied on assignment. The value-semantics half is observable
 // on the AOT backend: struct copies must be independent, so `a.x` stays 3 while `b.x` becomes 9.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 
 fn run_native_out(src: &str) -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};

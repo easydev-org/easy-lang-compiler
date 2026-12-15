@@ -1,7 +1,7 @@
 // Calling-convention contract (docs/abi-v1.md §5): 64-bit SysV — scalars (i64/bool) by value in
 // registers, structs passed BY POINTER. This exercises a real multi-arg call + a struct-by-pointer
 // call through the native backend and asserts the numeric result (so a wrong convention would show).
-use easy_lang_compiler::{lang0000_ssa, ssa_native};
+use easy_lang_frontends::{lang0000_ssa, ssa_native};
 
 fn run_native(src: &str) -> i32 {
     use std::sync::atomic::{AtomicUsize, Ordering};

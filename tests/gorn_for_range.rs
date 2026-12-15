@@ -5,7 +5,7 @@
 // token, and the for-loop detects a top-level `..` in the `in` expression and lowers it as a numeric
 // range loop (i = lo; while i < hi { body; i += 1 }), with correct `break`/`continue` via the shared
 // while-loop. Bounds may be expressions.
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

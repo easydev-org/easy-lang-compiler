@@ -6,7 +6,7 @@
 // second index on a plain nested list. Fix: after indexing a dynamic list, the element is kept
 // indexable (cur_is_list = true), so arbitrary nesting works. Indexing a real scalar out of range
 // still just yields Unit (interp) / 0 (native), which is harmless.
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

@@ -4,7 +4,7 @@
 // (e.g. 90071992547409921) — the str-list inference for `Keys` compared the WRONG register: it
 // checked the DictSet RESULT register instead of the dict OPERAND (args[0]), so the "string-keyed"
 // test never fired for dicts built with DictSet. Fixed to compare `da.first() == dict`.
-use easy_lang_compiler::{lang0005, ssa_native};
+use easy_lang_frontends::{lang0005, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

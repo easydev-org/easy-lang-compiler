@@ -1,4 +1,4 @@
-use easy_lang_compiler::ssa::*;
+use easy_lang_frontends::ssa::*;
 
 fn sum_loop() -> Program {
     let mut f = FnBuilder::new("main", &[]);
@@ -23,13 +23,13 @@ fn interp_runs_ssa() {
 
 #[test]
 fn ssa_native_compiles_to_elf() {
-    let elf = easy_lang_compiler::ssa_native::compile_program_elf(&sum_loop()).expect("native");
+    let elf = easy_lang_frontends::ssa_native::compile_program_elf(&sum_loop()).expect("native");
     assert_eq!(&elf[0..4], b"\x7fELF");
 }
 
 #[test]
 fn ssa_wasm_compiles() {
-    let w = easy_lang_compiler::ssa_wasm::SsaWasmBackend.compile_ssa(&sum_loop()).expect("wasm");
+    let w = easy_lang_frontends::ssa_wasm::SsaWasmBackend.compile_ssa(&sum_loop()).expect("wasm");
     assert_eq!(&w[0..4], b"\0asm");
     std::fs::write("/tmp/ssa_sum.wasm", &w).unwrap();
 }

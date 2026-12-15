@@ -2,22 +2,22 @@
 // must yield an IDENTICAL ABI function (name, param types by value/ptr, sizes, return). This is the
 // final acceptance of "one ABI, many languages" — systems, GC, ownership and ARC languages all lower
 // onto the same canonical descriptor via `library_abi_from_surface`.
-use easy_lang_compiler::library::{library_abi, library_abi_from_surface, AbiFn, LibraryAbi};
+use easy_lang_frontends::library::{library_abi, library_abi_from_surface, AbiFn, LibraryAbi};
 
 fn flint_abi(src: &str) -> LibraryAbi {
-    library_abi(&easy_lang_compiler::frontend::parse(src).expect("faleth parse"))
+    library_abi(&easy_lang_frontends::frontend::parse(src).expect("faleth parse"))
 }
 fn jade_abi(src: &str) -> LibraryAbi {
-    library_abi_from_surface(&easy_lang_compiler::lang0001::abi_surface(src).expect("kael surface"))
+    library_abi_from_surface(&easy_lang_frontends::lang0001::abi_surface(src).expect("kael surface"))
 }
 fn graphite_abi(src: &str) -> LibraryAbi {
-    library_abi_from_surface(&easy_lang_compiler::lang0002::abi_surface(src).expect("ruven surface"))
+    library_abi_from_surface(&easy_lang_frontends::lang0002::abi_surface(src).expect("ruven surface"))
 }
 fn gorn_abi(src: &str) -> LibraryAbi {
-    library_abi_from_surface(&easy_lang_compiler::lang0004::abi_surface(src).expect("gorn surface"))
+    library_abi_from_surface(&easy_lang_frontends::lang0004::abi_surface(src).expect("gorn surface"))
 }
 fn quartz_abi(src: &str) -> LibraryAbi {
-    library_abi_from_surface(&easy_lang_compiler::lang0003::abi_surface(src).expect("sylth surface"))
+    library_abi_from_surface(&easy_lang_frontends::lang0003::abi_surface(src).expect("sylth surface"))
 }
 
 fn find<'a>(abi: &'a LibraryAbi, name: &str) -> &'a AbiFn {
@@ -42,8 +42,8 @@ fn same_signature_identical_across_four_languages() {
         assert_eq!(g, f, "{} `add` ABI must be byte-identical to Flint's:\n  faleth={:?}\n  {}={:?}", lang, f, lang, g);
     }
     // and concretely: two i64 by value in, i64 out, all 8 bytes.
-    assert_eq!(f.params, vec![("a".to_string(), easy_lang_compiler::library::AbiTy::I64),
-                              ("b".to_string(), easy_lang_compiler::library::AbiTy::I64)]);
+    assert_eq!(f.params, vec![("a".to_string(), easy_lang_frontends::library::AbiTy::I64),
+                              ("b".to_string(), easy_lang_frontends::library::AbiTy::I64)]);
     assert_eq!(f.param_sizes, vec![8, 8]);
     assert_eq!(f.ret_size, 8);
 }
@@ -56,7 +56,7 @@ fn all_four_agree_on_version_and_ownership() {
         graphite_abi("fn export_f() -> i64 { return 0; }\nfn main() -> i64 { return 0; }"),
         quartz_abi("func export_f() -> Int { return 0; }\nfunc main() { print(1); }"),
     ];
-    let (maj, min) = (easy_lang_compiler::library::ABI_MAJOR, easy_lang_compiler::library::ABI_MINOR);
+    let (maj, min) = (easy_lang_frontends::library::ABI_MAJOR, easy_lang_frontends::library::ABI_MINOR);
     for abi in &srcs {
         assert_eq!((abi.major, abi.minor), (maj, min), "same abi_version everywhere");
         assert!(abi.check_ownership().is_empty(), "scalar export -> no ownership leak");

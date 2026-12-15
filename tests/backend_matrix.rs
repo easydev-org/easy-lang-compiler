@@ -8,9 +8,9 @@
 //   * interp == native for the sampled surface (both backends full),
 //   * wasm is explicitly checked for the ops it DOES support via element access (not whole print),
 //   * wasm unsupported builtins are a clear ERROR (never a wrong value).
-use easy_lang_compiler::{lang0001, ssa, ssa_native, ssa_wasm};
+use easy_lang_frontends::{lang0001, ssa, ssa_native, ssa_wasm};
 
-fn lower(src: &str) -> easy_lang_compiler::ssa::Program {
+fn lower(src: &str) -> easy_lang_frontends::ssa::Program {
     lang0001::lower_ssa(src).expect("lower")
 }
 fn interp(src: &str) -> String {

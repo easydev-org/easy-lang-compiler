@@ -6,7 +6,7 @@
 // type nor that `.keys`/`.values` yield a list — so the `.size` property rewrite didn't fire.
 // Both the mapOf inference and the keys/values field inference were added, and the property rewrite
 // now runs unconditionally.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

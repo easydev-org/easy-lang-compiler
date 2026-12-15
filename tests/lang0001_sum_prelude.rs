@@ -1,6 +1,6 @@
 // Jade: list `sum` migrated to the std prelude (Jade source), coexisting with struct/data-class
 // `sum()` methods thanks to type-aware dispatch.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn list_sum_via_prelude() {

@@ -1,7 +1,7 @@
 // Jade: `try { expr } catch e { handler }` over the Result model -- Ok(v) yields v; Err(x) binds x
 // (the error payload) to the catch variable and yields the handler's value. A bounded error-handling
 // construct (Jade's error model is Result-based).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn try_ok_branch() {

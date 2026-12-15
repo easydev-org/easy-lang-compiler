@@ -1,6 +1,6 @@
 // Jade: type conversions -- Int/Bool .toString() and String .to_int(), plus Kotlin-named
 // uppercase/lowercase string aliases.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn toString_and_toInt() {

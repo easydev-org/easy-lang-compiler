@@ -1,6 +1,6 @@
 // Basalt & Opal lower DIRECTLY to SSA (no stack->SSA converter): their programs run on the
 // canonical SSA interpreter and produce the expected results.
-use easy_lang_compiler::{lang0004, opal, ssa::Interp};
+use easy_lang_frontends::{lang0004, opal, ssa::Interp};
 
 #[test]
 fn lang0004_direct_ssa_conforms() {

@@ -1,6 +1,6 @@
 // Jade: explicit `interface I { fun m(...) -> T }` + `struct X : I` implementation clauses,
 // with compile-time conformance checking and __type dispatch on shared methods.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn interface_decl_and_dispatch() {

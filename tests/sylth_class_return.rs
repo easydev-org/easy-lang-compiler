@@ -6,7 +6,7 @@
 // ownership transfers to the caller — its scope-exit release is skipped (and one retain added so the
 // callee's own binding release balances), and a class-returning CALL result is owned by the caller (no
 // extra retain). Result: the field reads correctly and the live count returns to 0.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

@@ -1,8 +1,8 @@
 // Core-language multi-domain concurrency + per-domain GC policy/stats on EarthVM — the runtime
 // advantage: several core languages run as isolated domains on ONE shared Nodule, each with its own
 // GC policy, message-passing between them, and observable per-domain heap stats.
-use easy_lang_compiler::earthvm::default_earthvm;
-use easy_lang_compiler::managed::GcPolicy;
+use easy_lang_frontends::earthvm::default_earthvm;
+use easy_lang_frontends::managed::GcPolicy;
 
 #[test]
 fn three_core_languages_concurrent_distinct_output() {

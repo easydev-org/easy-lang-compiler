@@ -10,7 +10,7 @@
 // Also: primitive `is` (`x is i64` / `str` / `bool`) decided statically (Kotlin-legal).
 // interp==native throughout; i64::MIN printing stays correct (a big negative int must NOT be mistaken
 // for a packed string, so the scalar Print path remains static-int when the type is known).
-use easy_lang_compiler::{lang0001, ssa, ssa_native};
+use easy_lang_frontends::{lang0001, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

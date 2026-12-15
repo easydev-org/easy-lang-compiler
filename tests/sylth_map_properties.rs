@@ -3,7 +3,7 @@
 // `let vs: [Int] = m.values` failed ("no field `values` on type Map"). The checker/lowering only
 // knew `m.values()`/`m.keys()` as methods. Added property forms returning a list (so `.count`,
 // indexing, etc. compose). `sum()` remains a method.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

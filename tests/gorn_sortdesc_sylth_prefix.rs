@@ -3,10 +3,10 @@
 // * Gorn `xs.sortedDescending()` was unknown: it sorts (the existing lexicographic/ numeric sort)
 //   then reverses, so `[1,3,2]` -> `[3, 2, 1]` and `["b","a","c"]` -> `[c, b, a]`.
 // * Sylth `xs.prefix(n)` was unknown: a Swift alias of `take(n)` (first n elements).
-use easy_lang_compiler::{lang0005, ssa, lang0003, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-fn native_p(p: &easy_lang_compiler::ssa::Program, tag: &str) -> String {
+fn native_p(p: &easy_lang_frontends::ssa::Program, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
     let elf = ssa_native::compile_program_elf_for(p, easy_elf::Target::Linux).expect("elf");

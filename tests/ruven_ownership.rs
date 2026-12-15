@@ -1,6 +1,6 @@
 // Ruven's defining feature: a compile-time OWNERSHIP / BORROW checker that rejects the classic
 // memory errors before codegen. Each case asserts accept-vs-reject (a soundness contract).
-use easy_lang_compiler::lang0002;
+use easy_lang_frontends::lang0002;
 fn errs(src: &str) -> bool { lang0002::run(src).is_err() }
 
 #[test]

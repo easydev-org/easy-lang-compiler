@@ -4,7 +4,7 @@
 // array sizes / values that weren't literals. Now top-level `const` is parsed, its integer
 // expression is folded at compile time (add/sub/mul/div/rem/bitwise/shift, referring to earlier
 // consts), and every use site is substituted with the constant literal. interp==native.
-use easy_lang_compiler::{lang0000_ssa, ssa, ssa_native};
+use easy_lang_frontends::{lang0000_ssa, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     let p = lang0000_ssa::lower_ssa(src).expect("faleth lower");

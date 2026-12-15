@@ -12,7 +12,7 @@
 //
 // These are adversarial: a naive "replay the domain from the top on every unblock" scheduler
 // would double-deliver or lose state, so each assertion below would fail on that implementation.
-use easy_lang_compiler::earthvm::default_earthvm;
+use easy_lang_frontends::earthvm::default_earthvm;
 
 
 fn run_two(recv_src: &str, send_src: &str) -> Result<Vec<String>, String> {

@@ -8,7 +8,7 @@
 // both correctly. The inner loop guards `j >= 0` with an `if` (not `And`, which does not
 // short-circuit and would read list[-1]) and the pivot key is kept as a plain register so it keeps
 // its string typing through the loop.
-use easy_lang_compiler::{lang0005, ssa_native};
+use easy_lang_frontends::{lang0005, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {
@@ -26,7 +26,7 @@ fn native(src: &str, tag: &str) -> String {
 
 fn interp(src: &str) -> Vec<String> {
     let p = lang0005::compile_gorn(src).expect("gorn lower");
-    easy_lang_compiler::ssa::Interp::run_program(&p).expect("run")
+    easy_lang_frontends::ssa::Interp::run_program(&p).expect("run")
 }
 
 #[test]

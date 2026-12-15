@@ -2,7 +2,7 @@
 //
 // `m.remove(k)` was an unknown method (only the `delete(m,k)` builtin existed). Added it: it looks
 // up the value, removes the key in place via DictRemove, and yields the old value (0 if absent).
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

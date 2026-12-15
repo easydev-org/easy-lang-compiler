@@ -2,7 +2,7 @@
 // Rust's guard form previously failed ("expected `=>`, got `if`"). Now a bare identifier pattern
 // `x` binds the whole subject, and the optional `if COND` guard refines the match: the arm is taken
 // only when the guard holds; otherwise fall-through to the next arm. interp==native.
-use easy_lang_compiler::{lang0002, ssa, ssa_native};
+use easy_lang_frontends::{lang0002, ssa, ssa_native};
 
 fn interp(src: &str) -> String { let p = lang0002::lower_ssa(src).expect("lower"); ssa::Interp::run_program(&p).expect("run").join(",") }
 fn native(src: &str, t: &str) -> String {

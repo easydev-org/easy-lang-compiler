@@ -1,7 +1,7 @@
 // Sylth's defining feature: VALUE semantics for structs + ARC (reference) semantics for classes.
 // These adversarial tests pin the guarantees down (each mutation-independence must hold).
 // Interpreter + native AOT.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 fn interp(src: &str) -> Vec<String> { lang0003::run(src).expect("run") }
 fn native(src: &str) -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};

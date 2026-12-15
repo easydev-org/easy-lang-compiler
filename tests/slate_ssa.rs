@@ -1,5 +1,5 @@
-use easy_lang_compiler::slate;
-use easy_lang_compiler::ssa::Interp;
+use easy_lang_frontends::slate;
+use easy_lang_frontends::ssa::Interp;
 
 fn interp(src: &str) -> Vec<String> {
     let p = slate::lower_ssa(src).unwrap();

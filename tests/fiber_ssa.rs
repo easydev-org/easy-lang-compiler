@@ -1,4 +1,4 @@
-use easy_lang_compiler::{lang0000_ssa, ssa_native};
+use easy_lang_frontends::{lang0000_ssa, ssa_native};
 fn run(name: &str, src_path: &str) -> i32 {
     let src = std::fs::read_to_string(src_path).unwrap();
     let p = lang0000_ssa::lower_ssa(&src).expect("lower");

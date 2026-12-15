@@ -2,7 +2,7 @@
 //
 // Both were unknown ("only defined on str or list"). Implemented as frontend SSA scans: seed the
 // accumulator with sel(first), then keep sel(e) when it is greater (maxOf) / smaller (minOf).
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

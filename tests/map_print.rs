@@ -10,7 +10,7 @@
 // Fixes: native `Print` renders a `[count][cap][k,v...]` dict as `{k: v, ...}` (+ newline), printing
 // a packed-string key/value as text and an integer otherwise; a program-wide fixpoint marks a call
 // result as a dict when its callee returns one; lang0005 parses `{k: v, ...}` into NewDict + DictSet.
-use easy_lang_compiler::{lang0001, lang0005, lang0003, ssa, ssa_native};
+use easy_lang_frontends::{lang0001, lang0005, lang0003, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native_out(p: ssa::Program, tag: &str) -> String {

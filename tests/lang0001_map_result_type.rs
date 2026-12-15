@@ -1,6 +1,6 @@
 // Jade: map-result element type inference -- `xs.map { .. }.join(..)` resolves the produced element
 // type, so a str-producing map can be joined by [str].join (and int by [i64].join).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn map_str_then_join() {

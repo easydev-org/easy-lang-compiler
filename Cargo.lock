@@ -143,7 +143,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "easy-lang-compiler"
+name = "easy-lang-frontends"
 version = "0.1.0"
 dependencies = [
  "cranelift-codegen",

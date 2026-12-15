@@ -5,7 +5,7 @@
 // subject at its static `Shape` type inside the arm body, so `x.r` looked up a field on the parent.
 // Fix: inside a `when` arm whose condition is `subject is Sub` and the subject is a simple variable,
 // the checker narrows that variable to `Sub` for the body, restoring it afterwards.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

@@ -7,7 +7,7 @@
 //   lastIndexOf(s) -> last byte offset of s in the receiver (or -1); native gained a LastIndex
 //                     builtin (record-latest over the same byte-scan as find) plus a working
 //                     StrLenBytes (was an "emit 0" placeholder).
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

@@ -1,6 +1,6 @@
 // Jade: list higher-order methods map / filter / forEach taking a lambda (with trailing-lambda
 // call syntax `xs.map { x -> ... }`).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn list_map() {

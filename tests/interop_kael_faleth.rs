@@ -1,7 +1,7 @@
 // Kael (Kotlin-like) calls a Faleth (systems) `export fn`, linked into ONE static ELF. This is the
 // in-process typed boundary (docs/language-comparison.md §6): the Kael side lowers to SSA with an
 // unresolved CallExtern; `Program::link` binds it to the Faleth export; one direct-call binary.
-use easy_lang_compiler::{lang0001, lang0000_ssa, ssa_native};
+use easy_lang_frontends::{lang0001, lang0000_ssa, ssa_native};
 use easy_elf::Target;
 
 fn run(src: &str, lib_src: &str) -> i32 {

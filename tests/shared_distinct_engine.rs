@@ -1,10 +1,10 @@
 // `distinct` / `distinctBy` are now on the SHARED functional engine
 // (`ssa::FnBuilder::emit_distinct` / `emit_distinct_by_with`) instead of three per-frontend loops.
 // These tests pin identical semantics across Kael / Ruven / Sylth on interpreter + native.
-use easy_lang_compiler::{lang0001, lang0002, lang0003, ssa_native};
+use easy_lang_frontends::{lang0001, lang0002, lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-fn native(p: &easy_lang_compiler::ssa::Program, tag: &str) -> String {
+fn native(p: &easy_lang_frontends::ssa::Program, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
     let elf = ssa_native::compile_program_elf_for(p, easy_elf::Target::Linux).expect("elf");

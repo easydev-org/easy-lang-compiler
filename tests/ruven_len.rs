@@ -3,7 +3,7 @@
 // `len(s)` and `len(xs)` failed to lower ("unresolved extern fn `len`"): the frontend had no builtin
 // for them and fell through to an extern call. Fix: special-case `len`/`str_len` in `Expr::Call` to
 // the shared length op, which works for both strings and lists on the interpreter and native AOT.
-use easy_lang_compiler::{lang0002, ssa_native};
+use easy_lang_frontends::{lang0002, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

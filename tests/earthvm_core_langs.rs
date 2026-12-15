@@ -1,7 +1,7 @@
 // Cross-language concurrency on ONE shared EarthVM runtime: core-language programs run as domains on
 // the same Nodule and message each other (`send(to, v)` / `recv()`), each with its own GC policy.
 // This is the "EarthVM advantage" from docs/language-comparison.md §6.2 — not a per-language runtime.
-use easy_lang_compiler::earthvm::default_earthvm;
+use easy_lang_frontends::earthvm::default_earthvm;
 
 #[test]
 fn kael_to_gorn_cross_domain() {

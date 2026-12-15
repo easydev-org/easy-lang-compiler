@@ -1,6 +1,6 @@
 // Faleth (systems tier) for-each loops: `for x in list { }` (alongside `for i in lo..hi`).
 // Lowered to a while_loop over list length with element reads. Interpreter + native AOT agree.
-use easy_lang_compiler::{lang0000_ssa, ssa, ssa_native};
+use easy_lang_frontends::{lang0000_ssa, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     let p = lang0000_ssa::lower_ssa(src).expect("lower");

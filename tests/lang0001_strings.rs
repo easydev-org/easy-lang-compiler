@@ -1,5 +1,5 @@
 // Jade: string methods (Kotlin/Swift-style `s.method(args)`).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 fn out(s: &str) -> Vec<String> { lang0001::run(&format!("fun main() {{ {} }}", s)).unwrap() }
 
 #[test]

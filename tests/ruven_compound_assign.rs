@@ -1,6 +1,6 @@
 // Ruven (lang0002) compound assignment (`x += e`, `-=`, `*=`, `/=`, `%=`), desugared to
 // `x = x <op> e`. Kotlin had it; Rust (Ruven) didn't. interp==native.
-use easy_lang_compiler::{lang0002, ssa, ssa_native};
+use easy_lang_frontends::{lang0002, ssa, ssa_native};
 
 fn interp(src: &str) -> String { let p = lang0002::lower_ssa(src).expect("lower"); ssa::Interp::run_program(&p).expect("run").join(",") }
 fn native(src: &str, t: &str) -> String {

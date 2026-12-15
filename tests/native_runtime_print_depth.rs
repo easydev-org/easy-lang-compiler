@@ -7,7 +7,7 @@
 // an explicit per-frame stack (enter / separator / element / child-push / close states), so codegen
 // is a single fixed-size function regardless of nesting depth. Ints print as decimal, packed strings
 // as text, lists as `[e0, e1, ...]`, dicts as `{k: v, ...}` — matching the interpreter exactly.
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

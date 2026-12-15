@@ -1,4 +1,4 @@
-use easy_lang_compiler::{lang0000_ssa, ssa::Interp};
+use easy_lang_frontends::{lang0000_ssa, ssa::Interp};
 #[test]
 fn flint_defer_order_matches_native() {
     let src = std::fs::read_to_string("examples/defer.fl").unwrap();

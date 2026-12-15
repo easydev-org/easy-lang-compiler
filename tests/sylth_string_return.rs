@@ -6,7 +6,7 @@
 // 90071992547409922). The frontend now types call results (and parameters) by their DECLARED kind,
 // and the backend seeds string-ness from that static type table, so a returned string is recognised.
 // Generic returns additionally infer the concrete kind from the argument bound to the type parameter.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> { lang0003::run(src).expect("run") }

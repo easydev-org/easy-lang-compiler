@@ -2,7 +2,7 @@
 // arithmetic) compile to a real Linux ELF via ssa_native and run to the expected exit code.
 // (List/closure/coroutine instructions are not yet in the native subset; those run on the
 // interpreter — this test pins the scalar subset that DOES lower natively.)
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 
 fn run_native(src: &str) -> i32 {
     let p = lang0001::lower_ssa(src).expect("kael lower");

@@ -1,7 +1,7 @@
 // Onyx (actor language) signature mechanism: actors + mailbox with selective receive. Native object
 // codegen existed for Quartz; here we exercise the actor mailbox (SendMsg/RecvTag/RecvAny) on the
 // native backend so message send/receive is observable on a real ELF (stdout).
-use easy_lang_compiler::{onyx, ssa_native};
+use easy_lang_frontends::{onyx, ssa_native};
 
 fn run_native(src: &str) -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};

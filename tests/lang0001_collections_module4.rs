@@ -1,7 +1,7 @@
 // Jade: nested-list construction and the operators it unlocks — chunked / windowed / associate /
 // associateWith — plus tuple (pair) literals. Written as ordinary language surface lowering onto the
 // existing Len/ListGet/Append/NewDict ops, so interpreter and native AOT agree.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 fn run(src: &str) -> Vec<String> { lang0001::run(src).unwrap() }
 

@@ -1,5 +1,5 @@
 // Jade: logical not `!` and `println` (alias of print).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn logical_not() {

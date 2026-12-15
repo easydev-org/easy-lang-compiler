@@ -3,7 +3,7 @@
 // Previously `enum E { A(i64) }`, `E::A(5)`, and `match v { E::A(x) => .. }` all failed to parse
 // ("unexpected at top level: enum"). Now an enum value is a record `{__tag, __variant, p0, ..}`;
 // `E::A(x)` matches by tag and binds `x = payload p0`. Verified interp == native.
-use easy_lang_compiler::{lang0002, ssa, ssa_native};
+use easy_lang_frontends::{lang0002, ssa, ssa_native};
 
 fn interp(src: &str) -> String {
     let p = lang0002::lower_ssa(src).expect("lower");

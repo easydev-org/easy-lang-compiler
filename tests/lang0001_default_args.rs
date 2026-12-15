@@ -1,6 +1,6 @@
 // Jade: default parameters (`fun f(x: i64 = 0)`) + general named arguments at call sites.
 // Defaults fill omitted params; named args may reorder and skip defaulted params.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn default_trailing_param() {

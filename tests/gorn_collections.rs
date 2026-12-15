@@ -2,7 +2,7 @@
 // len/get/first/last/sum/min/max/contains/indexOf/reversed, lowered to the shared SSA
 // CollOp/Builtin ops so the interpreter and native AOT agree. Previously Gorn only had
 // numeric vec(n) arrays, not first-class lists.
-use easy_lang_compiler::{lang0004, ssa, ssa_native};
+use easy_lang_frontends::{lang0004, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     let p = lang0004::to_ssa(src).expect("gorn lower");

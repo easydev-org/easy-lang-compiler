@@ -4,7 +4,7 @@
 // enclosing function; otherwise yield the `Ok` payload. Ruven had NO `?` at all (parse error
 // `expected ';', got Sym("?")`). This pins: success path, error path (propagates the original
 // payload), the type-check that `?` requires a Result-returning fn, and interp==native.
-use easy_lang_compiler::{lang0002, ssa, ssa_native};
+use easy_lang_frontends::{lang0002, ssa, ssa_native};
 
 fn interp(src: &str) -> String {
     let p = lang0002::lower_ssa(src).expect("lower");

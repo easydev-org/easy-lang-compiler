@@ -1,7 +1,7 @@
 // Graphite's signature mechanism is its ownership checker. On the AOT path this is observable:
 // programs that violate ownership fail `check()` BEFORE codegen; accepted programs lower to the
 // canonical SSA IR and compile to a real ELF that runs with the expected result.
-use easy_lang_compiler::{lang0002, ssa_native};
+use easy_lang_frontends::{lang0002, ssa_native};
 
 fn run_native(src: &str) -> i32 {
     use std::sync::atomic::{AtomicUsize, Ordering};

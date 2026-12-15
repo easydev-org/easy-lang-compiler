@@ -5,7 +5,7 @@
 // the string through the list indexer. Both now special-case a string receiver: the interpreter
 // uses `find` (byte offset), and native uses the existing `emit_str_find_native`. List `indexOf`
 // (element search) is unchanged.
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

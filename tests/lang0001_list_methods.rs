@@ -1,5 +1,5 @@
 // Jade: list methods sum / sorted / reversed / contains / join / len.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn list_aggregates() {

@@ -1,6 +1,6 @@
 // Jade step A: basic list data structure ([T]) with literals, indexing, and len(),
 // type-checked (elements share a type; index is i64).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn list_literal_len_index() {

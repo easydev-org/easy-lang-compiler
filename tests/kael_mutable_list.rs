@@ -11,7 +11,7 @@
 // `map { it.toString() }`) print/compare correctly on the interpreter but the native backend does
 // not yet track their element type for printing (a pre-existing str-list-provenance limitation in
 // the native backend, independent of this feature). Integer lists are exact on both backends.
-use easy_lang_compiler::{lang0001, ssa, ssa_native};
+use easy_lang_frontends::{lang0001, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

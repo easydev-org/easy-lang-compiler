@@ -2,9 +2,9 @@
 // the same `library_abi_from_surface` path. This proves the canonical ABI is not Flint/systems-only —
 // any family frontend maps its types to the shared `types::Type` and gets version + @size + by-value/
 // by-ptr + ownership for free.
-fn jade_surface_abi(src: &str) -> easy_lang_compiler::library::LibraryAbi {
-    let surface = easy_lang_compiler::lang0001::abi_surface(src).expect("kael surface");
-    easy_lang_compiler::library::library_abi_from_surface(&surface)
+fn jade_surface_abi(src: &str) -> easy_lang_frontends::library::LibraryAbi {
+    let surface = easy_lang_frontends::lang0001::abi_surface(src).expect("kael surface");
+    easy_lang_frontends::library::library_abi_from_surface(&surface)
 }
 
 #[test]
@@ -26,16 +26,16 @@ fn jade_language_exports_the_same_abi() {
     assert!(!text.contains("fn main"), "main must be excluded");
     // same version handshake as every language
     assert!(text.contains(&format!("abi_version: {}.{}",
-        easy_lang_compiler::library::ABI_MAJOR, easy_lang_compiler::library::ABI_MINOR)));
+        easy_lang_frontends::library::ABI_MAJOR, easy_lang_frontends::library::ABI_MINOR)));
 }
 
 #[test]
 fn jade_surface_has_no_flint_dependency() {
     // A pure-Jade module with only scalar/struct exports produces a valid surface with exports.
     let src = "fun export_inc(x: i64) -> i64 { return x + 1 }\nfun main() { print(1) }";
-    let surf = easy_lang_compiler::lang0001::abi_surface(src).unwrap();
+    let surf = easy_lang_frontends::lang0001::abi_surface(src).unwrap();
     assert_eq!(surf.exports.len(), 1);
     assert_eq!(surf.exports[0].name, "inc");
-    let abi = easy_lang_compiler::library::library_abi_from_surface(&surf);
+    let abi = easy_lang_frontends::library::library_abi_from_surface(&surf);
     assert!(abi.check_ownership().is_empty(), "scalar-only exports: no leak");
 }

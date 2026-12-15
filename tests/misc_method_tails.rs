@@ -4,10 +4,10 @@
 //   all-of-not loop.
 // * Kael `asReversed()` was unknown; it is the Swift/Kotlin reverse-view spelling of `reversed()`.
 // * Gorn `firstOrNull()` / `lastOrNull()` (null/0 on empty) and `isEmpty()` were unknown; added.
-use easy_lang_compiler::{lang0001, lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0001, lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-fn native_p(p: &easy_lang_compiler::ssa::Program, tag: &str) -> String {
+fn native_p(p: &easy_lang_frontends::ssa::Program, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
     let elf = ssa_native::compile_program_elf_for(p, easy_elf::Target::Linux).expect("elf");

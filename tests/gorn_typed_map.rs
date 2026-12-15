@@ -5,7 +5,7 @@
 // ("index-set on non-array/non-collection"). The `: [T]` annotation was already skipped; this adds the
 // same for a balanced `{...}` map-type annotation, so the var is classified as a dict (like the
 // untyped form). Fixed arrays `[T; N]` and dynamic lists `[T]` are unaffected.
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

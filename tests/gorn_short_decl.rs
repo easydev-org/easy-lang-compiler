@@ -9,7 +9,7 @@
 //  2. `let x: i64 = 5` (scalar type annotation) dropped the initialiser: the annotation `:` was
 //     not skipped before `=`, so `x` became an uninitialised scalar (printed 0).
 // Both now parse to the same `define(name, rhs)` as `let x = 5`. interp==native.
-use easy_lang_compiler::{lang0004, ssa, ssa_native};
+use easy_lang_frontends::{lang0004, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

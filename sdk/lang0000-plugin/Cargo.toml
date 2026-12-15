@@ -10,7 +10,7 @@ path = "src/lib.rs"
 
 [dependencies]
 easy-lang-sdk = { path = "../easy-lang-sdk" }
-easy-lang-compiler = { path = "../..", default-features = false }
+easy-lang-frontends = { path = "../..", default-features = false }
 
 [profile.release]
 panic = "abort"

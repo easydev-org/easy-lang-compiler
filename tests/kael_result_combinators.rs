@@ -10,7 +10,7 @@
 //     plain (non-Result) return, so `?` there cannot propagate. It is rejected at type-check time
 //     (previously it silently dropped the error and the enclosing fn returned Ok). `try`/`catch`
 //     is the sound in-lambda alternative.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 fn run(src: &str) -> Vec<String> { lang0001::run(src).expect("run") }
 fn rejected(src: &str) -> bool { lang0001::check(src).is_err() }
@@ -116,7 +116,7 @@ fn question_mark_at_function_top_level_still_allowed() {
 // backend had no Result<->builtin lowering and fell through to "emit 0". These pin that native
 // produces the same answers as the interpreter.
 fn native_out(src: &str) -> String {
-    use easy_lang_compiler::ssa_native;
+    use easy_lang_frontends::ssa_native;
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);

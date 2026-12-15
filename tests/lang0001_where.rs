@@ -1,6 +1,6 @@
 // Jade: generic multi-bounds via a `where` clause: `where T : A, B`. Each bound name is recorded
 // per type parameter; a numeric bound enables arithmetic/comparison on T.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn where_multi_bound() {

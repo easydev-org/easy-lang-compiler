@@ -6,7 +6,7 @@
 // Known limit: passing a closure *across a function boundary* (a closure parameter invoked inside
 // another function) works on the interpreter but not yet on the native backend, which only tracks
 // closure targets statically within a function (a documented follow-up).
-use easy_lang_compiler::{lang0002, ssa, ssa_native};
+use easy_lang_frontends::{lang0002, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     ssa::Interp::run_program(&lang0002::lower_ssa(src).expect("lower")).expect("run")

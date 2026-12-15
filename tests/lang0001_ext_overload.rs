@@ -1,6 +1,6 @@
 // Jade: extension functions are receiver-type-dispatched -- same-named extensions on different
 // receivers coexist (e.g. [i64].join and [str].join).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn same_name_ext_on_int_and_str_lists() {

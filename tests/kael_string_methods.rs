@@ -7,7 +7,7 @@
 //    StartsWith/EndsWith builtins, which the native backend now implements (via find == 0 / == len-n).
 //  * `toLong` (alias of `to_int`) parsed but the native `StrToInt` builtin was unimplemented (returned
 //    0/1); now native parses a packed string as i64 (optional sign, stops at first non-digit, 0 if none).
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

@@ -1,6 +1,6 @@
 // Kael's defining feature: null safety via flow-narrowing. These pin the soundness AND completeness
 // of narrowing across if/else and early returns (the fixes made here). check() = accept/reject.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 fn rejected(src: &str) -> bool { lang0001::check(src).is_err() }
 
 #[test]

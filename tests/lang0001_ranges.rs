@@ -1,6 +1,6 @@
 // Jade: integer ranges in for-loops -- `a..b` (inclusive) and `a until b` (exclusive),
 // Kotlin-style. Bounds must be i64; the loop var is i64.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn inclusive_range() {

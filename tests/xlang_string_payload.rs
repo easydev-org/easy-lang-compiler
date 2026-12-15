@@ -9,7 +9,7 @@
 //    string literal, so `str_len(lib.greet())` — measuring a string RETURNED from a module, with no
 //    literal in the caller — failed with "undefined function `str_len`". The runtime is now injected
 //    whenever the program references any `str_`/`fl_str_` helper.
-use easy_lang_compiler::compile_source_with_modules;
+use easy_lang_frontends::compile_source_with_modules;
 use easy_elf::Target;
 
 fn run(src: &str, mods: &[(&str, &str)]) -> i32 {

@@ -9,10 +9,10 @@
 //     interpreter;
 //   * a program-wide fixpoint marks a `Call` result as a list when its callee returns a list, so
 //     `print(f(...))` renders a returned list (interprocedural, through wrappers).
-use easy_lang_compiler::{lang0001, lang0005, lang0003, ssa, ssa_native};
+use easy_lang_frontends::{lang0001, lang0005, lang0003, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-fn native_out(p: easy_lang_compiler::ssa::Program, tag: &str) -> String {
+fn native_out(p: easy_lang_frontends::ssa::Program, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
     let elf = ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("elf");

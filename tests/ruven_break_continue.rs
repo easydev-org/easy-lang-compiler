@@ -4,7 +4,7 @@
 // keywords and there were no Stmt variants/handling. Added Stmt::Break/Continue (parse, check, lower to
 // the SSA builder's break_loop/continue_loop, plus the Flint/text lowering). Verified on the interpreter
 // and native AOT.
-use easy_lang_compiler::{lang0002, ssa_native};
+use easy_lang_frontends::{lang0002, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

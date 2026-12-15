@@ -6,7 +6,7 @@
 //   dropLast(n) -> all but the last min(n,len)   (clamped)
 //   windowed(n[, step]) -> windows of size n starting every `step` (default 1); count is
 //                          (len-n)/step + 1 when len>=n else 0.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

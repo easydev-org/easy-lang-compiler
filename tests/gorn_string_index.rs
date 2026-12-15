@@ -5,7 +5,7 @@
 //  * interpreter: the char at index i (matches `.chars()`);
 //  * native: a 1-byte substring of the packed string (a packed one-char string), and the result
 //    register is tracked as a string (str_regs follows ListGet of a string) so it prints as text.
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

@@ -3,7 +3,7 @@
 // (`parts[i].len()`, `parts[i].upper()`), on both the interpreter and native AOT. Before this,
 // split produced a list whose elements could not be read back as strings (lang0005 had no
 // list-of-str var kind).
-use easy_lang_compiler::{lang0004, ssa, ssa_native};
+use easy_lang_frontends::{lang0004, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     let p = lang0004::to_ssa(src).expect("gorn lower");

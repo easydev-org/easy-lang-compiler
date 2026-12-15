@@ -1,6 +1,6 @@
 // Jade: companion objects -- `companion object { val ..; fun .. }` inside a struct/data class,
 // accessed statically as `Type.member`. Reuses the object-singleton rewrite machinery.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn companion_val() {

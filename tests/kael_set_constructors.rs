@@ -3,7 +3,7 @@
 // `setOf(..)`/`mutableSetOf(..)` mis-typed as i64 (field access failed), and `mutableMapOf` failed
 // to index with a str key. They now build a list literal (deduped via SetNew) / a dict respectively,
 // typed as list/map, so `.size` and `m[k]` work on both backends.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

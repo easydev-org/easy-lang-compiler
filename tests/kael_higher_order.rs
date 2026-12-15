@@ -12,7 +12,7 @@
 //    ("Apply on non-static closure" before the dynamic-call path, then SIGSEGV). Fixed by using the
 //    176-byte base for Linux and always emitting the data-segment layout; the dynamic call path now
 //    uses an indirect call through the code pointer.
-use easy_lang_compiler::{lang0001, ssa_native};
+use easy_lang_frontends::{lang0001, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

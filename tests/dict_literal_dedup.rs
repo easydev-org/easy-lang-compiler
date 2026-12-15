@@ -10,7 +10,7 @@
 // through `emit_dict_insert` — the same dedup-by-key path DictSet uses (find key -> update; else
 // append). So literal construction and incremental DictSet agree, and both match the interpreter.
 // interp==native for duplicate and distinct keys, Kael and Gorn.
-use easy_lang_compiler::{lang0001, lang0004, ssa, ssa_native};
+use easy_lang_frontends::{lang0001, lang0004, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn kael_interp(src: &str) -> Vec<String> {

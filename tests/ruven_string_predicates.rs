@@ -2,7 +2,7 @@
 //
 // These were unknown methods (only upper/lower/trim/len/find/replace were wired). Added as aliases of
 // the shared StartsWith/EndsWith/Contains builtins on both backends.
-use easy_lang_compiler::{lang0002, ssa_native};
+use easy_lang_frontends::{lang0002, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

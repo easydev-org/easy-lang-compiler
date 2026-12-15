@@ -5,10 +5,10 @@
 // invalid). Fix: `LastIndex` now dispatches — a string receiver does a `rfind`, a list receiver scans
 // from the end for the last equal element (native: emit_list_lastindexof_native).
 // Kael `lastIndexOf(x)` was an unknown list method; it now lowers to the same LastIndex builtin.
-use easy_lang_compiler::{lang0001, lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0001, lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-fn native_p(p: &easy_lang_compiler::ssa::Program, tag: &str) -> String {
+fn native_p(p: &easy_lang_frontends::ssa::Program, tag: &str) -> String {
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
     let elf = ssa_native::compile_program_elf_for(p, easy_elf::Target::Linux).expect("elf");

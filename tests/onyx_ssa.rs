@@ -1,5 +1,5 @@
-use easy_lang_compiler::onyx;
-use easy_lang_compiler::ssa::Interp;
+use easy_lang_frontends::onyx;
+use easy_lang_frontends::ssa::Interp;
 
 fn interp(src: &str) -> Vec<String> {
     let p = onyx::lower_ssa(src).unwrap();

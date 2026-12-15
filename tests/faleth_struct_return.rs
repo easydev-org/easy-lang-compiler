@@ -5,7 +5,7 @@
 // `(reg, Struct, Vec::new())` — losing the field layout that `let q: P` had established, so `q.x`
 // could not resolve a field. Fix: assigning to an existing aggregate keeps its (kind, fields), only
 // refreshing the register.
-use easy_lang_compiler::{lang0000_ssa, ssa, ssa_native};
+use easy_lang_frontends::{lang0000_ssa, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp_ret(src: &str) -> (Vec<String>, i64) {

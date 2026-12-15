@@ -3,7 +3,7 @@
 // Was unimplemented (`match` was not even a keyword). Now parses `match subj { pat => expr, ... }`
 // and lowers to a nested if/else: the FIRST arm whose pattern equals the subject (or a `_`
 // wildcard) wins, writing through a result ref cell. Duplicate arms keep the first.
-use easy_lang_compiler::{lang0002, ssa_native};
+use easy_lang_frontends::{lang0002, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn native(src: &str, tag: &str) -> String {

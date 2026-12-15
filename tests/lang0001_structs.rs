@@ -1,6 +1,6 @@
 // Jade step A: user-defined record types `struct Name { f: T, ... }` with construction,
 // field read, and (for `var`) field write. This is the first user-defined data type.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn struct_construct_and_read() {

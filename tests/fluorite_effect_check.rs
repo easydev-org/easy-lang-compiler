@@ -1,7 +1,7 @@
 // Fluorite's defining rule: an effect performed with NO enclosing handler must be rejected —
 // including when the `perform` appears inside an expression (let-init / return / call arg),
 // not just as a bare statement.
-use easy_lang_compiler::fluorite;
+use easy_lang_frontends::fluorite;
 
 #[test]
 fn unhandled_perform_in_expression_is_rejected() {

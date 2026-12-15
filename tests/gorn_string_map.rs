@@ -4,7 +4,7 @@
 //  * `s.contains(sub)` returned EMPTY on the native backend (interpreter: true). `B::Contains` only
 //    implemented the list-membership path; added a string path (find(s, sub) >= 0).
 //  * `m.containsKey(k)` was an unknown method. Added it (lowers to keys().contains(k)); `hasKey` too.
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

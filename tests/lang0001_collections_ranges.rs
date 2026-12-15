@@ -1,5 +1,5 @@
 // Jade: list first/last/isEmpty/count + ranges downTo/step + repeat(n){...}.
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn list_first_last_isempty() {

@@ -1,7 +1,7 @@
 // Opal's own `run` executes on the canonical SSA pipeline (ssa::Interp). EarthVm has ONE
 // display convention shared by every language: `true`/`false`, unquoted container strings,
 // `{k: v}` dicts, tuple parens.`
-use easy_lang_compiler::opal;
+use easy_lang_frontends::opal;
 
 fn out(src: &str) -> Vec<String> { opal::run(src, 5_000_000).unwrap().stdout }
 

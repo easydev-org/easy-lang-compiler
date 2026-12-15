@@ -1,5 +1,5 @@
 // Jade: Map methods -- containsKey(k), getOrDefault(k, default), getOrNull(k).
-use easy_lang_compiler::lang0001;
+use easy_lang_frontends::lang0001;
 
 #[test]
 fn contains_key() {

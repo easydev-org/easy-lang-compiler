@@ -4,9 +4,9 @@
 //
 // If a plugin's .wasm has not been built (e.g. a local run without the wasm32 target / build
 // step), the corresponding case is skipped rather than failing — CI builds them first.
-use easy_lang_compiler::managed::GcPolicy;
-use easy_lang_compiler::plugin::Language;
-use easy_lang_compiler::wasm::WasmLangPlugin;
+use easy_lang_frontends::managed::GcPolicy;
+use easy_lang_frontends::plugin::Language;
+use easy_lang_frontends::wasm::WasmLangPlugin;
 
 fn run_via_plugin(id: &str, ext: &str, src: &str) -> Option<Vec<String>> {
     let path = format!("sdk/{}-plugin/target/wasm32-unknown-unknown/release/{}_plugin.wasm", id, id);
@@ -14,7 +14,7 @@ fn run_via_plugin(id: &str, ext: &str, src: &str) -> Option<Vec<String>> {
     let lang = WasmLangPlugin::load(&bytes, id, ext, GcPolicy::MarkSweep)
         .unwrap_or_else(|e| panic!("{id}: plugin load failed: {e}"));
     let prog = lang.lower(src).unwrap_or_else(|e| panic!("{id}: wasm lower failed: {e}"));
-    Some(easy_lang_compiler::ssa::Interp::run_program(&prog).unwrap_or_else(|e| panic!("{id}: run failed: {e}")))
+    Some(easy_lang_frontends::ssa::Interp::run_program(&prog).unwrap_or_else(|e| panic!("{id}: run failed: {e}")))
 }
 
 #[test]

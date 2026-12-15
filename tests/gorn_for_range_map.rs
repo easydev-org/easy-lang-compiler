@@ -3,7 +3,7 @@
 // `for k, v in m` failed to parse ("expected `;`, got `in`"): only single-variable for-in existed.
 // Added the Go two-variable form: for a MAP it binds (key, value); for a LIST it binds (index,
 // element). `m.entries()` was an unknown method (aliased to keys()).
-use easy_lang_compiler::{lang0005, ssa, ssa_native};
+use easy_lang_frontends::{lang0005, ssa, ssa_native};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn interp(src: &str) -> Vec<String> {

@@ -2,7 +2,7 @@
 // list-of-list, so `z[0]` yields a list and `z[0][1]` reads the inner element; and a list-producing
 // method supports DIRECT postfix chaining (`xs.map(..).filter(..)`, `a.zip(b)[0][1]`) instead of
 // requiring an intermediate variable. Verified on the interpreter and native AOT.
-use easy_lang_compiler::{lang0004, ssa, ssa_native};
+use easy_lang_frontends::{lang0004, ssa, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     let p = lang0004::to_ssa(src).expect("gorn lower");

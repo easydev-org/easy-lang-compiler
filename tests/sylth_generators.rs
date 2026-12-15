@@ -1,7 +1,7 @@
 // Sylth (Swift-like) generators: a `func` containing `yield e;` is a generator; calling it returns
 // the collected sequence of yielded values (a list). Uses the shared SSA GenNew/GenStep/Yield ops.
 // Verified on the ARC interpreter and native AOT.
-use easy_lang_compiler::{lang0003, ssa_native};
+use easy_lang_frontends::{lang0003, ssa_native};
 
 fn interp(src: &str) -> Vec<String> {
     lang0003::run(src).expect("run")

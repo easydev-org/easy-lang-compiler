@@ -1,7 +1,7 @@
 // EarthVM cross-domain messaging across ALL core languages: any of the four app/ownership/value
 // languages can send to and receive from another on ONE shared runtime (one Nodule, per-domain GC).
 // This is the "EarthVM advantage" fully realized for the core set (docs/language-comparison.md §6.2).
-use easy_lang_compiler::earthvm::default_earthvm;
+use easy_lang_frontends::earthvm::default_earthvm;
 
 fn run_pair(rx_lang: &str, rx_src: &str, tx_lang: &str, tx_src: &str) -> (Vec<String>, Vec<String>) {
     let mut g = default_earthvm(2_000_000);

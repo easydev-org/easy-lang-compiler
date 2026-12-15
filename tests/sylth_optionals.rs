@@ -5,7 +5,7 @@
 //  - `guard let x = opt else { E }; REST` — REST runs only when opt is non-nil.
 //  - `$0`/`$1` shorthand closures: `xs.map { $0 * 2 }`, `xs.reduce(0) { $0 + $1 }`.
 // All interp==native.
-use easy_lang_compiler::{lang0003, ssa, ssa_native};
+use easy_lang_frontends::{lang0003, ssa, ssa_native};
 
 fn interp(src: &str) -> String { let p = lang0003::lower_ssa(src).expect("lower"); ssa::Interp::run_program(&p).expect("run").join(",") }
 fn native(src: &str, t: &str) -> String {

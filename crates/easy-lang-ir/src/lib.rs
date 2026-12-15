@@ -1363,7 +1363,7 @@ impl FnBuilder {
     pub fn try_catch_finally<T, F, C>(
         &mut self,
         try_f: T,
-        catch_tag: Option<Reg>,
+        catch_tags: &[Reg],
         has_catch: bool,
         mut catch_f: F,
         mut finally_f: C,
@@ -1406,12 +1406,19 @@ impl FnBuilder {
         self.enter_block(catch_id, &catch_names, &catch_params);
         let exc = catch_params[pre.len()];
         let etag = catch_params[pre.len() + 1];
-        if let Some(want) = catch_tag {
-            let matched = {
+        if !catch_tags.is_empty() {
+            // matched = (etag == tag0) || (etag == tag1) || ... — a tag set lets a base exception
+            // type match any of its (user-defined) subtypes.
+            let mut matched: Option<Reg> = None;
+            for want in catch_tags {
                 let eqf = self.fresh(Ty::I64);
-                self.push(Inst::Bin(eqf, BinOp::Eq, etag, want));
-                eqf
-            };
+                self.push(Inst::Bin(eqf, BinOp::Eq, etag, *want));
+                matched = Some(match matched {
+                    None => eqf,
+                    Some(prev) => { let o = self.fresh(Ty::I64); self.push(Inst::Bin(o, BinOp::Or, prev, eqf)); o }
+                });
+            }
+            let matched = matched.unwrap();
             // matched -> handler block, else -> finally with pending=1
             let (h_id, h_params) = self.new_block(&catch_names);
             let (nomatch_id, nomatch_params) = self.new_block(&fin_names);

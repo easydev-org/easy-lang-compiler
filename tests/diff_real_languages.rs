@@ -689,6 +689,19 @@ fn diff_java() {
         let real14: Vec<String> = String::from_utf8_lossy(&o14.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         assert_eq!(mine14, real14, "jamo / catch-nomatch-finally: our output != java output");
     }
+
+    // EXCEPTION SUBTYPE hierarchy: BaseEx <- SubEx; throwing SubEx is caught by catch(BaseEx)
+    // => handler runs (1), finally runs (9), execution continues (2).
+    let ours15 = "class BaseEx { int x; };\nclass SubEx extends BaseEx { int y; };\nint main(){ try { throw new SubEx(); } catch (BaseEx e) { print(1); } finally { print(9); } print(2); return 0; }";
+    let pj15 = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let mine15 = easy_lang_frontends::ssa::Interp::run_program(&pj15.lower_ssa(ours15).unwrap()).unwrap();
+    std::fs::write("/tmp/Main15.java", "public class Main15 { static class BaseEx extends Exception {} static class SubEx extends BaseEx {} public static void main(String[] a){ try { throw new SubEx(); } catch (BaseEx e) { System.out.println(1); } finally { System.out.println(9); } System.out.println(2); } }\n").unwrap();
+    let c15 = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main15.java").output().unwrap();
+    if c15.status.success() {
+        let o15 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main15").output().unwrap();
+        let real15: Vec<String> = String::from_utf8_lossy(&o15.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine15, real15, "jamo / exception-subtype: our output != java output");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1060,6 +1073,12 @@ fn diff_kotlin() {
         None => eprintln!("skip kotlin"),
         Some(real) => assert_eq!(mine13, real, "komo / catch-type+finally: our output != kotlin output"),
     }
+    // exception subtype: throw SubEx caught by catch(BaseEx) => 1, 9, 2
+    let mine14 = ours("komo", "open class BaseEx { }\nclass SubEx : BaseEx() { }\nfun main() { try { throw SubEx() } catch (e: BaseEx) { println(1) } finally { println(9) }; println(2) }").unwrap();
+    match kotlin_ref("open class BaseEx : Exception() { }\nclass SubEx : BaseEx() { }\nfun main() { try { throw SubEx() } catch (e: BaseEx) { println(1) } finally { println(9) }; println(2) }\n", "k14") {
+        None => eprintln!("skip kotlin"),
+        Some(real) => assert_eq!(mine14, real, "komo / exception-subtype: our output != kotlin output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1403,6 +1422,12 @@ fn diff_csharp() {
     match csharp_ref("class P { static void Main(){ try { throw new System.Exception(\"x\"); } catch (System.NullReferenceException e) { System.Console.WriteLine(1); } catch (System.Exception e) { System.Console.WriteLine(2); } finally { System.Console.WriteLine(9); } System.Console.WriteLine(3); } }\n", "cs14") {
         None => eprintln!("skip c#"),
         Some(real) => assert_eq!(ms10, real, "chamo / catch-type+finally: our output != C# output"),
+    }
+    // exception subtype: throw SubEx caught by catch(BaseEx) => 1, 9, 2
+    let ms11 = ours("chamo", "class BaseEx { };\nclass SubEx : BaseEx { };\nint main(){ try { throw new SubEx(); } catch (BaseEx e) { print(1); } finally { print(9); } print(2); return 0; }").unwrap();
+    match csharp_ref("class BaseEx : System.Exception { }\nclass SubEx : BaseEx { }\nclass P { static void Main(){ try { throw new SubEx(); } catch (BaseEx e) { System.Console.WriteLine(1); } finally { System.Console.WriteLine(9); } System.Console.WriteLine(2); } }\n", "cs15") {
+        None => eprintln!("skip c#"),
+        Some(real) => assert_eq!(ms11, real, "chamo / exception-subtype: our output != C# output"),
     }
 }
 

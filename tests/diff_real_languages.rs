@@ -349,6 +349,17 @@ fn diff_pascal() {
         let rf: Vec<String> = String::from_utf8_lossy(&of_.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         assert_eq!(mine_for, rf, "pamo / for: our output != fpc output");
     }
+
+    // nested for-loops (nested control flow) => 18
+    let ours_nl = "program dnl;\nvar s, i, j: integer;\nbegin\n  s := 0;\n  for i := 0 to 3 do for j := 0 to 2 do s := s + i;\n  writeln(s)\nend.";
+    let mine_nl = plugin.lower_ssa(ours_nl).map(|p| easy_lang_frontends::ssa::Interp::run_program(&p)).unwrap().unwrap();
+    std::fs::write("/tmp/dnl.pas", "program dnl;\nvar s, i, j: integer;\nbegin\n  s := 0;\n  for i := 0 to 3 do for j := 0 to 2 do s := s + i;\n  writeln(s)\nend.\n").unwrap();
+    let cn = std::process::Command::new("fpc").args(["-v0","-FE/tmp","/tmp/dnl.pas"]).output().unwrap();
+    if cn.status.success() {
+        let on = std::process::Command::new("/tmp/dnl").output().unwrap();
+        let rn: Vec<String> = String::from_utf8_lossy(&on.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine_nl, rn, "pamo / nested: our output != fpc output");
+    }
 }
 
 #[test]
@@ -395,6 +406,10 @@ fn diff_php() {
         "function main() { $a = 2; $b = 3; echo $a; echo $b; echo $a + $b; }",
         "<?php $a = 2; $b = 3; echo $a, \"\\n\"; echo $b, \"\\n\"; echo $a + $b, \"\\n\";\n",
         "php", &[], "php", "multi");
+    check("phamo",
+        "function sq($x) { return $x * $x; }\nfunction main() { echo sq(6); }",
+        "<?php function sq($x) { return $x * $x; } echo sq(6);\n",
+        "php", &[], "php", "sq");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -497,6 +512,11 @@ fn diff_elixir() {
         "def main\n  s = 0\n  i = 1\n  while i <= 10\n    s = s + i\n    i = i + 1\n  end\n  IO.puts s\nend\n",
         "s = Enum.sum(1..10)\nIO.puts s\n",
         "elixir", &[], "exs", "sum");
+    // function sq(7) = 49
+    check("eximo",
+        "def main\n  IO.puts sq(7)\nend\ndef sq(x)\n  return x * x\nend\n",
+        "defmodule T do\n  def sq(x), do: x * x\nend\nIO.puts T.sq(7)\n",
+        "elixir", &[], "exs", "sq");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -553,6 +573,10 @@ fn diff_nim() {
         "proc main() =\n  var s = 0\n  var i = 1\n  while i <= 10:\n    s = s + i\n    i = i + 1\n  echo s\n",
         "proc main() =\n  var s = 0\n  var i = 1\n  while i <= 10:\n    s = s + i\n    i = i + 1\n  echo s\n\nmain()\n",
         "sum");
+    check_nim(
+        "proc sq(x: int): int =\n  return x * x\n\nproc main() =\n  echo sq(8)\n",
+        "proc sq(x: int): int =\n  return x * x\n\nproc main() =\n  echo sq(8)\n\nmain()\n",
+        "sq");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -759,6 +783,12 @@ fn diff_zig() {
         None => eprintln!("skip zig"),
         Some(real) => assert_eq!(mine2, real, "zimo / sum: our output != zig output"),
     }
+    // multi-output arithmetic (functions + nested)
+    let mine3 = ours("zimo", "fn sq(x: i64) i64 { return x * x; }\npub fn main() void { print(sq(7)); }").unwrap();
+    match zig_ref("const std = @import(\"std\");\nfn sq(x: i64) i64 { return x * x; }\npub fn main() void { std.debug.print(\"{}\\n\", .{sq(7)}); }\n", "z3") {
+        None => eprintln!("skip zig"),
+        Some(real) => assert_eq!(mine3, real, "zimo / sq: our output != zig output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -895,6 +925,12 @@ fn diff_csharp() {
     match csharp_ref("class P { static void Main() { int s = 0; int i = 1; while (i <= 10) { s = s + i; i = i + 1; } System.Console.WriteLine(s); } }\n", "cs1") {
         None => eprintln!("skip c#"),
         Some(real) => assert_eq!(mine, real, "chamo / sum: our output != C# output"),
+    }
+    // function with params: sq(6) = 36
+    let m2 = ours("chamo", "int sq(int x) { return x * x; }\nint main() { print(sq(6)); return 0; }").unwrap();
+    match csharp_ref("class P { static int sq(int x) { return x * x; } static void Main() { System.Console.WriteLine(sq(6)); } }\n", "cs2") {
+        None => eprintln!("skip c#"),
+        Some(real) => assert_eq!(m2, real, "chamo / sq: our output != C# output"),
     }
 }
 
@@ -1058,5 +1094,11 @@ fn diff_cpp_methods() {
     match cpp_ref("#include <cstdio>\nclass P { public: int x; int sq() { return x * x; } int quad() { return this->sq() * this->sq(); } };\nint main(){ P p; p.x=2; printf(\"%d\\n\", p.quad()); return 0; }\n", "cpx3") {
         None => eprintln!("skip c++"),
         Some(real) => assert_eq!(m3, real, "cimo / two-methods: our output != g++ output"),
+    }
+    // method with a loop (nested control flow): sum 0..n
+    let m4 = ours("cimo", "class P { int n; int sum() { int s = 0; int i = 0; while (i < this.n) { s = s + i; i = i + 1; } return s; } };\nint main(){ P p; p.n=5; print(p.sum()); return 0; }").unwrap();
+    match cpp_ref("#include <cstdio>\nclass P { public: int n; int sum() { int s = 0; int i = 0; while (i < this->n) { s = s + i; i = i + 1; } return s; } };\nint main(){ P p; p.n=5; printf(\"%d\\n\", p.sum()); return 0; }\n", "cpx4") {
+        None => eprintln!("skip c++"),
+        Some(real) => assert_eq!(m4, real, "cimo / loop-method: our output != g++ output"),
     }
 }

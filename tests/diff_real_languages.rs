@@ -553,6 +553,12 @@ fn diff_typescript() {
         None => eprintln!("skip ts"),
         Some(real) => assert_eq!(mine2, real, "tsamo / sum: our output != tsc+node output"),
     }
+    // template strings with interpolation
+    let mine3 = ours("tsamo", "function main(): void { let a = 2; let b = 3; console.log(`${a}+${b}=${a+b}`) }").unwrap();
+    match ts_ref("let a = 2; let b = 3; console.log(`${a}+${b}=${a+b}`);\n", "tmpl") {
+        None => eprintln!("skip ts"),
+        Some(real) => assert_eq!(mine3, real, "tsamo / template: our output != tsc+node output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

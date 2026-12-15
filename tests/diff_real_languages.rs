@@ -281,6 +281,28 @@ fn diff_pascal() {
     let out = std::process::Command::new("/tmp/dcase").output().unwrap();
     let real: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
     assert_eq!(mine, real, "pamo: our output != fpc output");
+
+    // repeat/until => 15
+    let ours_rep = "program d;\nvar s, i: integer;\nbegin\n  s := 0; i := 1;\n  repeat s := s + i; i := i + 1; until i > 5;\n  writeln(s)\nend.";
+    let mine_rep = plugin.lower_ssa(ours_rep).map(|p| easy_lang_frontends::ssa::Interp::run_program(&p)).unwrap().unwrap();
+    std::fs::write("/tmp/drep.pas", "program drep;\nvar s, i: integer;\nbegin\n  s := 0; i := 1;\n  repeat s := s + i; i := i + 1; until i > 5;\n  writeln(s)\nend.\n").unwrap();
+    let cr = std::process::Command::new("fpc").args(["-v0","-FE/tmp","/tmp/drep.pas"]).output().unwrap();
+    if cr.status.success() {
+        let or_ = std::process::Command::new("/tmp/drep").output().unwrap();
+        let rr: Vec<String> = String::from_utf8_lossy(&or_.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine_rep, rr, "pamo / repeat: our output != fpc output");
+    }
+
+    // case => 20
+    let ours_case = "program c;\nvar x: integer;\nbegin\n  x := 2;\n  case x of 1: writeln(10); 2: writeln(20); else writeln(0) end\nend.";
+    let mine_case = plugin.lower_ssa(ours_case).map(|p| easy_lang_frontends::ssa::Interp::run_program(&p)).unwrap().unwrap();
+    std::fs::write("/tmp/dc.pas", "program dc;\nvar x: integer;\nbegin\n  x := 2;\n  case x of 1: writeln(10); 2: writeln(20); else writeln(0) end\nend.\n").unwrap();
+    let cc = std::process::Command::new("fpc").args(["-v0","-FE/tmp","/tmp/dc.pas"]).output().unwrap();
+    if cc.status.success() {
+        let oc = std::process::Command::new("/tmp/dc").output().unwrap();
+        let rc: Vec<String> = String::from_utf8_lossy(&oc.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine_case, rc, "pamo / case: our output != fpc output");
+    }
 }
 
 #[test]
@@ -414,4 +436,12 @@ fn diff_haskell() {
         "sq x = x * x\n\nmain = print (sq 7)\n",
         "sq x = x * x\nmain = print (sq 7)\n",
         "runghc", &[], "hs", "sq");
+    check("hamo",
+        "fact n = if n < 1 then 1 else n * fact (n-1)\n\nmain = print (fact 5)\n",
+        "fact n = if n < 1 then 1 else n * fact (n-1)\nmain = print (fact 5)\n",
+        "runghc", &[], "hs", "fact");
+    check("hamo",
+        "fib n = if n < 2 then n else fib (n-1) + fib (n-2)\n\nmain = print (fib 10)\n",
+        "fib n = if n < 2 then n else fib (n-1) + fib (n-2)\nmain = print (fib 10)\n",
+        "runghc", &[], "hs", "fib");
 }

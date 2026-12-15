@@ -729,6 +729,12 @@ fn diff_kotlin() {
         None => eprintln!("skip kotlin"),
         Some(real) => assert_eq!(mine3, real, "komo / dataclass: our output != kotlin output"),
     }
+    // class with a method using IMPLICIT field access (x, not this.x) => 25
+    let mine4 = ours("komo", "class P(val x: Int) { fun sq(): Int { return x * x } }\nfun main() { val p = P(5); println(p.sq()) }").unwrap();
+    match kotlin_ref("class P(val x: Int) { fun sq(): Int { return x * x } }\nfun main() { val p = P(5); println(p.sq()) }\n", "k4") {
+        None => eprintln!("skip kotlin"),
+        Some(real) => assert_eq!(mine4, real, "komo / implicit-member: our output != kotlin output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

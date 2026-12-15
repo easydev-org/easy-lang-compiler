@@ -701,3 +701,55 @@ fn diff_julia() {
         Some(real) => assert_eq!(mine2, real, "jumo / sum: our output != julia output"),
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Racket — truth: racket.  Our rkimo: `(define (f a b) (+ a b))` + `(print ...)`.
+// ---------------------------------------------------------------------------------------------
+fn racket_ref(src: &str, name: &str) -> Option<Vec<String>> {
+    if !have("racket") { return None; }
+    let srcp = format!("/tmp/{}.rkt", name);
+    std::fs::write(&srcp, src).unwrap();
+    let o = std::process::Command::new("racket").arg(&srcp).output().ok()?;
+    if !o.status.success() { eprintln!("skip racket: {}", String::from_utf8_lossy(&o.stderr)); return None; }
+    Some(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+#[test]
+fn diff_racket() {
+    let mine = ours("rkimo", "(define (add a b) (+ a b))\n(define (main) (print (add 40 2)))").unwrap();
+    match racket_ref("#lang racket\n(define (add a b) (+ a b))\n(displayln (add 40 2))\n", "r1") {
+        None => eprintln!("skip racket"),
+        Some(real) => assert_eq!(mine, real, "rkimo / add: our output != racket output"),
+    }
+    let mine2 = ours("rkimo", "(define (sq x) (* x x))\n(define (main) (print (sq 9)))").unwrap();
+    match racket_ref("#lang racket\n(define (sq x) (* x x))\n(displayln (sq 9))\n", "r2") {
+        None => eprintln!("skip racket"),
+        Some(real) => assert_eq!(mine2, real, "rkimo / sq: our output != racket output"),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Clojure — truth: clojure.  Our clomo: `(defn f [a b] (+ a b))` + `(println ..)`.
+// ---------------------------------------------------------------------------------------------
+fn clojure_ref(src: &str, name: &str) -> Option<Vec<String>> {
+    if !have("clojure") { return None; }
+    let srcp = format!("/tmp/{}.clj", name);
+    std::fs::write(&srcp, src).unwrap();
+    let o = std::process::Command::new("clojure").arg(&srcp).output().ok()?;
+    if !o.status.success() { eprintln!("skip clojure: {}", String::from_utf8_lossy(&o.stderr)); return None; }
+    Some(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+#[test]
+fn diff_clojure() {
+    let mine = ours("clomo", "(defn add [a b] (+ a b))\n(defn main [] (println (add 40 2)))").unwrap();
+    match clojure_ref("(defn add [a b] (+ a b))\n(println (add 40 2))\n", "cl1") {
+        None => eprintln!("skip clojure"),
+        Some(real) => assert_eq!(mine, real, "clomo / add: our output != clojure output"),
+    }
+    let mine2 = ours("clomo", "(defn sq [x] (* x x))\n(defn main [] (println (sq 9)))").unwrap();
+    match clojure_ref("(defn sq [x] (* x x))\n(println (sq 9))\n", "cl2") {
+        None => eprintln!("skip clojure"),
+        Some(real) => assert_eq!(mine2, real, "clomo / sq: our output != clojure output"),
+    }
+}

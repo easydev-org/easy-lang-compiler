@@ -223,6 +223,10 @@ The 29-language demo set (`easy-lang-frontend-demos`) drove real IR/back-end add
   interpreter implemented them. Now `LocalAlloc` bump-allocates zeroed cells in the object heap and
   get/set index them; interpreter and native agree on read, write and mutation visibility
   (`tests/mutable_locals.rs`).
+- **Tuples** (`NewAgg`/`AggGet`/`AggSet`): all three were a 0-stub on native. Now a fixed-length
+  `[len][e..]` heap block; `AggGet` with an out-of-bounds index reads 0 (the interpreter was
+  changed to return `0` instead of `Unit` so both paths agree) and `AggSet` copies-then-replaces,
+  leaving the original tuple unchanged. `tests/agg_native.rs`.
 - **Persistent maps** (`MapOp` = `New`/`Assoc`/`Get`/`Count`): a 0-stub on native. Now built over
   the same dict model as containers; `Assoc` copies then inserts, so the original map is unchanged
   (real persistence). `tests/mapop_native.rs` checks build/count/get-hit/get-miss AND that assoc

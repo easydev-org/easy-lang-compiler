@@ -774,7 +774,9 @@ impl Interp {
                 let i = self.get(regs, *idx)?.as_int()?;
                 let out = match &a {
                     SVal::Agg(items) => {
-                        if i >= 0 && (i as usize) < items.len() { items[i as usize].clone() } else { SVal::Unit }
+                        // Out of bounds reads 0: the native backend has no Unit tag, and agreeing on
+                        // one value keeps the two execution paths observationally identical.
+                        if i >= 0 && (i as usize) < items.len() { items[i as usize].clone() } else { SVal::Int(0) }
                     }
                     _ => return Err(SsaError::Type("index into non-aggregate".into())),
                 };

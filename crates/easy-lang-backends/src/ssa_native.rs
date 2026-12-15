@@ -291,7 +291,7 @@ pub fn compile_program_elf_for(p: &Program, target: easy_elf::Target) -> Result<
             const HDR_PLAIN: u64 = 64 + 56;       // 120
             const HDR_WITH_DATA: u64 = 64 + 2 * 56; // 176
             let has_gen = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::GenNew(..) | Inst::Yield(..)))));
-            let has_obj = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::NewObj(..) | Inst::LocalAlloc(..) | Inst::VecOp(..)))));
+            let has_obj = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::NewObj(..) | Inst::LocalAlloc(..) | Inst::VecOp(..) | Inst::NewAgg(..) | Inst::AggSet(..)))));
             let has_mbox = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MapOp(..)))));
             let has_list_alloc = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
                 i,
@@ -3095,9 +3095,77 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
             let sel = fb.ins().select(live, v, zero);
             reg_val.insert(*r, sel);
         }
-        Inst::NewAgg(r, _) | Inst::AggGet(r, _, _) | Inst::AggSet(r, _, _, _) => {
-            let z = fb.ins().iconst(types::I64, 0);
-            reg_val.insert(*r, z);
+        Inst::NewAgg(r, vals) => {
+            // A fixed-length tuple: [len@0][e0@8][e1@16..] in the object heap.
+            let n = vals.len() as i64;
+            let sz = fb.ins().iconst(types::I64, (8 * (n + 1)).max(8));
+            let blk = emit_obj_alloc(fb, data_va, sz);
+            let len = fb.ins().iconst(types::I64, n);
+            fb.ins().store(ir::MemFlags::new(), len, blk, 0);
+            for (i, v) in vals.iter().enumerate() {
+                let ev = get(reg_val, *v)?;
+                fb.ins().store(ir::MemFlags::new(), ev, blk, 8 + 8 * i as i32);
+            }
+            reg_val.insert(*r, blk);
+        }
+        Inst::AggGet(r, agg, idx) => {
+            // Out-of-bounds reads 0 — the interpreter yields Unit, which prints/compares as 0.
+            let a = get(reg_val, *agg)?;
+            let i = get(reg_val, *idx)?;
+            let len = fb.ins().load(types::I64, ir::MemFlags::new(), a, 0);
+            let out = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+            let out_a = fb.ins().stack_addr(types::I64, out, 0);
+            let zero = fb.ins().iconst(types::I64, 0);
+            fb.ins().store(ir::MemFlags::new(), zero, out_a, 0);
+            let inb = fb.ins().icmp(ir::condcodes::IntCC::UnsignedLessThan, i, len);
+            let ld_b = fb.create_block();
+            let merge = fb.create_block();
+            fb.ins().brif(inb, ld_b, &[], merge, &[]);
+            fb.switch_to_block(ld_b);
+            let off = fb.ins().ishl_imm(i, 3);
+            let addr = fb.ins().iadd_imm(a, 8);
+            let slot = fb.ins().iadd(addr, off);
+            let v = fb.ins().load(types::I64, ir::MemFlags::new(), slot, 0);
+            fb.ins().store(ir::MemFlags::new(), v, out_a, 0);
+            fb.ins().jump(merge, &[]);
+            fb.switch_to_block(merge);
+            let res = fb.ins().load(types::I64, ir::MemFlags::new(), out_a, 0);
+            reg_val.insert(*r, res);
+        }
+        Inst::AggSet(r, agg, idx, val) => {
+            // Functional update: tuples are immutable, so copy then replace one element.
+            let a = get(reg_val, *agg)?;
+            let i = get(reg_val, *idx)?;
+            let v = get(reg_val, *val)?;
+            let len = fb.ins().load(types::I64, ir::MemFlags::new(), a, 0);
+            let sz = fb.ins().imul_imm(len, 8);
+            let sz2 = fb.ins().iadd_imm(sz, 8);
+            let blk = emit_obj_alloc(fb, data_va, sz2);
+            fb.ins().store(ir::MemFlags::new(), len, blk, 0);
+            let hdr = fb.create_block();
+            fb.append_block_param(hdr, types::I64);
+            let body = fb.create_block();
+            let exit = fb.create_block();
+            let zero = fb.ins().iconst(types::I64, 0);
+            fb.ins().jump(hdr, &[zero]);
+            fb.switch_to_block(hdr);
+            let j = fb.block_params(hdr)[0];
+            let cond = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, j, len);
+            fb.ins().brif(cond, body, &[], exit, &[]);
+            fb.switch_to_block(body);
+            let off = fb.ins().ishl_imm(j, 3);
+            let saddr = fb.ins().iadd_imm(a, 8);
+            let sp = fb.ins().iadd(saddr, off);
+            let daddr = fb.ins().iadd_imm(blk, 8);
+            let dp = fb.ins().iadd(daddr, off);
+            let same = fb.ins().icmp(ir::condcodes::IntCC::Equal, j, i);
+            let elem = fb.ins().load(types::I64, ir::MemFlags::new(), sp, 0);
+            let pick = fb.ins().select(same, v, elem);
+            fb.ins().store(ir::MemFlags::new(), pick, dp, 0);
+            let nj = fb.ins().iadd_imm(j, 1);
+            fb.ins().jump(hdr, &[nj]);
+            fb.switch_to_block(exit);
+            reg_val.insert(*r, blk);
         }
         Inst::MakeThunk(r, fidx, caps) => {
             // A thunk is a lazily-evaluated suspended call: a closure VALUE (code_ptr + captures)

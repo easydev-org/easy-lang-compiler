@@ -419,6 +419,10 @@ fn diff_php() {
         "function add($a, $b) { return $a + $b; }\nfunction sq($x) { return $x * $x; }\nfunction main() { echo sq(add(2, 3)); }",
         "<?php function add($a, $b) { return $a + $b; } function sq($x) { return $x * $x; } echo sq(add(2, 3));\n",
         "php", &[], "php", "php4");
+    check("phamo",
+        "function main() { echo \"hi\"; }",
+        "<?php echo \"hi\";\n",
+        "php", &[], "php", "php5");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -715,6 +719,10 @@ fn diff_groovy() {
         "def add(a, b) { a + b }\ndef sq(x) { x * x }\ndef main() { println sq(add(2, 3)) }",
         "def add(a, b) { a + b }\ndef sq(x) { x * x }\nprintln sq(add(2, 3))\n",
         "groovy", &[], "gr", "g4");
+    check("gromo",
+        "def main() { println \"hi\" }",
+        "println \"hi\"\n",
+        "groovy", &[], "gr", "g5");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -864,6 +872,10 @@ fn diff_dart() {
         "int add(int a, int b) { return a + b; }\nint sq(int x) { return x * x; }\nvoid main() { print(sq(add(2, 3))); }",
         "int add(int a, int b) { return a + b; }\nint sq(int x) { return x * x; }\nvoid main() { print(sq(add(2, 3))); }\n",
         "dart", &[], "da", "d4");
+    check("damo",
+        "void main() { print(\"hi\"); }",
+        "void main() { print(\"hi\"); }\n",
+        "dart", &[], "da", "d5");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -899,6 +911,10 @@ fn diff_julia() {
         "function add(a, b)\n  return a + b\nend\nfunction sq(x)\n  return x * x\nend\nfunction main()\n  println(sq(add(2, 3)))\nend\n",
         "function add(a, b)\n  return a + b\nend\nfunction sq(x)\n  return x * x\nend\nprintln(sq(add(2, 3)))\n",
         "julia", &[], "jl", "j4");
+    check("jumo",
+        "function main()\n  println(\"hi\")\nend\n",
+        "println(\"hi\")\n",
+        "julia", &[], "jl", "j5");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1002,6 +1018,8 @@ fn diff_csharp() {
         Some(real) => assert_eq!(m4, real, "chamo / compose: our output != C# output"),
     }
 
+    let ms = ours("chamo", "int main() { print(\"hi\"); return 0; }").unwrap();
+    match csharp_ref("class P { static void Main() { System.Console.WriteLine(\"hi\"); } }\n", "cs5") { None => eprintln!("skip"), Some(real) => assert_eq!(ms, real, "chamo / str2"), }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1037,6 +1055,10 @@ fn diff_swift() {
         "func add(a: Int, b: Int) -> Int { return a + b }\nfunc sq(x: Int) -> Int { return x * x }\nfunc main() { print(sq(add(2, 3))) }",
         "func add(a: Int, b: Int) -> Int { return a + b }\nfunc sq(x: Int) -> Int { return x * x }\nprint(sq(add(2, 3)))\n",
         "swift", &[], "sw", "s4");
+    check("simo",
+        "func main() { print(\"hi\") }",
+        "print(\"hi\")\n",
+        "swift", &[], "sw", "s5");
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -515,6 +515,19 @@ fn diff_java() {
         let real6: Vec<String> = String::from_utf8_lossy(&o6.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         assert_eq!(mine6, real6, "jamo / override: our output != java output");
     }
+
+    // polymorphic dispatch: base instance and derived instance of the SAME method name, plus a
+    // base-typed variable holding a derived object (a.v() must be 2).
+    let ours7 = "class A { int v() { return 1; } };\nclass B extends A { int v() { return 2; } };\nint main(){ A a = new A(); print(a.v()); B b = new B(); print(b.v()); A c = new B(); print(c.v()); return 0; }";
+    let pj7 = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let mine7 = easy_lang_frontends::ssa::Interp::run_program(&pj7.lower_ssa(ours7).unwrap()).unwrap();
+    std::fs::write("/tmp/Main7.java", "public class Main7 { static class A { int v(){ return 1; } } static class B extends A { int v(){ return 2; } } public static void main(String[] a){ A x=new A(); System.out.println(x.v()); B y=new B(); System.out.println(y.v()); A z=new B(); System.out.println(z.v()); } }\n").unwrap();
+    let c7 = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main7.java").output().unwrap();
+    if c7.status.success() {
+        let o7 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main7").output().unwrap();
+        let real7: Vec<String> = String::from_utf8_lossy(&o7.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine7, real7, "jamo / polymorphic dispatch: our output != java output");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -828,6 +841,12 @@ fn diff_kotlin() {
         None => eprintln!("skip kotlin"),
         Some(real) => assert_eq!(mine7, real, "komo / inherit: our output != kotlin output"),
     }
+    // same method name in base and derived: base instance -> 1, derived -> 2
+    let mine8 = ours("komo", "open class A { open fun v(): Int { return 1 } }\nclass B : A() { override fun v(): Int { return 2 } }\nfun main() { val a = A(); println(a.v()); val b = B(); println(b.v()) }").unwrap();
+    match kotlin_ref("open class A { open fun v(): Int { return 1 } }\nclass B : A() { override fun v(): Int { return 2 } }\nfun main() { val a = A(); println(a.v()); val b = B(); println(b.v()) }\n", "k8") {
+        None => eprintln!("skip kotlin"),
+        Some(real) => assert_eq!(mine8, real, "komo / poly: our output != kotlin output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1095,6 +1114,12 @@ fn diff_csharp() {
     match csharp_ref("class A { public virtual int v() { return 1; } }\nclass B : A { public override int v() { return 2; } }\nclass P { static void Main() { B b = new B(); System.Console.WriteLine(b.v()); } }\n", "cs7") {
         None => eprintln!("skip c#"),
         Some(real) => assert_eq!(ms3, real, "chamo / override: our output != C# output"),
+    }
+    // same method name in base and derived: base -> 1, derived -> 2
+    let ms4 = ours("chamo", "class A { public virtual int v() { return 1; } };\nclass B : A { public override int v() { return 2; } };\nint main(){ A a = new A(); print(a.v()); B b = new B(); print(b.v()); return 0; }").unwrap();
+    match csharp_ref("class A { public virtual int v() { return 1; } }\nclass B : A { public override int v() { return 2; } }\nclass P { static void Main() { A a = new A(); System.Console.WriteLine(a.v()); B b = new B(); System.Console.WriteLine(b.v()); } }\n", "cs8") {
+        None => eprintln!("skip c#"),
+        Some(real) => assert_eq!(ms4, real, "chamo / poly: our output != C# output"),
     }
 }
 

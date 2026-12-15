@@ -737,6 +737,12 @@ fn diff_scala() {
         None => eprintln!("skip scala"),
         Some(real) => assert_eq!(mine3, real, "scamo / value-if: our output != scala output"),
     }
+    // inheritance (class member methods) + List indexing => 2, 8
+    let mi2 = ours("scamo", "class A { def v(): Int = { 1 } }\nclass B extends A { override def v(): Int = { 2 } }\ndef main() { val b = new B(); println(b.v()); val a = [3, 1, 4]; println(a[0] + a[1] + a[2]) }").unwrap();
+    match scala_ref("object SI { def main(a: Array[String]): Unit = { val x = new B(); println(x.v()); val arr = List(3, 1, 4); println(arr(0) + arr(1) + arr(2)) } }\nclass A { def v(): Int = { 1 } }\nclass B extends A { override def v(): Int = { 2 } }\n", "SI", "scalaI") {
+        None => eprintln!("skip scala"),
+        Some(real) => assert_eq!(mi2, real, "scamo / inherit+list: our output != scala output"),
+    }
     // block-form recursive fact: if { return .. } else { return .. } => 120
     let mine4 = ours("scamo", "def fact(n: Int): Int = { if (n < 2) { return 1 } else { return n * fact(n - 1) } }\ndef main() { println(fact(5)) }").unwrap();
     match scala_ref("object S4 { def fact(n: Int): Int = { if (n < 2) { return 1 } else { return n * fact(n - 1) } }; def main(a: Array[String]): Unit = { println(fact(5)) } }\n", "S4", "scala4") {
@@ -999,6 +1005,11 @@ fn diff_dart() {
         None => eprintln!("skip dart"),
         Some(real) => assert_eq!(mine2, real, "damo / sum: our output != dart output"),
     }
+    let mi = ours("damo", "class A { int v() { return 1; } }\nclass B extends A { int v() { return 2; } }\nvoid main() { var a = [3, 1, 4]; print(a[0] + a[1] + a[2]); var b = B(); print(b.v()); }").unwrap();
+    match dart_ref("class A { int v() { return 1; } }\nclass B extends A { int v() { return 2; } }\nvoid main() { var a = [3, 1, 4]; print(a[0] + a[1] + a[2]); var b = B(); print(b.v()); }\n", "d4") {
+        None => eprintln!("skip dart"),
+        Some(real) => assert_eq!(mi, real, "damo / inherit+array: our output != dart output"),
+    }
     let mine3 = ours("damo", "void main() { var r = 0; var i = 0; while (i < 6) { if (i < 3) { r = r + i; } else { r = r + i * 10; } i = i + 1; } print(r); }").unwrap();
     match dart_ref("void main() { var r = 0; var i = 0; while (i < 6) { if (i < 3) { r = r + i; } else { r = r + i * 10; } i = i + 1; } print(r); }\n", "d3") {
         None => eprintln!("skip dart"),
@@ -1211,6 +1222,12 @@ fn diff_swift() {
     match swift_ref("var s = 0\nvar i = 1\nwhile (i <= 10) { s = s + i; i = i + 1 }\nprint(s)\n", "s2") {
         None => eprintln!("skip swift"),
         Some(real) => assert_eq!(mine2, real, "simo / sum: our output != swift output"),
+    }
+    // inheritance (override) + array literal
+    let mi = ours("simo", "class A { func v() -> Int { return 1 } }\nclass B: A { override func v() -> Int { return 2 } }\nfunc main() { let a = [3, 1, 4]; print(a[0] + a[1] + a[2]); let b = B(); print(b.v()) }").unwrap();
+    match swift_ref("class A { func v() -> Int { return 1 } }\nclass B: A { override func v() -> Int { return 2 } }\nlet a = [3, 1, 4]\nprint(a[0] + a[1] + a[2])\nlet b = B()\nprint(b.v())\n", "s4") {
+        None => eprintln!("skip swift"),
+        Some(real) => assert_eq!(mi, real, "simo / inherit+array: our output != swift output"),
     }
     let mine3 = ours("simo", "func main() { var r = 0; var i = 0; while (i < 6) { if (i < 3) { r = r + i } else { r = r + i * 10 }; i = i + 1 }; print(r) }").unwrap();
     match swift_ref("var r = 0\nvar i = 0\nwhile (i < 6) { if (i < 3) { r = r + i } else { r = r + i * 10 }; i = i + 1 }\nprint(r)\n", "s3") {

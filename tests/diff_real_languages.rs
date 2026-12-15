@@ -165,6 +165,11 @@ fn diff_go() {
         "func main() { t := 0; for i := 0; i < 4; i = i + 1 { for j := 0; j < 3; j = j + 1 { t = t + i } }; fmt.Println(t) }",
         "package main\nimport \"fmt\"\nfunc main() { t := 0; for i := 0; i < 4; i++ { for j := 0; j < 3; j++ { t = t + i } }; fmt.Println(t) }\n",
         "go", &["run"], "go", "nested");
+    // method with a loop
+    check("gomo",
+        "type P struct { n int }\nfunc (p P) sum() int { s := 0; i := 0; for i < p.n { s = s + i; i = i + 1 }; return s }\nfunc main() { p := P{5}; fmt.Println(p.sum()) }",
+        "package main\nimport \"fmt\"\ntype P struct { n int }\nfunc (p P) sum() int { s := 0; i := 0; for i < p.n { s = s + i; i = i + 1 }; return s }\nfunc main() { p := P{5}; fmt.Println(p.sum()) }\n",
+        "go", &["run"], "go", "method-loop");
 }
 
 // ---------------------------------------------------------------------------------------------

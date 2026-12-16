@@ -79,6 +79,8 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Arrays,
         Feature::Handles,
         Feature::Locals,
+        Feature::Compaction,
+        Feature::Messaging,
     ]
     .into_iter()
     .collect()

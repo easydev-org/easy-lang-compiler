@@ -1208,6 +1208,11 @@ fn diff_elixir() {
         "def sum(xs, n)\n  s = 0\n  i = 0\n  while i < n\n    s = s + xs[i]\n    i = i + 1\n  end\n  return s\nend\ndef main\n  IO.puts sum([3, 1, 4], 3)\nend\n",
         "defmodule T do\n  def sum(xs, n), do: Enum.take(xs, n) |> Enum.sum()\nend\nIO.puts T.sum([3, 1, 4], 3)\n",
         "elixir", &[], "exs", "list-index");
+    // capturing lambda (fn x -> x + n end)
+    check("eximo",
+        "def main\n  n = 10\n  addn = fn x -> x + n end\n  IO.puts addn(5)\nend\n",
+        "n = 10\naddn = fn x -> x + n end\nIO.puts addn.(5)\n",
+        "elixir", &[], "exs", "lambda-capture");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2458,6 +2463,9 @@ fn diff_jvm_target() {
          "public class M { public static void main(String[] a){ int x=2147483647; x=x+1; System.out.println(x); } }", "i32-wrap"),
         ("int main(){ int a=100000; int b=100000; System.out.println(a*b); return 0; }",
          "public class M { public static void main(String[] a){ int a=100000,b=100000; System.out.println(a*b); } }", "i32-mul-wrap"),
+        // capturing lambda
+        ("int main(){ int n=10; var addn = (x) -> x + n; print(addn(5)); return 0; }",
+         "public class M { public static void main(String[] a){ int n=10; java.util.function.IntUnaryOperator addn = x -> x + n; System.out.println(addn.applyAsInt(5)); } }", "lambda-capture"),
     ];
     for (i, (jamo, java, tag)) in cases.iter().enumerate() {
         let mine = match jvm_run(jamo, &format!("{}_{}", tag, i)) {
@@ -2530,6 +2538,8 @@ fn diff_clr_target() {
          "class Box { public long v; public long get(){ return v; } public void set(long x){ v = x; } } class M { static void Main(){ Box b=new Box(); b.set(42); System.Console.WriteLine(b.get()); } }", "getset"),
         ("int main(){ string[] names=[\"alice\",\"bob\",\"carol\"]; int i=0; while(i<len(names)){ System.Console.WriteLine(names[i]); i=i+1; } return 0; }",
          "class M { static void Main(){ string[] n={\"alice\",\"bob\",\"carol\"}; foreach(string s in n) System.Console.WriteLine(s); } }", "string-array"),
+        ("int main(){ int n=10; var addn = (x) => x + n; print(addn(5)); return 0; }",
+         "using System; class M { static void Main(){ int n=10; Func<long,long> addn = x => x + n; Console.WriteLine(addn(5)); } }", "lambda-capture"),
     ];
     for (i, (jamo, cs, tag)) in cases.iter().enumerate() {
         let mine = match clr_run(jamo, &format!("{}_{}", tag, i)) { Some(v) => v, None => { eprintln!("skip clr {}", tag); continue; } };

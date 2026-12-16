@@ -51,6 +51,9 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Strings,
         Feature::StringLength,
         Feature::Exceptions,
+        Feature::Lists,
+        Feature::Records,
+        Feature::Closures,
     ]
     .into_iter()
     .collect()
@@ -79,7 +82,9 @@ pub fn lower_to_beam(p: &Program) -> Result<BeamModule, String> {
                 match ins {
                     Inst::I64(..) | Inst::Bool(..) | Inst::Copy(..) | Inst::Neg(..) | Inst::Not(..)
                     | Inst::Bin(..) | Inst::Call(..) | Inst::Print(..) | Inst::Str(..) => {}
-                    Inst::CollOp(_, easy_lang_ir::CollOp::Len, _) => {}
+                    Inst::CollOp(..) => {}
+                    Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
+                    Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -92,9 +97,10 @@ pub fn lower_to_beam(p: &Program) -> Result<BeamModule, String> {
         }
     }
 
+    let arities: Vec<usize> = p.funcs.iter().map(|f| f.blocks.first().map(|b| b.params.len()).unwrap_or(0)).collect();
     let mut funcs = Vec::new();
     for (fi, f) in p.funcs.iter().enumerate() {
-        funcs.extend(lower_func(f, fi)?);
+        funcs.extend(lower_func(f, fi, &arities)?);
     }
     // Export `main/0` as a thin wrapper over the IR entry `f0`, so call sites keep the `fN`
     // naming and the exported name is stable.
@@ -104,6 +110,8 @@ pub fn lower_to_beam(p: &Program) -> Result<BeamModule, String> {
         main_args.push(Form::Integer(0));
         let _ = i;
     }
+    // Helper: set_nth(List, I1based, V) — immutable list index-assign, used by DictSet.
+    funcs.push(beam_set_nth());
     funcs.push(BeamFun {
         name: String::from("main"),
         arity: 0,
@@ -130,20 +138,23 @@ pub fn lower_to_beam(p: &Program) -> Result<BeamModule, String> {
 /// block function with a freshly built state tuple. Reads of a register that was threaded in from
 /// the predecessor become `erlang:element(R+1, State)`. This is a standard CPS/state-threading
 /// translation and needs no Erlang source text.
-fn lower_func(f: &Func, fi: usize) -> Result<Vec<BeamFun>, String> {
+fn lower_func(f: &Func, fi: usize, arities: &[usize]) -> Result<Vec<BeamFun>, String> {
     if f.blocks.len() == 1 {
-        return Ok(alloc::vec![lower_single(f, fi)?]);
+        return Ok(alloc::vec![lower_single(f, fi, arities)?]);
     }
-    lower_multi(f, fi)
+    lower_multi(f, fi, arities)
 }
 
 /// Straight-line single-block body: one function, no state threading.
-fn lower_single(f: &Func, fi: usize) -> Result<BeamFun, String> {
+fn lower_single(f: &Func, fi: usize, arities: &[usize]) -> Result<BeamFun, String> {
     let b = &f.blocks[0];
     let mut body: Vec<Form> = Vec::new();
     let mut val: BTreeMap<Reg, Form> = Default::default();
+    for p in &b.params {
+        val.insert(*p, Form::Var(vname(*p)));
+    }
     for ins in &b.insts {
-        lower_inst_into(&mut body, &mut val, ins, None, &f.types)?;
+        lower_inst_into(&mut body, &mut val, ins, None, &f.types, arities)?;
     }
     let ret = match &b.term {
         Term::Ret(r) => get(&val, *r)?,
@@ -160,7 +171,7 @@ fn lower_single(f: &Func, fi: usize) -> Result<BeamFun, String> {
 }
 
 /// Multi-block body: one wrapper `fN/arity` plus one function per block (`fN__bK/1`).
-fn lower_multi(f: &Func, fi: usize) -> Result<Vec<BeamFun>, String> {
+fn lower_multi(f: &Func, fi: usize, arities: &[usize]) -> Result<Vec<BeamFun>, String> {
     let nregs = f.types.len();
     // The wrapper: fN(P..) -> fN__b0(State0).
     let entry = &f.blocks[0];
@@ -188,7 +199,7 @@ fn lower_multi(f: &Func, fi: usize) -> Result<Vec<BeamFun>, String> {
         let mut val: BTreeMap<Reg, Form> = Default::default();
         let mut body: Vec<Form> = Vec::new();
         for ins in &b.insts {
-            lower_inst_into(&mut body, &mut val, ins, Some(&state), &f.types)?;
+            lower_inst_into(&mut body, &mut val, ins, Some(&state), &f.types, arities)?;
         }
         // Read a register: local value if known, else threaded out of the incoming state tuple.
         let rd = |v: &BTreeMap<Reg, Form>, r: Reg| -> Form {
@@ -254,6 +265,66 @@ fn lower_multi(f: &Func, fi: usize) -> Result<Vec<BeamFun>, String> {
     Ok(out)
 }
 
+/// `set_nth/3` — immutable list index-assign (1-based):
+///   set_nth([_|T], 1, V) -> [V|T];
+///   set_nth([H|T], I, V) when I > 1 -> [H | set_nth(T, I-1, V)].
+fn beam_set_nth() -> BeamFun {
+    let v = |n: &str| Form::Var(String::from(n));
+    // Clause 1: set_nth([_|T], 1, V) -> [V|T]
+    let c1 = Clause {
+        params: alloc::vec![String::from("__L1"), String::from("__I1"), String::from("__V1")],
+        guards: alloc::vec![],
+        body: alloc::vec![Form::Case(
+            alloc::boxed::Box::new(v("__I1")),
+            alloc::vec![(
+                Form::Integer(1),
+                alloc::vec![Form::Cons(
+                    alloc::boxed::Box::new(v("__V1")),
+                    alloc::boxed::Box::new(Form::Var(String::from("__T1"))),
+                )],
+            )],
+        )],
+    };
+    // The clause head must destructure [H|T]; we express that by pre-binding via a match clause.
+    // Since our Clause only supports variable params, we instead write set_nth as a single clause
+    // using case on the list. Simpler and correct:
+    //   set_nth(L, I, V) ->
+    //     case I of
+    //       1 -> [V | tl(L)];
+    //       _ -> [hd(L) | set_nth(tl(L), I-1, V)]
+    //     end.
+    let _ = c1;
+    let hv = |fun: &str| Form::CallRemote(String::from("erlang"), String::from(fun), alloc::vec![v("__L")]);
+    let head = hv("hd");
+    let tail = hv("tl");
+    let recur = Form::CallLocal(
+        String::from("set_nth"),
+        alloc::vec![
+            tail.clone(),
+            Form::BinOp(String::from("-"), alloc::boxed::Box::new(v("__I")), alloc::boxed::Box::new(Form::Integer(1))),
+            v("__V"),
+        ],
+    );
+    let clause = Clause {
+        params: alloc::vec![String::from("__L"), String::from("__I"), String::from("__V")],
+        guards: alloc::vec![],
+        body: alloc::vec![Form::Case(
+            alloc::boxed::Box::new(v("__I")),
+            alloc::vec![
+                (
+                    Form::Integer(1),
+                    alloc::vec![Form::Cons(alloc::boxed::Box::new(v("__V")), alloc::boxed::Box::new(tail.clone()))],
+                ),
+                (
+                    Form::Var(String::from("_")),
+                    alloc::vec![Form::Cons(alloc::boxed::Box::new(head), alloc::boxed::Box::new(recur))],
+                ),
+            ],
+        )],
+    };
+    BeamFun { name: String::from("set_nth"), arity: 3, clauses: alloc::vec![clause] }
+}
+
 fn block_fn(fi: usize, bi: usize) -> String {
     format!("f{}__b{}", fi, bi)
 }
@@ -273,6 +344,7 @@ fn lower_inst_into(
     ins: &Inst,
     state: Option<&str>,
     types: &[easy_lang_ir::Ty],
+    arities: &[usize],
 ) -> Result<(), String> {
     // Reading a register falls back to the threaded state tuple when the value was produced in a
     // predecessor block (multi-block mode).
@@ -364,9 +436,76 @@ fn lower_inst_into(
                 ));
             }
         }
-        Inst::CollOp(r, easy_lang_ir::CollOp::Len, args) => {
-            let e = rd(val, args[0])?;
-            val.insert(*r, Form::CallRemote(String::from("erlang"), String::from("length"), alloc::vec![e]));
+        Inst::CollOp(r, op, args) => {
+            match op {
+                easy_lang_ir::CollOp::Len => {
+                    let e = rd(val, args[0])?;
+                    val.insert(*r, Form::CallRemote(String::from("erlang"), String::from("length"), alloc::vec![e]));
+                }
+                easy_lang_ir::CollOp::NewList => {
+                    let elems: Vec<Form> = args.iter().map(|a| rd(val, *a)).collect::<Result<_, _>>()?;
+                    val.insert(*r, Form::List(elems));
+                }
+                easy_lang_ir::CollOp::ListGet => {
+                    // lists:nth(idx+1, list) — Erlang lists are 1-based.
+                    let lst = rd(val, args[0])?;
+                    let idx = rd(val, args[1])?;
+                    let idx1 = Form::BinOp(String::from("+"), alloc::boxed::Box::new(idx), alloc::boxed::Box::new(Form::Integer(1)));
+                    val.insert(*r, Form::CallRemote(String::from("lists"), String::from("nth"),
+                        alloc::vec![idx1, lst]));
+                }
+                easy_lang_ir::CollOp::DictSet => {
+                    // list[idx] = val, Erlang is immutable: rebuild. Use a small helper via
+                    // list replacement: set_nth(L, I+1, V). Emitted as erlang:setelement? No — use
+                    // lists:sublist concatenation through a runtime helper `set_nth`.
+                    let lst = rd(val, args[0])?;
+                    let idx = rd(val, args[1])?;
+                    let v = rd(val, args[2])?;
+                    let idx1 = Form::BinOp(String::from("+"), alloc::boxed::Box::new(idx), alloc::boxed::Box::new(Form::Integer(1)));
+                    val.insert(*r, Form::CallLocal(String::from("set_nth"),
+                        alloc::vec![lst, idx1, v]));
+                }
+                other => return Err(format!("ssa-beam: CollOp {:?} unsupported", other)),
+            }
+        }
+        Inst::NewObj(r, fields) => {
+            // Object identity = a fresh unique integer stored in r. Its field map lives in the
+            // process dictionary under {obj, Id}. Initialise each declared field to 0.
+            let id = Form::CallRemote(String::from("erlang"), String::from("unique_integer"),
+                alloc::vec![Form::List(alloc::vec![Form::Atom(String::from("positive"))])]);
+            let v = format!("__objid_{}", r);
+            body.push(Form::Match(alloc::boxed::Box::new(Form::Var(v.clone())), alloc::boxed::Box::new(id)));
+            // Build the initial map #{f => 0, ...} and store it.
+            let mut m = Form::EmptyMap;
+            for f in fields {
+                m = Form::CallRemote(String::from("maps"), String::from("put"),
+                    alloc::vec![Form::Atom(format!("'{}'", f)), Form::Integer(0), m]);
+            }
+            let key = Form::Tuple(alloc::vec![Form::Atom(String::from("obj")), Form::Var(v.clone())]);
+            body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
+                alloc::vec![key, m]));
+            val.insert(*r, Form::Var(v));
+        }
+        Inst::ObjGet(r, obj, name) => {
+            // maps:get(name, get({obj, Id}), 0)
+            let oid = rd(val, *obj)?;
+            let key = Form::Tuple(alloc::vec![Form::Atom(String::from("obj")), oid]);
+            let m = Form::CallRemote(String::from("erlang"), String::from("get"), alloc::vec![key]);
+            let g = Form::CallRemote(String::from("maps"), String::from("get"),
+                alloc::vec![Form::Atom(format!("'{}'", name)), m, Form::Integer(0)]);
+            val.insert(*r, g);
+        }
+        Inst::ObjSet(obj, name, vreg) => {
+            // put({obj, Id}, (get({obj,Id}))#{name => V})
+            let oid = rd(val, *obj)?;
+            let vv = rd(val, *vreg)?;
+            let key = Form::Tuple(alloc::vec![Form::Atom(String::from("obj")), oid.clone()]);
+            let cur = Form::CallRemote(String::from("erlang"), String::from("get"), alloc::vec![key.clone()]);
+            // Map update syntax via maps:put(name, V, Cur).
+            let updated = Form::CallRemote(String::from("maps"), String::from("put"),
+                alloc::vec![Form::Atom(format!("'{}'", name)), vv, cur]);
+            body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
+                alloc::vec![key, updated]));
         }
         Inst::Raise(v, tag) => {
             let _ = v;
@@ -406,9 +545,47 @@ fn lower_inst_into(
             body.push(Form::Match(alloc::boxed::Box::new(Form::Var(v.clone())), alloc::boxed::Box::new(g)));
             val.insert(*r, Form::Var(v));
         }
+        Inst::MakeClosure(r, fidx, caps) => {
+            if !caps.is_empty() {
+                return Err(format!("ssa-beam: capturing closure ({} captures) unsupported", caps.len()));
+            }
+            // A closure value is its function index as an integer.
+            val.insert(*r, Form::Integer(*fidx as i64));
+        }
+        Inst::CallInd(r, f, arg) => {
+            let fe = rd(val, *f)?;
+            let a = rd(val, *arg)?;
+            val.insert(*r, beam_call_ind(&fe, &[a], arities));
+        }
+        Inst::CallInd2(r, f, a, b) => {
+            let fe = rd(val, *f)?;
+            let av = rd(val, *a)?;
+            let bv = rd(val, *b)?;
+            val.insert(*r, beam_call_ind(&fe, &[av, bv], arities));
+        }
+        Inst::Apply(r, f, args) => {
+            let fe = rd(val, *f)?;
+            let avs: Vec<Form> = args.iter().map(|a| rd(val, *a)).collect::<Result<_, _>>()?;
+            val.insert(*r, beam_call_ind(&fe, &avs, arities));
+        }
         other => return Err(format!("ssa-beam: instruction {:?} unsupported", other)),
     }
     Ok(())
+}
+
+/// Indirect call on BEAM: `case F of 0 -> f0(A..); 1 -> f1(A..); _ -> 0 end`, only for functions
+/// whose arity matches the argument count.
+fn beam_call_ind(f: &Form, args: &[Form], arities: &[usize]) -> Form {
+    let mut clauses: Vec<(Form, Vec<Form>)> = Vec::new();
+    for (fi, &ar) in arities.iter().enumerate() {
+        if ar != args.len() { continue; }
+        clauses.push((Form::Integer(fi as i64), alloc::vec![Form::CallLocal(format!("f{fi}"), args.to_vec())]));
+    }
+    if clauses.is_empty() {
+        return Form::Integer(0);
+    }
+    clauses.push((Form::Var(String::from("_")), alloc::vec![Form::Integer(0)]));
+    Form::Case(alloc::boxed::Box::new(f.clone()), clauses)
 }
 
 fn bool_to_int(e: Form) -> Form {

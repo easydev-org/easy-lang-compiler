@@ -61,6 +61,20 @@ pub enum CilOp {
     Ldsfld(String),
     /// `stsfld <field-sig>` — pop into a static field.
     Stsfld(String),
+    /// `newobj instance void <ctor-sig>` — allocate an object and run its constructor.
+    Newobj(String),
+    /// `box <valuetype>` — box an int64 into an object reference.
+    Box(String),
+    /// `unbox.any <valuetype>` — unbox an object reference to an int64.
+    UnboxAny(String),
+    /// `newarr int64` — allocate an int64 array of the int count on the stack.
+    NewarrI8,
+    /// `ldelem.i8` / `stelem.i8` — read/write an int64[] element.
+    LdelemI8,
+    StelemI8,
+    /// `castclass <type>` — cast an `object` reference to a specific type.
+    Castclass(String),
+    /// `callvirt instance <ret> <method-sig>` (added for generics/instance calls).
     /// `dup` (single slot — used for strings/references, not for int64 which needs `dup2`).
     Dup,
     /// `ldnull` — push a null reference.
@@ -171,6 +185,13 @@ fn cil_op(op: &CilOp) -> String {
         CilOp::ConvI8 => "conv.i8".to_string(),
         CilOp::Ldsfld(sig) => format!("ldsfld {sig}"),
         CilOp::Stsfld(sig) => format!("stsfld {sig}"),
+        CilOp::Newobj(sig) => format!("newobj instance void {sig}"),
+        CilOp::Box(t) => format!("box {t}"),
+        CilOp::UnboxAny(t) => format!("unbox.any {t}"),
+        CilOp::NewarrI8 => "newarr int64".to_string(),
+        CilOp::LdelemI8 => "ldelem.i8".to_string(),
+        CilOp::StelemI8 => "stelem.i8".to_string(),
+        CilOp::Castclass(t) => format!("castclass {t}"),
         CilOp::Dup => "dup".to_string(),
         CilOp::Ldnull => "ldnull".to_string(),
     }

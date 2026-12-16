@@ -106,6 +106,21 @@ pub enum JOp {
     AReturn,
     /// `ldc 0` (aconst_null) — push a null reference.
     AConstNull,
+    /// `new <class>` — allocate an object reference (1 slot).
+    New(String),
+    /// `dup` for a reference (single slot).
+    DupRef,
+    /// `invokespecial <class>/<name><desc>` (constructor / super).
+    InvokeSpecial(String, String, String),
+    /// `checkcast <class>`.
+    Checkcast(String),
+    /// `pop` (int/ref, single slot).
+    PopInt,
+    /// `newarray long` — allocate a `long[]` of the int count on top of stack.
+    NewArrayLong,
+    /// `laload` / `lastore` — read/write an element of a `long[]`.
+    Laload,
+    Lastore,
 }
 
 /// A method in the JVM-target IR.
@@ -208,6 +223,14 @@ fn jasmin_op(op: &JOp) -> String {
         JOp::AStore(s) => format!("astore {s}"),
         JOp::AReturn => "areturn".to_string(),
         JOp::AConstNull => "aconst_null".to_string(),
+        JOp::New(c) => format!("new {c}"),
+        JOp::DupRef => "dup".to_string(),
+        JOp::InvokeSpecial(c, n, d) => format!("invokespecial {c}/{n}{d}"),
+        JOp::Checkcast(c) => format!("checkcast {c}"),
+        JOp::PopInt => "pop".to_string(),
+        JOp::NewArrayLong => "newarray long".to_string(),
+        JOp::Laload => "laload".to_string(),
+        JOp::Lastore => "lastore".to_string(),
     }
 }
 

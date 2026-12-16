@@ -2418,6 +2418,18 @@ fn diff_jvm_target() {
         // cross-function exception: helper() throws, main catches by tag
         ("int helper(int x){ if(x<0){ throw \"Neg\"; } return x; }\nint main(){ int r=0; try { r = helper(-1); } catch (Neg e) { r=42; } print(r); return 0; }",
          "public class M { static int helper(int x){ if(x<0) throw new RuntimeException(\"Neg\"); return x; } public static void main(String[] a){ int r=0; try { r=helper(-1); } catch (RuntimeException e) { r=42; } System.out.println(r); } }", "cross-fn-exc"),
+        // list: build, index, len, loop-sum
+        ("int main(){ int[] xs = [3,1,4]; int s=0; int i=0; while(i<len(xs)){ s=s+xs[i]; i=i+1; } print(s); print(len(xs)); return 0; }",
+         "import java.util.ArrayList; public class M { public static void main(String[] a){ ArrayList<Long> xs=new ArrayList<>(); xs.add(3L); xs.add(1L); xs.add(4L); long s=0; for(int i=0;i<xs.size();i++) s+=xs.get(i); System.out.println(s); System.out.println(xs.size()); } }", "list-loop"),
+        // list index assign
+        ("int main(){ int[] xs = [1,2,3]; xs[1] = 10; print(xs[0]+xs[1]+xs[2]); return 0; }",
+         "import java.util.ArrayList; public class M { public static void main(String[] a){ ArrayList<Long> xs=new ArrayList<>(); xs.add(1L); xs.add(2L); xs.add(3L); xs.set(1,10L); System.out.println(xs.get(0)+xs.get(1)+xs.get(2)); } }", "list-set"),
+        // object with two fields
+        ("class P { int x; int y; } int main(){ P p = new P(); p.x = 3; p.y = 4; print(p.x + p.y); return 0; }",
+         "public class M { static class P { long x, y; } public static void main(String[] a){ P p=new P(); p.x=3; p.y=4; System.out.println(p.x+p.y); } }", "object"),
+        // higher-order: apply a function value  => 49
+        ("int sq(int x){ return x*x; }\nint main(){ print(sq(7)); return 0; }",
+         "public class M { static long sq(long x){ return x*x; } public static void main(String[] a){ System.out.println(sq(7)); } }", "fn-value"),
     ];
     for (i, (jamo, java, tag)) in cases.iter().enumerate() {
         let mine = match jvm_run(jamo, &format!("{}_{}", tag, i)) {
@@ -2478,6 +2490,14 @@ fn diff_clr_target() {
         // cross-function exception: helper throws, main catches by tag
         ("int helper(int x){ if(x<0){ throw \"Neg\"; } return x; }\nint main(){ int r=0; try { r = helper(-1); } catch (Neg e) { r=42; } print(r); return 0; }",
          "using System; class M { static int helper(int x){ if(x<0) throw new Exception(\"Neg\"); return x; } static void Main(){ int r=0; try { r=helper(-1); } catch (Exception e) { r=42; } Console.WriteLine(r); } }", "cross-fn-exc"),
+        ("int main(){ int[] xs = [3,1,4]; int s=0; int i=0; while(i<len(xs)){ s=s+xs[i]; i=i+1; } print(s); print(len(xs)); return 0; }",
+         "using System; using System.Collections; class M { static void Main(){ var xs=new ArrayList(); xs.Add(3L); xs.Add(1L); xs.Add(4L); long s=0; for(int i=0;i<xs.Count;i++) s+=(long)xs[i]; Console.WriteLine(s); Console.WriteLine(xs.Count); } }", "list-loop"),
+        ("int main(){ int[] xs = [1,2,3]; xs[1] = 10; print(xs[0]+xs[1]+xs[2]); return 0; }",
+         "using System; using System.Collections; class M { static void Main(){ var xs=new ArrayList(); xs.Add(1L); xs.Add(2L); xs.Add(3L); xs[1]=10L; Console.WriteLine((long)xs[0]+(long)xs[1]+(long)xs[2]); } }", "list-set"),
+        ("class P { int x; int y; } int main(){ P p = new P(); p.x = 3; p.y = 4; print(p.x + p.y); return 0; }",
+         "using System; class P { public long x, y; } class M { static void Main(){ var p=new P(); p.x=3; p.y=4; Console.WriteLine(p.x+p.y); } }", "object"),
+        ("int sq(int x){ return x*x; }\nint main(){ print(sq(7)); return 0; }",
+         "using System; class M { static long sq(long x){ return x*x; } static void Main(){ Console.WriteLine(sq(7)); } }", "fn-value"),
     ];
     for (i, (jamo, cs, tag)) in cases.iter().enumerate() {
         let mine = match clr_run(jamo, &format!("{}_{}", tag, i)) { Some(v) => v, None => { eprintln!("skip clr {}", tag); continue; } };

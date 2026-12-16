@@ -67,6 +67,9 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Strings,
         Feature::StringLength,
         Feature::Exceptions,
+        Feature::Lists,
+        Feature::Records,
+        Feature::Closures,
     ]
     .into_iter()
     .collect()
@@ -86,6 +89,22 @@ pub fn lower_to_jvm(p: &Program) -> Result<JvmClass, String> {
     if p.funcs.is_empty() {
         return Err("ssa-jvm: program has no functions".into());
     }
+    // A global field-name -> index map (all object fields are i64). Objects are represented as
+    // `long[]`, so a field read/write becomes an array element access at this index. (Global, not
+    // per-class: fine for the flat demo object model, where field names are distinct.)
+    let mut field_index: alloc::collections::BTreeMap<String, u32> = alloc::collections::BTreeMap::new();
+    for f in &p.funcs {
+        for b in &f.blocks {
+            for ins in &b.insts {
+                if let Inst::NewObj(_, fields) = ins {
+                    for name in fields {
+                        let n = field_index.len() as u32;
+                        field_index.entry(name.clone()).or_insert(n);
+                    }
+                }
+            }
+        }
+    }
     // Reject unsupported instructions up front, never miscompile.
     for f in &p.funcs {
         for b in &f.blocks {
@@ -94,8 +113,10 @@ pub fn lower_to_jvm(p: &Program) -> Result<JvmClass, String> {
                     Inst::I64(..) | Inst::Bool(..) | Inst::Copy(..) | Inst::Neg(..) | Inst::Not(..)
                     | Inst::Bin(..) | Inst::Select(..) | Inst::Call(..) | Inst::Print(..)
                     | Inst::Str(..) => {}
-                    Inst::CollOp(_, easy_lang_ir::CollOp::Len, _) => {}
+                    Inst::CollOp(..) => {}
+                    Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
+                    Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
                     other => {
                         return Err(format!(
                             "ssa-jvm: instruction {:?} not supported on the JVM backend",
@@ -107,9 +128,11 @@ pub fn lower_to_jvm(p: &Program) -> Result<JvmClass, String> {
         }
     }
 
+    // Function arities (for closure dispatch): index -> param count.
+    let arities: Vec<usize> = p.funcs.iter().map(|f| f.blocks.first().map(|b| b.params.len()).unwrap_or(0)).collect();
     let mut methods = Vec::new();
     for (fi, f) in p.funcs.iter().enumerate() {
-        methods.push(lower_func(f, fi)?);
+        methods.push(lower_func(f, fi, &field_index, &arities)?);
     }
     // Entry stub: main(String[]) { f0(); return; }
     let mut entry = JvmMethod {
@@ -171,22 +194,25 @@ fn func_desc(f: &Func) -> String {
 ///
 /// Slot assignment: the first `nparams` long slots are the parameters; every IR register gets a
 /// dedicated long slot after that (so `Reg r` → slot `param_base + 2*r`, since a long is 2 slots).
-fn lower_func(f: &Func, fi: usize) -> Result<JvmMethod, String> {
-    // JVM slot layout depends on type width: a `long` is 2 slots, a reference (Str) is 1.
+fn lower_func(f: &Func, fi: usize, field_index: &alloc::collections::BTreeMap<String, u32>, arities: &[usize]) -> Result<JvmMethod, String> {
+    // JVM slot layout depends on type width: a `long` is 2 slots, a reference (Str or an
+    // aggregate/object, which we type as Unit) is 1 slot.
+    let is_ref_ty = |t: Ty| matches!(t, Ty::Str | Ty::Unit);
     let entry_params: Vec<Reg> = f.blocks.first().map(|b| b.params.clone()).unwrap_or_default();
     let mut alloc = SlotAlloc::new();
-    // Incoming method args occupy the leading slots in declaration order (width-aware).
     for p in &entry_params {
-        alloc.reserve(if f.types[*p as usize] == Ty::Str { 1 } else { 2 });
+        alloc.reserve(if is_ref_ty(f.types[*p as usize]) { 1 } else { 2 });
     }
     let mut reg_slot: Vec<u16> = Vec::with_capacity(f.types.len());
-    let mut reg_is_str: Vec<bool> = Vec::with_capacity(f.types.len());
+    let mut reg_is_ref: Vec<bool> = Vec::with_capacity(f.types.len());
     for &t in &f.types {
-        let is_str = t == Ty::Str;
-        reg_is_str.push(is_str);
-        reg_slot.push(if is_str { alloc.reserve_ref() } else { alloc.alloc_long() });
+        let r = is_ref_ty(t);
+        reg_is_ref.push(r);
+        reg_slot.push(if r { alloc.reserve_ref() } else { alloc.alloc_long() });
     }
-    let is_str = |r: Reg| reg_is_str[r as usize];
+    let reg_types: Vec<Ty> = f.types.clone();
+    let is_str = |r: Reg| reg_is_ref[r as usize];           // "is a reference slot"
+    let is_actually_str = |r: Reg| reg_types[r as usize] == Ty::Str;
     // Scratch regions for phi staging: one long-scratch cursor (2 slots each) and one
     // ref-scratch cursor (1 slot each), sized to the largest edge.
     let max_phi = f
@@ -230,7 +256,7 @@ fn lower_func(f: &Func, fi: usize) -> Result<JvmMethod, String> {
     for (bi, b) in f.blocks.iter().enumerate() {
         code.push(JOp::Label(block_label(bi)));
         for ins in &b.insts {
-            lower_inst(&mut code, ins, &slot, &is_str)?;
+            lower_inst(&mut code, ins, &slot, &is_str, &is_actually_str, field_index, arities)?;
         }
         // Terminator.
         match &b.term {
@@ -288,6 +314,44 @@ fn lower_func(f: &Func, fi: usize) -> Result<JvmMethod, String> {
         max_stack: 64,
         code,
     })
+}
+
+/// Dispatch an indirect call. `fslot` is a ref slot holding a boxed Long (the function index);
+/// `dst` is a ref slot that receives a boxed Long (the result). Branch over every function whose
+/// arity matches and invokestatic it.
+fn emit_call_ind(code: &mut Vec<JOp>, dst: u16, fslot: u16, args: &[u16], arities: &[usize]) {
+    let done = format!("ci_done_{dst}_{fslot}");
+    // Unbox the function index into an int (on the stack as long): Long.longValue().
+    for (fi, &ar) in arities.iter().enumerate() {
+        if ar != args.len() { continue; }
+        let next = format!("ci_next_{dst}_{fi}");
+        code.push(JOp::Load(fslot));
+        code.push(JOp::Const(fi as i64));
+        code.push(JOp::LCmp);
+        code.push(JOp::IfNe(next.clone()));
+        for a in args { code.push(JOp::Load(*a)); }
+        let mut desc = String::from("(");
+        for _ in 0..ar { desc.push('J'); }
+        desc.push_str(")J");
+        code.push(JOp::InvokeStatic(String::from(CLASS_NAME), format!("f{fi}"), desc));
+        code.push(JOp::Store(dst)); // dst is a long slot now
+        code.push(JOp::Goto(done.clone()));
+        code.push(JOp::Label(next));
+    }
+    // No match: 0 result.
+    code.push(JOp::Const(0));
+    code.push(JOp::Store(dst));
+    code.push(JOp::Label(done));
+}
+
+/// Emit code pushing `Long.valueOf(<long at slot>)` (box a long scratch/value).
+fn emit_box_long(code: &mut Vec<JOp>, src: u16) {
+    code.push(JOp::Load(src));
+    code.push(JOp::InvokeStatic(
+        String::from("java/lang/Long"),
+        String::from("valueOf"),
+        String::from("(J)Ljava/lang/Long;"),
+    ));
 }
 
 fn block_label(bi: usize) -> String {
@@ -359,7 +423,10 @@ fn lower_inst(
     code: &mut Vec<JOp>,
     ins: &Inst,
     slot: &impl Fn(Reg) -> u16,
+    is_ref: &impl Fn(Reg) -> bool,
     is_str: &impl Fn(Reg) -> bool,
+    field_index: &alloc::collections::BTreeMap<String, u32>,
+    arities: &[usize],
 ) -> Result<(), String> {
     match ins {
         Inst::I64(r, v) => {
@@ -375,7 +442,7 @@ fn lower_inst(
             code.push(JOp::Store(slot(*r)));
         }
         Inst::Copy(r, a) => {
-            if is_str(*a) || is_str(*r) {
+            if is_ref(*a) || is_ref(*r) {
                 code.push(JOp::ALoad(slot(*a)));
                 code.push(JOp::AStore(slot(*r)));
             } else {
@@ -496,7 +563,7 @@ fn lower_inst(
         }
         Inst::Call(r, target, args) => {
             for a in args {
-                if is_str(*a) {
+                if is_ref(*a) {
                     code.push(JOp::ALoad(slot(*a)));
                 } else {
                     code.push(JOp::Load(slot(*a)));
@@ -504,7 +571,7 @@ fn lower_inst(
             }
             let mut desc = String::from("(");
             for a in args {
-                desc.push_str(if is_str(*a) { "Ljava/lang/String;" } else { "J" });
+                desc.push_str(if is_str(*a) { "Ljava/lang/String;" } else if is_ref(*a) { "Ljava/lang/Object;" } else { "J" });
             }
             desc.push(')');
             desc.push_str(if is_str(*r) { "Ljava/lang/String;" } else { "J" });
@@ -513,7 +580,7 @@ fn lower_inst(
                 format!("f{}", target),
                 desc,
             ));
-            if is_str(*r) {
+            if is_ref(*r) {
                 code.push(JOp::AStore(slot(*r)));
             } else {
                 code.push(JOp::Store(slot(*r)));
@@ -532,6 +599,8 @@ fn lower_inst(
                     String::from("println"),
                     String::from("(Ljava/lang/String;)V"),
                 ));
+            } else if is_ref(*reg) {
+                return Err(format!("ssa-jvm: printing an aggregate <{}> unsupported", reg));
             } else {
                 code.push(JOp::Load(slot(*reg)));
                 code.push(JOp::InvokeVirtual(
@@ -541,20 +610,102 @@ fn lower_inst(
                 ));
             }
         }
-        Inst::CollOp(r, easy_lang_ir::CollOp::Len, args) => {
-            let a = args[0];
-            if is_str(a) {
-                code.push(JOp::ALoad(slot(a)));
-                code.push(JOp::InvokeVirtual(
-                    String::from("java/lang/String"),
-                    String::from("length"),
-                    String::from("()I"),
-                ));
-                code.push(JOp::I2L);
-                code.push(JOp::Store(slot(*r)));
-            } else {
-                return Err(format!("ssa-jvm: CollOp::Len on non-string <{}> unsupported", a));
+        Inst::CollOp(r, op, args) => match op {
+            easy_lang_ir::CollOp::Len => {
+                let a = args[0];
+                if is_str(a) {
+                    code.push(JOp::ALoad(slot(a)));
+                    code.push(JOp::InvokeVirtual(String::from("java/lang/String"), String::from("length"), String::from("()I")));
+                    code.push(JOp::I2L);
+                    code.push(JOp::Store(slot(*r)));
+                } else {
+                    // ArrayList.size()
+                    code.push(JOp::ALoad(slot(a)));
+                    code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("size"), String::from("()I")));
+                    code.push(JOp::I2L);
+                    code.push(JOp::Store(slot(*r)));
+                }
             }
+            easy_lang_ir::CollOp::NewList => {
+                // new ArrayList(); add each boxed Long element. The list result is a reference.
+                code.push(JOp::New(String::from("java/util/ArrayList")));
+                code.push(JOp::DupRef);
+                code.push(JOp::InvokeSpecial(String::from("java/util/ArrayList"), String::from("<init>"), String::from("()V")));
+                code.push(JOp::AStore(slot(*r)));
+                for a in args {
+                    code.push(JOp::ALoad(slot(*r)));
+                    emit_box_long(code, slot(*a));
+                    code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("add"), String::from("(Ljava/lang/Object;)Z")));
+                    code.push(JOp::PopInt); // discard the boolean add() returns
+                }
+            }
+            easy_lang_ir::CollOp::ListGet => {
+                // ((Long) list.get((int) idx)).longValue()
+                code.push(JOp::ALoad(slot(args[0])));
+                code.push(JOp::Load(slot(args[1])));
+                code.push(JOp::L2I);
+                code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("get"), String::from("(I)Ljava/lang/Object;")));
+                code.push(JOp::Checkcast(String::from("java/lang/Long")));
+                code.push(JOp::InvokeVirtual(String::from("java/lang/Long"), String::from("longValue"), String::from("()J")));
+                code.push(JOp::Store(slot(*r)));
+            }
+            easy_lang_ir::CollOp::DictSet => {
+                // list.set((int) idx, boxed val) — used as index assignment.
+                code.push(JOp::ALoad(slot(args[0])));
+                code.push(JOp::Load(slot(args[1])));
+                code.push(JOp::L2I);
+                emit_box_long(code, slot(args[2]));
+                code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("set"), String::from("(ILjava/lang/Object;)Ljava/lang/Object;")));
+                code.push(JOp::PopInt);
+                // DictSet yields the (mutated) collection.
+                code.push(JOp::ALoad(slot(args[0])));
+                code.push(JOp::AStore(slot(*r)));
+            }
+            other => return Err(format!("ssa-jvm: CollOp {:?} unsupported", other)),
+        }
+        // --- closures (non-capturing): a function value is its index as i64 ---
+        Inst::MakeClosure(r, fidx, caps) => {
+            if !caps.is_empty() {
+                return Err(format!("ssa-jvm: capturing closure ({} captures) unsupported", caps.len()));
+            }
+            // A closure value is its function index as a plain i64 (the IR models closures as scalars).
+            code.push(JOp::Const(*fidx as i64));
+            code.push(JOp::Store(slot(*r)));
+        }
+        Inst::CallInd(r, f, arg) => {
+            emit_call_ind(code, slot(*r), slot(*f), &[slot(*arg)], arities);
+        }
+        Inst::CallInd2(r, f, a, b) => {
+            emit_call_ind(code, slot(*r), slot(*f), &[slot(*a), slot(*b)], arities);
+        }
+        Inst::Apply(r, f, args) => {
+            let mut argslots: Vec<u16> = Vec::new();
+            for a in args { argslots.push(slot(*a)); }
+            emit_call_ind(code, slot(*r), slot(*f), &argslots, arities);
+        }
+        // --- objects as long[] (global field index map) ---
+        Inst::NewObj(r, fields) => {
+            // new long[num_fields]; store into the object slot (a reference).
+            code.push(JOp::Const(fields.len() as i64));
+            code.push(JOp::L2I);
+            code.push(JOp::NewArrayLong);
+            code.push(JOp::AStore(slot(*r)));
+        }
+        Inst::ObjGet(r, obj, name) => {
+            let idx = *field_index.get(name).ok_or_else(|| format!("ssa-jvm: unknown field `{name}`"))?;
+            code.push(JOp::ALoad(slot(*obj)));
+            code.push(JOp::Const(idx as i64));
+            code.push(JOp::L2I);
+            code.push(JOp::Laload);
+            code.push(JOp::Store(slot(*r)));
+        }
+        Inst::ObjSet(obj, name, val) => {
+            let idx = *field_index.get(name).ok_or_else(|| format!("ssa-jvm: unknown field `{name}`"))?;
+            code.push(JOp::ALoad(slot(*obj)));
+            code.push(JOp::Const(idx as i64));
+            code.push(JOp::L2I);
+            code.push(JOp::Load(slot(*val)));
+            code.push(JOp::Lastore);
         }
         // --- exception state (cross-function) ---
         Inst::Raise(v, tag) => {

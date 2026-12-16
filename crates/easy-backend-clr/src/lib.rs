@@ -13,7 +13,7 @@ extern crate alloc;
 
 use alloc::collections::BTreeSet;
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use easy_lang_backend_core::{Backend, Feature, Output, Tier};
 use easy_lang_clr_ir::{CilOp, ClrAssembly, ClrMethod};
@@ -22,11 +22,16 @@ use easy_lang_ir::{BinOp, Func, Inst, Program, Reg, Term, Ty};
 const ASSEMBLY: &str = "EasyProgram";
 const WRITELINE: &str = "void [mscorlib]System.Console::WriteLine(int64)";
 const WRITELINE_STR: &str = "void [mscorlib]System.Console::WriteLine(string)";
+/// The generic list of int64 used to model language list values.
+const LIST_REF: &str = "class [mscorlib]System.Collections.ArrayList";
+const I8: &str = "[mscorlib]System.Int64";
 
 /// CLR type of an IR register (int64 for everything numeric, `string` for `Ty::Str`).
 fn clr_ty(t: Ty) -> &'static str {
     match t {
         Ty::Str => "string",
+        // Aggregates (lists/objects) are heterogeneous references; declared `object` and cast at use.
+        Ty::Unit => "object",
         _ => "int64",
     }
 }
@@ -66,6 +71,9 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Strings,
         Feature::StringLength,
         Feature::Exceptions,
+        Feature::Lists,
+        Feature::Records,
+        Feature::Closures,
     ]
     .into_iter()
     .collect()
@@ -87,6 +95,19 @@ pub fn lower_to_clr(p: &Program) -> Result<ClrAssembly, String> {
     if p.funcs.is_empty() {
         return Err("ssa-clr: program has no functions".into());
     }
+    let mut field_index: alloc::collections::BTreeMap<String, u32> = alloc::collections::BTreeMap::new();
+    for f in &p.funcs {
+        for b in &f.blocks {
+            for ins in &b.insts {
+                if let Inst::NewObj(_, fields) = ins {
+                    for name in fields {
+                        let n = field_index.len() as u32;
+                        field_index.entry(name.clone()).or_insert(n);
+                    }
+                }
+            }
+        }
+    }
     for f in &p.funcs {
         for b in &f.blocks {
             for ins in &b.insts {
@@ -94,7 +115,9 @@ pub fn lower_to_clr(p: &Program) -> Result<ClrAssembly, String> {
                     Inst::I64(..) | Inst::Bool(..) | Inst::Copy(..) | Inst::Neg(..) | Inst::Not(..)
                     | Inst::Bin(..) | Inst::Select(..) | Inst::Call(..) | Inst::Print(..)
                     | Inst::Str(..) => {}
-                    Inst::CollOp(_, easy_lang_ir::CollOp::Len, _) => {}
+                    Inst::CollOp(..) => {}
+                    Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
+                    Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -107,9 +130,10 @@ pub fn lower_to_clr(p: &Program) -> Result<ClrAssembly, String> {
         }
     }
 
+    let arities: Vec<usize> = p.funcs.iter().map(|f| f.blocks.first().map(|b| b.params.len()).unwrap_or(0)).collect();
     let mut methods = Vec::new();
     for (fi, f) in p.funcs.iter().enumerate() {
-        methods.push(lower_func(f, fi)?);
+        methods.push(lower_func(f, fi, &field_index, &arities)?);
     }
     // Entry: Main() { f0(<zeros>); }
     let nparams = p.funcs[0].blocks.first().map(|b| b.params.len()).unwrap_or(0);
@@ -152,7 +176,7 @@ fn repeat_i64(n: usize) -> String {
     v.join(", ")
 }
 
-fn lower_func(f: &Func, fi: usize) -> Result<ClrMethod, String> {
+fn lower_func(f: &Func, fi: usize, field_index: &alloc::collections::BTreeMap<String, u32>, arities: &[usize]) -> Result<ClrMethod, String> {
     let entry_params: Vec<Reg> = f.blocks.first().map(|b| b.params.clone()).unwrap_or_default();
     let params_vec: Vec<String> = entry_params
         .iter()
@@ -177,7 +201,7 @@ fn lower_func(f: &Func, fi: usize) -> Result<ClrMethod, String> {
             }
         }
         for ins in &b.insts {
-            lower_inst(&mut code, &f.types, ins)?;
+            lower_inst(&mut code, &f.types, ins, field_index, arities)?;
         }
         match &b.term {
             Term::Ret(r) => {
@@ -229,7 +253,7 @@ fn block_label(bi: usize) -> String {
     format!("b{}", bi)
 }
 
-fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst) -> Result<(), String> {
+fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &alloc::collections::BTreeMap<String, u32>, arities: &[usize]) -> Result<(), String> {
     match ins {
         Inst::I64(r, v) => {
             code.push(CilOp::LdcI8(*v));
@@ -371,19 +395,58 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst) -> Result<(), Str
             )));
             code.push(CilOp::Stloc(local_name(*r)));
         }
-        Inst::CollOp(r, easy_lang_ir::CollOp::Len, args) => {
-            let a = args[0];
-            if types.get(a as usize) == Some(&Ty::Str) {
-                // string length -> instance get_Length
-                code.push(CilOp::Ldloc(local_name(a)));
-                code.push(CilOp::Callvirt(
-                    "int32 [mscorlib]System.String::get_Length()".into(),
-                ));
-                code.push(CilOp::ConvI8);
-                code.push(CilOp::Stloc(local_name(*r)));
-            } else {
-                return Err(format!("ssa-clr: CollOp::Len on non-string <{}> unsupported", a));
+        Inst::CollOp(r, op, args) => match op {
+            easy_lang_ir::CollOp::Len => {
+                let a = args[0];
+                if types.get(a as usize) == Some(&Ty::Str) {
+                    code.push(CilOp::Ldloc(local_name(a)));
+                    code.push(CilOp::Callvirt("int32 [mscorlib]System.String::get_Length()".into()));
+                    code.push(CilOp::ConvI8);
+                    code.push(CilOp::Stloc(local_name(*r)));
+                } else {
+                    // ArrayList.Count
+                    code.push(CilOp::Ldloc(local_name(a)));
+                    code.push(CilOp::Castclass(String::from(LIST_REF)));
+                    code.push(CilOp::Callvirt(format!("int32 {}::get_Count()", LIST_REF)));
+                    code.push(CilOp::ConvI8);
+                    code.push(CilOp::Stloc(local_name(*r)));
+                }
             }
+            easy_lang_ir::CollOp::NewList => {
+                // new ArrayList(); Add(box(each))
+                code.push(CilOp::Newobj(format!("{}::.ctor()", LIST_REF)));
+                code.push(CilOp::Stloc(local_name(*r)));
+                for a in args {
+                    code.push(CilOp::Ldloc(local_name(*r)));
+                    code.push(CilOp::Castclass(String::from(LIST_REF)));
+                    code.push(CilOp::Ldloc(local_name(*a)));
+                    code.push(CilOp::Box(String::from(I8)));
+                    code.push(CilOp::Callvirt(format!("int32 {}::Add(object)", LIST_REF)));
+                    code.push(CilOp::Pop);
+                }
+            }
+            easy_lang_ir::CollOp::ListGet => {
+                code.push(CilOp::Ldloc(local_name(args[0])));
+                code.push(CilOp::Castclass(String::from(LIST_REF)));
+                code.push(CilOp::Ldloc(local_name(args[1])));
+                code.push(CilOp::ConvI4);
+                code.push(CilOp::Callvirt(format!("object {}::get_Item(int32)", LIST_REF)));
+                code.push(CilOp::UnboxAny(String::from(I8)));
+                code.push(CilOp::Stloc(local_name(*r)));
+            }
+            easy_lang_ir::CollOp::DictSet => {
+                // list[idx] = val -> set_Item(idx, box(val))
+                code.push(CilOp::Ldloc(local_name(args[0])));
+                code.push(CilOp::Castclass(String::from(LIST_REF)));
+                code.push(CilOp::Ldloc(local_name(args[1])));
+                code.push(CilOp::ConvI4);
+                code.push(CilOp::Ldloc(local_name(args[2])));
+                code.push(CilOp::Box(String::from(I8)));
+                code.push(CilOp::Callvirt(format!("void {}::set_Item(int32, object)", LIST_REF)));
+                code.push(CilOp::Ldloc(local_name(args[0])));
+                code.push(CilOp::Stloc(local_name(*r)));
+            }
+            other => return Err(format!("ssa-clr: CollOp {:?} unsupported", other)),
         }
         Inst::Print(reg) => {
             let t = types.get(*reg as usize).copied().unwrap_or(Ty::I64);
@@ -415,7 +478,69 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst) -> Result<(), Str
             code.push(CilOp::Ldsfld(format!("string {}::excTag", ASSEMBLY)));
             code.push(CilOp::Stloc(local_name(*r)));
         }
+        Inst::NewObj(r, fields) => {
+            // new int64[n]; store into an object-typed local (arrays are objects).
+            code.push(CilOp::LdcI8(fields.len() as i64));
+            code.push(CilOp::ConvI4);
+            code.push(CilOp::NewarrI8);
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::ObjGet(r, obj, name) => {
+            let idx = *field_index.get(name).ok_or_else(|| format!("ssa-clr: unknown field `{name}`"))?;
+            code.push(CilOp::Ldloc(local_name(*obj)));
+            code.push(CilOp::Castclass(String::from("int64[]")));
+            code.push(CilOp::LdcI8(idx as i64));
+            code.push(CilOp::ConvI4);
+            code.push(CilOp::LdelemI8);
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::ObjSet(obj, name, val) => {
+            let idx = *field_index.get(name).ok_or_else(|| format!("ssa-clr: unknown field `{name}`"))?;
+            code.push(CilOp::Ldloc(local_name(*obj)));
+            code.push(CilOp::Castclass(String::from("int64[]")));
+            code.push(CilOp::LdcI8(idx as i64));
+            code.push(CilOp::ConvI4);
+            code.push(CilOp::Ldloc(local_name(*val)));
+            code.push(CilOp::StelemI8);
+        }
+        Inst::MakeClosure(r, fidx, caps) => {
+            if !caps.is_empty() {
+                return Err(format!("ssa-clr: capturing closure ({} captures) unsupported", caps.len()));
+            }
+            code.push(CilOp::LdcI8(*fidx as i64));
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::CallInd(r, f, arg) => emit_call_ind(code, local_name(*r), &local_name(*f), &[local_name(*arg)], arities),
+        Inst::CallInd2(r, f, a, b) => emit_call_ind(code, local_name(*r), &local_name(*f), &[local_name(*a), local_name(*b)], arities),
+        Inst::Apply(r, f, args) => {
+            let names: Vec<String> = args.iter().map(|a| local_name(*a)).collect();
+            emit_call_ind(code, local_name(*r), &local_name(*f), &names, arities);
+        }
         other => return Err(format!("ssa-clr: instruction {:?} unsupported", other)),
     }
     Ok(())
+}
+
+/// Indirect-call dispatch for the CLR: compare the function index and `call` the matching method.
+fn emit_call_ind(code: &mut Vec<CilOp>, dst: String, fname: &str, args: &[String], arities: &[usize]) {
+    let done = format!("ci_done_{dst}");
+    for (fi, &ar) in arities.iter().enumerate() {
+        if ar != args.len() { continue; }
+        let next = format!("ci_next_{dst}_{fi}");
+        code.push(CilOp::Ldloc(fname.to_string()));
+        code.push(CilOp::LdcI8(fi as i64));
+        code.push(CilOp::Ceq);
+        // ceq yields int32; brfalse to next if not equal.
+        code.push(CilOp::Brfalse(next.clone()));
+        for a in args { code.push(CilOp::Ldloc(a.clone())); }
+        let mut ps = String::new();
+        for (i, _) in args.iter().enumerate() { if i > 0 { ps.push_str(", "); } ps.push_str("int64"); }
+        code.push(CilOp::Call(format!("int64 {0}::f{1}({2})", ASSEMBLY, fi, ps)));
+        code.push(CilOp::Stloc(dst.clone()));
+        code.push(CilOp::Br(done.clone()));
+        code.push(CilOp::Label(next));
+    }
+    code.push(CilOp::LdcI8(0));
+    code.push(CilOp::Stloc(dst));
+    code.push(CilOp::Label(done));
 }

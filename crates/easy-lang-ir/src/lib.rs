@@ -840,26 +840,27 @@ impl FnBuilder {
     }
     /// `dst = closure(func, captured…)`.
     pub fn make_closure(&mut self, fidx: u16, caps: &[Reg]) -> Reg {
-        let r = self.fresh(Ty::Unit);
+        // A non-capturing closure is its function index; model it as an i64 scalar.
+        let r = self.fresh(Ty::I64);
         self.push(Inst::MakeClosure(r, fidx, caps.to_vec()));
         r
     }
     /// `dst = f(arg)` for a closure value.
     pub fn call_ind(&mut self, f: Reg, arg: Reg) -> Reg {
-        let r = self.fresh(Ty::Unit);
+        let r = self.fresh(Ty::I64);
         self.push(Inst::CallInd(r, f, arg));
         self.emit_pending_check();
         r
     }
     pub fn call_ind2(&mut self, f: Reg, a: Reg, b: Reg) -> Reg {
-        let r = self.fresh(Ty::Unit);
+        let r = self.fresh(Ty::I64);
         self.push(Inst::CallInd2(r, f, a, b));
         self.emit_pending_check();
         r
     }
     /// Call a first-class closure value with an arbitrary argument list (caps first).
     pub fn apply(&mut self, f: Reg, args: &[Reg]) -> Reg {
-        let r = self.fresh(Ty::Unit);
+        let r = self.fresh(Ty::I64);
         self.push(Inst::Apply(r, f, args.to_vec()));
         self.emit_pending_check();
         r
@@ -944,9 +945,9 @@ impl FnBuilder {
         self.push(Inst::NewObj(r, fields.iter().map(|s| String::from(*s)).collect()));
         r
     }
-    /// `dst = obj.name`.
+    /// `dst = obj.name` (a field value; numeric fields are i64).
     pub fn obj_get(&mut self, obj: Reg, name: &str) -> Reg {
-        let r = self.fresh(Ty::Unit);
+        let r = self.fresh(Ty::I64);
         self.push(Inst::ObjGet(r, obj, String::from(name)));
         r
     }
@@ -1028,7 +1029,17 @@ impl FnBuilder {
     }
     /// dynamic list/dict op (Opal containers).
     pub fn coll_op(&mut self, op: CollOp, args: &[Reg]) -> Reg {
-        let r = self.fresh(Ty::I64);
+        // Aggregates (lists/dicts) and slices are reference values, typed `Unit`; scalar results
+        // (Len, ListGet, DictGet, DictGetOr) are integers. This matters to typed backends (JVM/CLR)
+        // which must know whether a register is a reference (1 slot) or a long (2 slots).
+        let ty = match op {
+            // These produce/replace a collection (a reference value).
+            CollOp::NewList | CollOp::NewDict | CollOp::Concat | CollOp::Slice
+            | CollOp::DictSet | CollOp::DictRemove => Ty::Unit,
+            // Scalar reads.
+            _ => Ty::I64,
+        };
+        let r = self.fresh(ty);
         self.push(Inst::CollOp(r, op, args.to_vec()));
         r
     }

@@ -47,6 +47,13 @@ pub enum Form {
     Str(alloc::string::String),
     /// `{cons, Line, H, T}` chains / `{nil, Line}` — a proper list literal (e.g. format args).
     List(Vec<Form>),
+    /// `{cons, Line, H, T}` — a single cons cell (for list-construction expressions). `T` may be
+    /// `Nil` (which renders as `{nil,1}`).
+    Cons(alloc::boxed::Box<Form>, alloc::boxed::Box<Form>),
+    /// `{nil, Line}` — the empty list.
+    Nil,
+    /// `{map, Line, []}` — the empty map literal (Erlang `#{}`).
+    EmptyMap,
 }
 
 /// One clause of a function: `{clause, Line, Params, Guards, Body}`.
@@ -196,6 +203,9 @@ fn form(f: &Form) -> String {
             let esc = text.replace('\\', "\\\\").replace('"', "\\\"");
             format!("{{string,1,\"{esc}\"}}")
         }
+        Form::Cons(h, t) => format!("{{cons,1,{}, {}}}", form(h), form(t)).replace(", ", ","),
+        Form::Nil => String::from("{nil,1}"),
+        Form::EmptyMap => String::from("{map,1,[]}"),
         Form::List(elems) => {
             // Build a proper list `[e1, e2, …]` as nested cons cells ending in nil.
             let mut acc = String::from("{nil,1}");

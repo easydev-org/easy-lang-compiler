@@ -532,6 +532,12 @@ fn diff_erlang() {
         // bit syntax: `<<3:8, 4:8>>` packs to 0x0304 = 772 (real side unpacks via <<V:16>>)
         ("-module(t).\nmain() -> io:format(\"~p\", [<<3:8, 4:8>>]).",
          "-module(t).\n-export([main/0]).\nmain() -> Bin = <<3:8, 4:8>>, <<V:16>> = Bin, io:format(\"~p\", [V]).\n", "772"),
+        // binary PATTERN MATCH: <<A:8,B:8>> = Bin binds A=3,B=4 => A+B = 7
+        ("-module(t).\nmain() -> Bin = <<3:8, 4:8>>, <<A:8, B:8>> = Bin, io:format(\"~p\", [A + B]).",
+         "-module(t).\n-export([main/0]).\nmain() -> Bin = <<3:8, 4:8>>, <<A:8, B:8>> = Bin, io:format(\"~p\", [A + B]).\n", "7"),
+        // simple variable bindings X = 20, Y = 22 => 42
+        ("-module(t).\nmain() -> X = 20, Y = 22, io:format(\"~p\", [X + Y]).",
+         "-module(t).\n-export([main/0]).\nmain() -> X = 20, Y = 22, io:format(\"~p\", [X + Y]).\n", "42"),
     ];
     for (ours_src, real_src, want) in cases {
         let p = plugin.lower_ssa(ours_src).unwrap();

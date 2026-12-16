@@ -868,6 +868,11 @@ fn diff_ocaml() {
         "module M = struct\nlet double x = x * 2\nend\nopen M\n\nlet () = print_int (double 21)\n",
         "module M = struct let double x = x * 2 end\nopen M\nlet () = print_int (double 21)\n",
         "ocaml", "ml", "module-open");
+    // module rewrite must NOT touch words inside string literals
+    check_ml("ocamo",
+        "module M = struct\nlet double x = x * 2\nend\n\nlet () = print_string \"double is M.double\"\n",
+        "module M = struct let double x = x * 2 end\nlet () = print_string \"double is M.double\"\n",
+        "ocaml", "ml", "module-string-safe");
 }
 
 // ---------------------------------------------------------------------------------------------

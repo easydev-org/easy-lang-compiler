@@ -1296,6 +1296,12 @@ fn diff_crystal() {
         None => eprintln!("skip crystal"),
         Some(real) => assert_eq!(mc, real, "crimo / compose: our output != crystal output"),
     }
+    // begin/rescue/raise: raise X -> rescue runs (1), then continue (2)
+    let mt = ours("crimo", "def main\n  begin\n    raise \"X\"\n  rescue ex\n    puts 1\n  end\n  puts 2\nend\n").unwrap();
+    match crystal_ref("def main\n  begin\n    raise \"X\"\n  rescue ex\n    puts 1\n  end\n  puts 2\nend\nmain\n", "c-try") {
+        None => eprintln!("skip crystal"),
+        Some(real) => assert_eq!(mt, real, "crimo / try: our output != crystal output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

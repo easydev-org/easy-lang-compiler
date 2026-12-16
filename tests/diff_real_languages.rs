@@ -847,6 +847,29 @@ fn diff_java() {
         let real17: Vec<String> = String::from_utf8_lossy(&o17.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         assert_eq!(mine17, real17, "jamo / generic-collection: our output != java output");
     }
+
+    // standard exception names are real tags: throw RuntimeException caught by catch(RuntimeException)
+    let ours18 = "int main(){ try { throw \"RuntimeException\"; } catch (RuntimeException e) { print(1); } print(2); return 0; }";
+    let pj18 = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let mine18 = easy_lang_frontends::ssa::Interp::run_program(&pj18.lower_ssa(ours18).unwrap()).unwrap();
+    std::fs::write("/tmp/Main18.java", "public class Main18 { public static void main(String[] a){ try { throw new RuntimeException(\"x\"); } catch (RuntimeException e) { System.out.println(1); } System.out.println(2); } }\n").unwrap();
+    let c18 = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main18.java").output().unwrap();
+    if c18.status.success() {
+        let o18 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main18").output().unwrap();
+        let real18: Vec<String> = String::from_utf8_lossy(&o18.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine18, real18, "jamo / std-exception-tag: our output != java output");
+    }
+    // subtype direction: throwing IllegalStateException IS caught by catch(RuntimeException) (ISE <: RT)
+    let ours19 = "int main(){ try { throw \"IllegalStateException\"; } catch (RuntimeException e) { print(1); } finally { print(9); } return 0; }";
+    let pj19 = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let mine19 = easy_lang_frontends::ssa::Interp::run_program(&pj19.lower_ssa(ours19).unwrap()).unwrap();
+    std::fs::write("/tmp/Main19.java", "public class Main19 { public static void main(String[] a){ try { try { throw new IllegalStateException(\"x\"); } catch (RuntimeException e) { System.out.println(1); } } finally { System.out.println(9); } } }\n").unwrap();
+    let c19 = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main19.java").output().unwrap();
+    if c19.status.success() {
+        let o19 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main19").output().unwrap();
+        let real19: Vec<String> = String::from_utf8_lossy(&o19.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine19, real19, "jamo / std-exception-nomatch: our output != java output");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

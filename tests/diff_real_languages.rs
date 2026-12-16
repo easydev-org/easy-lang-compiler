@@ -568,6 +568,16 @@ fn diff_php() {
         "function main() { echo \"hi\"; }",
         "<?php echo \"hi\";\n",
         "php", &[], "php", "php5");
+    // nested if-in-loop => 123
+    check("phamo",
+        "function main() { $r = 0; $i = 0; while ($i < 6) { if ($i < 3) { $r = $r + $i; } else { $r = $r + $i * 10; } $i = $i + 1; } echo $r; }",
+        "<?php $r = 0; $i = 0; while ($i < 6) { if ($i < 3) { $r = $r + $i; } else { $r = $r + $i * 10; } $i = $i + 1; } echo $r, \"\\n\";\n",
+        "php", &[], "php", "nested");
+    // early return guard => 0, 14
+    check("phamo",
+        "function check($n) { if ($n < 0) { return 0; } return $n * 2; }\nfunction main() { echo check(-5); echo check(7); }",
+        "<?php function check($n) { if ($n < 0) { return 0; } return $n * 2; } echo check(-5), \"\\n\"; echo check(7), \"\\n\";\n",
+        "php", &[], "php", "early");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -823,6 +833,16 @@ fn diff_ocaml() {
         "let r = 10 + (if 1 < 2 then 5 else 9)\n\nlet () = print_int r\n",
         "let r = 10 + (if 1 < 2 then 5 else 9)\nlet () = print_int r\n",
         "ocaml", "ml", "toplevel");
+    // multi-function composition: sq(add 2 3) = 25
+    check_ml("ocamo",
+        "let add a b = a + b\n\nlet sq x = x * x\n\nlet () = print_int (sq (add 2 3))\n",
+        "let add a b = a + b\nlet sq x = x * x\nlet () = print_int (sq (add 2 3))\n",
+        "ocaml", "ml", "compose");
+    // nested conditional: cls 5 + cls 15 + cls (-3) = 1+2+0 = 3
+    check_ml("ocamo",
+        "let cls x = if x > 10 then 2 else if x > 0 then 1 else 0\n\nlet () = print_int (cls 5 + cls 15 + cls (-3))\n",
+        "let cls x = if x > 10 then 2 else if x > 0 then 1 else 0\nlet () = print_int (cls 5 + cls 15 + cls (-3))\n",
+        "ocaml", "ml", "nested");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1237,6 +1257,18 @@ fn diff_crystal() {
         "def main\n  puts \"hi\"\nend\n",
         "puts \"hi\"\n",
         "crystal", &[], "cr", "string");
+    // nested if-in-loop => 123
+    let mn = ours("crimo", "def main\n  r = 0\n  i = 0\n  while i < 6\n    if i < 3\n      r = r + i\n    else\n      r = r + i * 10\n    end\n    i = i + 1\n  end\n  puts r\nend\n").unwrap();
+    match crystal_ref("r = 0\ni = 0\nwhile i < 6\n  if i < 3\n    r = r + i\n  else\n    r = r + i * 10\n  end\n  i = i + 1\nend\nputs r\n", "c-nested") {
+        None => eprintln!("skip crystal"),
+        Some(real) => assert_eq!(mn, real, "crimo / nested: our output != crystal output"),
+    }
+    // early return guard => 0, 14
+    let me = ours("crimo", "def check(n)\n  if n < 0\n    return 0\n  end\n  return n * 2\nend\ndef main\n  puts check(-5)\n  puts check(7)\nend\n").unwrap();
+    match crystal_ref("def check(n)\n  if n < 0\n    return 0\n  end\n  return n * 2\nend\nputs check(-5)\nputs check(7)\n", "c-early") {
+        None => eprintln!("skip crystal"),
+        Some(real) => assert_eq!(me, real, "crimo / early: our output != crystal output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

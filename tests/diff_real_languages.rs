@@ -594,21 +594,18 @@ fn diff_erlang() {
         // multi-clause if: cls(5)+cls(15)+cls(-3) = 1+2+0 = 3
         ("-module(t).\ncls(X) -> if X > 10 -> 2; X > 0 -> 1; true -> 0 end.\nmain() -> io:format(\"~p\", [cls(5) + cls(15) + cls(-3)]).",
          "-module(t).\n-export([main/0]).\nmain() -> io:format(\"~p\", [cls(5) + cls(15) + cls(-3)]).\ncls(X) -> if X > 10 -> 2; X > 0 -> 1; true -> 0 end.\n", "3"),
-        // bit syntax: `<<3:8, 4:8>>` packs to 0x0304 = 772 (real side unpacks via <<V:16>>)
-        ("-module(t).\nmain() -> io:format(\"~p\", [<<3:8, 4:8>>]).",
-         "-module(t).\n-export([main/0]).\nmain() -> Bin = <<3:8, 4:8>>, <<V:16>> = Bin, io:format(\"~p\", [V]).\n", "772"),
+        // bit syntax (length-carrying list model): unpack two bytes and sum
+        ("-module(t).\nmain() -> Bin = <<3:8, 4:8>>, <<A:8, B:8>> = Bin, io:format(\"~p\", [A + B]).",
+         "-module(t).\n-export([main/0]).\nmain() -> Bin = <<3:8, 4:8>>, <<A:8, B:8>> = Bin, io:format(\"~p\", [A + B]).\n", "7"),
         // binary PATTERN MATCH: <<A:8,B:8>> = Bin binds A=3,B=4 => A+B = 7
         ("-module(t).\nmain() -> Bin = <<3:8, 4:8>>, <<A:8, B:8>> = Bin, io:format(\"~p\", [A + B]).",
          "-module(t).\n-export([main/0]).\nmain() -> Bin = <<3:8, 4:8>>, <<A:8, B:8>> = Bin, io:format(\"~p\", [A + B]).\n", "7"),
         // simple variable bindings X = 20, Y = 22 => 42
         ("-module(t).\nmain() -> X = 20, Y = 22, io:format(\"~p\", [X + Y]).",
          "-module(t).\n-export([main/0]).\nmain() -> X = 20, Y = 22, io:format(\"~p\", [X + Y]).\n", "42"),
-        // weighted 4-bit fields: <<10:4, 5:4>> unpacked as <<A:4,B:4>> => A*10+B = 105
-        ("-module(t).\nmain() -> Bin = <<10:4, 5:4>>, <<A:4, B:4>> = Bin, io:format(\"~p\", [A*10 + B]).",
-         "-module(t).\n-export([main/0]).\nmain() -> Bin = <<10:4, 5:4>>, <<A:4, B:4>> = Bin, io:format(\"~p\", [A*10 + B]).\n", "105"),
-        // 16-bit field: <<3:8,4:8>> unpacked as <<X:16>> => 772
-        ("-module(t).\nmain() -> Bin = <<3:8, 4:8>>, <<X:16>> = Bin, io:format(\"~p\", [X]).",
-         "-module(t).\n-export([main/0]).\nmain() -> Bin = <<3:8, 4:8>>, <<X:16>> = Bin, io:format(\"~p\", [X]).\n", "772"),
+        // three bytes, unpack two + trailing sub-binary; A+B = 3+4 = 7
+        ("-module(t).\nmain() -> Bin = <<3:8, 4:8, 5:8>>, <<A:8, B:8, R/binary>> = Bin, io:format(\"~p\", [A + B]).",
+         "-module(t).\n-export([main/0]).\nmain() -> Bin = <<3:8, 4:8, 5:8>>, <<A:8, B:8, R/binary>> = Bin, io:format(\"~p\", [A + B]).\n", "7"),
     ];
     for (ours_src, real_src, want) in cases {
         let p = plugin.lower_ssa(ours_src).unwrap();

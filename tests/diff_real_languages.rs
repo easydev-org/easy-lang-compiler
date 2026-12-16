@@ -2441,6 +2441,9 @@ fn diff_jvm_target() {
         // compound assignment + increment/decrement + boolean print
         ("int main(){ int x=10; x+=5; x-=3; x*=2; x++; System.out.println(x); System.out.println(x>20); return 0; }",
          "public class M { public static void main(String[] a){ int x=10; x+=5; x-=3; x*=2; x++; System.out.println(x); System.out.println(x>20); } }", "compound-inc-bool"),
+        // multi-declarator + string/number concat
+        ("int main(){ int a=3, b=4, c=5; System.out.println(a+b+c); System.out.println(\"sum=\" + (a+b+c)); return 0; }",
+         "public class M { public static void main(String[] x){ int a=3,b=4,c=5; System.out.println(a+b+c); System.out.println(\"sum=\"+(a+b+c)); } }", "multi-decl-strcat"),
     ];
     for (i, (jamo, java, tag)) in cases.iter().enumerate() {
         let mine = match jvm_run(jamo, &format!("{}_{}", tag, i)) {

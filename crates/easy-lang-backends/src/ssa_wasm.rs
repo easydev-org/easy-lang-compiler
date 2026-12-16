@@ -942,6 +942,10 @@ fn bind_params(out: &mut Vec<u8>, f: &Func, target: u32, args: &[Reg]) {
 fn emit_inst(out: &mut Vec<u8>, l: &Layout, f: &Func, ins: &Inst, clo: &mut alloc::collections::BTreeMap<u32, (u16, Vec<Reg>)>) -> Result<(), String> {
     let dst = ins.dst();
     match ins {
+        // Exceptions are not modelled by the wasm codegen; reject honestly.
+        Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {
+            return Err(alloc::string::String::from("ssa_wasm: exception instructions (Raise/Exc*) are not supported on the wasm backend"));
+        }
         Inst::I64(r, v) => { i64c(out, *v); lset(out, lreg(l, *r)); }
         // The wasm backend does not implement IEEE-754 float arithmetic yet; reject honestly
         // rather than silently mis-compiling (the native backend does support F64).

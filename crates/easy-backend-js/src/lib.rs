@@ -303,6 +303,7 @@ fn variant_name(i: &Inst) -> &'static str {
         Inst::HandleNew(..) => "HandleNew", Inst::HandleGet(..) => "HandleGet", Inst::GcCompact(..) => "GcCompact", Inst::Select(..) => "Select",
         Inst::Null(..) => "Null", Inst::Print(..) => "Print", Inst::GenNew(..) => "GenNew", Inst::GenStep(..) => "GenStep",
         Inst::Yield(..) => "Yield", Inst::SpawnTask(..) => "SpawnTask", Inst::Await(..) => "Await", Inst::SpawnDyn(..) => "SpawnDyn",
+        Inst::Raise(..) => "Raise", Inst::ExcPending(..) => "ExcPending", Inst::ExcTakeValue(..) => "ExcTakeValue", Inst::ExcTakeTag(..) => "ExcTakeTag",
     }
 }
 

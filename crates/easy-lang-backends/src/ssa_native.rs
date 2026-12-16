@@ -3090,6 +3090,11 @@ fn emit_list_copy(fb: &mut FunctionBuilder, dst: ir::Value, src: ir::Value, dst_
 
 fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut BTreeMap<u32, ir::Value>, slots: &mut BTreeMap<u32, ir::StackSlot>, clo_target: &mut BTreeMap<u32, (u16, Vec<u32>)>, ins: &Inst, funcrefs: &[ir::FuncRef], field_index: &BTreeMap<String, u32>, nfields: u32, base: u64, list_set: &alloc::collections::BTreeSet<u32>, dict_set: &alloc::collections::BTreeSet<u32>, strs: &BTreeMap<String, (u64,u64)>, data_va: u64, str_set: &alloc::collections::BTreeSet<u32>, rec_slot: &alloc::collections::BTreeMap<u32, (alloc::vec::Vec<alloc::string::String>, bool)>, lol_set: &alloc::collections::BTreeSet<u32>, str_list_set: &alloc::collections::BTreeSet<u32>, print_list_set: &alloc::collections::BTreeSet<u32>, lor_set: &alloc::collections::BTreeSet<u32>, gc_fn_index: Option<u16>) -> Result<(), String> {
     match ins {
+        // Exceptions are a runtime dynamic-unwinding feature the native codegen does not model;
+        // reject honestly instead of silently mis-compiling (the feature gate also excludes it).
+        Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {
+            return Err(alloc::string::String::from("ssa_native: exception instructions (Raise/Exc*) are not supported on the native backend"));
+        }
         // Cooperative preemption point: call the scheduler hook (a fn pointer reg) if non-zero.
         // `hook` is a register holding the address; 0 means "no scheduler" (fresh programs, or a
         // language that does not use coroutines) and costs a single compare + branch. Programs

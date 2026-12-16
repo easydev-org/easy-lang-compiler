@@ -296,6 +296,20 @@ pub enum Inst {
     /// are already-evaluated register values; this picks between them with no control flow, so it
     /// is safe to emit inside any block (Appended at the END for tag stability).
     Select(Reg, Reg, Reg, Reg),
+    /// `raise(value, tag)` — set the interpreter's pending-exception state to `(value, tag)`.
+    /// Unlike `Term::Throw` (a jump to a same-function catch), this is a *runtime* raise that can
+    /// propagate across call boundaries: the raising function returns normally, and each caller
+    /// that has an active handler checks the flag right after a call and unwinds. Appended at the
+    /// END for tag stability.
+    Raise(Reg, Reg),
+    /// `dst = pending_exception() ? 1 : 0` — is an exception currently pending?
+    ExcPending(Reg),
+    /// `dst = take_exception_value()` — read the pending exception's value and CLEAR the flag
+    /// (the handler consumes it). If nothing is pending this yields unit.
+    ExcTakeValue(Reg),
+    /// `dst = take_exception_tag()` — read the pending exception's tag (does not clear; pair it
+    /// with `ExcTakeValue`). Yields the empty string if nothing is pending.
+    ExcTakeTag(Reg),
 }
 
 /// Growable-vector operations (the stack IR's Vec*), stored in the cell arena as `SVal::Vec`.
@@ -425,6 +439,8 @@ impl Inst {
             Inst::GenStep(v, _, _) => Some(*v),
             Inst::SpawnDyn(r, _, _) => Some(*r),
             Inst::HandleNew(r, _, _) | Inst::HandleGet(r, _) | Inst::GcCompact(r, _) | Inst::Select(r, _, _, _) => Some(*r),
+            Inst::Raise(_, _) => None,
+            Inst::ExcPending(r) | Inst::ExcTakeValue(r) | Inst::ExcTakeTag(r) => Some(*r),
         }
     }
 }
@@ -493,6 +509,8 @@ impl Inst {
             Inst::HandleGet(_, h) => alloc::vec![*h],
             Inst::GcCompact(_, roots) => alloc::vec![*roots],
             Inst::Select(_, c, a, b) => alloc::vec![*c, *a, *b],
+            Inst::Raise(v, t) => alloc::vec![*v, *t],
+            Inst::ExcPending(_) | Inst::ExcTakeValue(_) | Inst::ExcTakeTag(_) => alloc::vec![],
         }
     }
 }
@@ -638,6 +656,9 @@ pub struct FnBuilder {
     loops: Vec<(BlockId, BlockId, Vec<(String, Ty)>)>,
     /// Try/catch stack: (catch block id, catch block param names). `throw` jumps to the innermost.
     tries: Vec<(BlockId, Vec<(String, Ty)>)>,
+    /// Active `try_pending` catch blocks: after each call instruction the builder branches here
+    /// if the runtime pending-exception flag is set (cross-function exception propagation).
+    pending_checks: Vec<BlockId>,
     /// Indices of generator functions (callers collect yields into a list).
     pub gens: alloc::collections::BTreeSet<u16>,
     /// Type-name -> the set of concrete type names that satisfy `is <type>` (the type itself
@@ -659,7 +680,7 @@ impl FnBuilder {
             env.insert(String::from(*pname), r);
         }
         let blocks = alloc::vec![Block { params: pregs, insts: Vec::new(), term: Term::Halt }];
-        FnBuilder { name: String::from(name), types, blocks, cur: 0, env, terminated: false, loops: Vec::new(), tries: Vec::new(), gens: alloc::collections::BTreeSet::new(), subtypes: BTreeMap::new() }
+        FnBuilder { name: String::from(name), types, blocks, cur: 0, env, terminated: false, loops: Vec::new(), tries: Vec::new(), gens: alloc::collections::BTreeSet::new(), subtypes: BTreeMap::new(), pending_checks: Vec::new() }
     }
 
     fn fresh(&mut self, ty: Ty) -> Reg {
@@ -746,13 +767,37 @@ impl FnBuilder {
     pub fn call_extern(&mut self, name: &str, args: &[Reg], ty: Ty) -> Reg {
         let r = self.fresh(ty);
         self.push(Inst::CallExtern(r, String::from(name), args.to_vec()));
+        self.emit_pending_check();
         r
     }
     pub fn call(&mut self, fidx: u16, args: &[Reg], ty: Ty) -> Reg {
         let r = self.fresh(ty);
         self.push(Inst::Call(r, fidx, args.to_vec()));
+        self.emit_pending_check();
         r
     }
+
+    /// After a call, if we are inside a `try_pending`, branch to its catch block when the runtime
+    /// pending-exception flag is set. The catch block expects `(pre…, exc, etag)`; we snapshot the
+    /// current env for the `pre` prefix and append the value (consumed) and tag.
+    fn emit_pending_check(&mut self) {
+        let Some(catch_id) = self.pending_checks.last().copied() else { return; };
+        if self.terminated { return; }
+        let pre = self.snapshot_env();
+        let pend = self.exc_pending();
+        // Read the tag (non-consuming) BEFORE the value (consuming) so both survive.
+        let tag = self.exc_take_tag();
+        let val = self.exc_take_value();
+        let mut cargs: Vec<Reg> = pre.iter().map(|(_, _, r)| *r).collect();
+        cargs.push(val);
+        cargs.push(tag);
+        let names: Vec<(String, Ty)> = pre.iter().map(|(n, t, _)| (n.clone(), *t)).collect();
+        let (cont_id, cont_regs) = self.new_block(&names);
+        let jmp_args: Vec<Reg> = pre.iter().map(|(_, _, r)| *r).collect();
+        self.set_term(Term::Br(pend, catch_id, cargs, cont_id, jmp_args));
+        self.enter_block(cont_id, &names, &cont_regs);
+    }
+
     pub fn print(&mut self, a: Reg) {
         self.push(Inst::Print(a));
     }
@@ -803,17 +848,20 @@ impl FnBuilder {
     pub fn call_ind(&mut self, f: Reg, arg: Reg) -> Reg {
         let r = self.fresh(Ty::Unit);
         self.push(Inst::CallInd(r, f, arg));
+        self.emit_pending_check();
         r
     }
     pub fn call_ind2(&mut self, f: Reg, a: Reg, b: Reg) -> Reg {
         let r = self.fresh(Ty::Unit);
         self.push(Inst::CallInd2(r, f, a, b));
+        self.emit_pending_check();
         r
     }
     /// Call a first-class closure value with an arbitrary argument list (caps first).
     pub fn apply(&mut self, f: Reg, args: &[Reg]) -> Reg {
         let r = self.fresh(Ty::Unit);
         self.push(Inst::Apply(r, f, args.to_vec()));
+        self.emit_pending_check();
         r
     }
     /// `dst = thunk(func, captured…)`.
@@ -1397,7 +1445,13 @@ impl FnBuilder {
         r?;
         if !self.terminated {
             let z = self.const_i64(0);
-            let mut regs = pre_regs.clone();
+            // The normal-completion edge must carry the *current* values of the pre-existing
+            // variables (the try body may have reassigned them into fresh registers), not the
+            // snapshot taken on entry to the try.
+            let mut regs: Vec<Reg> = pre_names
+                .iter()
+                .map(|(n, _)| *self.env.get(n).unwrap_or(&0))
+                .collect();
             regs.push(z); regs.push(z); regs.push(z); // exc, etag, pending=0
             self.set_term(Term::Jmp(fin_id, regs));
         }
@@ -1483,7 +1537,8 @@ impl FnBuilder {
                 regs.push(self.load("__exc").unwrap_or(f_exc)); regs.push(etag2);
                 self.set_term(Term::Jmp(outer_id, regs));
             } else {
-                self.ret(f_exc);
+                // Return the exception carried by THIS block's parameter (not the finally block's).
+                self.ret(re_params[pre.len()]);
             }
         }
 
@@ -1491,18 +1546,203 @@ impl FnBuilder {
         Ok(())
     }
 
-    /// `throw value` with a type tag — jump to the innermost catch carrying (value, tag).
+    /// `throw value` with a type tag.
+    ///
+    /// With an enclosing `try` in the SAME function this is a direct jump to that catch (fast,
+    /// structured). Without one, the exception must cross call boundaries, so we raise it through
+    /// the runtime's pending-exception state (`Inst::Raise`) and then return: each caller checks
+    /// the flag after a call and unwinds. This is genuine non-local exception propagation.
     pub fn throw_tagged(&mut self, value: Reg, tag: Reg) -> Result<(), SsaError> {
         if let Some((catch_id, names)) = self.tries.last().cloned() {
             let mut regs: Vec<Reg> = names.iter().take(names.len() - 2)
                 .map(|(n, _)| *self.env.get(n).unwrap_or(&0)).collect();
             regs.push(value); regs.push(tag);
             self.set_term(Term::Jmp(catch_id, regs));
+            return Ok(());
+        }
+        // Cross-function raise: set the pending exception, then return a placeholder.
+        self.push(Inst::Raise(value, tag));
+        let zero = self.const_i64(0);
+        self.ret(zero);
+        Ok(())
+    }
+
+    /// Raise an exception that must propagate to the caller (expression-position `raise`).
+    /// Always uses the runtime pending-exception channel (`Inst::Raise`) — even inside a `try`,
+    /// since an expression-level raise is not necessarily a jump to a same-function catch.
+    pub fn raise_runtime(&mut self, value: Reg, tag: Reg) {
+        self.push(Inst::Raise(value, tag));
+    }
+
+    /// `dst = 1 if a pending exception exists, else 0`.
+    pub fn exc_pending(&mut self) -> Reg {
+        let r = self.fresh(Ty::Bool);
+        self.push(Inst::ExcPending(r));
+        r
+    }
+    /// `dst = pending exception value (consumes it)`, or unit if none.
+    pub fn exc_take_value(&mut self) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::ExcTakeValue(r));
+        r
+    }
+    /// `dst = pending exception tag` (empty string if none; does not consume).
+    pub fn exc_take_tag(&mut self) -> Reg {
+        let r = self.fresh(Ty::Str);
+        self.push(Inst::ExcTakeTag(r));
+        r
+    }
+
+    /// Lower `try { body } catch(tags) { handler } { finally }` with **cross-function** exception
+    /// propagation. Unlike [`Self::try_catch_finally`] (a jump-only structured catch), this catches
+    /// exceptions raised anywhere *inside* `body`, including in callees: after every `Call` /
+    /// `CallExtern` / `CallInd` / `Apply` instruction, `body` checks the runtime pending-exception
+    /// flag and, when it is set, takes (value, tag) and branches to a tag-dispatch that runs the
+    /// handler if the tag is in `catch_tags`, else re-raises and unwinds to the caller.
+    ///
+    /// This is the path OCaml/Python-style `try … with` needs: `let () = try f 5 with Not_found -> 0`
+    /// where `f` is the function that raises.
+    pub fn try_pending<T, F, C>(
+        &mut self,
+        try_f: T,
+        catch_tags: &[Reg],
+        mut catch_f: F,
+        mut finally_f: C,
+    ) -> Result<(), SsaError>
+    where
+        T: FnOnce(&mut FnBuilder) -> Result<(), SsaError>,
+        F: FnMut(&mut FnBuilder, Reg) -> Result<(), SsaError>,
+        C: FnMut(&mut FnBuilder) -> Result<(), SsaError>,
+    {
+        let pre = self.snapshot_env();
+        let pre_names: Vec<(String, Ty)> = pre.iter().map(|(n, t, _)| (n.clone(), *t)).collect();
+
+        // catch: pre + (__exc, __etag)
+        let mut catch_names = pre_names.clone();
+        catch_names.push((String::from("__exc"), Ty::I64));
+        catch_names.push((String::from("__etag"), Ty::Str));
+        // finally: pre + (__exc, __etag, __pending)
+        let mut fin_names = catch_names.clone();
+        fin_names.push((String::from("__pending"), Ty::I64));
+        let (catch_id, catch_params) = self.new_block(&catch_names);
+        let (fin_id, fin_params) = self.new_block(&fin_names);
+        let (join_id, join_params) = self.new_block(&pre_names);
+
+        // Attempt the body with pending-exception checks after every call.
+        self.tries.push((catch_id, catch_names.clone()));
+        self.pending_checks.push(catch_id);
+        let r = try_f(self);
+        self.pending_checks.pop();
+        self.tries.pop();
+        r?;
+
+        if !self.terminated {
+            // Normal completion: pending must be clear.
+            let mut regs: Vec<Reg> = pre_names.iter().map(|(n, _)| *self.env.get(n).unwrap_or(&0)).collect();
+            let z = self.const_i64(0);
+            let es = self.const_str("");
+            regs.push(z); regs.push(es); regs.push(z);
+            self.set_term(Term::Jmp(fin_id, regs));
+        }
+
+        // catch entry: (pre…, exc, etag). Dispatch by tag.
+        self.enter_block(catch_id, &catch_names, &catch_params);
+        let exc = catch_params[pre.len()];
+        let etag = catch_params[pre.len() + 1];
+        if catch_tags.is_empty() {
+            // catch-all: run handler directly.
+            catch_f(self, exc)?;
+            if !self.terminated {
+                let mut regs: Vec<Reg> = pre_names.iter().map(|(n, _)| *self.env.get(n).unwrap_or(&0)).collect();
+                let z = self.const_i64(0);
+                regs.push(exc); regs.push(etag); regs.push(z);
+                self.set_term(Term::Jmp(fin_id, regs));
+            }
         } else {
-            self.ret(value);
+            let mut matched: Option<Reg> = None;
+            for want in catch_tags {
+                let eqf = self.fresh(Ty::I64);
+                self.push(Inst::Bin(eqf, BinOp::Eq, etag, *want));
+                matched = Some(match matched {
+                    None => eqf,
+                    Some(prev) => { let o = self.fresh(Ty::I64); self.push(Inst::Bin(o, BinOp::Or, prev, eqf)); o }
+                });
+            }
+            let matched = matched.unwrap();
+            let (h_id, h_params) = self.new_block(&catch_names);
+            let (nomatch_id, nomatch_params) = self.new_block(&fin_names);
+            let mut hregs: Vec<Reg> = pre_names.iter().map(|(n, _)| *self.env.get(n).unwrap_or(&0)).collect();
+            hregs.push(exc); hregs.push(etag);
+            let one = self.const_i64(1);
+            let mut nm = hregs.clone();
+            nm.push(one);
+            self.set_term(Term::Br(matched, h_id, hregs, nomatch_id, nm));
+            // nomatch: pending=1, propagate to finally.
+            self.enter_block(nomatch_id, &fin_names, &nomatch_params);
+            if !self.terminated {
+                self.clear_pending_on_path(&fin_names, &nomatch_params, nomatch_id)?;
+            }
+            // handler
+            self.enter_block(h_id, &catch_names, &h_params);
+            catch_f(self, exc)?;
+            if !self.terminated {
+                let mut regs: Vec<Reg> = pre_names.iter().map(|(n, _)| *self.env.get(n).unwrap_or(&0)).collect();
+                let z = self.const_i64(0);
+                regs.push(exc); regs.push(etag); regs.push(z);
+                self.set_term(Term::Jmp(fin_id, regs));
+            }
+        }
+
+        // finally runs on every path.
+        self.enter_block(fin_id, &fin_names, &fin_params);
+        let f_pending = fin_params[pre.len() + 2];
+        finally_f(self)?;
+        if !self.terminated {
+            // If still pending, re-raise at the runtime level and return (unwind to caller);
+            // else fall through to join.
+            let mut re_names = pre_names.clone();
+            re_names.push((String::from("__exc"), Ty::I64));
+            re_names.push((String::from("__etag"), Ty::Str));
+            let (re_id, re_params) = self.new_block(&re_names);
+            let pre_regs2: Vec<Reg> = pre_names.iter().map(|(n, _)| *self.env.get(n).unwrap_or(&0)).collect();
+            self.set_term(Term::Br(f_pending, re_id, {
+                let mut v = pre_regs2.clone();
+                v.push(fin_params[pre.len()]); v.push(fin_params[pre.len() + 1]);
+                v
+            }, join_id, pre_regs2));
+            self.enter_block(re_id, &re_names, &re_params);
+            if !self.terminated {
+                // Re-raise at runtime (so an outer handler / caller can catch it) and return.
+                let re_exc = re_params[pre.len()];
+                let re_tag = re_params[pre.len() + 1];
+                self.push(Inst::Raise(re_exc, re_tag));
+                let zero = self.const_i64(0);
+                self.ret(zero);
+            }
+        }
+        self.enter_block(join_id, &pre_names, &join_params);
+        Ok(())
+    }
+
+    /// Called at the head of the `nomatch` block (a finish path reached because the raise did not
+    /// match this try's tags). The exception value/tag were already *taken* out of the runtime
+    /// flag by the call-site check, so re-raise them to keep the flag live, then fall through: the
+    /// caller installs a `Jmp(fin_id, nm_params)` after this returns.
+    fn clear_pending_on_path(&mut self, fin_names: &[(String, Ty)], nm_params: &[Reg], _from: BlockId) -> Result<(), SsaError> {
+        // nm_params = (pre…, exc, etag, pending=1): indices of exc/etag are the two before `pending`.
+        let n = nm_params.len();
+        let exc = nm_params[n - 3];
+        let etag = nm_params[n - 2];
+        if let Some(fin_id) = self.pending_target() {
+            self.push(Inst::Raise(exc, etag));
+            let _ = fin_names;
+            self.set_term(Term::Jmp(fin_id, nm_params.to_vec()));
         }
         Ok(())
     }
+
+    /// The catch block id of the innermost active `try_pending`, if any.
+    fn pending_target(&self) -> Option<BlockId> { self.pending_checks.last().copied() }
 
     /// `while cond { body }`.
     pub fn while_loop<FC, FB>(&mut self, mut cond_f: FC, mut body_f: FB) -> Result<(), SsaError>

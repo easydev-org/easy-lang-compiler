@@ -70,6 +70,9 @@ pub enum Feature {
     Handles,
     /// Heap compaction (`GcCompact`) — a real moving collection.
     Compaction,
+    /// Exception raising / unwinding (`Raise/ExcPending/ExcTakeValue/ExcTakeTag`). A backend that
+    /// cannot represent a pending exception must reject such programs rather than ignore them.
+    Exceptions,
 }
 
 impl Feature {
@@ -101,6 +104,7 @@ impl Feature {
             Feature::StringLength => "string-length",
             Feature::Handles => "handles",
             Feature::Compaction => "compaction",
+            Feature::Exceptions => "exceptions",
         }
     }
 }
@@ -171,6 +175,9 @@ fn classify(ins: &Inst, f: &mut BTreeSet<Feature>) {
         Inst::TyOf(..) => { f.insert(Feature::TypeTags); }
         Inst::HandleNew(..) | Inst::HandleGet(..) => { f.insert(Feature::Handles); }
         Inst::GcCompact(..) => { f.insert(Feature::Handles); f.insert(Feature::Compaction); }
+        Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {
+            f.insert(Feature::Exceptions);
+        }
     }
 }
 
@@ -181,5 +188,5 @@ pub const ALL_FEATURES: &[Feature] = &[
     Feature::Maps, Feature::Closures, Feature::Generators, Feature::Messaging, Feature::Syscall,
     Feature::Memory, Feature::Atomics, Feature::Fibers, Feature::Locals, Feature::Thunks,
     Feature::ExternLink, Feature::TypeTags, Feature::StringLength, Feature::Handles,
-    Feature::Compaction,
+    Feature::Compaction, Feature::Exceptions,
 ];

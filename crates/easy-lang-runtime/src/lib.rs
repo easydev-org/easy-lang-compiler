@@ -249,6 +249,10 @@ pub struct Interp {
     tasks: alloc::vec::Vec<Task>,
     /// Optional network host (Opal net_* builtins). None = no network.
     pub host: Option<alloc::boxed::Box<dyn crate::host::Host>>,
+    /// The currently-pending exception `(value, tag)` raised by `Inst::Raise` and not yet
+    /// consumed by a handler. This is what lets an exception cross call boundaries: a raising
+    /// function returns normally with the flag set, and every caller checks it after a call.
+    pending_exc: Option<(SVal, String)>,
 }
 
 /// A resumable activation of an SSA function (a generator/coroutine). Running it to a
@@ -273,7 +277,7 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None }
+        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None }
     }
     /// Recursively replace cell references with their backing values (so prints/builtins see
     /// real nested lists/dicts rather than `Cell` handles).
@@ -752,6 +756,32 @@ impl Interp {
                 }
                 let out = self.call(prog, *fidx, &vals)?;
                 self.set(regs, *r, out)
+            }
+            Inst::Raise(v, t) => {
+                let val = self.get(regs, *v)?.clone();
+                let tag = match self.get(regs, *t)? {
+                    SVal::Str(s) => s.clone(),
+                    other => self.deep_resolve(other).show(),
+                };
+                self.pending_exc = Some((val, tag));
+                Ok(())
+            }
+            Inst::ExcPending(r) => {
+                self.set(regs, *r, SVal::Bool(self.pending_exc.is_some()))
+            }
+            Inst::ExcTakeValue(r) => {
+                let v = match self.pending_exc.take() {
+                    Some((v, _)) => v,
+                    None => SVal::Unit,
+                };
+                self.set(regs, *r, v)
+            }
+            Inst::ExcTakeTag(r) => {
+                let t = match &self.pending_exc {
+                    Some((_, t)) => t.clone(),
+                    None => String::new(),
+                };
+                self.set(regs, *r, SVal::Str(t))
             }
             Inst::Print(a) => {
                 let v = self.get(regs, *a)?.clone();

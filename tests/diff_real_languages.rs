@@ -105,6 +105,16 @@ fn diff_python() {
         "def main():\n    s = \"abc\"\n    print(s)\n    print(len(s))\n",
         "s = \"abc\"\nprint(s)\nprint(len(s))\n",
         "python3", &[], "py", "strlen");
+    // `**` exponentiation (right-assoc, tighter than unary minus) + `//` floor division.
+    check("pyomo",
+        "def main():\n    print(2 ** 10)\n    print(2 ** 3 ** 2)\n    print(-2 ** 2)\n    print(7 // 2)\n",
+        "print(2 ** 10)\nprint(2 ** 3 ** 2)\nprint(-2 ** 2)\nprint(7 // 2)\n",
+        "python3", &[], "py", "pow-floordiv");
+    // 2-arg max/min.
+    check("pyomo",
+        "def main():\n    print(max(3, 9))\n    print(min(3, 9))\n",
+        "print(max(3, 9))\nprint(min(3, 9))\n",
+        "python3", &[], "py", "max-min");
     // string concatenation + length arithmetic
     check("pyomo",
         "def main():\n    a = \"ab\"\n    b = \"cd\"\n    print(a + b)\n    print(len(a) + len(b))\n",
@@ -621,6 +631,17 @@ fn diff_erlang() {
         // three bytes, unpack two + trailing sub-binary; A+B = 3+4 = 7
         ("-module(t).\nmain() -> Bin = <<3:8, 4:8, 5:8>>, <<A:8, B:8, R/binary>> = Bin, io:format(\"~p\", [A + B]).",
          "-module(t).\n-export([main/0]).\nmain() -> Bin = <<3:8, 4:8, 5:8>>, <<A:8, B:8, R/binary>> = Bin, io:format(\"~p\", [A + B]).\n", "7"),
+        // FIELD WIDTH > 8: `<<1000:16>>` split into two bytes gives 3 and 232 (sum 235).
+        ("-module(t).\nmain() -> Bin = <<1000:16>>, <<A:8, B:8>> = Bin, io:format(\"~p\", [A + B]).",
+         "-module(t).\n-export([main/0]).\nmain() -> Bin = <<1000:16>>, <<A:8, B:8>> = Bin, io:format(\"~p\", [A + B]).\n", "235"),
+        // 16-bit field read back whole => 1000.
+        ("-module(t).\nmain() -> Bin = <<1000:16>>, <<A:16>> = Bin, io:format(\"~p\", [A]).",
+         "-module(t).\n-export([main/0]).\nmain() -> Bin = <<1000:16>>, <<A:16>> = Bin, io:format(\"~p\", [A]).\n", "1000"),
+        // Sub-byte fields: `<<10:4,5:4>>` is one byte 0xA5 = 165; its nibbles split back to 10,5.
+        ("-module(t).\nmain() -> Bin = <<10:4, 5:4>>, <<C:8>> = Bin, io:format(\"~p\", [C]).",
+         "-module(t).\n-export([main/0]).\nmain() -> Bin = <<10:4, 5:4>>, <<C:8>> = Bin, io:format(\"~p\", [C]).\n", "165"),
+        ("-module(t).\nmain() -> Bin = <<10:4, 5:4>>, <<A:4, B:4>> = Bin, io:format(\"~p\", [A + B]).",
+         "-module(t).\n-export([main/0]).\nmain() -> Bin = <<10:4, 5:4>>, <<A:4, B:4>> = Bin, io:format(\"~p\", [A + B]).\n", "15"),
     ];
     for (ours_src, real_src, want) in cases {
         let p = plugin.lower_ssa(ours_src).unwrap();
@@ -960,6 +981,18 @@ fn diff_java() {
         assert_eq!(mine19, real19, "jamo / std-exception-nomatch: our output != java output");
     }
 
+    // `new StandardException()` with constructor args + catching by base => 9
+    let ours21 = "int main(){ try { throw new IllegalStateException(\"boom\"); } catch (Exception e) { print(9); } return 0; }";
+    let pj21 = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let mine21 = easy_lang_frontends::ssa::Interp::run_program(&pj21.lower_ssa(ours21).unwrap()).unwrap();
+    std::fs::write("/tmp/Main21.java", "public class Main21 { public static void main(String[] a){ try { throw new IllegalStateException(\"boom\"); } catch (Exception e) { System.out.println(9); } } }\n").unwrap();
+    let c21 = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main21.java").output().unwrap();
+    if c21.status.success() {
+        let o21 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main21").output().unwrap();
+        let real21: Vec<String> = String::from_utf8_lossy(&o21.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine21, real21, "jamo / new-std-exception-args: our output != java output");
+    }
+
     // Java package + import declarations (skipped; qualified names resolve at emit) => 42
     let ours20 = "package demo;\nimport java.util.ArrayList;\nint main(){ print(40 + 2); return 0; }";
     let pj20 = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
@@ -1076,6 +1109,11 @@ fn diff_ocaml() {
         "module M = struct\nlet double x = x * 2\nend\n\nlet () = print_string \"double is M.double\"\n",
         "module M = struct let double x = x * 2 end\nlet () = print_string \"double is M.double\"\n",
         "ocaml", "ml", "module-string-safe");
+    // TWO modules composed: B.w (A.v 20) = (20+1)*2 = 42
+    check_ml("ocamo",
+        "module A = struct\nlet v x = x + 1\nend\nmodule B = struct\nlet w x = x * 2\nend\n\nlet () = print_int (B.w (A.v 20))\n",
+        "module A = struct let v x = x + 1 end\nmodule B = struct let w x = x * 2 end\nlet () = print_int (B.w (A.v 20))\n",
+        "ocaml", "ml", "two-modules");
     // multi-function composition dbl (inc 20) = 42
     check_ml("ocamo",
         "let inc x = x + 1\n\nlet dbl x = x * 2\n\nlet () = print_int (dbl (inc 20))\n",
@@ -1111,6 +1149,30 @@ fn diff_ocaml() {
         "let () = print_string (\"x\" ^ \"y\" ^ \"z\")\n",
         "let () = print_string (\"x\" ^ \"y\" ^ \"z\")\n",
         "ocaml", "ml", "str-chain");
+    // ---------------------------------------------------------------------------------
+    // Expression-level `try ... with` — the exception is raised in a CALLEE and caught in the
+    // caller (genuine cross-function propagation via the runtime pending-exception channel).
+    // ---------------------------------------------------------------------------------
+    // raise in callee, caught in caller => 42
+    check_ml("ocamo",
+        "let f x = if x < 0 then raise Not_found else x\n\nlet () = print_int (try f (-5) with Not_found -> 42)\n",
+        "let f x = if x < 0 then raise Not_found else x\nlet () = print_int (try f (-5) with Not_found -> 42)\n",
+        "ocaml", "ml", "try-with-callee-raise");
+    // no raise: body value passes through => 5
+    check_ml("ocamo",
+        "let f x = if x < 0 then raise Not_found else x\n\nlet () = print_int (try f 5 with Not_found -> 0)\n",
+        "let f x = if x < 0 then raise Not_found else x\nlet () = print_int (try f 5 with Not_found -> 0)\n",
+        "ocaml", "ml", "try-with-pass");
+    // two arms: Failure path => 7
+    check_ml("ocamo",
+        "let g x = raise Failure\n\nlet () = print_int (try g 0 with Not_found -> 1 | Failure -> 7)\n",
+        "let g x = raise (Failure \"no\")\nlet () = print_int (try g 0 with Not_found -> 1 | Failure _ -> 7)\n",
+        "ocaml", "ml", "try-with-two-arms-failure");
+    // two arms: Not_found path => 1
+    check_ml("ocamo",
+        "let g x = raise Not_found\n\nlet () = print_int (try g 0 with Not_found -> 1 | Failure -> 7)\n",
+        "let g x = raise Not_found\nlet () = print_int (try g 0 with Not_found -> 1 | Failure _ -> 7)\n",
+        "ocaml", "ml", "try-with-two-arms-notfound");
 }
 
 // ---------------------------------------------------------------------------------------------

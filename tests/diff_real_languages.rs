@@ -1866,4 +1866,10 @@ fn diff_cpp_methods() {
         None => eprintln!("skip c++"),
         Some(real) => assert_eq!(mfe, real, "cimo / foreach: our output != g++ output"),
     }
+    // std::vector push_back/size/index + C-style for => 8
+    let mv = ours("cimo", "int main(){ vector<int> v; v.push_back(3); v.push_back(1); v.push_back(4); int s=0; for (int i=0; i < v.size(); i=i+1) { s = s + v[i]; } print(s); return 0; }").unwrap();
+    match cpp_ref("#include <cstdio>\n#include <vector>\nint main(){ std::vector<int> v; v.push_back(3); v.push_back(1); v.push_back(4); int s=0; for (int i=0; i < (int)v.size(); i=i+1) { s = s + v[i]; } printf(\"%d\\n\", s); return 0; }\n", "cpx7") {
+        None => eprintln!("skip c++"),
+        Some(real) => assert_eq!(mv, real, "cimo / vector: our output != g++ output"),
+    }
 }

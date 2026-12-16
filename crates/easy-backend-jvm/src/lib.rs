@@ -118,7 +118,7 @@ pub fn lower_to_jvm(p: &Program) -> Result<JvmClass, String> {
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) => {}
                     other => {
                         return Err(format!(
                             "ssa-jvm: instruction {:?} not supported on the JVM backend",
@@ -223,6 +223,7 @@ fn lower_func(f: &Func, fi: usize, field_index: &alloc::collections::BTreeMap<St
     let is_actually_str = |r: Reg| reg_types[r as usize] == Ty::Str;
     let is_bool = |r: Reg| reg_types[r as usize] == Ty::Bool;
     let is_i32 = |r: Reg| reg_types[r as usize] == Ty::I32;
+    let is_f64 = |r: Reg| matches!(reg_types[r as usize], Ty::F64 | Ty::F32);
     // Scratch regions for phi staging: one long-scratch cursor (2 slots each) and one
     // ref-scratch cursor (1 slot each), sized to the largest edge.
     let max_phi = f
@@ -266,7 +267,7 @@ fn lower_func(f: &Func, fi: usize, field_index: &alloc::collections::BTreeMap<St
     for (bi, b) in f.blocks.iter().enumerate() {
         code.push(JOp::Label(block_label(bi)));
         for ins in &b.insts {
-            lower_inst(&mut code, ins, &slot, &is_str, &is_actually_str, &is_bool, &is_i32, field_index, arities)?;
+            lower_inst(&mut code, ins, &slot, &is_str, &is_actually_str, &is_bool, &is_i32, &is_f64, field_index, arities)?;
         }
         // Terminator.
         match &b.term {
@@ -478,6 +479,7 @@ fn lower_inst(
     is_str: &impl Fn(Reg) -> bool,
     is_bool: &impl Fn(Reg) -> bool,
     is_i32: &impl Fn(Reg) -> bool,
+    is_f64: &impl Fn(Reg) -> bool,
     field_index: &alloc::collections::BTreeMap<String, u32>,
     arities: &[usize],
 ) -> Result<(), String> {
@@ -485,6 +487,10 @@ fn lower_inst(
         Inst::I64(r, v) => {
             code.push(JOp::Const(*v));
             code.push(JOp::Store(slot(*r)));
+        }
+        Inst::F64(r, bits) => {
+            code.push(JOp::ConstD(f64::from_bits(*bits)));
+            code.push(JOp::DStore(slot(*r)));
         }
         Inst::Str(r, v) => {
             code.push(JOp::ConstStr(v.clone()));
@@ -504,9 +510,15 @@ fn lower_inst(
             }
         }
         Inst::Neg(r, a) => {
-            code.push(JOp::Load(slot(*a)));
-            code.push(JOp::LNeg);
-            code.push(JOp::Store(slot(*r)));
+            if is_f64(*r) || is_f64(*a) {
+                code.push(JOp::DLoad(slot(*a)));
+                code.push(JOp::DNeg);
+                code.push(JOp::DStore(slot(*r)));
+            } else {
+                code.push(JOp::Load(slot(*a)));
+                code.push(JOp::LNeg);
+                code.push(JOp::Store(slot(*r)));
+            }
         }
         Inst::Not(r, a) => {
             // !a  ==  (a == 0) as long
@@ -520,6 +532,44 @@ fn lower_inst(
             code.push(JOp::Const(1));
             code.push(JOp::Label(format!("notdone_{}", r)));
             code.push(JOp::Store(slot(*r)));
+        }
+        Inst::Bin(r, op, a, b) if is_f64(*r) || is_f64(*a) || is_f64(*b) => {
+            // Floating-point arithmetic and comparisons (double on the JVM).
+            match op {
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
+                    code.push(JOp::DLoad(slot(*a)));
+                    code.push(JOp::DLoad(slot(*b)));
+                    code.push(match op {
+                        BinOp::Add => JOp::DAdd,
+                        BinOp::Sub => JOp::DSub,
+                        BinOp::Mul => JOp::DMul,
+                        BinOp::Div => JOp::DDiv,
+                        _ => JOp::DRem,
+                    });
+                    code.push(JOp::DStore(slot(*r)));
+                }
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                    code.push(JOp::DLoad(slot(*a)));
+                    code.push(JOp::DLoad(slot(*b)));
+                    code.push(JOp::DCmpG);
+                    let t = format!("fcmp_{}", r); let d = format!("fcmpd_{}", r);
+                    code.push(match op {
+                        BinOp::Eq => JOp::IfEq(t.clone()),
+                        BinOp::Ne => JOp::IfNe(t.clone()),
+                        BinOp::Lt => JOp::IfLt(t.clone()),
+                        BinOp::Le => JOp::IfLe(t.clone()),
+                        BinOp::Gt => JOp::IfGt(t.clone()),
+                        _ => JOp::IfGe(t.clone()),
+                    });
+                    code.push(JOp::Const(0));
+                    code.push(JOp::Goto(d.clone()));
+                    code.push(JOp::Label(t));
+                    code.push(JOp::Const(1));
+                    code.push(JOp::Label(d));
+                    code.push(JOp::Store(slot(*r)));
+                }
+                other => return Err(format!("ssa-jvm: float BinOp {:?} unsupported", other)),
+            }
         }
         Inst::Bin(r, op, a, b) => {
             // String concatenation `a + b`. If one side is a String and the other numeric, the
@@ -671,6 +721,14 @@ fn lower_inst(
                 ));
             } else if is_ref(*reg) {
                 return Err(format!("ssa-jvm: printing an aggregate <{}> unsupported", reg));
+            } else if is_f64(*reg) {
+                // Print a double (PrintStream.println(double)).
+                code.push(JOp::DLoad(slot(*reg)));
+                code.push(JOp::InvokeVirtual(
+                    String::from(PRINT_STREAM),
+                    String::from("println"),
+                    String::from("(D)V"),
+                ));
             } else if is_bool(*reg) {
                 // Java PrintStream.println(boolean) prints true/false: convert 0/1 -> boolean.
                 code.push(JOp::Load(slot(*reg)));

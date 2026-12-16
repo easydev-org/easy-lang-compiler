@@ -37,7 +37,7 @@ pub enum Operand {
 
 /// One stack-machine operation. Deliberately small: just what the i64 subset of the canonical IR
 /// needs. Anything else is a hard error during lowering (never a silent miscompile).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum JOp {
     /// Push a `long` constant (`ldc2_w`).
     Const(i64),
@@ -116,6 +116,19 @@ pub enum JOp {
     Checkcast(String),
     /// `pop` (int/ref, single slot).
     PopInt,
+    /// Push a `double` constant (`ldc2_w <d>`).
+    ConstD(f64),
+    /// `dload <slot>` / `dstore <slot>` — double locals (2 slots).
+    DLoad(u16),
+    DStore(u16),
+    /// Double arithmetic.
+    DAdd, DSub, DMul, DDiv, DRem, DNeg,
+    /// `dcmpg` — compare two doubles, push int -1/0/1.
+    DCmpG,
+    /// `l2d` / `d2l` — convert long <-> double.
+    L2D, D2L,
+    /// `dup2` for a double — same op as long (2 slots).
+    Dup2D,
     /// `newarray long` — allocate a `long[]` of the int count on top of stack.
     NewArrayLong,
     /// `laload` / `lastore` — read/write an element of a `long[]`.
@@ -228,6 +241,31 @@ fn jasmin_op(op: &JOp) -> String {
         JOp::InvokeSpecial(c, n, d) => format!("invokespecial {c}/{n}{d}"),
         JOp::Checkcast(c) => format!("checkcast {c}"),
         JOp::PopInt => "pop".to_string(),
+        JOp::ConstD(v) => {
+            // Jasmin infers the constant type from the literal: an integral double like `2` must be
+            // written with a decimal point (`2.0`) or it is treated as an int/long. Handle special
+            // values and always append a decimal if missing.
+            let mut lit = if v.is_nan() { String::from("NaN") }
+                else if v.is_infinite() { if *v < 0.0 { String::from("-Infinity") } else { String::from("Infinity") } }
+                else { format!("{v}") };
+            if !lit.contains('.') && !lit.contains('e') && !lit.contains('E')
+                && lit != "NaN" && !lit.contains("Infinity") {
+                lit.push_str(".0");
+            }
+            format!("ldc2_w {lit}")
+        }
+        JOp::DLoad(s) => format!("dload {s}"),
+        JOp::DStore(s) => format!("dstore {s}"),
+        JOp::DAdd => "dadd".to_string(),
+        JOp::DSub => "dsub".to_string(),
+        JOp::DMul => "dmul".to_string(),
+        JOp::DDiv => "ddiv".to_string(),
+        JOp::DRem => "drem".to_string(),
+        JOp::DNeg => "dneg".to_string(),
+        JOp::DCmpG => "dcmpg".to_string(),
+        JOp::L2D => "l2d".to_string(),
+        JOp::D2L => "d2l".to_string(),
+        JOp::Dup2D => "dup2".to_string(),
         JOp::NewArrayLong => "newarray long".to_string(),
         JOp::Laload => "laload".to_string(),
         JOp::Lastore => "lastore".to_string(),

@@ -17,7 +17,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 /// One CIL stack-machine instruction (the i64 subset the canonical IR needs).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum CilOp {
     /// `ldc.i8 <v>` — push an int64 constant.
     LdcI8(i64),
@@ -74,6 +74,14 @@ pub enum CilOp {
     StelemI8,
     /// `castclass <type>` — cast an `object` reference to a specific type.
     Castclass(String),
+    /// `ldc.r8 <v>` — push a float64 constant.
+    LdcR8(f64),
+    /// float64 arithmetic + neg.
+    FAdd, FSub, FMul, FDiv, FRem, FNeg,
+    /// `ceq`/`cgt`/`clt` on float64 (push int32).
+    Feq, Fgt, Flt,
+    /// `conv.r8` / `conv.i8` — int64 <-> float64.
+    ConvR8, ConvI8FromR8,
     /// `callvirt instance <ret> <method-sig>` (added for generics/instance calls).
     /// `dup` (single slot — used for strings/references, not for int64 which needs `dup2`).
     Dup,
@@ -192,6 +200,18 @@ fn cil_op(op: &CilOp) -> String {
         CilOp::LdelemI8 => "ldelem.i8".to_string(),
         CilOp::StelemI8 => "stelem.i8".to_string(),
         CilOp::Castclass(t) => format!("castclass {t}"),
+        CilOp::LdcR8(v) => format!("ldc.r8 {v}"),
+        CilOp::FAdd => "add".to_string(),
+        CilOp::FSub => "sub".to_string(),
+        CilOp::FMul => "mul".to_string(),
+        CilOp::FDiv => "div".to_string(),
+        CilOp::FRem => "rem".to_string(),
+        CilOp::FNeg => "neg".to_string(),
+        CilOp::Feq => "ceq".to_string(),
+        CilOp::Fgt => "cgt".to_string(),
+        CilOp::Flt => "clt".to_string(),
+        CilOp::ConvR8 => "conv.r8".to_string(),
+        CilOp::ConvI8FromR8 => "conv.i8".to_string(),
         CilOp::Dup => "dup".to_string(),
         CilOp::Ldnull => "ldnull".to_string(),
     }

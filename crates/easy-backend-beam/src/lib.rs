@@ -85,7 +85,7 @@ pub fn lower_to_beam(p: &Program) -> Result<BeamModule, String> {
                     Inst::CollOp(..) => {}
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -362,6 +362,9 @@ fn lower_inst_into(
         Inst::I64(r, n) => {
             val.insert(*r, Form::Integer(*n));
         }
+        Inst::F64(r, bits) => {
+            val.insert(*r, Form::Float(f64::from_bits(*bits)));
+        }
         Inst::Bool(r, v) => {
             val.insert(*r, Form::Integer(if *v { 1 } else { 0 }));
         }
@@ -384,6 +387,7 @@ fn lower_inst_into(
         Inst::Bin(r, op, a, bb) => {
             let ea = rd(val, *a)?;
             let eb = rd(val, *bb)?;
+            let r_f64 = matches!(types.get(*r as usize), Some(easy_lang_ir::Ty::F64) | Some(easy_lang_ir::Ty::F32));
             // String concatenation: `+` when either operand is a string is Erlang `++` (char
             // lists). A numeric operand is converted with integer_to_list (Java's auto-toString).
             let a_str = matches!(types.get(*a as usize), Some(easy_lang_ir::Ty::Str));
@@ -399,17 +403,18 @@ fn lower_inst_into(
                 val.insert(*r, Form::BinOp(String::from("++"), alloc::boxed::Box::new(la), alloc::boxed::Box::new(lb)));
                 return Ok(());
             }
+            let erl_o = if r_f64 && matches!(op, easy_lang_ir::BinOp::Div) { "/" } else { erl_op(*op) };
             let form = if op.is_compare() {
                 // Normalise boolean atoms to integer 1/0 so printing and branching agree with
                 // the JVM/CLR/native backends.
                 bool_to_int(Form::BinOp(
-                    String::from(erl_op(*op)),
+                    String::from(erl_o),
                     alloc::boxed::Box::new(ea),
                     alloc::boxed::Box::new(eb),
                 ))
             } else {
                 Form::BinOp(
-                    String::from(erl_op(*op)),
+                    String::from(erl_o),
                     alloc::boxed::Box::new(ea),
                     alloc::boxed::Box::new(eb),
                 )
@@ -436,6 +441,13 @@ fn lower_inst_into(
                     String::from("io"),
                     String::from("format"),
                     alloc::vec![Form::Str(String::from("~s~n")), Form::List(alloc::vec![e])],
+                ));
+            } else if matches!(types.get(*reg as usize), Some(easy_lang_ir::Ty::F64) | Some(easy_lang_ir::Ty::F32)) {
+                // Floats: ~p prints 5.5 (erlang:display would give 5.500000e+00).
+                body.push(Form::CallRemote(
+                    String::from("io"),
+                    String::from("format"),
+                    alloc::vec![Form::Str(String::from("~p~n")), Form::List(alloc::vec![e])],
                 ));
             } else {
                 body.push(Form::CallRemote(

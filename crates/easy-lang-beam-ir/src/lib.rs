@@ -18,7 +18,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The expression subset of the Erlang abstract format we need.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Form {
     /// `{integer, Line, V}`
     Integer(i64),
@@ -54,6 +54,8 @@ pub enum Form {
     Nil,
     /// `{map, Line, []}` — the empty map literal (Erlang `#{}`).
     EmptyMap,
+    /// `{float, Line, Value}` — an Erlang float literal.
+    Float(f64),
 }
 
 /// One clause of a function: `{clause, Line, Params, Guards, Body}`.
@@ -206,6 +208,11 @@ fn form(f: &Form) -> String {
         Form::Cons(h, t) => format!("{{cons,1,{}, {}}}", form(h), form(t)).replace(", ", ","),
         Form::Nil => String::from("{nil,1}"),
         Form::EmptyMap => String::from("{map,1,[]}"),
+        Form::Float(v) => {
+            let mut lit = format!("{v}");
+            if !lit.contains('.') && !lit.contains('e') && !lit.contains('E') { lit.push_str(".0"); }
+            format!("{{float,1,{lit}}}")
+        }
         Form::List(elems) => {
             // Build a proper list `[e1, e2, …]` as nested cons cells ending in nil.
             let mut acc = String::from("{nil,1}");

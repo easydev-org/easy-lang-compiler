@@ -1213,6 +1213,11 @@ fn diff_elixir() {
         "def main\n  n = 10\n  addn = fn x -> x + n end\n  IO.puts addn(5)\nend\n",
         "n = 10\naddn = fn x -> x + n end\nIO.puts addn.(5)\n",
         "elixir", &[], "exs", "lambda-capture");
+    // float arithmetic
+    check("eximo",
+        "def main\n  x = 3.5\n  y = 2.0\n  IO.puts x + y\n  IO.puts 10.0 / 4.0\nend\n",
+        "x = 3.5\ny = 2.0\nIO.puts x + y\nIO.puts 10.0 / 4.0\n",
+        "elixir", &[], "exs", "float-arith");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2466,6 +2471,9 @@ fn diff_jvm_target() {
         // capturing lambda
         ("int main(){ int n=10; var addn = (x) -> x + n; print(addn(5)); return 0; }",
          "public class M { public static void main(String[] a){ int n=10; java.util.function.IntUnaryOperator addn = x -> x + n; System.out.println(addn.applyAsInt(5)); } }", "lambda-capture"),
+        // double arithmetic
+        ("int main(){ double x=3.5; double y=2.0; System.out.println(x+y); System.out.println(10.0/4.0); return 0; }",
+         "public class M { public static void main(String[] a){ double x=3.5,y=2.0; System.out.println(x+y); System.out.println(10.0/4.0); } }", "double-arith"),
     ];
     for (i, (jamo, java, tag)) in cases.iter().enumerate() {
         let mine = match jvm_run(jamo, &format!("{}_{}", tag, i)) {
@@ -2540,6 +2548,8 @@ fn diff_clr_target() {
          "class M { static void Main(){ string[] n={\"alice\",\"bob\",\"carol\"}; foreach(string s in n) System.Console.WriteLine(s); } }", "string-array"),
         ("int main(){ int n=10; var addn = (x) => x + n; print(addn(5)); return 0; }",
          "using System; class M { static void Main(){ int n=10; Func<long,long> addn = x => x + n; Console.WriteLine(addn(5)); } }", "lambda-capture"),
+        ("int main(){ double x=3.5; double y=2.0; System.Console.WriteLine(x+y); System.Console.WriteLine(10.0/4.0); return 0; }",
+         "using System; class M { static void Main(){ double x=3.5,y=2.0; Console.WriteLine(x+y); Console.WriteLine(10.0/4.0); } }", "double-arith"),
     ];
     for (i, (jamo, cs, tag)) in cases.iter().enumerate() {
         let mine = match clr_run(jamo, &format!("{}_{}", tag, i)) { Some(v) => v, None => { eprintln!("skip clr {}", tag); continue; } };

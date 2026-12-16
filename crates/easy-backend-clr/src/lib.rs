@@ -27,11 +27,14 @@ const LIST_REF: &str = "class [mscorlib]System.Collections.ArrayList";
 const I8: &str = "[mscorlib]System.Int64";
 
 /// CLR type of an IR register (int64 for everything numeric, `string` for `Ty::Str`).
+fn is_f64_ty(types: &[Ty], r: Reg) -> bool { matches!(types.get(r as usize), Some(Ty::F64) | Some(Ty::F32)) }
+
 fn clr_ty(t: Ty) -> &'static str {
     match t {
         Ty::Str => "string",
         // Aggregates (lists/objects) are heterogeneous references; declared `object` and cast at use.
         Ty::Unit => "object",
+        Ty::F64 | Ty::F32 => "float64",
         _ => "int64",
     }
 }
@@ -119,7 +122,7 @@ pub fn lower_to_clr(p: &Program) -> Result<ClrAssembly, String> {
                     Inst::Builtin(_, easy_lang_ir::B::Append, _) => {}
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -262,6 +265,10 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
             code.push(CilOp::LdcI8(*v));
             code.push(CilOp::Stloc(local_name(*r)));
         }
+        Inst::F64(r, bits) => {
+            code.push(CilOp::LdcR8(f64::from_bits(*bits)));
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
         Inst::Str(r, v) => {
             code.push(CilOp::Ldstr(v.clone()));
             code.push(CilOp::Stloc(local_name(*r)));
@@ -276,7 +283,7 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
         }
         Inst::Neg(r, a) => {
             code.push(CilOp::Ldloc(local_name(*a)));
-            code.push(CilOp::Neg);
+            code.push(if is_f64_ty(types, *r) || is_f64_ty(types, *a) { CilOp::FNeg } else { CilOp::Neg });
             code.push(CilOp::Stloc(local_name(*r)));
         }
         Inst::Not(r, a) => {
@@ -286,6 +293,37 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
             code.push(CilOp::Ceq);
             code.push(CilOp::ConvI8);
             code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::Bin(r, op, a, b) if is_f64_ty(types, *r) || is_f64_ty(types, *a) || is_f64_ty(types, *b) => {
+            match op {
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
+                    code.push(CilOp::Ldloc(local_name(*a)));
+                    code.push(CilOp::Ldloc(local_name(*b)));
+                    code.push(match op {
+                        BinOp::Add => CilOp::FAdd,
+                        BinOp::Sub => CilOp::FSub,
+                        BinOp::Mul => CilOp::FMul,
+                        BinOp::Div => CilOp::FDiv,
+                        _ => CilOp::FRem,
+                    });
+                    code.push(CilOp::Stloc(local_name(*r)));
+                }
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                    code.push(CilOp::Ldloc(local_name(*a)));
+                    code.push(CilOp::Ldloc(local_name(*b)));
+                    match op {
+                        BinOp::Eq => code.push(CilOp::Feq),
+                        BinOp::Ne => { code.push(CilOp::Feq); code.push(CilOp::LdcI4(0)); code.push(CilOp::Ceq); }
+                        BinOp::Lt => code.push(CilOp::Flt),
+                        BinOp::Gt => code.push(CilOp::Fgt),
+                        BinOp::Le => { code.push(CilOp::Fgt); code.push(CilOp::LdcI4(0)); code.push(CilOp::Ceq); }
+                        _ => { code.push(CilOp::Flt); code.push(CilOp::LdcI4(0)); code.push(CilOp::Ceq); }
+                    }
+                    code.push(CilOp::ConvI8);
+                    code.push(CilOp::Stloc(local_name(*r)));
+                }
+                other => return Err(format!("ssa-clr: float BinOp {:?} unsupported", other)),
+            }
         }
         Inst::Bin(r, op, a, b) => match op {
             BinOp::Add if types.get(*a as usize) == Some(&Ty::Str) || types.get(*b as usize) == Some(&Ty::Str) => {
@@ -470,6 +508,8 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
             code.push(CilOp::Ldloc(local_name(*reg)));
             if t == Ty::Str {
                 code.push(CilOp::Call(String::from(WRITELINE_STR)));
+            } else if matches!(t, Ty::F64 | Ty::F32) {
+                code.push(CilOp::Call(String::from("void [mscorlib]System.Console::WriteLine(float64)")));
             } else {
                 code.push(CilOp::Call(String::from(WRITELINE)));
             }

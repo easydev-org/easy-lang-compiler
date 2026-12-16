@@ -383,11 +383,19 @@ fn lower_inst_into(
         Inst::Bin(r, op, a, bb) => {
             let ea = rd(val, *a)?;
             let eb = rd(val, *bb)?;
-            // String concatenation: `+` on strings is Erlang `++` (both are char lists).
-            if matches!(op, easy_lang_ir::BinOp::Add)
-                && (matches!(&ea, Form::Str(_)) || matches!(&eb, Form::Str(_)))
-            {
-                val.insert(*r, Form::BinOp(String::from("++"), alloc::boxed::Box::new(ea), alloc::boxed::Box::new(eb)));
+            // String concatenation: `+` when either operand is a string is Erlang `++` (char
+            // lists). A numeric operand is converted with integer_to_list (Java's auto-toString).
+            let a_str = matches!(types.get(*a as usize), Some(easy_lang_ir::Ty::Str));
+            let b_str = matches!(types.get(*bb as usize), Some(easy_lang_ir::Ty::Str));
+            if matches!(op, easy_lang_ir::BinOp::Add) && (a_str || b_str) {
+                let to_str = |f: Form, is_str: bool| -> Form {
+                    if is_str { f } else {
+                        Form::CallRemote(String::from("erlang"), String::from("integer_to_list"), alloc::vec![f])
+                    }
+                };
+                let la = to_str(ea, a_str);
+                let lb = to_str(eb, b_str);
+                val.insert(*r, Form::BinOp(String::from("++"), alloc::boxed::Box::new(la), alloc::boxed::Box::new(lb)));
                 return Ok(());
             }
             let form = if op.is_compare() {

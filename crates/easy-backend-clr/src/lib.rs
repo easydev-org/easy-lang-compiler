@@ -287,11 +287,18 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
         }
         Inst::Bin(r, op, a, b) => match op {
             BinOp::Add if types.get(*a as usize) == Some(&Ty::Str) || types.get(*b as usize) == Some(&Ty::Str) => {
-                // String concatenation -> String::Concat(string, string)
-                code.push(CilOp::Ldloc(local_name(*a)));
-                code.push(CilOp::Ldloc(local_name(*b)));
+                // String concatenation. Convert a numeric operand via Int64::ToString.
+                // String.Concat(object, object): box the numeric side(s); a string is already object.
+                let a_str = types.get(*a as usize) == Some(&Ty::Str);
+                let b_str = types.get(*b as usize) == Some(&Ty::Str);
+                let push = |code: &mut Vec<CilOp>, reg: Reg, is_str: bool| {
+                    code.push(CilOp::Ldloc(local_name(reg)));
+                    if !is_str { code.push(CilOp::Box(String::from(I8))); }
+                };
+                push(code, *a, a_str);
+                push(code, *b, b_str);
                 code.push(CilOp::Call(
-                    "string [mscorlib]System.String::Concat(string, string)".into(),
+                    "string [mscorlib]System.String::Concat(object, object)".into(),
                 ));
                 code.push(CilOp::Stloc(local_name(*r)));
             }

@@ -478,11 +478,23 @@ fn lower_inst(
             code.push(JOp::Store(slot(*r)));
         }
         Inst::Bin(r, op, a, b) => {
-            // String concatenation `a + b` -> a.concat(b) via String::concat / StringBuilder.
+            // String concatenation `a + b`. If one side is a String and the other numeric, the
+            // numeric is converted with String.valueOf(long) (Java's auto-toString), then joined.
             if matches!(op, BinOp::Add) && (is_str(*a) || is_str(*b)) {
-                code.push(JOp::ALoad(slot(*a)));
-                code.push(JOp::ALoad(slot(*b)));
-                // Instance method: a.concat(b).
+                // Load left as String (converting a numeric left if needed).
+                if is_str(*a) {
+                    code.push(JOp::ALoad(slot(*a)));
+                } else {
+                    code.push(JOp::Load(slot(*a)));
+                    code.push(JOp::InvokeStatic(String::from("java/lang/String"), String::from("valueOf"), String::from("(J)Ljava/lang/String;")));
+                }
+                // Load right as String.
+                if is_str(*b) {
+                    code.push(JOp::ALoad(slot(*b)));
+                } else {
+                    code.push(JOp::Load(slot(*b)));
+                    code.push(JOp::InvokeStatic(String::from("java/lang/String"), String::from("valueOf"), String::from("(J)Ljava/lang/String;")));
+                }
                 code.push(JOp::InvokeVirtual(
                     String::from("java/lang/String"),
                     String::from("concat"),

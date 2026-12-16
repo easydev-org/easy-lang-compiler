@@ -320,6 +320,33 @@ fn diff_rust() {
         let mine3 = ours("rumo", "fn main() { let a = [3, 1, 4]; let mut s = 0; for x in a { s = s + x; } println(s); }").expect("rumo foreach");
         assert_eq!(mine3, real3, "rumo / foreach: our output != rustc output");
     }
+    // multi-function composition sq(add(2,3)) = 25
+    let src4 = "fn add(a: i64, b: i64) -> i64 { return a + b; }\nfn sq(x: i64) -> i64 { return x * x; }\nfn main() { println!(\"{}\", sq(add(2, 3))); }\n";
+    std::fs::write("/tmp/dr4.rs", src4).unwrap();
+    if std::process::Command::new("rustc").arg("-O").arg("/tmp/dr4.rs").arg("-o").arg("/tmp/dr4").output().map(|o|o.status.success()).unwrap_or(false) {
+        let o = std::process::Command::new("/tmp/dr4").output().unwrap();
+        let real4: Vec<String> = String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        let mine4 = ours("rumo", "fn add(a: i64, b: i64) -> i64 { return a + b; }\nfn sq(x: i64) -> i64 { return x * x; }\nfn main() { println(sq(add(2, 3))); }").expect("rumo compose");
+        assert_eq!(mine4, real4, "rumo / compose: our output != rustc output");
+    }
+    // early-return guard => 0, 14
+    let src5 = "fn check(n: i64) -> i64 { if n < 0 { return 0; } return n * 2; }\nfn main() { println!(\"{}\", check(-5)); println!(\"{}\", check(7)); }\n";
+    std::fs::write("/tmp/dr5.rs", src5).unwrap();
+    if std::process::Command::new("rustc").arg("-O").arg("/tmp/dr5.rs").arg("-o").arg("/tmp/dr5").output().map(|o|o.status.success()).unwrap_or(false) {
+        let o = std::process::Command::new("/tmp/dr5").output().unwrap();
+        let real5: Vec<String> = String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        let mine5 = ours("rumo", "fn check(n: i64) -> i64 { if (n < 0) { return 0; } return n * 2; }\nfn main() { println(check(-5)); println(check(7)); }").expect("rumo early");
+        assert_eq!(mine5, real5, "rumo / early: our output != rustc output");
+    }
+    // nested if-in-while => 123
+    let src6 = "fn main() { let mut r = 0; let mut i = 0; while i < 6 { if i < 3 { r = r + i; } else { r = r + i * 10; } i = i + 1; } println!(\"{}\", r); }\n";
+    std::fs::write("/tmp/dr6.rs", src6).unwrap();
+    if std::process::Command::new("rustc").arg("-O").arg("/tmp/dr6.rs").arg("-o").arg("/tmp/dr6").output().map(|o|o.status.success()).unwrap_or(false) {
+        let o = std::process::Command::new("/tmp/dr6").output().unwrap();
+        let real6: Vec<String> = String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        let mine6 = ours("rumo", "fn main() { let mut r = 0; let mut i = 0; while (i < 6) { if (i < 3) { r = r + i; } else { r = r + i * 10; } i = i + 1; } println(r); }").expect("rumo nested");
+        assert_eq!(mine6, real6, "rumo / nested: our output != rustc output");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -931,6 +958,30 @@ fn diff_java() {
         let o20 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("demo.Main20").output().unwrap();
         let real20: Vec<String> = String::from_utf8_lossy(&o20.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         assert_eq!(mine20, real20, "jamo / package-import: our output != java output");
+    }
+
+    // nested double loop => 18
+    let ours21 = "int main(){ int t = 0; for (int i = 0; i < 4; i = i + 1) { for (int j = 0; j < 3; j = j + 1) { t = t + i; } } print(t); return 0; }";
+    let pj21 = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let mine21 = easy_lang_frontends::ssa::Interp::run_program(&pj21.lower_ssa(ours21).unwrap()).unwrap();
+    std::fs::write("/tmp/Main21.java", "public class Main21 { public static void main(String[] a){ int t=0; for(int i=0;i<4;i=i+1){ for(int j=0;j<3;j=j+1){ t=t+i; } } System.out.println(t); } }\n").unwrap();
+    let c21 = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main21.java").output().unwrap();
+    if c21.status.success() {
+        let o21 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main21").output().unwrap();
+        let real21: Vec<String> = String::from_utf8_lossy(&o21.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine21, real21, "jamo / double-for: our output != java output");
+    }
+
+    // multi-function composition sq(add(2,3)) => 25
+    let ours22 = "int add(int a, int b) { return a + b; }\nint sq(int x) { return x * x; }\nint main(){ print(sq(add(2, 3))); return 0; }";
+    let pj22 = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let mine22 = easy_lang_frontends::ssa::Interp::run_program(&pj22.lower_ssa(ours22).unwrap()).unwrap();
+    std::fs::write("/tmp/Main22.java", "public class Main22 { static int add(int a,int b){return a+b;} static int sq(int x){return x*x;} public static void main(String[] a){ System.out.println(sq(add(2,3))); } }\n").unwrap();
+    let c22 = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main22.java").output().unwrap();
+    if c22.status.success() {
+        let o22 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main22").output().unwrap();
+        let real22: Vec<String> = String::from_utf8_lossy(&o22.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine22, real22, "jamo / compose: our output != java output");
     }
 }
 

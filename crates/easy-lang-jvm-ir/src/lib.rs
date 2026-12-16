@@ -90,6 +90,8 @@ pub enum JOp {
     InvokeVirtual(String, String, String),
     /// Read a static field.
     GetStatic(String, String, String),
+    /// Write a static field: `putstatic <class>/<name> <desc>`.
+    PutStatic(String, String, String),
     /// Return a `long`.
     LReturn,
     /// Return `void`.
@@ -126,6 +128,9 @@ pub struct JvmClass {
     /// Superclass internal name, e.g. `java/lang/Object`.
     pub super_name: String,
     pub methods: Vec<JvmMethod>,
+    /// Static fields declared on the class: `(name, descriptor)`. Used by the exception state
+    /// (`excPending`, `excTag`) that must be shared across all methods (cross-function raise).
+    pub static_fields: Vec<(String, String)>,
 }
 
 impl JvmClass {
@@ -134,6 +139,9 @@ impl JvmClass {
         let mut out = String::new();
         out.push_str(&format!(".class public {}\n", self.name));
         out.push_str(&format!(".super {}\n", self.super_name));
+        for (n, d) in &self.static_fields {
+            out.push_str(&format!(".field static {n} {d}\n"));
+        }
         for m in &self.methods {
             out.push('\n');
             let acc = if m.is_static { "public static" } else { "public" };
@@ -189,6 +197,7 @@ fn jasmin_op(op: &JOp) -> String {
         JOp::InvokeStatic(c, n, d) => format!("invokestatic {c}/{n}{d}"),
         JOp::InvokeVirtual(c, n, d) => format!("invokevirtual {c}/{n}{d}"),
         JOp::GetStatic(c, n, d) => format!("getstatic {c}/{n} {d}"),
+        JOp::PutStatic(c, n, d) => format!("putstatic {c}/{n} {d}"),
         JOp::LReturn => "lreturn".to_string(),
         JOp::Return => "return".to_string(),
         JOp::ConstStr(s) => {
@@ -250,6 +259,7 @@ mod tests {
         let c = JvmClass {
             name: "T".into(),
             super_name: "java/lang/Object".into(),
+            static_fields: alloc::vec![],
             methods: alloc::vec![JvmMethod {
                 name: "main".into(),
                 desc: "([Ljava/lang/String;)V".into(),

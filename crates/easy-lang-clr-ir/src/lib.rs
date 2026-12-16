@@ -57,6 +57,10 @@ pub enum CilOp {
     ConvI4,
     /// `conv.i8` from int32.
     ConvI8,
+    /// `ldsfld <field-sig>` — push a static field.
+    Ldsfld(String),
+    /// `stsfld <field-sig>` — pop into a static field.
+    Stsfld(String),
     /// `dup` (single slot — used for strings/references, not for int64 which needs `dup2`).
     Dup,
     /// `ldnull` — push a null reference.
@@ -81,6 +85,8 @@ pub struct ClrMethod {
 pub struct ClrAssembly {
     pub name: String,
     pub methods: Vec<ClrMethod>,
+    /// Static fields on the class: `(name, type)`. Used by exception state shared across methods.
+    pub static_fields: Vec<(String, String)>,
 }
 
 impl ClrAssembly {
@@ -93,6 +99,9 @@ impl ClrAssembly {
             ".class public auto ansi {} extends [mscorlib]System.Object {{\n",
             self.name
         ));
+        for (n, t) in &self.static_fields {
+            out.push_str(&format!("  .field public static {} {}\n", t, n));
+        }
         for m in &self.methods {
             let params = m.params.join(", ");
             out.push_str(&format!(
@@ -160,6 +169,8 @@ fn cil_op(op: &CilOp) -> String {
         CilOp::Ret => "ret".to_string(),
         CilOp::ConvI4 => "conv.i4".to_string(),
         CilOp::ConvI8 => "conv.i8".to_string(),
+        CilOp::Ldsfld(sig) => format!("ldsfld {sig}"),
+        CilOp::Stsfld(sig) => format!("stsfld {sig}"),
         CilOp::Dup => "dup".to_string(),
         CilOp::Ldnull => "ldnull".to_string(),
     }
@@ -173,6 +184,7 @@ mod tests {
     fn emits_hello_il() {
         let a = ClrAssembly {
             name: "P".into(),
+            static_fields: alloc::vec![],
             methods: alloc::vec![ClrMethod {
                 name: "Main".into(),
                 params: alloc::vec![],

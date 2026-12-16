@@ -125,22 +125,29 @@ impl BeamModule {
 }
 
 fn var(name: &str) -> String {
-    // Erlang variables are upper-case-initial; prefix `V` if needed and sanitise.
-    // A leading `_` is preserved so unused-but-threaded params do not trigger lint warnings.
-    let mut s = String::new();
-    if !name.starts_with('_') {
-        s.push('V');
+    // An Erlang variable must start with an UPPERCASE letter or `_` followed by an uppercase
+    // letter/digit. `__pend` (underscore + lowercase) is NOT a variable, so we always prefix `V`
+    // unless the name already starts with an uppercase letter. We keep a leading `_` only when what
+    // follows is uppercase/underscore, otherwise we fall back to the `V` prefix.
+    // A bare `_` is Erlang's anonymous variable — keep it exactly.
+    if name == "_" {
+        return String::from("{var,1,'_'}");
     }
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
-            s.push(ch);
-        } else {
-            s.push('_');
-        }
-    }
-    if s.is_empty() {
-        s.push('_');
-    }
+    let sanitized: alloc::string::String = name
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() || ch == '_' { ch } else { '_' })
+        .collect();
+    let valid_start = sanitized
+        .chars()
+        .next()
+        .map(|c| c.is_ascii_uppercase())
+        .unwrap_or(false);
+    let s = if valid_start {
+        sanitized
+    } else {
+        // `_foo`/`__foo`/`foo` all become `V_foo`/`V__foo`/`Vfoo` — always a valid variable.
+        format!("V{}", sanitized)
+    };
     format!("{{var,1,'{}'}}", s)
 }
 

@@ -65,6 +65,7 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Print,
         Feature::Strings,
         Feature::StringLength,
+        Feature::Exceptions,
     ]
     .into_iter()
     .collect()
@@ -94,6 +95,7 @@ pub fn lower_to_clr(p: &Program) -> Result<ClrAssembly, String> {
                     | Inst::Bin(..) | Inst::Select(..) | Inst::Call(..) | Inst::Print(..)
                     | Inst::Str(..) => {}
                     Inst::CollOp(_, easy_lang_ir::CollOp::Len, _) => {}
+                    Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
                             "ssa-clr: instruction {:?} not supported on the CLR backend",
@@ -134,6 +136,10 @@ pub fn lower_to_clr(p: &Program) -> Result<ClrAssembly, String> {
 
     Ok(ClrAssembly {
         name: String::from(ASSEMBLY),
+        static_fields: alloc::vec![
+            (String::from("excPending"), String::from("int64")),
+            (String::from("excTag"), String::from("string")),
+        ],
         methods,
     })
 }
@@ -265,7 +271,8 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst) -> Result<(), Str
                 code.push(CilOp::Stloc(local_name(*r)));
             }
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::BitAnd
-            | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
+            | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr
+            | BinOp::And | BinOp::Or => {
                 code.push(CilOp::Ldloc(local_name(*a)));
                 code.push(CilOp::Ldloc(local_name(*b)));
                 code.push(match op {
@@ -274,8 +281,8 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst) -> Result<(), Str
                     BinOp::Mul => CilOp::Mul,
                     BinOp::Div => CilOp::Div,
                     BinOp::Mod => CilOp::Rem,
-                    BinOp::BitAnd => CilOp::And,
-                    BinOp::BitOr => CilOp::Or,
+                    BinOp::BitAnd | BinOp::And => CilOp::And,
+                    BinOp::BitOr | BinOp::Or => CilOp::Or,
                     BinOp::BitXor => CilOp::Xor,
                     BinOp::Shl => CilOp::Shl,
                     BinOp::Shr => CilOp::Shr,
@@ -386,6 +393,27 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst) -> Result<(), Str
             } else {
                 code.push(CilOp::Call(String::from(WRITELINE)));
             }
+        }
+        Inst::Raise(v, tag) => {
+            let _ = v;
+            code.push(CilOp::LdcI8(1));
+            code.push(CilOp::Stsfld(format!("int64 {}::excPending", ASSEMBLY)));
+            code.push(CilOp::Ldloc(local_name(*tag)));
+            code.push(CilOp::Stsfld(format!("string {}::excTag", ASSEMBLY)));
+        }
+        Inst::ExcPending(r) => {
+            code.push(CilOp::Ldsfld(format!("int64 {}::excPending", ASSEMBLY)));
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::ExcTakeValue(r) => {
+            code.push(CilOp::LdcI8(0));
+            code.push(CilOp::Stsfld(format!("int64 {}::excPending", ASSEMBLY)));
+            code.push(CilOp::LdcI8(0));
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::ExcTakeTag(r) => {
+            code.push(CilOp::Ldsfld(format!("string {}::excTag", ASSEMBLY)));
+            code.push(CilOp::Stloc(local_name(*r)));
         }
         other => return Err(format!("ssa-clr: instruction {:?} unsupported", other)),
     }

@@ -1440,7 +1440,12 @@ impl FnBuilder {
 
         // try body
         self.tries.push((catch_id, catch_names.clone()));
+        // Also treat this catch as a pending-exception target, so a raise that crosses a CALL
+        // boundary inside the body (a callee throwing) branches here too — same-function `throw`
+        // still uses the direct `tries` jump, but callee raises need the pending check.
+        self.pending_checks.push(catch_id);
         let r = try_f(self);
+        self.pending_checks.pop();
         self.tries.pop();
         r?;
         if !self.terminated {
@@ -1452,7 +1457,9 @@ impl FnBuilder {
                 .iter()
                 .map(|(n, _)| *self.env.get(n).unwrap_or(&0))
                 .collect();
-            regs.push(z); regs.push(z); regs.push(z); // exc, etag, pending=0
+            regs.push(z); // exc (i64 0)
+            regs.push(self.const_str("")); // etag (Str, empty on the normal path)
+            regs.push(z); // pending=0
             self.set_term(Term::Jmp(fin_id, regs));
         }
 

@@ -66,6 +66,7 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Print,
         Feature::Strings,
         Feature::StringLength,
+        Feature::Exceptions,
     ]
     .into_iter()
     .collect()
@@ -94,6 +95,7 @@ pub fn lower_to_jvm(p: &Program) -> Result<JvmClass, String> {
                     | Inst::Bin(..) | Inst::Select(..) | Inst::Call(..) | Inst::Print(..)
                     | Inst::Str(..) => {}
                     Inst::CollOp(_, easy_lang_ir::CollOp::Len, _) => {}
+                    Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
                             "ssa-jvm: instruction {:?} not supported on the JVM backend",
@@ -141,6 +143,10 @@ pub fn lower_to_jvm(p: &Program) -> Result<JvmClass, String> {
     Ok(JvmClass {
         name: String::from(CLASS_NAME),
         super_name: String::from(OBJECT),
+        static_fields: alloc::vec![
+            (String::from("excPending"), String::from("J")),
+            (String::from("excTag"), String::from("Ljava/lang/String;")),
+        ],
         methods,
     })
 }
@@ -429,7 +435,8 @@ fn lower_inst(
             }
             match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::BitAnd
-                | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
+                | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr
+                | BinOp::And | BinOp::Or => {
                     code.push(JOp::Load(slot(*a)));
                     code.push(JOp::Load(slot(*b)));
                     code.push(match op {
@@ -438,8 +445,9 @@ fn lower_inst(
                         BinOp::Mul => JOp::LMul,
                         BinOp::Div => JOp::LDiv,
                         BinOp::Mod => JOp::LRem,
-                        BinOp::BitAnd => JOp::LAnd,
-                        BinOp::BitOr => JOp::LOr,
+                        // logical and/or on 0/1 flags == bitwise and/or
+                        BinOp::BitAnd | BinOp::And => JOp::LAnd,
+                        BinOp::BitOr | BinOp::Or => JOp::LOr,
                         BinOp::BitXor => JOp::LXor,
                         BinOp::Shl => JOp::LShl,
                         BinOp::Shr => JOp::LShr,
@@ -547,6 +555,31 @@ fn lower_inst(
             } else {
                 return Err(format!("ssa-jvm: CollOp::Len on non-string <{}> unsupported", a));
             }
+        }
+        // --- exception state (cross-function) ---
+        Inst::Raise(v, tag) => {
+            // Set excPending=1 and excTag=<tag>. The payload is not needed by the handler
+            // (matching is by tag), so it is ignored.
+            let _ = v;
+            code.push(JOp::Const(1));
+            code.push(JOp::PutStatic(String::from(CLASS_NAME), String::from("excPending"), String::from("J")));
+            code.push(JOp::ALoad(slot(*tag)));
+            code.push(JOp::PutStatic(String::from(CLASS_NAME), String::from("excTag"), String::from("Ljava/lang/String;")));
+        }
+        Inst::ExcPending(r) => {
+            code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("excPending"), String::from("J")));
+            code.push(JOp::Store(slot(*r)));
+        }
+        Inst::ExcTakeValue(r) => {
+            // Clear the flag and yield 0 (the handler only needs the tag).
+            code.push(JOp::Const(0));
+            code.push(JOp::PutStatic(String::from(CLASS_NAME), String::from("excPending"), String::from("J")));
+            code.push(JOp::Const(0));
+            code.push(JOp::Store(slot(*r)));
+        }
+        Inst::ExcTakeTag(r) => {
+            code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("excTag"), String::from("Ljava/lang/String;")));
+            code.push(JOp::AStore(slot(*r)));
         }
         other => return Err(format!("ssa-jvm: instruction {:?} unsupported", other)),
     }

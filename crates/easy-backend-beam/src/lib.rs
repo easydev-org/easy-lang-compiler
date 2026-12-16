@@ -50,6 +50,7 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Print,
         Feature::Strings,
         Feature::StringLength,
+        Feature::Exceptions,
     ]
     .into_iter()
     .collect()
@@ -79,6 +80,7 @@ pub fn lower_to_beam(p: &Program) -> Result<BeamModule, String> {
                     Inst::I64(..) | Inst::Bool(..) | Inst::Copy(..) | Inst::Neg(..) | Inst::Not(..)
                     | Inst::Bin(..) | Inst::Call(..) | Inst::Print(..) | Inst::Str(..) => {}
                     Inst::CollOp(_, easy_lang_ir::CollOp::Len, _) => {}
+                    Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
                             "ssa-beam: instruction {:?} not supported on the BEAM backend",
@@ -334,8 +336,14 @@ fn lower_inst_into(
             val.insert(*r, form);
         }
         Inst::Call(r, target, args) => {
+            // Bind EAGERLY via Match: a call may have side effects (e.g. raising, or a later
+            // ExcPending read), so it must run at this point in the instruction stream, not be
+            // deferred as a lazy expression into a successor's argument tuple.
             let a: Vec<Form> = args.iter().map(|x| rd(val, *x)).collect::<Result<_, _>>()?;
-            val.insert(*r, Form::CallLocal(format!("f{}", target), a));
+            let call = Form::CallLocal(format!("f{}", target), a);
+            let name = format!("__call_{}", r);
+            body.push(Form::Match(alloc::boxed::Box::new(Form::Var(name.clone())), alloc::boxed::Box::new(call)));
+            val.insert(*r, Form::Var(name));
         }
         Inst::Print(reg) => {
             let e = rd(val, *reg)?;
@@ -359,6 +367,44 @@ fn lower_inst_into(
         Inst::CollOp(r, easy_lang_ir::CollOp::Len, args) => {
             let e = rd(val, args[0])?;
             val.insert(*r, Form::CallRemote(String::from("erlang"), String::from("length"), alloc::vec![e]));
+        }
+        Inst::Raise(v, tag) => {
+            let _ = v;
+            let one = Form::Integer(1);
+            let t = rd(val, *tag)?;
+            // put('$exc_pending', 1), put('$exc_tag', Tag) — process dictionary persists across
+            // calls within one process, giving cross-function exception state on BEAM.
+            body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
+                alloc::vec![Form::Atom(String::from("'$exc_pending'")), one]));
+            body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
+                alloc::vec![Form::Atom(String::from("'$exc_tag'")), t]));
+        }
+        Inst::ExcPending(r) => {
+            // EAGER read (a side effect follows in ExcTakeValue which clears the flag): bind a
+            // fresh variable now so the pending state is sampled at this point in the sequence.
+            let g = Form::CallRemote(String::from("erlang"), String::from("get"),
+                alloc::vec![Form::Atom(String::from("'$exc_pending'"))]);
+            let norm = Form::Case(alloc::boxed::Box::new(g), alloc::vec![
+                (Form::Integer(1), alloc::vec![Form::Integer(1)]),
+                (Form::Var(String::from("_")), alloc::vec![Form::Integer(0)]),
+            ]);
+            let v = format!("__pend_{}", r);
+            body.push(Form::Match(alloc::boxed::Box::new(Form::Var(v.clone())), alloc::boxed::Box::new(norm)));
+            val.insert(*r, Form::Var(v));
+        }
+        Inst::ExcTakeValue(r) => {
+            // clear pending, yield 0 (payload not needed by tag-based handlers).
+            body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
+                alloc::vec![Form::Atom(String::from("'$exc_pending'")), Form::Integer(0)]));
+            val.insert(*r, Form::Integer(0));
+        }
+        Inst::ExcTakeTag(r) => {
+            // EAGER read: bind now, before ExcTakeValue clears pending.
+            let g = Form::CallRemote(String::from("erlang"), String::from("get"),
+                alloc::vec![Form::Atom(String::from("'$exc_tag'"))]);
+            let v = format!("__etag_{}", r);
+            body.push(Form::Match(alloc::boxed::Box::new(Form::Var(v.clone())), alloc::boxed::Box::new(g)));
+            val.insert(*r, Form::Var(v));
         }
         other => return Err(format!("ssa-beam: instruction {:?} unsupported", other)),
     }

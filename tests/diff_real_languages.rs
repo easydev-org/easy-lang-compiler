@@ -2415,6 +2415,9 @@ fn diff_jvm_target() {
         // same-function try/catch by tag
         ("int main(){ int r=0; try { throw \"X\"; } catch (X e) { r=1; } print(r); return 0; }",
          "public class M { public static void main(String[] a){ int r=0; try { throw new RuntimeException(); } catch (RuntimeException e) { r=1; } System.out.println(r); } }", "catch"),
+        // cross-function exception: helper() throws, main catches by tag
+        ("int helper(int x){ if(x<0){ throw \"Neg\"; } return x; }\nint main(){ int r=0; try { r = helper(-1); } catch (Neg e) { r=42; } print(r); return 0; }",
+         "public class M { static int helper(int x){ if(x<0) throw new RuntimeException(\"Neg\"); return x; } public static void main(String[] a){ int r=0; try { r=helper(-1); } catch (RuntimeException e) { r=42; } System.out.println(r); } }", "cross-fn-exc"),
     ];
     for (i, (jamo, java, tag)) in cases.iter().enumerate() {
         let mine = match jvm_run(jamo, &format!("{}_{}", tag, i)) {
@@ -2472,6 +2475,9 @@ fn diff_clr_target() {
          "class M { static void Main(){ string x=\"ab\", y=\"cd\"; System.Console.WriteLine(x+y); System.Console.WriteLine(x.Length+y.Length); } }", "strings"),
         ("int main(){ int r=0; try { throw \"X\"; } catch (X e) { r=1; } print(r); return 0; }",
          "using System; class M { static void Main(){ int r=0; try { throw new Exception(); } catch (Exception e) { r=1; } Console.WriteLine(r); } }", "catch"),
+        // cross-function exception: helper throws, main catches by tag
+        ("int helper(int x){ if(x<0){ throw \"Neg\"; } return x; }\nint main(){ int r=0; try { r = helper(-1); } catch (Neg e) { r=42; } print(r); return 0; }",
+         "using System; class M { static int helper(int x){ if(x<0) throw new Exception(\"Neg\"); return x; } static void Main(){ int r=0; try { r=helper(-1); } catch (Exception e) { r=42; } Console.WriteLine(r); } }", "cross-fn-exc"),
     ];
     for (i, (jamo, cs, tag)) in cases.iter().enumerate() {
         let mine = match clr_run(jamo, &format!("{}_{}", tag, i)) { Some(v) => v, None => { eprintln!("skip clr {}", tag); continue; } };

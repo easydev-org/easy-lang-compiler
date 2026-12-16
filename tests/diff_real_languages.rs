@@ -858,6 +858,16 @@ fn diff_ocaml() {
         "let apply f x = f x\n\nlet sq x = x * x\n\nlet () = print_int (apply sq 7)\n",
         "let apply f x = f x\nlet sq x = x * x\nlet () = print_int (apply sq 7)\n",
         "ocaml", "ml", "higher-order");
+    // module: `module M = struct let double x = x*2 end` + qualified call `M.double 21` = 42
+    check_ml("ocamo",
+        "module M = struct\nlet double x = x * 2\nend\n\nlet () = print_int (M.double 21)\n",
+        "module M = struct let double x = x * 2 end\nlet () = print_int (M.double 21)\n",
+        "ocaml", "ml", "module-qualified");
+    // module + `open M` => unqualified `double 21` = 42
+    check_ml("ocamo",
+        "module M = struct\nlet double x = x * 2\nend\nopen M\n\nlet () = print_int (double 21)\n",
+        "module M = struct let double x = x * 2 end\nopen M\nlet () = print_int (double 21)\n",
+        "ocaml", "ml", "module-open");
 }
 
 // ---------------------------------------------------------------------------------------------

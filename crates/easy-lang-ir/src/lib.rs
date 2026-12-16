@@ -846,8 +846,11 @@ impl FnBuilder {
     }
     /// `dst = closure(func, captured…)`.
     pub fn make_closure(&mut self, fidx: u16, caps: &[Reg]) -> Reg {
-        // A non-capturing closure is its function index; model it as an i64 scalar.
-        let r = self.fresh(Ty::I64);
+        // A NON-capturing closure is just its function index (an i64 scalar). A CAPTURING closure
+        // carries an environment, so it is a reference value (Unit) — a {fidx, caps…} aggregate on
+        // every backend.
+        let ty = if caps.is_empty() { Ty::I64 } else { Ty::Unit };
+        let r = self.fresh(ty);
         self.push(Inst::MakeClosure(r, fidx, caps.to_vec()));
         r
     }

@@ -256,6 +256,7 @@ fn block_label(bi: usize) -> String {
 }
 
 fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &alloc::collections::BTreeMap<String, u32>, arities: &[usize]) -> Result<(), String> {
+    let is_ref = |r: Reg| matches!(types.get(r as usize), Some(Ty::Str) | Some(Ty::Unit));
     match ins {
         Inst::I64(r, v) => {
             code.push(CilOp::LdcI8(*v));
@@ -536,21 +537,77 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
             code.push(CilOp::StelemI8);
         }
         Inst::MakeClosure(r, fidx, caps) => {
-            if !caps.is_empty() {
-                return Err(format!("ssa-clr: capturing closure ({} captures) unsupported", caps.len()));
+            if caps.is_empty() {
+                code.push(CilOp::LdcI8(*fidx as i64));
+                code.push(CilOp::Stloc(local_name(*r)));
+            } else {
+                // Capturing closure: an int64[]{fidx, cap0, …} reference.
+                code.push(CilOp::LdcI8((caps.len() + 1) as i64));
+                code.push(CilOp::ConvI4);
+                code.push(CilOp::NewarrI8);
+                code.push(CilOp::Stloc(local_name(*r)));
+                // arr[0] = fidx
+                code.push(CilOp::Ldloc(local_name(*r)));
+                code.push(CilOp::LdcI8(0)); code.push(CilOp::ConvI4);
+                code.push(CilOp::LdcI8(*fidx as i64));
+                code.push(CilOp::StelemI8);
+                for (k, c) in caps.iter().enumerate() {
+                    code.push(CilOp::Ldloc(local_name(*r)));
+                    code.push(CilOp::LdcI8((k + 1) as i64)); code.push(CilOp::ConvI4);
+                    code.push(CilOp::Ldloc(local_name(*c)));
+                    code.push(CilOp::StelemI8);
+                }
             }
-            code.push(CilOp::LdcI8(*fidx as i64));
-            code.push(CilOp::Stloc(local_name(*r)));
         }
-        Inst::CallInd(r, f, arg) => emit_call_ind(code, local_name(*r), &local_name(*f), &[local_name(*arg)], arities),
-        Inst::CallInd2(r, f, a, b) => emit_call_ind(code, local_name(*r), &local_name(*f), &[local_name(*a), local_name(*b)], arities),
+        Inst::CallInd(r, f, arg) => {
+            if is_ref(*f) { emit_call_ind_caps(code, local_name(*r), &local_name(*f), &[local_name(*arg)], arities); }
+            else { emit_call_ind(code, local_name(*r), &local_name(*f), &[local_name(*arg)], arities); }
+        }
+        Inst::CallInd2(r, f, a, b) => {
+            if is_ref(*f) { emit_call_ind_caps(code, local_name(*r), &local_name(*f), &[local_name(*a), local_name(*b)], arities); }
+            else { emit_call_ind(code, local_name(*r), &local_name(*f), &[local_name(*a), local_name(*b)], arities); }
+        }
         Inst::Apply(r, f, args) => {
             let names: Vec<String> = args.iter().map(|a| local_name(*a)).collect();
-            emit_call_ind(code, local_name(*r), &local_name(*f), &names, arities);
+            if is_ref(*f) { emit_call_ind_caps(code, local_name(*r), &local_name(*f), &names, arities); }
+            else { emit_call_ind(code, local_name(*r), &local_name(*f), &names, arities); }
         }
         other => return Err(format!("ssa-clr: instruction {:?} unsupported", other)),
     }
     Ok(())
+}
+
+/// Dispatch a call on a CAPTURING closure (int64[]{fidx, cap0, …}). For each candidate with
+/// arity >= args.len(), caps = arity - args.len() leading params come from arr[1..].
+fn emit_call_ind_caps(code: &mut Vec<CilOp>, dst: String, fname: &str, args: &[String], arities: &[usize]) {
+    let done = format!("cic_done_{dst}");
+    for (fi, &ar) in arities.iter().enumerate() {
+        if ar < args.len() { continue; }
+        let caps_n = ar - args.len();
+        let next = format!("cic_next_{dst}_{fi}");
+        // arr[0] == fi
+        code.push(CilOp::Ldloc(fname.to_string()));
+        code.push(CilOp::LdcI8(0)); code.push(CilOp::ConvI4);
+        code.push(CilOp::LdelemI8);
+        code.push(CilOp::LdcI8(fi as i64));
+        code.push(CilOp::Ceq);
+        code.push(CilOp::Brfalse(next.clone()));
+        for k in 0..caps_n {
+            code.push(CilOp::Ldloc(fname.to_string()));
+            code.push(CilOp::LdcI8((k + 1) as i64)); code.push(CilOp::ConvI4);
+            code.push(CilOp::LdelemI8);
+        }
+        for a in args { code.push(CilOp::Ldloc(a.clone())); }
+        let mut ps = String::new();
+        for i in 0..ar { if i > 0 { ps.push_str(", "); } ps.push_str("int64"); }
+        code.push(CilOp::Call(format!("int64 {0}::f{1}({2})", ASSEMBLY, fi, ps)));
+        code.push(CilOp::Stloc(dst.clone()));
+        code.push(CilOp::Br(done.clone()));
+        code.push(CilOp::Label(next));
+    }
+    code.push(CilOp::LdcI8(0));
+    code.push(CilOp::Stloc(dst));
+    code.push(CilOp::Label(done));
 }
 
 /// Indirect-call dispatch for the CLR: compare the function index and `call` the matching method.
@@ -575,4 +632,28 @@ fn emit_call_ind(code: &mut Vec<CilOp>, dst: String, fname: &str, args: &[String
     code.push(CilOp::LdcI8(0));
     code.push(CilOp::Stloc(dst));
     code.push(CilOp::Label(done));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use easy_lang_ir::{FnBuilder, ProgramBuilder, Ty};
+
+    #[test]
+    fn lowers_capturing_closure() {
+        // f1(a, n) = a + n ; main: apply(MakeClosure(f1,[10]), 5)
+        let mut pb = ProgramBuilder::new();
+        { let mut b = FnBuilder::new("f1", &[("a", Ty::I64), ("n", Ty::I64)]);
+          let a = b.load("a").unwrap(); let n = b.load("n").unwrap();
+          let s = b.bin(easy_lang_ir::BinOp::Add, a, n); b.ret(s); pb.add(b.finish()); }
+        { let mut b = FnBuilder::new("main", &[]);
+          let n = b.const_i64(10); let clo = b.make_closure(0, &[n]);
+          let five = b.const_i64(5); let r = b.apply(clo, &[five]); b.print(r);
+          let z = b.const_i64(0); b.ret(z); pb.add(b.finish()); }
+        let p = pb.build().unwrap();
+        let asm = lower_to_clr(&p).expect("lower");
+        let il = asm.to_il();
+        assert!(il.contains("newarr int64"), "il:\n{il}");
+        assert!(il.contains("::f1(int64, int64)"), "il:\n{il}");
+    }
 }

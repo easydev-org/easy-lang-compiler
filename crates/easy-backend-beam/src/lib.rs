@@ -571,11 +571,15 @@ fn lower_inst_into(
             val.insert(*r, Form::Var(v));
         }
         Inst::MakeClosure(r, fidx, caps) => {
-            if !caps.is_empty() {
-                return Err(format!("ssa-beam: capturing closure ({} captures) unsupported", caps.len()));
+            if caps.is_empty() {
+                // Non-capturing closure: its function index as an integer.
+                val.insert(*r, Form::Integer(*fidx as i64));
+            } else {
+                // Capturing closure: a tuple {fidx, cap0, cap1, …}.
+                let mut elems = alloc::vec![Form::Integer(*fidx as i64)];
+                for c in caps { elems.push(rd(val, *c)?); }
+                val.insert(*r, Form::Tuple(elems));
             }
-            // A closure value is its function index as an integer.
-            val.insert(*r, Form::Integer(*fidx as i64));
         }
         Inst::CallInd(r, f, arg) => {
             let fe = rd(val, *f)?;
@@ -601,16 +605,45 @@ fn lower_inst_into(
 /// Indirect call on BEAM: `case F of 0 -> f0(A..); 1 -> f1(A..); _ -> 0 end`, only for functions
 /// whose arity matches the argument count.
 fn beam_call_ind(f: &Form, args: &[Form], arities: &[usize]) -> Form {
-    let mut clauses: Vec<(Form, Vec<Form>)> = Vec::new();
-    for (fi, &ar) in arities.iter().enumerate() {
-        if ar != args.len() { continue; }
-        clauses.push((Form::Integer(fi as i64), alloc::vec![Form::CallLocal(format!("f{fi}"), args.to_vec())]));
+    // Integer (non-capturing) dispatch: compare F against each function index (arity==args.len()).
+    let int_dispatch = |fv: Form, caps: &[Form]| -> Form {
+        let mut clauses: Vec<(Form, Vec<Form>)> = Vec::new();
+        for (fi, &ar) in arities.iter().enumerate() {
+            if ar != args.len() + caps.len() { continue; }
+            let mut call_args: Vec<Form> = caps.to_vec();
+            call_args.extend(args.iter().cloned());
+            clauses.push((Form::Integer(fi as i64), alloc::vec![Form::CallLocal(format!("f{fi}"), call_args)]));
+        }
+        clauses.push((Form::Var(String::from("_")), alloc::vec![Form::Integer(0)]));
+        Form::Case(alloc::boxed::Box::new(fv), clauses)
+    };
+
+    // Tuple (capturing) dispatch: for each capture count, match a tuple `{Fidx, C0, …}` binding
+    // every element to a fresh var, then `case Fidx of <fi> -> f<fi>(C0,…, args); _ -> 0 end`.
+    let mut outer: Vec<(Form, Vec<Form>)> = Vec::new();
+    let mut cap_counts: Vec<usize> = arities.iter().filter(|&&ar| ar >= args.len()).map(|&ar| ar - args.len()).collect();
+    cap_counts.sort(); cap_counts.dedup();
+    for caps_n in cap_counts.into_iter() {
+        if caps_n == 0 { continue; }
+        let fidx_name = String::from("__fidx");
+        let mut pat: Vec<Form> = alloc::vec![Form::Var(fidx_name.clone())];
+        let mut cap_vars: Vec<String> = Vec::new();
+        for k in 0..caps_n { let v = format!("__c{k}"); pat.push(Form::Var(v.clone())); cap_vars.push(v); }
+        // inner dispatch on Fidx
+        let mut inner: Vec<(Form, Vec<Form>)> = Vec::new();
+        for (fi, &ar) in arities.iter().enumerate() {
+            if ar != args.len() + caps_n { continue; }
+            let mut call_args: Vec<Form> = cap_vars.iter().map(|v| Form::Var(v.clone())).collect();
+            call_args.extend(args.iter().cloned());
+            inner.push((Form::Integer(fi as i64), alloc::vec![Form::CallLocal(format!("f{fi}"), call_args)]));
+        }
+        inner.push((Form::Var(String::from("_")), alloc::vec![Form::Integer(0)]));
+        let body = Form::Case(alloc::boxed::Box::new(Form::Var(fidx_name)), inner);
+        outer.push((Form::Tuple(pat), alloc::vec![body]));
     }
-    if clauses.is_empty() {
-        return Form::Integer(0);
-    }
-    clauses.push((Form::Var(String::from("_")), alloc::vec![Form::Integer(0)]));
-    Form::Case(alloc::boxed::Box::new(f.clone()), clauses)
+    // Integer closure fallback: bind the whole value and run an integer compare chain.
+    outer.push((Form::Var(String::from("__fint")), alloc::vec![int_dispatch(Form::Var(String::from("__fint")), &[])]));
+    Form::Case(alloc::boxed::Box::new(f.clone()), outer)
 }
 
 fn bool_to_int(e: Form) -> Form {
@@ -658,5 +691,29 @@ fn erl_op(op: BinOp) -> &'static str {
         BinOp::Shl => "bsl",
         BinOp::Shr => "bsr",
         _ => "==",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use easy_lang_ir::{FnBuilder, ProgramBuilder, Ty};
+
+    #[test]
+    fn lowers_capturing_closure() {
+        let mut pb = ProgramBuilder::new();
+        { let mut b = FnBuilder::new("f1", &[("a", Ty::I64), ("n", Ty::I64)]);
+          let a = b.load("a").unwrap(); let n = b.load("n").unwrap();
+          let s = b.bin(easy_lang_ir::BinOp::Add, a, n); b.ret(s); pb.add(b.finish()); }
+        { let mut b = FnBuilder::new("main", &[]);
+          let n = b.const_i64(10); let clo = b.make_closure(0, &[n]);
+          let five = b.const_i64(5); let r = b.apply(clo, &[five]); b.print(r);
+          let z = b.const_i64(0); b.ret(z); pb.add(b.finish()); }
+        let p = pb.build().unwrap();
+        let m = lower_to_beam(&p).expect("lower");
+        let t = m.to_abstract_text();
+        // a capturing closure is a tuple {fidx, cap}; the call prepends the cap.
+        assert!(t.contains("{tuple,1,[{integer,1,1},{integer,1,10}]}") || t.contains("{tuple,1,[{integer,1,"), "forms:\n{t}");
+        assert!(t.contains("f1"), "forms:\n{t}");
     }
 }

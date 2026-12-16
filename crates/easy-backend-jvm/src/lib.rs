@@ -354,6 +354,47 @@ fn emit_call_ind(code: &mut Vec<JOp>, dst: u16, fslot: u16, args: &[u16], aritie
     code.push(JOp::Label(done));
 }
 
+/// Dispatch a call on a CAPTURING closure (a `long[]{fidx, cap0, …}` reference). For each
+/// candidate function whose arity >= args.len(), the captured values are its leading params:
+/// call `f{fi}(arr[1..caps], args…)`. `caps = arity - args.len()`.
+fn emit_call_ind_caps(code: &mut Vec<JOp>, dst: u16, fslot: u16, args: &[u16], arities: &[usize], _caps: bool) {
+    let done = format!("cic_done_{dst}_{fslot}");
+    for (fi, &ar) in arities.iter().enumerate() {
+        if ar < args.len() { continue; }
+        let caps_n = ar - args.len();
+        let next = format!("cic_next_{dst}_{fi}");
+        // arr[0] == fi ?
+        code.push(JOp::ALoad(fslot));
+        code.push(JOp::Checkcast(String::from("[J")));
+        code.push(JOp::Const(0));
+        code.push(JOp::L2I);
+        code.push(JOp::Laload);
+        code.push(JOp::Const(fi as i64));
+        code.push(JOp::LCmp);
+        code.push(JOp::IfNe(next.clone()));
+        // caps: arr[1..1+caps_n]
+        for k in 0..caps_n {
+            code.push(JOp::ALoad(fslot));
+            code.push(JOp::Checkcast(String::from("[J")));
+            code.push(JOp::Const((k + 1) as i64));
+            code.push(JOp::L2I);
+            code.push(JOp::Laload);
+        }
+        // actual args
+        for a in args { code.push(JOp::Load(*a)); }
+        let mut desc = String::from("(");
+        for _ in 0..ar { desc.push('J'); }
+        desc.push_str(")J");
+        code.push(JOp::InvokeStatic(String::from(CLASS_NAME), format!("f{fi}"), desc));
+        code.push(JOp::Store(dst));
+        code.push(JOp::Goto(done.clone()));
+        code.push(JOp::Label(next));
+    }
+    code.push(JOp::Const(0));
+    code.push(JOp::Store(dst));
+    code.push(JOp::Label(done));
+}
+
 /// Emit code pushing `Long.valueOf(<long at slot>)` (box a long scratch/value).
 fn emit_box_long(code: &mut Vec<JOp>, src: u16) {
     code.push(JOp::Load(src));
@@ -736,23 +777,54 @@ fn lower_inst(
         }
         // --- closures (non-capturing): a function value is its index as i64 ---
         Inst::MakeClosure(r, fidx, caps) => {
-            if !caps.is_empty() {
-                return Err(format!("ssa-jvm: capturing closure ({} captures) unsupported", caps.len()));
+            if caps.is_empty() {
+                // Non-capturing closure: its function index as a plain i64.
+                code.push(JOp::Const(*fidx as i64));
+                code.push(JOp::Store(slot(*r)));
+            } else {
+                // Capturing closure: a long[]{fidx, cap0, cap1, …} reference.
+                code.push(JOp::Const((caps.len() + 1) as i64));
+                code.push(JOp::L2I);
+                code.push(JOp::NewArrayLong);
+                code.push(JOp::AStore(slot(*r)));
+                // arr[0] = fidx
+                code.push(JOp::ALoad(slot(*r)));
+                code.push(JOp::Const(0));
+                code.push(JOp::L2I);
+                code.push(JOp::Const(*fidx as i64));
+                code.push(JOp::Lastore);
+                // arr[k+1] = cap[k]
+                for (k, c) in caps.iter().enumerate() {
+                    code.push(JOp::ALoad(slot(*r)));
+                    code.push(JOp::Const((k + 1) as i64));
+                    code.push(JOp::L2I);
+                    code.push(JOp::Load(slot(*c)));
+                    code.push(JOp::Lastore);
+                }
             }
-            // A closure value is its function index as a plain i64 (the IR models closures as scalars).
-            code.push(JOp::Const(*fidx as i64));
-            code.push(JOp::Store(slot(*r)));
         }
         Inst::CallInd(r, f, arg) => {
-            emit_call_ind(code, slot(*r), slot(*f), &[slot(*arg)], arities);
+            if is_ref(*f) {
+                emit_call_ind_caps(code, slot(*r), slot(*f), &[slot(*arg)], arities, true);
+            } else {
+                emit_call_ind(code, slot(*r), slot(*f), &[slot(*arg)], arities);
+            }
         }
         Inst::CallInd2(r, f, a, b) => {
-            emit_call_ind(code, slot(*r), slot(*f), &[slot(*a), slot(*b)], arities);
+            if is_ref(*f) {
+                emit_call_ind_caps(code, slot(*r), slot(*f), &[slot(*a), slot(*b)], arities, true);
+            } else {
+                emit_call_ind(code, slot(*r), slot(*f), &[slot(*a), slot(*b)], arities);
+            }
         }
         Inst::Apply(r, f, args) => {
             let mut argslots: Vec<u16> = Vec::new();
             for a in args { argslots.push(slot(*a)); }
-            emit_call_ind(code, slot(*r), slot(*f), &argslots, arities);
+            if is_ref(*f) {
+                emit_call_ind_caps(code, slot(*r), slot(*f), &argslots, arities, true);
+            } else {
+                emit_call_ind(code, slot(*r), slot(*f), &argslots, arities);
+            }
         }
         // --- objects as long[] (global field index map) ---
         Inst::NewObj(r, fields) => {
@@ -845,5 +917,25 @@ mod tests {
         assert!(j.contains(".class public EasyProgram"));
         assert!(j.contains("ldc2_w 42"), "assembly:\n{}", j);
         assert!(j.contains("invokevirtual java/io/PrintStream/println(J)V"));
+    }
+
+    #[test]
+    fn lowers_capturing_closure() {
+        // f1(a, n) = a + n ; main: n=10; apply(MakeClosure(f1,[n]), 5)
+        use easy_lang_ir::{FnBuilder, ProgramBuilder, Ty};
+        let mut pb = ProgramBuilder::new();
+        { let mut b = FnBuilder::new("f1", &[("a", Ty::I64), ("n", Ty::I64)]);
+          let a = b.load("a").unwrap(); let n = b.load("n").unwrap();
+          let s = b.bin(BinOp::Add, a, n); b.ret(s); pb.add(b.finish()); }
+        { let mut b = FnBuilder::new("main", &[]);
+          let n = b.const_i64(10); let clo = b.make_closure(0, &[n]);
+          let five = b.const_i64(5); let r = b.apply(clo, &[five]); b.print(r);
+          let z = b.const_i64(0); b.ret(z); pb.add(b.finish()); }
+        let p = pb.build().unwrap();
+        let class = lower_to_jvm(&p).expect("lower");
+        let j = class.to_jasmin();
+        // captures array + caps dispatch present
+        assert!(j.contains("newarray long"), "assembly:\n{j}");
+        assert!(j.contains("invokestatic EasyProgram/f1(JJ)J"), "assembly:\n{j}");
     }
 }

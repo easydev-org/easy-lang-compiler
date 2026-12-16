@@ -54,6 +54,7 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Lists,
         Feature::Records,
         Feature::Closures,
+        Feature::Dicts,
     ]
     .into_iter()
     .collect()
@@ -467,6 +468,38 @@ fn lower_inst_into(
                     let elems: Vec<Form> = args.iter().map(|a| rd(val, *a)).collect::<Result<_, _>>()?;
                     val.insert(*r, Form::List(elems));
                 }
+                easy_lang_ir::CollOp::ListGet if matches!(types.get(args[1] as usize), Some(easy_lang_ir::Ty::Str)) => {
+                    // Dict read with a string key: maps:get(K, Map).
+                    let m = rd(val, args[0])?;
+                    let k = rd(val, args[1])?;
+                    val.insert(*r, Form::CallRemote(String::from("maps"), String::from("get"),
+                        alloc::vec![k, m]));
+                }
+                easy_lang_ir::CollOp::NewDict => {
+                    // #{k0 => v0, k1 => v1, …}
+                    let mut m = Form::EmptyMap;
+                    let mut i = 0;
+                    while i + 1 < args.len() {
+                        let k = rd(val, args[i])?;
+                        let v = rd(val, args[i + 1])?;
+                        m = Form::CallRemote(String::from("maps"), String::from("put"), alloc::vec![k, v, m]);
+                        i += 2;
+                    }
+                    val.insert(*r, m);
+                }
+                easy_lang_ir::CollOp::DictGet => {
+                    let m = rd(val, args[0])?;
+                    let k = rd(val, args[1])?;
+                    val.insert(*r, Form::CallRemote(String::from("maps"), String::from("get"),
+                        alloc::vec![k, m, Form::Integer(0)]));
+                }
+                easy_lang_ir::CollOp::DictGetOr => {
+                    let m = rd(val, args[0])?;
+                    let k = rd(val, args[1])?;
+                    let dft = rd(val, args[2])?;
+                    val.insert(*r, Form::CallRemote(String::from("maps"), String::from("get"),
+                        alloc::vec![k, m, dft]));
+                }
                 easy_lang_ir::CollOp::ListGet => {
                     // lists:nth(idx+1, list) — Erlang lists are 1-based.
                     let lst = rd(val, args[0])?;
@@ -727,5 +760,25 @@ mod tests {
         // a capturing closure is a tuple {fidx, cap}; the call prepends the cap.
         assert!(t.contains("{tuple,1,[{integer,1,1},{integer,1,10}]}") || t.contains("{tuple,1,[{integer,1,"), "forms:\n{t}");
         assert!(t.contains("f1"), "forms:\n{t}");
+    }
+}
+
+#[cfg(test)]
+mod dict_tests {
+    use super::*;
+    use easy_lang_ir::{FnBuilder, ProgramBuilder, CollOp};
+    #[test]
+    fn lowers_dict() {
+        let mut pb = ProgramBuilder::new();
+        let mut b = FnBuilder::new("main", &[]);
+        let k1=b.const_str("a"); let v1=b.const_i64(10);
+        let k2=b.const_str("b"); let v2=b.const_i64(20);
+        let d=b.coll_op(CollOp::NewDict,&[k1,v1,k2,v2]);
+        let ka=b.const_str("a"); let ga=b.coll_op(CollOp::DictGet,&[d,ka]);
+        let sum=b.bin(easy_lang_ir::BinOp::Add,ga,v2); b.print(sum);
+        let z=b.const_i64(0); b.ret(z); pb.add(b.finish());
+        let p=pb.build().unwrap();
+        let t=lower_to_beam(&p).expect("lower").to_abstract_text();
+        assert!(t.contains("maps,1,{atom,1,put}") || t.contains("maps"), "forms:\n{t}");
     }
 }

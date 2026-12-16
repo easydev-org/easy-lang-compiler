@@ -25,9 +25,18 @@ const WRITELINE_STR: &str = "void [mscorlib]System.Console::WriteLine(string)";
 /// The generic list of int64 used to model language list values.
 const LIST_REF: &str = "class [mscorlib]System.Collections.ArrayList";
 const I8: &str = "[mscorlib]System.Int64";
+const HASHTABLE: &str = "[mscorlib]System.Collections.Hashtable";
 
 /// CLR type of an IR register (int64 for everything numeric, `string` for `Ty::Str`).
 fn is_f64_ty(types: &[Ty], r: Reg) -> bool { matches!(types.get(r as usize), Some(Ty::F64) | Some(Ty::F32)) }
+
+/// Push a boxed object from a register for Hashtable keys/values.
+fn push_boxed_clr(code: &mut Vec<CilOp>, types: &[Ty], r: Reg) {
+    code.push(CilOp::Ldloc(format!("L{}", r)));
+    if types.get(r as usize) != Some(&Ty::Str) && !matches!(types.get(r as usize), Some(Ty::Unit)) {
+        code.push(CilOp::Box(String::from(I8)));
+    }
+}
 
 fn clr_ty(t: Ty) -> &'static str {
     match t {
@@ -77,6 +86,7 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Lists,
         Feature::Records,
         Feature::Closures,
+        Feature::Dicts,
     ]
     .into_iter()
     .collect()
@@ -476,6 +486,65 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
                     code.push(CilOp::Pop);
                 }
             }
+            easy_lang_ir::CollOp::ListGet if types.get(args[1] as usize) == Some(&Ty::Str) => {
+                // Dict read `d["k"]`: Hashtable.get_Item(box(key)) -> object.
+                code.push(CilOp::Ldloc(local_name(args[0])));
+                code.push(CilOp::Castclass(String::from(HASHTABLE)));
+                code.push(CilOp::Ldloc(local_name(args[1])));
+                code.push(CilOp::Callvirt(format!("object {}::get_Item(object)", HASHTABLE)));
+                if types.get(*r as usize) == Some(&Ty::Str) {
+                    code.push(CilOp::Castclass(String::from("string")));
+                } else {
+                    code.push(CilOp::UnboxAny(String::from(I8)));
+                }
+                code.push(CilOp::Stloc(local_name(*r)));
+            }
+            easy_lang_ir::CollOp::NewDict => {
+                // new Hashtable(); .Add(box(k), box(v)) per pair.
+                code.push(CilOp::Newobj(format!("{}::.ctor()", HASHTABLE)));
+                code.push(CilOp::Stloc(local_name(*r)));
+                let mut i = 0;
+                while i + 1 < args.len() {
+                    let (k, v) = (args[i], args[i + 1]);
+                    code.push(CilOp::Ldloc(local_name(*r)));
+                    code.push(CilOp::Castclass(String::from(HASHTABLE)));
+                    push_boxed_clr(code, &types, k);
+                    push_boxed_clr(code, &types, v);
+                    code.push(CilOp::Callvirt(format!("void {}::Add(object, object)", HASHTABLE)));
+                    i += 2;
+                }
+            }
+            easy_lang_ir::CollOp::DictGet => {
+                code.push(CilOp::Ldloc(local_name(args[0])));
+                code.push(CilOp::Castclass(String::from(HASHTABLE)));
+                push_boxed_clr(code, &types, args[1]);
+                code.push(CilOp::Callvirt(format!("object {}::get_Item(object)", HASHTABLE)));
+                if types.get(*r as usize) == Some(&Ty::Str) { code.push(CilOp::Castclass(String::from("string"))); }
+                else { code.push(CilOp::UnboxAny(String::from(I8))); }
+                code.push(CilOp::Stloc(local_name(*r)));
+            }
+            easy_lang_ir::CollOp::DictGetOr => {
+                code.push(CilOp::Ldloc(local_name(args[0])));
+                code.push(CilOp::Castclass(String::from(HASHTABLE)));
+                push_boxed_clr(code, &types, args[1]);
+                code.push(CilOp::Callvirt(format!("bool {}::ContainsKey(object)", HASHTABLE)));
+                let has = format!("dg_has_{}_{}", r, args[1]);
+                let done = format!("dg_done_{}_{}", r, args[1]);
+                let pushv = format!("dg_v_{}_{}", r, args[1]);
+                code.push(CilOp::Brfalse(pushv.clone()));
+                code.push(CilOp::Ldloc(local_name(args[0])));
+                code.push(CilOp::Castclass(String::from(HASHTABLE)));
+                push_boxed_clr(code, &types, args[1]);
+                code.push(CilOp::Callvirt(format!("object {}::get_Item(object)", HASHTABLE)));
+                if types.get(*r as usize) == Some(&Ty::Str) { code.push(CilOp::Castclass(String::from("string"))); }
+                else { code.push(CilOp::UnboxAny(String::from(I8))); }
+                code.push(CilOp::Br(done.clone()));
+                code.push(CilOp::Label(pushv));
+                code.push(CilOp::Ldloc(local_name(args[2])));
+                code.push(CilOp::Label(done));
+                code.push(CilOp::Stloc(local_name(*r)));
+                let _ = has;
+            }
             easy_lang_ir::CollOp::ListGet => {
                 code.push(CilOp::Ldloc(local_name(args[0])));
                 code.push(CilOp::Castclass(String::from(LIST_REF)));
@@ -695,5 +764,26 @@ mod tests {
         let il = asm.to_il();
         assert!(il.contains("newarr int64"), "il:\n{il}");
         assert!(il.contains("::f1(int64, int64)"), "il:\n{il}");
+    }
+}
+
+#[cfg(test)]
+mod dict_tests {
+    use super::*;
+    use easy_lang_ir::{FnBuilder, ProgramBuilder, CollOp};
+    #[test]
+    fn lowers_dict() {
+        let mut pb = ProgramBuilder::new();
+        let mut b = FnBuilder::new("main", &[]);
+        let k1=b.const_str("a"); let v1=b.const_i64(10);
+        let k2=b.const_str("b"); let v2=b.const_i64(20);
+        let d=b.coll_op(CollOp::NewDict,&[k1,v1,k2,v2]);
+        let ka=b.const_str("a"); let ga=b.coll_op(CollOp::DictGet,&[d,ka]);
+        let sum=b.bin(easy_lang_ir::BinOp::Add,ga,v2); b.print(sum);
+        let z=b.const_i64(0); b.ret(z); pb.add(b.finish());
+        let p=pb.build().unwrap();
+        let il=lower_to_clr(&p).expect("lower").to_il();
+        assert!(il.contains("Hashtable"), "il:\n{il}");
+        assert!(il.contains("::Add(object, object)"), "il:\n{il}");
     }
 }

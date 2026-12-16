@@ -70,6 +70,7 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Lists,
         Feature::Records,
         Feature::Closures,
+        Feature::Dicts,
     ]
     .into_iter()
     .collect()
@@ -394,6 +395,17 @@ fn emit_call_ind_caps(code: &mut Vec<JOp>, dst: u16, fslot: u16, args: &[u16], a
     code.push(JOp::Const(0));
     code.push(JOp::Store(dst));
     code.push(JOp::Label(done));
+}
+
+/// Push a boxed Object from a register: a ref value is loaded directly; a numeric value is boxed
+/// via Long.valueOf.
+fn push_boxed_obj(code: &mut Vec<JOp>, src: u16, is_ref: bool) {
+    if is_ref {
+        code.push(JOp::ALoad(src));
+    } else {
+        code.push(JOp::Load(src));
+        code.push(JOp::InvokeStatic(String::from("java/lang/Long"), String::from("valueOf"), String::from("(J)Ljava/lang/Long;")));
+    }
 }
 
 /// Emit code pushing `Long.valueOf(<long at slot>)` (box a long scratch/value).
@@ -789,6 +801,16 @@ fn lower_inst(
                     code.push(JOp::PopInt); // discard the boolean add() returns
                 }
             }
+            easy_lang_ir::CollOp::ListGet if is_str(args[1]) => {
+                // Python-style `d["k"]` lowers to ListGet with a string key: it is a dict read.
+                code.push(JOp::ALoad(slot(args[0])));
+                code.push(JOp::Checkcast(String::from("java/util/HashMap")));
+                push_boxed_obj(code, slot(args[1]), true);
+                code.push(JOp::InvokeVirtual(String::from("java/util/HashMap"), String::from("get"), String::from("(Ljava/lang/Object;)Ljava/lang/Object;")));
+                if is_str(*r) { code.push(JOp::Checkcast(String::from("java/lang/String"))); code.push(JOp::AStore(slot(*r))); }
+                else if is_ref(*r) { code.push(JOp::AStore(slot(*r))); }
+                else { code.push(JOp::Checkcast(String::from("java/lang/Long"))); code.push(JOp::InvokeVirtual(String::from("java/lang/Long"), String::from("longValue"), String::from("()J"))); code.push(JOp::Store(slot(*r))); }
+            }
             easy_lang_ir::CollOp::ListGet => {
                 code.push(JOp::ALoad(slot(args[0])));
                 code.push(JOp::Checkcast(String::from("java/util/ArrayList")));
@@ -820,6 +842,58 @@ fn lower_inst(
                 // DictSet yields the (mutated) collection.
                 code.push(JOp::ALoad(slot(args[0])));
                 code.push(JOp::AStore(slot(*r)));
+            }
+            easy_lang_ir::CollOp::NewDict => {
+                // new HashMap(); put(box(k), box(v)) for each pair.
+                code.push(JOp::New(String::from("java/util/HashMap")));
+                code.push(JOp::DupRef);
+                code.push(JOp::InvokeSpecial(String::from("java/util/HashMap"), String::from("<init>"), String::from("()V")));
+                code.push(JOp::AStore(slot(*r)));
+                let mut i = 0;
+                while i + 1 < args.len() {
+                    let (k, v) = (args[i], args[i + 1]);
+                    code.push(JOp::ALoad(slot(*r)));
+                    push_boxed_obj(code, slot(k), is_ref(k));
+                    push_boxed_obj(code, slot(v), is_ref(v));
+                    code.push(JOp::InvokeVirtual(String::from("java/util/HashMap"), String::from("put"), String::from("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;")));
+                    code.push(JOp::PopInt);
+                    i += 2;
+                }
+            }
+            easy_lang_ir::CollOp::DictGet => {
+                // ((HashMap) d).get(box(key)) -> unbox per dest type.
+                code.push(JOp::ALoad(slot(args[0])));
+                code.push(JOp::Checkcast(String::from("java/util/HashMap")));
+                push_boxed_obj(code, slot(args[1]), is_str(args[1]));
+                code.push(JOp::InvokeVirtual(String::from("java/util/HashMap"), String::from("get"), String::from("(Ljava/lang/Object;)Ljava/lang/Object;")));
+                if is_str(*r) {
+                    code.push(JOp::Checkcast(String::from("java/lang/String")));
+                    code.push(JOp::AStore(slot(*r)));
+                } else if is_ref(*r) {
+                    code.push(JOp::AStore(slot(*r)));
+                } else {
+                    code.push(JOp::Checkcast(String::from("java/lang/Long")));
+                    code.push(JOp::InvokeVirtual(String::from("java/lang/Long"), String::from("longValue"), String::from("()J")));
+                    code.push(JOp::Store(slot(*r)));
+                }
+            }
+            easy_lang_ir::CollOp::DictGetOr => {
+                // getOrDefault(key, box(default))
+                code.push(JOp::ALoad(slot(args[0])));
+                code.push(JOp::Checkcast(String::from("java/util/HashMap")));
+                push_boxed_obj(code, slot(args[1]), is_str(args[1]));
+                push_boxed_obj(code, slot(args[2]), is_ref(args[2]));
+                code.push(JOp::InvokeVirtual(String::from("java/util/HashMap"), String::from("getOrDefault"), String::from("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;")));
+                if is_str(*r) {
+                    code.push(JOp::Checkcast(String::from("java/lang/String")));
+                    code.push(JOp::AStore(slot(*r)));
+                } else if is_ref(*r) {
+                    code.push(JOp::AStore(slot(*r)));
+                } else {
+                    code.push(JOp::Checkcast(String::from("java/lang/Long")));
+                    code.push(JOp::InvokeVirtual(String::from("java/lang/Long"), String::from("longValue"), String::from("()J")));
+                    code.push(JOp::Store(slot(*r)));
+                }
             }
             other => return Err(format!("ssa-jvm: CollOp {:?} unsupported", other)),
         }
@@ -995,5 +1069,23 @@ mod tests {
         // captures array + caps dispatch present
         assert!(j.contains("newarray long"), "assembly:\n{j}");
         assert!(j.contains("invokestatic EasyProgram/f1(JJ)J"), "assembly:\n{j}");
+    }
+
+    #[test]
+    fn lowers_dict() {
+        use easy_lang_ir::{FnBuilder, ProgramBuilder, CollOp};
+        let mut pb = ProgramBuilder::new();
+        let mut b = FnBuilder::new("main", &[]);
+        let k1=b.const_str("a"); let v1=b.const_i64(10);
+        let k2=b.const_str("b"); let v2=b.const_i64(20);
+        let d=b.coll_op(CollOp::NewDict,&[k1,v1,k2,v2]);
+        let ka=b.const_str("a"); let ga=b.coll_op(CollOp::DictGet,&[d,ka]);
+        let sum=b.bin(BinOp::Add,ga,v2); b.print(sum);
+        let z=b.const_i64(0); b.ret(z); pb.add(b.finish());
+        let p=pb.build().unwrap();
+        let j=lower_to_jvm(&p).expect("lower").to_jasmin();
+        assert!(j.contains("new java/util/HashMap"), "assembly:\n{j}");
+        assert!(j.contains("java/util/HashMap/put"), "assembly:\n{j}");
+        assert!(j.contains("java/util/HashMap/get"), "assembly:\n{j}");
     }
 }

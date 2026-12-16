@@ -199,6 +199,8 @@ fn emit_inst(out: &mut String, f: &Func, ins: &Inst) -> Result<(), String> {
         Inst::Copy(r, a) => out.push_str(&format!("{}r{} = r{};\n", ind, r, a)),
         Inst::Neg(r, a) => out.push_str(&format!("{}r{} = -r{};\n", ind, r, a)),
         Inst::Not(r, a) => out.push_str(&format!("{}r{} = !__truthy(r{}) ? 1 : 0;\n", ind, r, a)),
+        // 32-bit int wrap: `(x | 0)` truncates to a signed 32-bit integer in JS.
+        Inst::TruncI32(r, a) => out.push_str(&format!("{}r{} = (r{} | 0);\n", ind, r, a)),
         Inst::Select(r, c, a, b) => {
             out.push_str(&format!("{}r{} = (r{} !== 0) ? r{} : r{};\n", ind, r, c, a, b));
         }
@@ -303,7 +305,7 @@ fn variant_name(i: &Inst) -> &'static str {
         Inst::HandleNew(..) => "HandleNew", Inst::HandleGet(..) => "HandleGet", Inst::GcCompact(..) => "GcCompact", Inst::Select(..) => "Select",
         Inst::Null(..) => "Null", Inst::Print(..) => "Print", Inst::GenNew(..) => "GenNew", Inst::GenStep(..) => "GenStep",
         Inst::Yield(..) => "Yield", Inst::SpawnTask(..) => "SpawnTask", Inst::Await(..) => "Await", Inst::SpawnDyn(..) => "SpawnDyn",
-        Inst::Raise(..) => "Raise", Inst::ExcPending(..) => "ExcPending", Inst::ExcTakeValue(..) => "ExcTakeValue", Inst::ExcTakeTag(..) => "ExcTakeTag",
+        Inst::Raise(..) => "Raise", Inst::ExcPending(..) => "ExcPending", Inst::ExcTakeValue(..) => "ExcTakeValue", Inst::ExcTakeTag(..) => "ExcTakeTag", Inst::TruncI32(..) => "TruncI32",
     }
 }
 
@@ -469,7 +471,8 @@ pub fn ssa_js_supported(p: &Program) -> bool {
                 | Inst::ObjRelease(..) | Inst::ObjRetain(..) | Inst::ObjRoot(..)
                 | Inst::VecOp(..) | Inst::MapOp(..)
                 | Inst::ArrOp(.., _, _)
-                | Inst::TyOf(..) | Inst::StrLenBytes(..) | Inst::StrCharCount(..)))
+                | Inst::TyOf(..) | Inst::StrLenBytes(..) | Inst::StrCharCount(..)
+                | Inst::TruncI32(..)))
         })
     })
 }

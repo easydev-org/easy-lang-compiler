@@ -118,6 +118,7 @@ pub fn lower_to_jvm(p: &Program) -> Result<JvmClass, String> {
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
+                    Inst::TruncI32(..) => {}
                     other => {
                         return Err(format!(
                             "ssa-jvm: instruction {:?} not supported on the JVM backend",
@@ -221,6 +222,7 @@ fn lower_func(f: &Func, fi: usize, field_index: &alloc::collections::BTreeMap<St
     let is_str = |r: Reg| reg_is_ref[r as usize];           // "is a reference slot"
     let is_actually_str = |r: Reg| reg_types[r as usize] == Ty::Str;
     let is_bool = |r: Reg| reg_types[r as usize] == Ty::Bool;
+    let is_i32 = |r: Reg| reg_types[r as usize] == Ty::I32;
     // Scratch regions for phi staging: one long-scratch cursor (2 slots each) and one
     // ref-scratch cursor (1 slot each), sized to the largest edge.
     let max_phi = f
@@ -264,7 +266,7 @@ fn lower_func(f: &Func, fi: usize, field_index: &alloc::collections::BTreeMap<St
     for (bi, b) in f.blocks.iter().enumerate() {
         code.push(JOp::Label(block_label(bi)));
         for ins in &b.insts {
-            lower_inst(&mut code, ins, &slot, &is_str, &is_actually_str, &is_bool, field_index, arities)?;
+            lower_inst(&mut code, ins, &slot, &is_str, &is_actually_str, &is_bool, &is_i32, field_index, arities)?;
         }
         // Terminator.
         match &b.term {
@@ -434,6 +436,7 @@ fn lower_inst(
     is_ref: &impl Fn(Reg) -> bool,
     is_str: &impl Fn(Reg) -> bool,
     is_bool: &impl Fn(Reg) -> bool,
+    is_i32: &impl Fn(Reg) -> bool,
     field_index: &alloc::collections::BTreeMap<String, u32>,
     arities: &[usize],
 ) -> Result<(), String> {
@@ -541,6 +544,11 @@ fn lower_inst(
                         BinOp::Shr => JOp::LShr,
                         _ => unreachable!(),
                     });
+                    // 32-bit `int` wraps: truncate the long result to i32 then sign-extend back.
+                    if is_i32(*r) {
+                        code.push(JOp::L2I);
+                        code.push(JOp::I2L);
+                    }
                     code.push(JOp::Store(slot(*r)));
                 }
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
@@ -771,6 +779,12 @@ fn lower_inst(
             code.push(JOp::L2I);
             code.push(JOp::Load(slot(*val)));
             code.push(JOp::Lastore);
+        }
+        Inst::TruncI32(r, a) => {
+            code.push(JOp::Load(slot(*a)));
+            code.push(JOp::L2I);
+            code.push(JOp::I2L);
+            code.push(JOp::Store(slot(*r)));
         }
         // --- exception state (cross-function) ---
         Inst::Raise(v, tag) => {

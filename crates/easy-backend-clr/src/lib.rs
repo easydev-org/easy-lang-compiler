@@ -119,6 +119,7 @@ pub fn lower_to_clr(p: &Program) -> Result<ClrAssembly, String> {
                     Inst::Builtin(_, easy_lang_ir::B::Append, _) => {}
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
+                    Inst::TruncI32(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -471,6 +472,12 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
             } else {
                 code.push(CilOp::Call(String::from(WRITELINE)));
             }
+        }
+        Inst::TruncI32(r, a) => {
+            code.push(CilOp::Ldloc(local_name(*a)));
+            code.push(CilOp::ConvI4);
+            code.push(CilOp::ConvI8);
+            code.push(CilOp::Stloc(local_name(*r)));
         }
         Inst::Raise(v, tag) => {
             let _ = v;

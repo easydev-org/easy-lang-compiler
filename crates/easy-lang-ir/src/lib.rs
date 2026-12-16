@@ -310,6 +310,10 @@ pub enum Inst {
     /// `dst = take_exception_tag()` — read the pending exception's tag (does not clear; pair it
     /// with `ExcTakeValue`). Yields the empty string if nothing is pending.
     ExcTakeTag(Reg),
+    /// `dst = sign_extend_i32(src)` — truncate a value to 32 bits and sign-extend back to i64.
+    /// Used to model a true 32-bit `int` (Java/C# `int` wraps on overflow). Appended at the END
+    /// for tag stability.
+    TruncI32(Reg, Reg),
 }
 
 /// Growable-vector operations (the stack IR's Vec*), stored in the cell arena as `SVal::Vec`.
@@ -441,6 +445,7 @@ impl Inst {
             Inst::HandleNew(r, _, _) | Inst::HandleGet(r, _) | Inst::GcCompact(r, _) | Inst::Select(r, _, _, _) => Some(*r),
             Inst::Raise(_, _) => None,
             Inst::ExcPending(r) | Inst::ExcTakeValue(r) | Inst::ExcTakeTag(r) => Some(*r),
+            Inst::TruncI32(r, _) => Some(*r),
         }
     }
 }
@@ -511,6 +516,7 @@ impl Inst {
             Inst::Select(_, c, a, b) => alloc::vec![*c, *a, *b],
             Inst::Raise(v, t) => alloc::vec![*v, *t],
             Inst::ExcPending(_) | Inst::ExcTakeValue(_) | Inst::ExcTakeTag(_) => alloc::vec![],
+            Inst::TruncI32(_, a) => alloc::vec![*a],
         }
     }
 }
@@ -1606,6 +1612,12 @@ impl FnBuilder {
     pub fn exc_take_value(&mut self) -> Reg {
         let r = self.fresh(Ty::I64);
         self.push(Inst::ExcTakeValue(r));
+        r
+    }
+    /// `dst = sign_extend_i32(src)` — model 32-bit `int` overflow (wrap to i32 then extend).
+    pub fn trunc_i32(&mut self, src: Reg) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::TruncI32(r, src));
         r
     }
     /// `dst = pending exception tag` (empty string if none; does not consume).

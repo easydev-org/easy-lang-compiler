@@ -3092,6 +3092,13 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
     match ins {
         // Exceptions are a runtime dynamic-unwinding feature the native codegen does not model;
         // reject honestly instead of silently mis-compiling (the feature gate also excludes it).
+        Inst::TruncI32(r, a) => {
+            // Truncate to i32 and sign-extend (native int is 64-bit here).
+            let v = get(reg_val, *a)?;
+            let t32 = fb.ins().ireduce(types::I32, v);
+            let ext = fb.ins().sextend(types::I64, t32);
+            reg_val.insert(*r, ext);
+        }
         Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {
             return Err(alloc::string::String::from("ssa_native: exception instructions (Raise/Exc*) are not supported on the native backend"));
         }

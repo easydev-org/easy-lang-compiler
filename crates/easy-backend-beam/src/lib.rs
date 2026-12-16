@@ -85,6 +85,7 @@ pub fn lower_to_beam(p: &Program) -> Result<BeamModule, String> {
                     Inst::CollOp(..) => {}
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
+                    Inst::TruncI32(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -514,6 +515,22 @@ fn lower_inst_into(
                 alloc::vec![Form::Atom(format!("'{}'", name)), vv, cur]);
             body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
                 alloc::vec![key, updated]));
+        }
+        Inst::TruncI32(r, a) => {
+            let e = rd(val, *a)?;
+            let masked = Form::BinOp(String::from("band"), alloc::boxed::Box::new(e), alloc::boxed::Box::new(Form::Integer(0xFFFF_FFFF)));
+            let masked2 = masked.clone();
+            // If the sign bit (bit 31) is set, subtract 2^32 to get the signed value.
+            let adjusted = Form::Case(alloc::boxed::Box::new(Form::BinOp(
+                String::from(">="),
+                alloc::boxed::Box::new(masked.clone()),
+                alloc::boxed::Box::new(Form::Integer(0x8000_0000)),
+            )), alloc::vec![
+                (Form::Atom(String::from("true")), alloc::vec![Form::BinOp(String::from("-"),
+                    alloc::boxed::Box::new(masked), alloc::boxed::Box::new(Form::Integer(0x1_0000_0000)))]),
+                (Form::Var(String::from("_")), alloc::vec![masked2]),
+            ]);
+            val.insert(*r, adjusted);
         }
         Inst::Raise(v, tag) => {
             let _ = v;

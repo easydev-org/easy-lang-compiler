@@ -766,6 +766,10 @@ impl Interp {
                 self.pending_exc = Some((val, tag));
                 Ok(())
             }
+            Inst::TruncI32(r, a) => {
+                let v = self.get(regs, *a)?.as_int()?;
+                self.set(regs, *r, SVal::Int((v as i32) as i64))
+            }
             Inst::ExcPending(r) => {
                 self.set(regs, *r, SVal::Bool(self.pending_exc.is_some()))
             }

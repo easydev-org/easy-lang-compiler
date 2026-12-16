@@ -178,6 +178,7 @@ fn classify(ins: &Inst, f: &mut BTreeSet<Feature>) {
         Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {
             f.insert(Feature::Exceptions);
         }
+        Inst::TruncI32(..) => { f.insert(Feature::ScalarArith); }
     }
 }
 

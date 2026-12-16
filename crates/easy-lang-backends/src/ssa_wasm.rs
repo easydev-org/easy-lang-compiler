@@ -54,6 +54,7 @@ const OP_I64_STORE: u8 = 0x37;
 const OP_GLOBAL_GET: u8 = 0x23;
 const OP_GLOBAL_SET: u8 = 0x24;
 const OP_I32_WRAP_I64: u8 = 0xa7;
+const OP_I64_EXTEND_I32_S: u8 = 0xac;
 const OP_I64_EXTEND_I32_U: u8 = 0xad;
 const OP_I64_SUB: u8 = 0x7d;
 const OP_I64_MUL: u8 = 0x7e;
@@ -943,6 +944,13 @@ fn emit_inst(out: &mut Vec<u8>, l: &Layout, f: &Func, ins: &Inst, clo: &mut allo
     let dst = ins.dst();
     match ins {
         // Exceptions are not modelled by the wasm codegen; reject honestly.
+        Inst::TruncI32(r, a) => {
+            // i32.wrap_i64 then i64.extend_i32_s: model 32-bit int overflow on wasm.
+            lget(out, lreg(l, *a));
+            out.push(OP_I32_WRAP_I64);
+            out.push(OP_I64_EXTEND_I32_S);
+            lset(out, lreg(l, *r));
+        }
         Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {
             return Err(alloc::string::String::from("ssa_wasm: exception instructions (Raise/Exc*) are not supported on the wasm backend"));
         }

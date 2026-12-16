@@ -61,6 +61,7 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Vectors,
         Feature::Maps,
         Feature::Arrays,
+        Feature::Handles,
     ]
     .into_iter()
     .collect()
@@ -100,7 +101,7 @@ pub fn lower_to_beam(p0: &Program) -> Result<BeamModule, String> {
                     Inst::CollOp(..) => {}
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -741,6 +742,8 @@ fn lower_inst_into(
             }
             easy_lang_ir::ArrOp::Bcast(_) => return Err("ssa-beam: ArrOp::Bcast unsupported".into()),
         },
+        Inst::HandleNew(r, ptr, _slot) => { let e = rd(val, *ptr)?; val.insert(*r, e); }
+        Inst::HandleGet(r, ptr) => { let e = rd(val, *ptr)?; val.insert(*r, e); }
         other => return Err(format!("ssa-beam: instruction {:?} unsupported", other)),
     }
     Ok(())

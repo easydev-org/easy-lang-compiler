@@ -77,6 +77,7 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Vectors,
         Feature::Maps,
         Feature::Arrays,
+        Feature::Handles,
     ]
     .into_iter()
     .collect()
@@ -133,7 +134,7 @@ pub fn lower_to_jvm(p0: &Program) -> Result<JvmClass, String> {
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) => {}
                     other => {
                         return Err(format!(
                             "ssa-jvm: instruction {:?} not supported on the JVM backend",
@@ -1207,6 +1208,8 @@ fn lower_inst(
                 return Err("ssa-jvm: ArrOp::Bcast unsupported".into());
             }
         },
+        Inst::HandleNew(r, ptr, _slot) => { code.push(JOp::Load(slot(*ptr))); code.push(JOp::Store(slot(*r))); }
+        Inst::HandleGet(r, ptr) => { code.push(JOp::Load(slot(*ptr))); code.push(JOp::Store(slot(*r))); }
         other => return Err(format!("ssa-jvm: instruction {:?} unsupported", other)),
     }
     Ok(())

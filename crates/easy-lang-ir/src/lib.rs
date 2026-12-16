@@ -1223,7 +1223,7 @@ impl FnBuilder {
     }
     /// `dst = deref(handle)` — resolve a handle to its current address.
     pub fn handle_get(&mut self, h: Reg) -> Reg {
-        let r = self.fresh(Ty::Unit);
+        let r = self.fresh(Ty::I64);
         self.push(Inst::HandleGet(r, h));
         r
     }

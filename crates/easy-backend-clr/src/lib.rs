@@ -93,6 +93,7 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Vectors,
         Feature::Maps,
         Feature::Arrays,
+        Feature::Handles,
     ]
     .into_iter()
     .collect()
@@ -146,7 +147,7 @@ pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
                     Inst::Builtin(_, easy_lang_ir::B::Append, _) => {}
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -876,6 +877,8 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
             }
             easy_lang_ir::ArrOp::Bcast(_) => return Err("ssa-clr: ArrOp::Bcast unsupported".into()),
         },
+        Inst::HandleNew(r, ptr, _slot) => { code.push(CilOp::Ldloc(local_name(*ptr))); code.push(CilOp::Stloc(local_name(*r))); }
+        Inst::HandleGet(r, ptr) => { code.push(CilOp::Ldloc(local_name(*ptr))); code.push(CilOp::Stloc(local_name(*r))); }
         other => return Err(format!("ssa-clr: instruction {:?} unsupported", other)),
     }
     Ok(())

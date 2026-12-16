@@ -671,6 +671,16 @@ fn diff_php() {
         "function main() { echo \"hello\"; }",
         "<?php echo \"hello\", \"\\n\";\n",
         "php", &[], "php", "string2");
+    // higher-order via string callback => 49
+    check("phamo",
+        "function sq($x) { return $x * $x; }\nfunction apply($f, $x) { return $f($x); }\nfunction main() { echo apply('sq', 7); }",
+        "<?php function sq($x){ return $x*$x; } function apply($f,$x){ return $f($x); } echo apply('sq',7), \"\\n\";\n",
+        "php", &[], "php", "higher-order2");
+    // nested if (else-if chain) => 1,2,0
+    check("phamo",
+        "function cls($x) { if ($x > 10) { return 2; } else { if ($x > 0) { return 1; } else { return 0; } } }\nfunction main() { echo cls(5); echo cls(15); echo cls(-3); }",
+        "<?php function cls($x){ if($x>10){ return 2; } else { if($x>0){ return 1; } else { return 0; } } } echo cls(5), \"\\n\"; echo cls(15), \"\\n\"; echo cls(-3), \"\\n\";\n",
+        "php", &[], "php", "nested-if");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1478,6 +1488,12 @@ fn diff_crystal() {
     match crystal_ref("puts 1\nputs 2\nputs 3\n", "c-multi") {
         None => eprintln!("skip crystal"),
         Some(real) => assert_eq!(mm, real, "crimo / multi-out: our output != crystal output"),
+    }
+    // early-return guard => 0, 14
+    let me = ours("crimo", "def check(n)\n  if n < 0\n    return 0\n  end\n  return n * 2\nend\ndef main\n  puts check(-5)\n  puts check(7)\nend\n").unwrap();
+    match crystal_ref("def check(n)\n  if n < 0\n    return 0\n  end\n  return n * 2\nend\nputs check(-5)\nputs check(7)\n", "c-early2") {
+        None => eprintln!("skip crystal"),
+        Some(real) => assert_eq!(me, real, "crimo / early2: our output != crystal output"),
     }
 }
 

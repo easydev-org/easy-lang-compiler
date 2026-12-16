@@ -1378,6 +1378,12 @@ fn diff_crystal() {
         None => eprintln!("skip crystal"),
         Some(real) => assert_eq!(ml, real, "crimo / lambda: our output != crystal output"),
     }
+    // block iteration `xs.each { |x| .. }` + list literal => 8
+    let me = ours("crimo", "def main\n  xs = [3, 1, 4]\n  s = 0\n  xs.each { |x| s = s + x }\n  puts s\nend\n").unwrap();
+    match crystal_ref("xs = [3, 1, 4]\ns = 0\nxs.each { |x| s = s + x }\nputs s\n", "c-each") {
+        None => eprintln!("skip crystal"),
+        Some(real) => assert_eq!(me, real, "crimo / each: our output != crystal output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

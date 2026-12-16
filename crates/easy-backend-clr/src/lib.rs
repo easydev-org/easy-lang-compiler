@@ -428,7 +428,10 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
                     code.push(CilOp::Ldloc(local_name(*r)));
                     code.push(CilOp::Castclass(String::from(LIST_REF)));
                     code.push(CilOp::Ldloc(local_name(*a)));
-                    code.push(CilOp::Box(String::from(I8)));
+                    // A string element is already an object; a numeric one must be boxed.
+                    if types.get(*a as usize) != Some(&Ty::Str) {
+                        code.push(CilOp::Box(String::from(I8)));
+                    }
                     code.push(CilOp::Callvirt(format!("int32 {}::Add(object)", LIST_REF)));
                     code.push(CilOp::Pop);
                 }
@@ -439,7 +442,11 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
                 code.push(CilOp::Ldloc(local_name(args[1])));
                 code.push(CilOp::ConvI4);
                 code.push(CilOp::Callvirt(format!("object {}::get_Item(int32)", LIST_REF)));
-                code.push(CilOp::UnboxAny(String::from(I8)));
+                if types.get(*r as usize) == Some(&Ty::Str) {
+                    code.push(CilOp::Castclass(String::from("string")));
+                } else {
+                    code.push(CilOp::UnboxAny(String::from(I8)));
+                }
                 code.push(CilOp::Stloc(local_name(*r)));
             }
             easy_lang_ir::CollOp::DictSet => {

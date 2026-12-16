@@ -1029,9 +1029,6 @@ impl FnBuilder {
     }
     /// dynamic list/dict op (Opal containers).
     pub fn coll_op(&mut self, op: CollOp, args: &[Reg]) -> Reg {
-        // Aggregates (lists/dicts) and slices are reference values, typed `Unit`; scalar results
-        // (Len, ListGet, DictGet, DictGetOr) are integers. This matters to typed backends (JVM/CLR)
-        // which must know whether a register is a reference (1 slot) or a long (2 slots).
         let ty = match op {
             // These produce/replace a collection (a reference value).
             CollOp::NewList | CollOp::NewDict | CollOp::Concat | CollOp::Slice
@@ -1039,6 +1036,13 @@ impl FnBuilder {
             // Scalar reads.
             _ => Ty::I64,
         };
+        self.coll_op_ty(op, args, ty)
+    }
+
+    /// Like [`Self::coll_op`] but with an explicit result type. Used when the element type must be
+    /// reflected in the destination register — e.g. `String[] arr; arr[0]` yields a `Str`, not an
+    /// i64, so typed backends load the right (reference) slot and skip numeric unboxing.
+    pub fn coll_op_ty(&mut self, op: CollOp, args: &[Reg], ty: Ty) -> Reg {
         let r = self.fresh(ty);
         self.push(Inst::CollOp(r, op, args.to_vec()));
         r

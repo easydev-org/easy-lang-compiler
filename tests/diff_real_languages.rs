@@ -2447,6 +2447,9 @@ fn diff_jvm_target() {
         // array-typed parameter (int[] xs) passed a list and indexed inside the callee
         ("int sumArray(int[] xs, int n){ int s=0; int i=0; while(i<n){ s=s+xs[i]; i=i+1; } return s; } int main(){ int[] a=[10,20,30]; System.out.println(sumArray(a,3)); return 0; }",
          "public class M { static int sumArray(int[] xs,int n){ int s=0; for(int i=0;i<n;i++) s+=xs[i]; return s; } public static void main(String[] x){ int[] a={10,20,30}; System.out.println(sumArray(a,3)); } }", "array-param"),
+        // string-element array
+        ("int main(){ String[] names=[\"alice\",\"bob\",\"carol\"]; int i=0; while(i<len(names)){ System.out.println(names[i]); i=i+1; } return 0; }",
+         "public class M { public static void main(String[] a){ String[] n={\"alice\",\"bob\",\"carol\"}; for(String s:n) System.out.println(s); } }", "string-array"),
     ];
     for (i, (jamo, java, tag)) in cases.iter().enumerate() {
         let mine = match jvm_run(jamo, &format!("{}_{}", tag, i)) {
@@ -2517,6 +2520,8 @@ fn diff_clr_target() {
          "using System; class M { static long sq(long x){ return x*x; } static void Main(){ Console.WriteLine(sq(7)); } }", "fn-value"),
         ("class Box { int v; int get(){ return this.v; } void set(int x){ this.v = x; } } int main(){ Box b = new Box(); b.set(42); print(b.get()); return 0; }",
          "class Box { public long v; public long get(){ return v; } public void set(long x){ v = x; } } class M { static void Main(){ Box b=new Box(); b.set(42); System.Console.WriteLine(b.get()); } }", "getset"),
+        ("int main(){ string[] names=[\"alice\",\"bob\",\"carol\"]; int i=0; while(i<len(names)){ System.Console.WriteLine(names[i]); i=i+1; } return 0; }",
+         "class M { static void Main(){ string[] n={\"alice\",\"bob\",\"carol\"}; foreach(string s in n) System.Console.WriteLine(s); } }", "string-array"),
     ];
     for (i, (jamo, cs, tag)) in cases.iter().enumerate() {
         let mine = match clr_run(jamo, &format!("{}_{}", tag, i)) { Some(v) => v, None => { eprintln!("skip clr {}", tag); continue; } };

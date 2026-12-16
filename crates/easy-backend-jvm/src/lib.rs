@@ -672,21 +672,31 @@ fn lower_inst(
                 code.push(JOp::AStore(slot(*r)));
                 for a in args {
                     code.push(JOp::ALoad(slot(*r)));
-                    emit_box_long(code, slot(*a));
+                    if is_ref(*a) {
+                        // Already an Object (String/aggregate): add directly.
+                        code.push(JOp::ALoad(slot(*a)));
+                    } else {
+                        emit_box_long(code, slot(*a));
+                    }
                     code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("add"), String::from("(Ljava/lang/Object;)Z")));
                     code.push(JOp::PopInt); // discard the boolean add() returns
                 }
             }
             easy_lang_ir::CollOp::ListGet => {
-                // ((Long) ((ArrayList) list).get((int) idx)).longValue()
                 code.push(JOp::ALoad(slot(args[0])));
                 code.push(JOp::Checkcast(String::from("java/util/ArrayList")));
                 code.push(JOp::Load(slot(args[1])));
                 code.push(JOp::L2I);
                 code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("get"), String::from("(I)Ljava/lang/Object;")));
-                code.push(JOp::Checkcast(String::from("java/lang/Long")));
-                code.push(JOp::InvokeVirtual(String::from("java/lang/Long"), String::from("longValue"), String::from("()J")));
-                code.push(JOp::Store(slot(*r)));
+                if is_str(*r) {
+                    // String element: cast to String, store into the reference slot (no unbox).
+                    code.push(JOp::Checkcast(String::from("java/lang/String")));
+                    code.push(JOp::AStore(slot(*r)));
+                } else {
+                    code.push(JOp::Checkcast(String::from("java/lang/Long")));
+                    code.push(JOp::InvokeVirtual(String::from("java/lang/Long"), String::from("longValue"), String::from("()J")));
+                    code.push(JOp::Store(slot(*r)));
+                }
             }
             easy_lang_ir::CollOp::DictSet => {
                 // list.set((int) idx, boxed val) — used as index assignment.

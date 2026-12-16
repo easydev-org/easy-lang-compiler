@@ -556,6 +556,12 @@ fn diff_erlang() {
         // simple variable bindings X = 20, Y = 22 => 42
         ("-module(t).\nmain() -> X = 20, Y = 22, io:format(\"~p\", [X + Y]).",
          "-module(t).\n-export([main/0]).\nmain() -> X = 20, Y = 22, io:format(\"~p\", [X + Y]).\n", "42"),
+        // weighted 4-bit fields: <<10:4, 5:4>> unpacked as <<A:4,B:4>> => A*10+B = 105
+        ("-module(t).\nmain() -> Bin = <<10:4, 5:4>>, <<A:4, B:4>> = Bin, io:format(\"~p\", [A*10 + B]).",
+         "-module(t).\n-export([main/0]).\nmain() -> Bin = <<10:4, 5:4>>, <<A:4, B:4>> = Bin, io:format(\"~p\", [A*10 + B]).\n", "105"),
+        // 16-bit field: <<3:8,4:8>> unpacked as <<X:16>> => 772
+        ("-module(t).\nmain() -> Bin = <<3:8, 4:8>>, <<X:16>> = Bin, io:format(\"~p\", [X]).",
+         "-module(t).\n-export([main/0]).\nmain() -> Bin = <<3:8, 4:8>>, <<X:16>> = Bin, io:format(\"~p\", [X]).\n", "772"),
     ];
     for (ours_src, real_src, want) in cases {
         let p = plugin.lower_ssa(ours_src).unwrap();
@@ -620,6 +626,11 @@ fn diff_php() {
         "function main() { $a = [3, 1, 4]; $s = 0; for ($i = 0; $i < 3; $i = $i + 1) { $s = $s + $a[$i]; } echo $s; }",
         "<?php $a=[3,1,4]; $s=0; for($i=0;$i<3;$i=$i+1){$s=$s+$a[$i];} echo $s, \"\\n\";\n",
         "php", &[], "php", "array");
+    // try/catch: catch runs then continues => 1, 2
+    check("phamo",
+        "function main() { try { throw \"X\"; } catch (e) { echo 1; } echo 2; }",
+        "<?php function main() { try { throw new Exception(\"X\"); } catch (Exception $e) { echo 1, \"\\n\"; } echo 2, \"\\n\"; } main();\n",
+        "php", &[], "php", "try");
 }
 
 // ---------------------------------------------------------------------------------------------

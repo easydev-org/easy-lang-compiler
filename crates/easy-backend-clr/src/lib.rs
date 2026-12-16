@@ -340,8 +340,12 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
         Inst::Bin(r, op, a, b) if is_f64_ty(types, *r) || is_f64_ty(types, *a) || is_f64_ty(types, *b) => {
             match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
-                    code.push(CilOp::Ldloc(local_name(*a)));
-                    code.push(CilOp::Ldloc(local_name(*b)));
+                    let load_d = |code: &mut Vec<CilOp>, reg: Reg| {
+                        code.push(CilOp::Ldloc(local_name(reg)));
+                        if !is_f64_ty(types, reg) { code.push(CilOp::ConvR8); }
+                    };
+                    load_d(code, *a);
+                    load_d(code, *b);
                     code.push(match op {
                         BinOp::Add => CilOp::FAdd,
                         BinOp::Sub => CilOp::FSub,

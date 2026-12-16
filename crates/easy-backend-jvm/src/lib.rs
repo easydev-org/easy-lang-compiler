@@ -309,7 +309,7 @@ fn lower_func(f: &Func, fi: usize, field_index: &alloc::collections::BTreeMap<St
             Term::Jmp(target, args) => {
                 {
                     let mut sl = scratch_long_base; let mut sr = scratch_ref_base;
-                    emit_phi_args(&mut code, args, &f.blocks[*target as usize].params, &slot, &is_str, &mut sl, &mut sr)?;
+                    emit_phi_args(&mut code, args, &f.blocks[*target as usize].params, &slot, &is_str, &is_f64, &mut sl, &mut sr)?;
                 }
                 code.push(JOp::Goto(block_label(*target as usize)));
             }
@@ -323,14 +323,14 @@ fn lower_func(f: &Func, fi: usize, field_index: &alloc::collections::BTreeMap<St
                 // then arm
                 {
                     let mut sl = scratch_long_base; let mut sr = scratch_ref_base;
-                    emit_phi_args(&mut code, t_args, &f.blocks[*t_blk as usize].params, &slot, &is_str, &mut sl, &mut sr)?;
+                    emit_phi_args(&mut code, t_args, &f.blocks[*t_blk as usize].params, &slot, &is_str, &is_f64, &mut sl, &mut sr)?;
                 }
                 code.push(JOp::Goto(block_label(*t_blk as usize)));
                 // else arm
                 code.push(JOp::Label(l_else));
                 {
                     let mut sl = scratch_long_base; let mut sr = scratch_ref_base;
-                    emit_phi_args(&mut code, f_args, &f.blocks[*f_blk as usize].params, &slot, &is_str, &mut sl, &mut sr)?;
+                    emit_phi_args(&mut code, f_args, &f.blocks[*f_blk as usize].params, &slot, &is_str, &is_f64, &mut sl, &mut sr)?;
                 }
                 code.push(JOp::Goto(block_label(*f_blk as usize)));
             }
@@ -471,29 +471,38 @@ fn emit_phi_args(
     params: &[Reg],
     slot: &impl Fn(Reg) -> u16,
     is_str: &impl Fn(Reg) -> bool,
+    is_f64: &impl Fn(Reg) -> bool,
     scratch_long: &mut u16,
     scratch_ref: &mut u16,
 ) -> Result<(), String> {
     // Stage into scratch first so a parallel edge (swap) is safe. Strings and longs use
     // separate scratch regions because their slot widths and load/store ops differ.
-    let mut staged: Vec<(u16, bool)> = Vec::new();
+    let mut staged: Vec<(u16, u8)> = Vec::new();
     for a in args.iter() {
         if is_str(*a) {
             let t = *scratch_ref; *scratch_ref += 1;
             code.push(JOp::ALoad(slot(*a)));
             code.push(JOp::AStore(t));
-            staged.push((t, true));
+            staged.push((t, 1));
+        } else if is_f64(*a) {
+            let t = *scratch_long; *scratch_long += 2;
+            code.push(JOp::DLoad(slot(*a)));
+            code.push(JOp::DStore(t));
+            staged.push((t, 2));
         } else {
             let t = *scratch_long; *scratch_long += 2;
             code.push(JOp::Load(slot(*a)));
             code.push(JOp::Store(t));
-            staged.push((t, false));
+            staged.push((t, 0));
         }
     }
     for (k, p) in params.iter().enumerate() {
         if k >= staged.len() { break; }
-        let (t, was_str) = staged[k];
-        if was_str || is_str(*p) {
+        let (t, kind) = staged[k];
+        if kind == 2 || is_f64(*p) {
+            code.push(JOp::DLoad(t));
+            code.push(JOp::DStore(slot(*p)));
+        } else if kind == 1 || is_str(*p) {
             code.push(JOp::ALoad(t));
             code.push(JOp::AStore(slot(*p)));
         } else {
@@ -568,11 +577,16 @@ fn lower_inst(
             code.push(JOp::Store(slot(*r)));
         }
         Inst::Bin(r, op, a, b) if is_f64(*r) || is_f64(*a) || is_f64(*b) => {
-            // Floating-point arithmetic and comparisons (double on the JVM).
+            // Floating-point arithmetic and comparisons (double on the JVM). A non-double operand
+            // is loaded as long then converted (l2d) so mixed int/double expressions work.
+            let load_d = |code: &mut Vec<JOp>, reg: Reg| {
+                if is_f64(reg) { code.push(JOp::DLoad(slot(reg))); }
+                else { code.push(JOp::Load(slot(reg))); code.push(JOp::L2D); }
+            };
             match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
-                    code.push(JOp::DLoad(slot(*a)));
-                    code.push(JOp::DLoad(slot(*b)));
+                    load_d(code, *a);
+                    load_d(code, *b);
                     code.push(match op {
                         BinOp::Add => JOp::DAdd,
                         BinOp::Sub => JOp::DSub,
@@ -580,11 +594,12 @@ fn lower_inst(
                         BinOp::Div => JOp::DDiv,
                         _ => JOp::DRem,
                     });
-                    code.push(JOp::DStore(slot(*r)));
+                    if is_f64(*r) { code.push(JOp::DStore(slot(*r))); }
+                    else { code.push(JOp::D2L); code.push(JOp::Store(slot(*r))); }
                 }
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                    code.push(JOp::DLoad(slot(*a)));
-                    code.push(JOp::DLoad(slot(*b)));
+                    load_d(code, *a);
+                    load_d(code, *b);
                     code.push(JOp::DCmpG);
                     let t = format!("fcmp_{}", r); let d = format!("fcmpd_{}", r);
                     code.push(match op {

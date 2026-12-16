@@ -202,6 +202,7 @@ pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
     let nparams = p.funcs[0].blocks.first().map(|b| b.params.len()).unwrap_or(0);
     let mut entry = ClrMethod {
         name: String::from("Main"),
+        is_static: true,
         params: Vec::new(),
         ret: String::from("void"),
         max_stack: 8,
@@ -230,6 +231,8 @@ pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
     }
     let uses_msg = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i|
         matches!(i, Inst::SendMsg(..) | Inst::SendMsgTo(..) | Inst::RecvMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..)))));
+    let uses_task = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i|
+        matches!(i, Inst::SpawnTask(..) | Inst::Await(..)))));
     let mut static_fields = alloc::vec![
         (String::from("excPending"), String::from("int64")),
         (String::from("excTag"), String::from("string")),
@@ -249,8 +252,12 @@ pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
         static_fields.push((String::from("heap"), String::from("int64[]")));
         static_fields.push((String::from("heapTop"), String::from("int64")));
     }
-    if uses_msg || uses_mem || uses_gen {
+    if uses_msg || uses_mem || uses_gen || uses_task {
         let mut cc: Vec<CilOp> = Vec::new();
+        if uses_task {
+            cc.push(CilOp::Newobj(String::from("[mscorlib]System.Collections.ArrayList::.ctor()")));
+            cc.push(CilOp::Stsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::tasks")));
+        }
         if uses_mem {
             cc.push(CilOp::LdcI8(1048576)); cc.push(CilOp::ConvI4); cc.push(CilOp::NewarrI8);
             cc.push(CilOp::Stsfld(String::from("int64[] EasyProgram::heap")));
@@ -267,17 +274,73 @@ pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
             cc.push(CilOp::Stsfld(String::from("int32[] EasyProgram::genCursor")));
         }
         cc.push(CilOp::Ret);
-        methods.push(ClrMethod { name: String::from(".cctor"), params: Vec::new(), ret: String::from("void"), max_stack: 3, locals: Vec::new(), code: cc, entry: false });
+        methods.push(ClrMethod { name: String::from(".cctor"), is_static: true, params: Vec::new(), ret: String::from("void"), max_stack: 3, locals: Vec::new(), code: cc, entry: false });
+    }
+    let mut instance_fields = Vec::new();
+    if uses_task {
+        static_fields.push((String::from("tasks"), String::from("class [mscorlib]System.Collections.ArrayList")));
+        instance_fields.push((String::from("t_fidx"), String::from("int64")));
+        instance_fields.push((String::from("t_arg0"), String::from("int64")));
+        instance_fields.push((String::from("t_args"), String::from("int64[]")));
+        instance_fields.push((String::from("t_res"), String::from("int64")));
+        instance_fields.push((String::from("t_thread"), String::from("class [mscorlib]System.Threading.Thread")));
+        methods.push(clr_task_ctor());
+        methods.push(clr_run_dispatcher(&arities));
     }
     Ok(ClrAssembly {
         name: String::from(ASSEMBLY),
         static_fields,
+        instance_fields,
         methods,
     })
 }
 
+/// `void .ctor()` — the default instance constructor the task objects need.
+fn clr_task_ctor() -> ClrMethod {
+    ClrMethod {
+        name: String::from(".ctor"), is_static: false,
+        params: Vec::new(), ret: String::from("void"), max_stack: 1, locals: Vec::new(),
+        code: alloc::vec![
+            CilOp::Ldarg(0),
+            CilOp::Call(String::from("instance void [mscorlib]System.Object::.ctor()")),
+            CilOp::Ret,
+        ],
+        entry: false,
+    }
+}
+
+/// `void Run()` — worker-thread entry. Dispatches on `this.t_fidx` (functions with arity 0/1) and
+/// stores the result in `this.t_res`.
+fn clr_run_dispatcher(arities: &[usize]) -> ClrMethod {
+    let mut code: Vec<CilOp> = Vec::new();
+    for (fi, &ar) in arities.iter().enumerate() {
+        let next = format!("run_next_{fi}");
+        code.push(CilOp::Ldarg(0));
+        code.push(CilOp::Ldfld(String::from("int64 EasyProgram::t_fidx")));
+        code.push(CilOp::LdcI8(fi as i64));
+        code.push(CilOp::BneUn(next.clone()));
+        code.push(CilOp::Ldarg(0));
+        for ai in 0..ar {
+            code.push(CilOp::Ldarg(0));
+            code.push(CilOp::Ldfld(String::from("int64[] EasyProgram::t_args")));
+            code.push(CilOp::LdcI8(ai as i64)); code.push(CilOp::ConvI4);
+            code.push(CilOp::LdelemI8);
+        }
+        code.push(CilOp::Call(format!("int64 {ASSEMBLY}::f{fi}({})", repeat_i64(ar))));
+        code.push(CilOp::Stfld(String::from("int64 EasyProgram::t_res")));
+        code.push(CilOp::Ret);
+        code.push(CilOp::Label(next));
+    }
+    code.push(CilOp::Ret);
+    ClrMethod {
+        name: String::from("Run"), is_static: false,
+        params: Vec::new(), ret: String::from("void"), max_stack: 16, locals: Vec::new(),
+        code, entry: false,
+    }
+}
+
 fn mk_method(name: &str, params: Vec<String>, ret: &str, nlocal: u16, code: Vec<CilOp>) -> ClrMethod {
-    ClrMethod { name: String::from(name), params, ret: String::from(ret), max_stack: 8, locals: (0..nlocal).map(|i| (format!("l{}", i), String::from("int64"))).collect(), code, entry: false }
+    ClrMethod { name: String::from(name), is_static: true, params, ret: String::from(ret), max_stack: 8, locals: (0..nlocal).map(|i| (format!("l{}", i), String::from("int64"))).collect(), code, entry: false }
 }
 fn clr_gen_push() -> ClrMethod {
     // void gen_push(int64 v) { genCur.Add((object)v); }
@@ -409,6 +472,7 @@ fn lower_func(f: &Func, fi: usize, field_index: &alloc::collections::BTreeMap<St
 
     Ok(ClrMethod {
         name: format!("f{}", fi),
+        is_static: true,
         params: params_vec,
         ret: String::from(clr_ty(fn_rets.get(fi).copied().unwrap_or(Ty::I64))),
         max_stack: 16,
@@ -1279,14 +1343,60 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
         Inst::Syscall(r, _args) => { code.push(CilOp::LdcI8(0)); code.push(CilOp::Stloc(local_name(*r))); }
         Inst::CtxSwitch(_save, _next) => {}
         Inst::SpawnTask(r, fidx, args) => {
-            // Eager structured-concurrency model: run f(fidx,args) now; handle = its result.
-            for a in args { code.push(CilOp::Ldloc(local_name(*a))); }
-            let ps: Vec<&str> = args.iter().map(|a| clr_ty(types.get(*a as usize).copied().unwrap_or(Ty::I64))).collect();
-            code.push(CilOp::Call(format!("{0} {1}::f{2}({3})", clr_ty(fn_rets.get(*fidx as usize).copied().unwrap_or(Ty::I64)), ASSEMBLY, fidx, ps.join(", "))));
+            // REAL thread-based concurrency. Create a task object carrying the function index
+            // (selects the body in `Run()`) and its arguments (`t_arg0` or a packed `t_args`
+            // int64[]), start a System.Threading.Thread over `Run()`, and append the task to the
+            // static `tasks` list. `r` is the task's index into that list (an int64 handle).
+            if args.iter().any(|a| matches!(types.get(*a as usize).copied().unwrap_or(Ty::I64), Ty::Str | Ty::Unit)) {
+                return Err("ssa-clr: SpawnTask with a reference argument is unsupported".into());
+            }
+            // r = tasks.Count
+            code.push(CilOp::Ldsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::tasks")));
+            code.push(CilOp::Callvirt(String::from("int32 [mscorlib]System.Collections.ArrayList::get_Count()")));
+            code.push(CilOp::ConvI8);
             code.push(CilOp::Stloc(local_name(*r)));
+            // task = new EasyProgram(); task.t_fidx = fidx
+            code.push(CilOp::Ldsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::tasks")));
+            code.push(CilOp::Newobj(String::from("EasyProgram::.ctor()")));
+            code.push(CilOp::Dup);
+            code.push(CilOp::LdcI8(*fidx as i64));
+            code.push(CilOp::Stfld(String::from("int64 EasyProgram::t_fidx")));
+            // task.t_args = new int64[n]; fill
+            code.push(CilOp::Dup);
+            code.push(CilOp::LdcI8(args.len() as i64)); code.push(CilOp::ConvI4); code.push(CilOp::NewarrI8);
+            code.push(CilOp::Stfld(String::from("int64[] EasyProgram::t_args")));
+            for (i, a) in args.iter().enumerate() {
+                code.push(CilOp::Dup);
+                code.push(CilOp::Ldfld(String::from("int64[] EasyProgram::t_args")));
+                code.push(CilOp::LdcI8(i as i64)); code.push(CilOp::ConvI4);
+                code.push(CilOp::Ldloc(local_name(*a)));
+                code.push(CilOp::StelemI8);
+            }
+            // task.t_thread = new Thread(new ThreadStart(task.Run)); task.t_thread.Start();
+            code.push(CilOp::Dup);
+            code.push(CilOp::Dup);
+            code.push(CilOp::LdftnInstance(String::from("instance void EasyProgram::Run()")));
+            code.push(CilOp::Newobj(String::from("[mscorlib]System.Threading.ThreadStart::.ctor(object, native int)")));
+            code.push(CilOp::Newobj(String::from("[mscorlib]System.Threading.Thread::.ctor(class [mscorlib]System.Threading.ThreadStart)")));
+            code.push(CilOp::Dup);
+            code.push(CilOp::Callvirt(String::from("void [mscorlib]System.Threading.Thread::Start()")));
+            code.push(CilOp::Stfld(String::from("class [mscorlib]System.Threading.Thread EasyProgram::t_thread")));
+            // tasks.Add(task); pop
+            code.push(CilOp::Callvirt(String::from("int32 [mscorlib]System.Collections.ArrayList::Add(object)")));
+            code.push(CilOp::Pop);
         }
         Inst::Await(r, h) => {
-            code.push(CilOp::Ldloc(local_name(*h))); code.push(CilOp::Stloc(local_name(*r)));
+            // task = (EasyProgram) tasks[h]; task.t_thread.Join(); r = task.t_res;
+            code.push(CilOp::Ldsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::tasks")));
+            code.push(CilOp::Ldloc(local_name(*h)));
+            code.push(CilOp::ConvI4);
+            code.push(CilOp::Callvirt(String::from("object [mscorlib]System.Collections.ArrayList::get_Item(int32)")));
+            code.push(CilOp::Castclass(String::from("EasyProgram")));
+            code.push(CilOp::Dup);
+            code.push(CilOp::Ldfld(String::from("class [mscorlib]System.Threading.Thread EasyProgram::t_thread")));
+            code.push(CilOp::Callvirt(String::from("void [mscorlib]System.Threading.Thread::Join()")));
+            code.push(CilOp::Ldfld(String::from("int64 EasyProgram::t_res")));
+            code.push(CilOp::Stloc(local_name(*r)));
         }
         Inst::SpawnDyn(_, _, _) => {
             return Err("ssa-clr: SpawnDyn (dynamic target) unsupported".into());

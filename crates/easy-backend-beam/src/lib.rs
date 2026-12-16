@@ -1160,13 +1160,61 @@ fn lower_inst_into(
         Inst::Syscall(r, _args) => { val.insert(*r, Form::Integer(0)); }
         Inst::CtxSwitch(_save, _next) => {}
         Inst::SpawnTask(r, fidx, args) => {
-            // Eager structured concurrency: run f(fidx,args) now; the handle carries its result.
+            // Genuine BEAM concurrency: `spawn(fun() -> Caller ! {task, self(), fN(Args)} end)`.
+            // The body runs in its own lightweight process (the BEAM scheduler multiplexes them).
+            // The handle is `{Pid, CallerPid}`: the child sends its result to CallerPid, so Await on
+            // the SAME caller that spawned can `receive` it (see Await).
             let a: Vec<Form> = args.iter().map(|x| rd(val, *x)).collect::<Result<_, _>>()?;
-            val.insert(*r, Form::CallLocal(format!("f{}", fidx), a));
+            let caller = format!("__caller_{}", r);
+            body.push(Form::Match(
+                alloc::boxed::Box::new(Form::Var(caller.clone())),
+                alloc::boxed::Box::new(Form::CallRemote(String::from("erlang"), String::from("self"), alloc::vec![])),
+            ));
+            let child = format!("__pid_{}", r);
+            // fun() -> Caller ! {task, self(), fN(A)} end
+            let body_fun = Form::Fun(alloc::vec![Clause {
+                params: alloc::vec![],
+                guards: alloc::vec![],
+                body: alloc::vec![Form::CallRemote(
+                    String::from("erlang"),
+                    String::from("'!'"),
+                    alloc::vec![
+                        Form::Var(caller.clone()),
+                        Form::Tuple(alloc::vec![
+                            Form::Atom(String::from("task")),
+                            Form::CallRemote(String::from("erlang"), String::from("self"), alloc::vec![]),
+                            Form::CallLocal(format!("f{}", fidx), a),
+                        ]),
+                    ],
+                )],
+            }]);
+            body.push(Form::Match(
+                alloc::boxed::Box::new(Form::Var(child.clone())),
+                alloc::boxed::Box::new(Form::CallRemote(String::from("erlang"), String::from("spawn"), alloc::vec![body_fun])),
+            ));
+            val.insert(*r, Form::Tuple(alloc::vec![Form::Var(child), Form::Var(caller)]));
         }
         Inst::Await(r, h) => {
+            // receive {task, Pid, Result} matching the spawned child, or flush for a stale one.
             let e = rd(val, *h)?;
-            val.insert(*r, e);
+            let pid = format!("__aw_pid_{}", r);
+            let ts = format!("__aw_ts_{}", r);
+            let res = format!("__aw_res_{}", r);
+            let ln = format!("__aw_ln_{}", r);
+            body.push(Form::Match(alloc::boxed::Box::new(Form::Tuple(alloc::vec![Form::Var(pid.clone()), Form::Var(ts.clone())])), alloc::boxed::Box::new(e)));
+            body.push(Form::Match(
+                alloc::boxed::Box::new(Form::Tuple(alloc::vec![Form::Var(ln.clone()), Form::Var(res.clone())])),
+                alloc::boxed::Box::new(Form::Receive(alloc::vec![(
+                    Form::Tuple(alloc::vec![
+                        Form::Atom(String::from("task")),
+                        Form::Var(pid.clone()),
+                        Form::Var(res.clone()),
+                    ]),
+                    alloc::vec![Form::Tuple(alloc::vec![Form::Integer(1), Form::Var(res.clone())])],
+                )])),
+            ));
+            let _ = (ts, ln);
+            val.insert(*r, Form::Var(res));
         }
         Inst::SpawnDyn(_, _, _) => {
             return Err("ssa-beam: SpawnDyn (dynamic target) unsupported".into());

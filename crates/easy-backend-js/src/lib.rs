@@ -70,7 +70,12 @@ pub fn compile_js(p: &Program) -> Result<String, String> {
         let main = &p.funcs[0];
         // Only auto-run a 0-arg entry.
         if main.blocks.first().map(|b| b.params.is_empty()).unwrap_or(false) {
-            out.push_str("f0();\n");
+            if func_is_async(main) {
+                // Top-level await: drive the async entry to completion.
+                out.push_str("f0().then(() => {}).catch((e) => { console.error(e); process.exitCode = 1; });\n");
+            } else {
+                out.push_str("f0();\n");
+            }
         }
     }
     Ok(out)
@@ -103,9 +108,14 @@ fn js_str(s: &str) -> String {
     o
 }
 
+fn func_is_async(f: &Func) -> bool {
+    f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::SpawnTask(..) | Inst::Await(..))))
+}
+
 fn emit_func(out: &mut String, _p: &Program, f: &Func, fi: u16) -> Result<(), String> {
     let nparams = f.blocks.first().map(|b| b.params.len()).unwrap_or(0);
-    out.push_str(&format!("function f{}({}) {{\n", fi, {
+    let aq = if func_is_async(f) { "async " } else { "" };
+    out.push_str(&format!("{}function f{}({}) {{\n", aq, fi, {
         let mut ps = Vec::new();
         for i in 0..nparams { ps.push(format!("p{}", i)); }
         ps.join(", ")
@@ -216,10 +226,17 @@ fn emit_inst(out: &mut String, f: &Func, ins: &Inst) -> Result<(), String> {
         // result, await joins) — identical semantics to the JVM/CLR/BEAM targets. A JS expression
         // program is single-tick, so this is a real coroutine result, not an unresolved Promise.
         Inst::SpawnTask(r, fi, args) => {
+            // REAL stackless coroutine: start the task body now, keeping its Promise. Because the JS
+            // function is `async`, the body runs until its first real suspension and yields a
+            // Promise; awaiting it later joins. (This is exactly JS async/await — no stackful fiber.)
             let a: Vec<String> = args.iter().map(|x| format!("r{}", x)).collect();
-            out.push_str(&format!("{}r{} = f{}({});\n", ind, r, fi, a.join(", ")));
+            out.push_str(&format!("{}r{} = f{}({}); /* Promise */\n", ind, r, fi, a.join(", ")));
         }
-        Inst::Await(r, h) => out.push_str(&format!("{}r{} = r{}; /* join: task already evaluated (eager coroutine) */\n", ind, r, h)),
+        Inst::Await(r, h) => {
+            // `await` the spawned task's Promise. Only legal inside an async function; emitting an
+            // async fN wherever spawn/await appears guarantees that.
+            out.push_str(&format!("{}r{} = await r{};\n", ind, r, h));
+        }
         Inst::SpawnDyn(_, _, _) => return Err("easy-backend-js: SpawnDyn (dynamic target) unsupported".into()),
         // Aggregates (tuple/list values) -> JS arrays.
         Inst::NewAgg(r, vals) => {

@@ -270,14 +270,78 @@ pub fn lower_to_jvm(p0: &Program) -> Result<JvmClass, String> {
         methods.push(jvm_gen_has());
         methods.push(jvm_gen_take());
     }
+    // Genuine virtual-thread coroutines: the class becomes a `Runnable` whose instances carry a
+    // task (function index + one arg + result + its thread). `run()` dispatches on t_fidx. Only
+    // emitted when the program actually spawns a task.
+    let uses_task = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i|
+        matches!(i, Inst::SpawnTask(..) | Inst::Await(..)))));
+    let mut interfaces = alloc::vec::Vec::new();
+    let mut instance_fields = alloc::vec::Vec::new();
+    if uses_task {
+        interfaces.push(String::from("java/lang/Runnable"));
+        instance_fields.push((String::from("t_fidx"), String::from("J")));
+        instance_fields.push((String::from("t_arg0"), String::from("J")));
+        instance_fields.push((String::from("t_args"), String::from("[J")));
+        instance_fields.push((String::from("t_res"), String::from("J")));
+        instance_fields.push((String::from("t_thread"), String::from("Ljava/lang/Thread;")));
+        // <init>: Object.<init>
+        methods.push(JvmMethod { name: String::from("<init>"), desc: String::from("()V"), is_static: false, max_locals: 1, max_stack: 1, code: alloc::vec![
+            JOp::ALoad(0), JOp::InvokeSpecial(String::from("java/lang/Object"), String::from("<init>"), String::from("()V")), JOp::Return,
+        ] });
+        methods.push(jvm_run_dispatcher(&arities, &fn_rets));
+    }
     Ok(JvmClass {
         name: String::from(CLASS_NAME),
         super_name: String::from(OBJECT),
         static_fields,
+        interfaces,
+        instance_fields,
         methods,
     })
 }
 
+
+/// `public run()V` — the virtual-thread entry point. Dispatches on the packed `t_fidx` to the
+/// matching task body and stores its result in `t_res`. Only functions with arity 0 or 1 are
+/// valid task targets (SpawnTask rejects the rest).
+/// `public run()V` — the virtual-thread entry point. Dispatches on the packed `t_fidx` to the
+/// matching task body and stores its result in `t_res`. Arguments are read from `t_arg0` (arity 1)
+/// or the packed `t_args` long[] (arity > 1).
+fn jvm_run_dispatcher(arities: &[usize], fn_rets: &[Ty]) -> JvmMethod {
+    let mut code: Vec<JOp> = alloc::vec::Vec::new();
+    code.push(JOp::ALoad(0));
+    code.push(JOp::GetField(String::from(CLASS_NAME), String::from("t_fidx"), String::from("J")));
+    code.push(JOp::L2I);
+    let mut labels: Vec<String> = alloc::vec::Vec::new();
+    for fi in 0..arities.len() { labels.push(format!("run_f{fi}")); }
+    let default_label = String::from("run_bad");
+    code.push(JOp::TableSwitch(0, labels, default_label.clone()));
+    for (fi, &ar) in arities.iter().enumerate() {
+        let rt = fn_rets.get(fi).copied().unwrap_or(Ty::I64);
+        code.push(JOp::Label(format!("run_f{fi}")));
+        code.push(JOp::ALoad(0)); // putfield receiver
+        // push args
+        for ai in 0..ar {
+            if ar == 1 {
+                code.push(JOp::ALoad(0));
+                code.push(JOp::GetField(String::from(CLASS_NAME), String::from("t_arg0"), String::from("J")));
+            } else {
+                code.push(JOp::ALoad(0));
+                code.push(JOp::GetField(String::from(CLASS_NAME), String::from("t_args"), String::from("[J")));
+                code.push(JOp::Const(ai as i64)); code.push(JOp::L2I);
+                code.push(JOp::Laload);
+            }
+        }
+        let desc = format!("({})J", "J".repeat(ar));
+        code.push(JOp::InvokeStatic(String::from(CLASS_NAME), format!("f{fi}"), desc));
+        if matches!(rt, Ty::Unit | Ty::Str) { code.push(JOp::L2I); code.push(JOp::I2L); }
+        code.push(JOp::PutField(String::from(CLASS_NAME), String::from("t_res"), String::from("J")));
+        code.push(JOp::Return);
+    }
+    code.push(JOp::Label(default_label));
+    code.push(JOp::Return);
+    JvmMethod { name: String::from("run"), desc: String::from("()V"), is_static: false, max_locals: 6, max_stack: 16, code }
+}
 
 fn jvm_gen_push() -> JvmMethod {
     // static void gen_push(long v) { genCur.add(Long.valueOf(v)); }
@@ -1672,22 +1736,55 @@ fn lower_inst(
         }
         Inst::CtxSwitch(_save, _next) => { /* no stack-pointer context switch on a managed VM */ }
         Inst::SpawnTask(r, fidx, args) => {
-            // Eager task model: run f(fidx,args) now, the handle IS its result. (Structured
-            // concurrency with a join; equivalent to lazy-run-at-await for pure task bodies, and it
-            // is exactly how a JVM virtual thread started + joined behaves.)
-            for a in args { if is_ref(*a) { code.push(JOp::ALoad(slot(*a))); } else { code.push(JOp::Load(slot(*a))); } }
-            let rt = fn_rets.get(*fidx as usize).copied().unwrap_or(Ty::I64);
-            let mut desc = String::from("(");
-            for a in args { desc.push_str(if is_str(*a) { "Ljava/lang/String;" } else if is_ref(*a) { "Ljava/lang/Object;" } else { "J" }); }
-            desc.push(')');
-            desc.push_str(if rt == Ty::Str { "Ljava/lang/String;" } else if rt == Ty::Unit { "Ljava/lang/Object;" } else { "J" });
-            code.push(JOp::InvokeStatic(String::from(CLASS_NAME), format!("f{}", fidx), desc));
-            if matches!(rt, Ty::Unit | Ty::Str) { code.push(JOp::AStore(slot(*r))); } else { code.push(JOp::Store(slot(*r))); }
+            // REAL virtual-thread concurrency. Build a task object (an instance of this class, which
+            // implements `Runnable`), pack the function index (selects the body in `run()`) and its
+            // arguments into fields (`t_arg0` plus, when there are more, a `t_args` long[]), start
+            // it on a virtual thread, and remember that thread in `t_thread`. `r` holds the task
+            // object; `Await` joins `t_thread` and reads `t_res`.
+            if args.iter().any(|a| is_ref(*a)) {
+                return Err("ssa-jvm: SpawnTask with a reference argument is unsupported".into());
+            }
+            code.push(JOp::New(String::from(CLASS_NAME)));
+            code.push(JOp::DupRef);
+            code.push(JOp::InvokeSpecial(String::from(CLASS_NAME), String::from("<init>"), String::from("()V")));
+            code.push(JOp::AStore(slot(*r)));
+            // t_fidx = fidx
+            code.push(JOp::ALoad(slot(*r)));
+            code.push(JOp::Const(*fidx as i64));
+            code.push(JOp::PutField(String::from(CLASS_NAME), String::from("t_fidx"), String::from("J")));
+            if args.len() <= 1 {
+                code.push(JOp::ALoad(slot(*r)));
+                match args.first() { Some(a) => code.push(JOp::Load(slot(*a))), None => code.push(JOp::Const(0)) }
+                code.push(JOp::PutField(String::from(CLASS_NAME), String::from("t_arg0"), String::from("J")));
+            } else {
+                // t_args = new long[n]; t_args[i] = arg_i
+                code.push(JOp::ALoad(slot(*r)));
+                code.push(JOp::Const(args.len() as i64)); code.push(JOp::L2I); code.push(JOp::NewArrayLong);
+                code.push(JOp::PutField(String::from(CLASS_NAME), String::from("t_args"), String::from("[J")));
+                for (i, a) in args.iter().enumerate() {
+                    code.push(JOp::ALoad(slot(*r)));
+                    code.push(JOp::GetField(String::from(CLASS_NAME), String::from("t_args"), String::from("[J")));
+                    code.push(JOp::Const(i as i64)); code.push(JOp::L2I);
+                    code.push(JOp::Load(slot(*a)));
+                    code.push(JOp::Lastore);
+                }
+            }
+            // t_thread = Thread.ofVirtual().unstarted(task); start it.
+            code.push(JOp::ALoad(slot(*r)));
+            code.push(JOp::InvokeStatic(String::from("java/lang/Thread"), String::from("ofVirtual"), String::from("()Ljava/lang/Thread$Builder$OfVirtual;")));
+            code.push(JOp::ALoad(slot(*r)));
+            code.push(JOp::InvokeInterface(String::from("java/lang/Thread$Builder$OfVirtual"), String::from("unstarted"), String::from("(Ljava/lang/Runnable;)Ljava/lang/Thread;")));
+            code.push(JOp::DupRef);
+            code.push(JOp::InvokeVirtual(String::from("java/lang/Thread"), String::from("start"), String::from("()V")));
+            code.push(JOp::PutField(String::from(CLASS_NAME), String::from("t_thread"), String::from("Ljava/lang/Thread;")));
         }
         Inst::Await(r, h) => {
-            // The handle already holds the finished result; join is a copy.
-            if is_ref(*h) { code.push(JOp::ALoad(slot(*h))); code.push(JOp::AStore(slot(*r))); }
-            else { code.push(JOp::Load(slot(*h))); code.push(JOp::Store(slot(*r))); }
+            code.push(JOp::ALoad(slot(*h)));
+            code.push(JOp::GetField(String::from(CLASS_NAME), String::from("t_thread"), String::from("Ljava/lang/Thread;")));
+            code.push(JOp::InvokeVirtual(String::from("java/lang/Thread"), String::from("join"), String::from("()V")));
+            code.push(JOp::ALoad(slot(*h)));
+            code.push(JOp::GetField(String::from(CLASS_NAME), String::from("t_res"), String::from("J")));
+            code.push(JOp::Store(slot(*r)));
         }
         Inst::SpawnDyn(r, fidx, args) => {
             // Rdynamic target index isn't modeled here; treat like SpawnTask with a static call is

@@ -3938,30 +3938,134 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
             reg_val.insert(*found, has64);
         }
         Inst::SpawnTask(r, fidx, args) => {
-            // Eager task: allocate an 8-byte heap cell (mmap), run the task function now, store its
-            // result in the cell, and return the cell address as the handle. Await loads it.
-            let nf = funcrefs.len();
-            let fr = funcrefs[nf - 2];
-            let nr = fb.ins().iconst(types::I64, 9);
-            let addr0 = fb.ins().iconst(types::I64, 0);
-            let len_b = fb.ins().iconst(types::I64, 8);
-            let prot = fb.ins().iconst(types::I64, 3);
-            let flags = fb.ins().iconst(types::I64, 34);
-            let fd = fb.ins().iconst(types::I64, -1);
-            let off = fb.ins().iconst(types::I64, 0);
-            let c = fb.ins().call(fr, &[nr, addr0, len_b, prot, flags, fd, off]);
-            let cell = fb.inst_results(c)[0];
+            // REAL concurrency on the bare-metal target: fork a child that runs the task body on its
+            // own execution context and writes the result back through a pipe. The parent forks and
+            // keeps (pid, read-fd) in a 16-byte heap cell as the handle. Await reads the result and
+            // reaps the child with wait4. Native is freestanding (no libc/threads), so fork/pipe/
+            // wait4 are the right primitives — and this is genuinely concurrent, not an eager call.
+            let sys = funcrefs[funcrefs.len() - 2];
+            let fds_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 16, 3));
+            let fds = fb.ins().stack_addr(types::I64, fds_slot, 0);
+            // pipe2(fds, 0)
+            let a0 = fb.ins().iconst(types::I64, 293);
+            let a1 = fds;
+            let a2 = fb.ins().iconst(types::I64, 0);
+            let a3 = fb.ins().iconst(types::I64, 0);
+            let a4 = fb.ins().iconst(types::I64, 0);
+            let a5 = fb.ins().iconst(types::I64, 0);
+            let a6 = fb.ins().iconst(types::I64, 0);
+            let c = fb.ins().call(sys, &[a0, a1, a2, a3, a4, a5, a6]);
+            let _ = fb.inst_results(c)[0];
+            // pipe2 writes two *int32* descriptors at offsets 0 and 4; read them as I32 and
+            // zero-extend (reading 8-byte i64s gives a wrong descriptor).
+            let fdr32 = fb.ins().load(types::I32, ir::MemFlags::new(), fds, 0);
+            let fdw32 = fb.ins().load(types::I32, ir::MemFlags::new(), fds, 4);
+            let fdr = fb.ins().uextend(types::I64, fdr32);
+            let fdw = fb.ins().uextend(types::I64, fdw32);
+            // fork()
+            let b0 = fb.ins().iconst(types::I64, 57);
+            let b1 = fb.ins().iconst(types::I64, 0);
+            let b2 = fb.ins().iconst(types::I64, 0);
+            let b3 = fb.ins().iconst(types::I64, 0);
+            let b4 = fb.ins().iconst(types::I64, 0);
+            let b5 = fb.ins().iconst(types::I64, 0);
+            let b6 = fb.ins().iconst(types::I64, 0);
+            let cf = fb.ins().call(sys, &[b0, b1, b2, b3, b4, b5, b6]);
+            let pid = fb.inst_results(cf)[0];
+            let is_child = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, pid, 0);
+            let child_b = fb.create_block();
+            let parent_b = fb.create_block();
+            // Pass fdw as a block param: an SSA value must cross the branch explicitly (a value
+            // defined in the parent block is not implicitly visible in the child block).
+            fb.append_block_param(child_b, types::I64);
+            fb.ins().brif(is_child, child_b, &[fdw], parent_b, &[]);
+            // ---- child: run fN(args), write result, exit ----
+            fb.switch_to_block(child_b);
+            let fdw_c = fb.block_params(child_b)[0];
             let tf = *funcrefs.get(*fidx as usize).ok_or_else(|| alloc::format!("task target {} out of range", fidx))?;
             let mut cargs = Vec::with_capacity(args.len());
             for a in args { cargs.push(get(reg_val, *a)?); }
             let tc = fb.ins().call(tf, &cargs);
-            let res = fb.inst_results(tc)[0];
-            fb.ins().store(ir::MemFlags::new(), res, cell, 0);
+            let child_res = fb.inst_results(tc)[0];
+            let res_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+            let res_addr = fb.ins().stack_addr(types::I64, res_slot, 0);
+            fb.ins().store(ir::MemFlags::new(), child_res, res_addr, 0);
+            // write(fdw, &res, 8)
+            let w0 = fb.ins().iconst(types::I64, 1);
+            let w1 = fdw_c;
+            let w2 = res_addr;
+            let w3 = fb.ins().iconst(types::I64, 8);
+            let w4 = fb.ins().iconst(types::I64, 0);
+            let w5 = fb.ins().iconst(types::I64, 0);
+            let w6 = fb.ins().iconst(types::I64, 0);
+            let cw = fb.ins().call(sys, &[w0, w1, w2, w3, w4, w5, w6]);
+            let _ = fb.inst_results(cw)[0];
+            // exit(0)
+            let e0 = fb.ins().iconst(types::I64, 60);
+            let e1 = fb.ins().iconst(types::I64, 0);
+            let e2 = fb.ins().iconst(types::I64, 0);
+            let e3 = fb.ins().iconst(types::I64, 0);
+            let e4 = fb.ins().iconst(types::I64, 0);
+            let e5 = fb.ins().iconst(types::I64, 0);
+            let e6 = fb.ins().iconst(types::I64, 0);
+            let ce = fb.ins().call(sys, &[e0, e1, e2, e3, e4, e5, e6]);
+            let _ = fb.inst_results(ce)[0];
+            fb.ins().trap(ir::TrapCode::user(1).unwrap());
+            // ---- parent: mmap [pid][fd] cell, close write end ----
+            fb.switch_to_block(parent_b);
+            let cell_len = fb.ins().iconst(types::I64, 16);
+            let prot = fb.ins().iconst(types::I64, 3);
+            let mflags = fb.ins().iconst(types::I64, 34);
+            let mfd = fb.ins().iconst(types::I64, -1);
+            let m0 = fb.ins().iconst(types::I64, 9);
+            let m1 = fb.ins().iconst(types::I64, 0);
+            let cm = fb.ins().call(sys, &[m0, m1, cell_len, prot, mflags, mfd, m1]);
+            let cell = fb.inst_results(cm)[0];
+            fb.ins().store(ir::MemFlags::new(), pid, cell, 0);
+            fb.ins().store(ir::MemFlags::new(), fdr, cell, 8);
+            // close(fdw)
+            let k0 = fb.ins().iconst(types::I64, 3);
+            let k1 = fdw;
+            let k2 = fb.ins().iconst(types::I64, 0);
+            let k3 = fb.ins().iconst(types::I64, 0);
+            let k4 = fb.ins().iconst(types::I64, 0);
+            let k5 = fb.ins().iconst(types::I64, 0);
+            let k6 = fb.ins().iconst(types::I64, 0);
+            let ck = fb.ins().call(sys, &[k0, k1, k2, k3, k4, k5, k6]);
+            let _ = fb.inst_results(ck)[0];
             reg_val.insert(*r, cell);
         }
         Inst::Await(r, h) => {
+            // Read the 8-byte result from the pipe, then reap the child with wait4.
+            let sys = funcrefs[funcrefs.len() - 2];
             let cell = get(reg_val, *h)?;
-            let v = fb.ins().load(types::I64, ir::MemFlags::new(), cell, 0);
+            let pid = fb.ins().load(types::I64, ir::MemFlags::new(), cell, 0);
+            let fdr = fb.ins().load(types::I64, ir::MemFlags::new(), cell, 8);
+            let out_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+            let out_addr = fb.ins().stack_addr(types::I64, out_slot, 0);
+            let zi = fb.ins().iconst(types::I64, 0);
+            fb.ins().store(ir::MemFlags::new(), zi, out_addr, 0);
+            // read(fdr, &out, 8)
+            let r0 = fb.ins().iconst(types::I64, 0);
+            let r1 = fdr;
+            let r2 = out_addr;
+            let r3 = fb.ins().iconst(types::I64, 8);
+            let r4 = fb.ins().iconst(types::I64, 0);
+            let r5 = fb.ins().iconst(types::I64, 0);
+            let r6 = fb.ins().iconst(types::I64, 0);
+            let cr = fb.ins().call(sys, &[r0, r1, r2, r3, r4, r5, r6]);
+            let _ = fb.inst_results(cr)[0];
+            // wait4(pid, NULL, 0, NULL)
+            let q0 = fb.ins().iconst(types::I64, 61);
+            let q1 = pid;
+            let q2 = fb.ins().iconst(types::I64, 0);
+            let q3 = fb.ins().iconst(types::I64, 0);
+            let q4 = fb.ins().iconst(types::I64, 0);
+            let q5 = fb.ins().iconst(types::I64, 0);
+            let q6 = fb.ins().iconst(types::I64, 0);
+            let cq = fb.ins().call(sys, &[q0, q1, q2, q3, q4, q5, q6]);
+            let _ = fb.inst_results(cq)[0];
+            let v = fb.ins().load(types::I64, ir::MemFlags::new(), out_addr, 0);
             reg_val.insert(*r, v);
         }
         Inst::SpawnDyn(_, _, _) => {

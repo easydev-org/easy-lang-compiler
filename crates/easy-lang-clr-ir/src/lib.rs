@@ -93,11 +93,23 @@ pub enum CilOp {
     Dup,
     /// `ldnull` — push a null reference.
     Ldnull,
+    /// `ldfld <field-sig>` — read an instance field (objectref on stack).
+    Ldfld(String),
+    /// `stfld <field-sig>` — write an instance field (objectref + value on stack).
+    Stfld(String),
+    /// `ldftn instance <ret> Class::M(args)` — push a managed pointer to an instance method.
+    LdftnInstance(String),
+    /// `bne.un <label>` — branch if the two values on the stack are not equal.
+    BneUn(String),
+    /// `stloc` to a named local that holds a reference (same opcode as `stloc`, distinct intent).
+    Ldloca(String),
 }
 
 #[derive(Clone, Debug)]
 pub struct ClrMethod {
     pub name: String,
+    /// `true` for `public static`; `false` for an instance method (receiver is `ldarg 0`).
+    pub is_static: bool,
     /// Parameter type list, all `int64`.
     pub params: Vec<String>,
     /// Return type (`int64` or `void`).
@@ -115,6 +127,9 @@ pub struct ClrAssembly {
     pub methods: Vec<ClrMethod>,
     /// Static fields on the class: `(name, type)`. Used by exception state shared across methods.
     pub static_fields: Vec<(String, String)>,
+    /// Instance fields on the class: `(name, type)`. Used to carry a task between spawn and its
+    /// worker thread's `Run()`.
+    pub instance_fields: Vec<(String, String)>,
 }
 
 impl ClrAssembly {
@@ -130,11 +145,15 @@ impl ClrAssembly {
         for (n, t) in &self.static_fields {
             out.push_str(&format!("  .field public static {} {}\n", t, n));
         }
+        for (n, t) in &self.instance_fields {
+            out.push_str(&format!("  .field public {} {}\n", t, n));
+        }
         for m in &self.methods {
             let params = m.params.join(", ");
+            let kw = if m.is_static { "public static" } else { "public" };
             out.push_str(&format!(
-                "  .method public static {} {}({}) cil managed {{\n",
-                m.ret, m.name, params
+                "  .method {} {} {}({}) cil managed {{\n",
+                kw, m.ret, m.name, params
             ));
             if m.entry {
                 out.push_str("    .entrypoint\n");
@@ -224,6 +243,11 @@ fn cil_op(op: &CilOp) -> String {
         CilOp::ConvI8FromR8 => "conv.i8".to_string(),
         CilOp::Dup => "dup".to_string(),
         CilOp::Ldnull => "ldnull".to_string(),
+        CilOp::Ldfld(sig) => format!("ldfld {sig}"),
+        CilOp::Stfld(sig) => format!("stfld {sig}"),
+        CilOp::LdftnInstance(sig) => format!("ldftn {sig}"),
+        CilOp::BneUn(l) => format!("bne.un {l}"),
+        CilOp::Ldloca(name) => format!("ldloca {name}"),
     }
 }
 
@@ -236,8 +260,10 @@ mod tests {
         let a = ClrAssembly {
             name: "P".into(),
             static_fields: alloc::vec![],
+            instance_fields: alloc::vec![],
             methods: alloc::vec![ClrMethod {
                 name: "Main".into(),
+                is_static: true,
                 params: alloc::vec![],
                 ret: "void".into(),
                 max_stack: 2,

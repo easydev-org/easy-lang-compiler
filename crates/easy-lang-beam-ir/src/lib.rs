@@ -56,10 +56,16 @@ pub enum Form {
     EmptyMap,
     /// `{float, Line, Value}` — an Erlang float literal.
     Float(f64),
+    /// `{fun, Line, {clauses, [Clause]}}` — an anonymous function (a `fun ... end`), used for the
+    /// body of a spawned process (`spawn/1`).
+    Fun(Vec<Clause>),
+    /// `{receive, Line, Clauses}` — wait for a message matching one of the pattern clauses.
+    /// Clauses are `(pattern, body-exprs)` exactly like `Case`.
+    Receive(Vec<(Form, Vec<Form>)>),
 }
 
 /// One clause of a function: `{clause, Line, Params, Guards, Body}`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Clause {
     pub params: Vec<String>,
     pub guards: Vec<Form>,
@@ -230,6 +236,27 @@ fn form(f: &Form) -> String {
                 })
                 .collect();
             format!("{{'case',1,{},[{}]}}", form(expr), cs.join(","))
+        }
+        Form::Fun(clauses) => {
+            let cs: Vec<String> = clauses
+                .iter()
+                .map(|c| {
+                    let ps: Vec<String> = c.params.iter().map(|p| var(p)).collect();
+                    let body: Vec<String> = c.body.iter().map(form).collect();
+                    format!("{{clause,1,[{}],[],[{}]}}", ps.join(","), body.join(","))
+                })
+                .collect();
+            format!("{{'fun',1,{{clauses,[{}]}}}}", cs.join(","))
+        }
+        Form::Receive(clauses) => {
+            let cs: Vec<String> = clauses
+                .iter()
+                .map(|(pat, body)| {
+                    let b: Vec<String> = body.iter().map(form).collect();
+                    format!("{{clause,1,[{}],[],[{}]}}", form(pat), b.join(","))
+                })
+                .collect();
+            format!("{{'receive',1,[{}]}}", cs.join(","))
         }
     }
 }

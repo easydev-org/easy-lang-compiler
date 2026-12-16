@@ -144,6 +144,27 @@ pub enum JOp {
     Lastore,
     /// `arraylength` — push the length of an array reference as an `int`.
     ArrayLength,
+    /// `anewarray <class>` — allocate a reference array of the given component type from an `int`
+    /// count on the stack. Used to pack heterogeneous task arguments.
+    ANewArray(String),
+    /// `aastore` — store a reference into an `Object[]` (arrayref, index, value on the stack).
+    AAStore,
+    /// `ldc <int>` — push an `int` constant (for indexes/arity), distinct from `Const` (long).
+    ConstInt(i64),
+    /// `getfield <class>/<name> <desc>` — read an instance field (objectref on stack).
+    GetField(String, String, String),
+    /// `putfield <class>/<name> <desc>` — write an instance field (objectref + value on stack).
+    PutField(String, String, String),
+    /// `if_icmpne <label>` — branch to label if the two `int`s on the stack differ.
+    IfICmpNe(String),
+    /// `if_icmpge <label>` — branch to label if int_a >= int_b.
+    IfICmpGe(String),
+    /// `iaload`-style reference store already covered by `AAStore`; `swap` reorders the top two
+    /// single-slot operands.
+    Swap,
+    /// `tableswitch <low> {labels…} default:<label>` — dense int switch (used by the task `run()`
+    /// dispatcher). Jasmin syntax: `tableswitch <low>` newline labels newline `default : <label>`.
+    TableSwitch(i32, Vec<String>, String),
 }
 
 /// A method in the JVM-target IR.
@@ -169,6 +190,12 @@ pub struct JvmClass {
     /// Static fields declared on the class: `(name, descriptor)`. Used by the exception state
     /// (`excPending`, `excTag`) that must be shared across all methods (cross-function raise).
     pub static_fields: Vec<(String, String)>,
+    /// Optional extra interfaces the class implements (internal names). Used to make the class a
+    /// `java/lang/Runnable` so instances can be handed to a virtual-thread executor.
+    pub interfaces: Vec<String>,
+    /// Instance fields declared on the class: `(name, descriptor)`. Used to carry a task's function
+    /// index, packed arguments, and result between `spawn` and the virtual-thread `run()`.
+    pub instance_fields: Vec<(String, String)>,
 }
 
 impl JvmClass {
@@ -177,8 +204,14 @@ impl JvmClass {
         let mut out = String::new();
         out.push_str(&format!(".class public {}\n", self.name));
         out.push_str(&format!(".super {}\n", self.super_name));
+        for i in &self.interfaces {
+            out.push_str(&format!(".implements {i}\n"));
+        }
         for (n, d) in &self.static_fields {
             out.push_str(&format!(".field static {n} {d}\n"));
+        }
+        for (n, d) in &self.instance_fields {
+            out.push_str(&format!(".field {n} {d}\n"));
         }
         for m in &self.methods {
             out.push('\n');
@@ -234,7 +267,7 @@ fn jasmin_op(op: &JOp) -> String {
         JOp::Label(l) => format!("{l}:"),
         JOp::InvokeStatic(c, n, d) => format!("invokestatic {c}/{n}{d}"),
         JOp::InvokeVirtual(c, n, d) => format!("invokevirtual {c}/{n}{d}"),
-        JOp::InvokeInterface(c, n, d) => format!("invokeinterface {c}/{n}{d} 1"),
+        JOp::InvokeInterface(c, n, d) => format!("invokeinterface {c}/{n}{d} {}", interface_arg_slots(d)),
         JOp::GetStatic(c, n, d) => format!("getstatic {c}/{n} {d}"),
         JOp::PutStatic(c, n, d) => format!("putstatic {c}/{n} {d}"),
         JOp::LReturn => "lreturn".to_string(),
@@ -285,7 +318,45 @@ fn jasmin_op(op: &JOp) -> String {
         JOp::Laload => "laload".to_string(),
         JOp::Lastore => "lastore".to_string(),
         JOp::ArrayLength => "arraylength".to_string(),
+        JOp::ANewArray(c) => format!("anewarray {c}"),
+        JOp::AAStore => "aastore".to_string(),
+        JOp::TableSwitch(low, labels, default) => {
+            // Jasmin emits these on following lines; encode with embedded newlines.
+            let mut t = format!("tableswitch {low}");
+            for l in labels { t.push_str(&format!("\n            {l}")); }
+            t.push_str(&format!("\n            default : {default}"));
+            t
+        }
+        JOp::IfICmpNe(l) => format!("if_icmpne {l}"),
+        JOp::IfICmpGe(l) => format!("if_icmpge {l}"),
+        JOp::Swap => "swap".to_string(),
+        JOp::GetField(c, n, d) => format!("getfield {c}/{n} {d}"),
+        JOp::PutField(c, n, d) => format!("putfield {c}/{n} {d}"),
+        JOp::ConstInt(v) => {
+            if *v == 0 { "iconst_0".to_string() }
+            else if *v == 1 { "iconst_1".to_string() }
+            else if *v == 2 { "iconst_2".to_string() }
+            else if (-128..=127).contains(v) { format!("bipush {v}") }
+            else if (-32768..=32767).contains(v) { format!("sipush {v}") }
+            else { format!("ldc {v}") }
+        }
     }
+}
+
+/// The `invokeinterface` count operand: the number of argument *slots* (a `long`/`double` is 2)
+/// plus 1 for the receiver. Jasmin requires this exact value or the verifier rejects the method.
+fn interface_arg_slots(desc: &str) -> u32 {
+    let mut slots = 1u32; // receiver
+    let bytes: Vec<char> = desc.chars().collect();
+    let mut i = 1; // skip '('
+    while i < bytes.len() && bytes[i] != ')' {
+        match bytes[i] {
+            'J' | 'D' => { slots += 2; i += 1; }
+            'L' | '[' => { slots += 1; while i < bytes.len() && bytes[i] != ';' { i += 1; } i += 1; }
+            _ => { slots += 1; i += 1; }
+        }
+    }
+    slots
 }
 
 /// Allocates JVM local slots aware that a `long` occupies **two** slots.
@@ -337,6 +408,8 @@ mod tests {
             name: "T".into(),
             super_name: "java/lang/Object".into(),
             static_fields: alloc::vec![],
+            interfaces: alloc::vec![],
+            instance_fields: alloc::vec![],
             methods: alloc::vec![JvmMethod {
                 name: "main".into(),
                 desc: "([Ljava/lang/String;)V".into(),

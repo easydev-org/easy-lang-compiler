@@ -94,6 +94,7 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Maps,
         Feature::Arrays,
         Feature::Handles,
+        Feature::Locals,
     ]
     .into_iter()
     .collect()
@@ -147,7 +148,7 @@ pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
                     Inst::Builtin(_, easy_lang_ir::B::Append, _) => {}
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -883,6 +884,27 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
         },
         Inst::HandleNew(r, ptr, _slot) => { code.push(CilOp::Ldloc(local_name(*ptr))); code.push(CilOp::Stloc(local_name(*r))); }
         Inst::HandleGet(r, ptr) => { code.push(CilOp::Ldloc(local_name(*ptr))); code.push(CilOp::Stloc(local_name(*r))); }
+        Inst::LocalAlloc(r, n) => {
+            code.push(CilOp::LdcI8(*n as i64)); code.push(CilOp::ConvI4);
+            code.push(CilOp::NewarrI8);
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::LocalGet(r, base, idx) => {
+            code.push(CilOp::Ldloc(local_name(*base)));
+            code.push(CilOp::Castclass(String::from("int64[]")));
+            code.push(CilOp::Ldloc(local_name(*idx)));
+            code.push(CilOp::ConvI4);
+            code.push(CilOp::LdelemI8);
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::LocalSet(base, idx, val) => {
+            code.push(CilOp::Ldloc(local_name(*base)));
+            code.push(CilOp::Castclass(String::from("int64[]")));
+            code.push(CilOp::Ldloc(local_name(*idx)));
+            code.push(CilOp::ConvI4);
+            code.push(CilOp::Ldloc(local_name(*val)));
+            code.push(CilOp::StelemI8);
+        }
         other => return Err(format!("ssa-clr: instruction {:?} unsupported", other)),
     }
     Ok(())
@@ -987,5 +1009,25 @@ mod dict_tests {
         let il=lower_to_clr(&p).expect("lower").to_il();
         assert!(il.contains("Hashtable"), "il:\n{il}");
         assert!(il.contains("::Add(object, object)"), "il:\n{il}");
+    }
+}
+
+#[cfg(test)]
+mod locals_tests {
+    use super::*;
+    use easy_lang_ir::{FnBuilder, ProgramBuilder};
+    #[test]
+    fn lowers_locals_frame() {
+        let mut pb = ProgramBuilder::new();
+        let mut b = FnBuilder::new("main", &[]);
+        let base = b.local_alloc(2);
+        let i0 = b.const_i64(0); let v0 = b.const_i64(7); b.local_set(base, i0, v0);
+        let g = b.local_get(base, i0); b.print(g);
+        let z = b.const_i64(0); b.ret(z); pb.add(b.finish());
+        let p = pb.build().unwrap();
+        let il = lower_to_clr(&p).expect("lower").to_il();
+        assert!(il.contains("newarr int64"), "{il}");
+        assert!(il.contains("ldelem.i8"), "{il}");
+        assert!(il.contains("stelem.i8"), "{il}");
     }
 }

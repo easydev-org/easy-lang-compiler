@@ -1229,13 +1229,15 @@ impl FnBuilder {
     }
     /// allocate a locals array of `n` cells; returns base index reg.
     pub fn local_alloc(&mut self, n: u16) -> Reg {
-        let r = self.fresh(Ty::I64);
+        // On typed backends a locals frame is a fresh array reference (Unit); the interpreter keeps
+        // its own cell-arena index, which is opaque here.
+        let r = self.fresh(Ty::Unit);
         self.push(Inst::LocalAlloc(r, n));
         r
     }
-    /// `dst = locals[base+idx]`.
+    /// `dst = locals[base+idx]` (a cell value; numeric locals are i64).
     pub fn local_get(&mut self, base: Reg, idx: Reg) -> Reg {
-        let r = self.fresh(Ty::Unit);
+        let r = self.fresh(Ty::I64);
         self.push(Inst::LocalGet(r, base, idx));
         r
     }

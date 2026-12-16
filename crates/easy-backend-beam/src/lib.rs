@@ -62,6 +62,7 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Maps,
         Feature::Arrays,
         Feature::Handles,
+        Feature::Locals,
     ]
     .into_iter()
     .collect()
@@ -101,7 +102,7 @@ pub fn lower_to_beam(p0: &Program) -> Result<BeamModule, String> {
                     Inst::CollOp(..) => {}
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -744,6 +745,38 @@ fn lower_inst_into(
         },
         Inst::HandleNew(r, ptr, _slot) => { let e = rd(val, *ptr)?; val.insert(*r, e); }
         Inst::HandleGet(r, ptr) => { let e = rd(val, *ptr)?; val.insert(*r, e); }
+        Inst::LocalAlloc(r, n) => {
+            // A locals frame lives in the process dictionary under a fresh key: {localkey, Key} -> tuple.
+            let key = Form::CallRemote(String::from("erlang"), String::from("unique_integer"),
+                alloc::vec![Form::List(alloc::vec![Form::Atom(String::from("positive"))])]);
+            let kv = format!("__loc_{}", r);
+            body.push(Form::Match(alloc::boxed::Box::new(Form::Var(kv.clone())), alloc::boxed::Box::new(key)));
+            // store an n-tuple of zeros
+            let init = Form::CallRemote(String::from("erlang"), String::from("make_tuple"),
+                alloc::vec![Form::Integer(*n as i64), Form::Integer(0)]);
+            body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
+                alloc::vec![Form::Tuple(alloc::vec![Form::Atom(String::from("localkey")), Form::Var(kv.clone())]), init]));
+            val.insert(*r, Form::Var(kv));
+        }
+        Inst::LocalGet(r, base, idx) => {
+            let bs = rd(val, *base)?; let i = rd(val, *idx)?;
+            // element(Idx+1, get({localkey,Base}))
+            let arr = Form::CallRemote(String::from("erlang"), String::from("get"),
+                alloc::vec![Form::Tuple(alloc::vec![Form::Atom(String::from("localkey")), bs])]);
+            let i1 = Form::BinOp(String::from("+"), alloc::boxed::Box::new(i), alloc::boxed::Box::new(Form::Integer(1)));
+            val.insert(*r, Form::CallRemote(String::from("erlang"), String::from("element"),
+                alloc::vec![i1, arr]));
+        }
+        Inst::LocalSet(base, idx, v) => {
+            let bs = rd(val, *base)?; let i = rd(val, *idx)?; let vv = rd(val, *v)?;
+            let key = Form::Tuple(alloc::vec![Form::Atom(String::from("localkey")), bs.clone()]);
+            let arr = Form::CallRemote(String::from("erlang"), String::from("get"), alloc::vec![key.clone()]);
+            let i1 = Form::BinOp(String::from("+"), alloc::boxed::Box::new(i), alloc::boxed::Box::new(Form::Integer(1)));
+            let updated = Form::CallRemote(String::from("erlang"), String::from("setelement"),
+                alloc::vec![i1, arr, vv]);
+            body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
+                alloc::vec![key, updated]));
+        }
         other => return Err(format!("ssa-beam: instruction {:?} unsupported", other)),
     }
     Ok(())
@@ -882,5 +915,24 @@ mod dict_tests {
         let p=pb.build().unwrap();
         let t=lower_to_beam(&p).expect("lower").to_abstract_text();
         assert!(t.contains("maps,1,{atom,1,put}") || t.contains("maps"), "forms:\n{t}");
+    }
+}
+
+#[cfg(test)]
+mod locals_tests {
+    use super::*;
+    use easy_lang_ir::{FnBuilder, ProgramBuilder};
+    #[test]
+    fn lowers_locals_frame() {
+        let mut pb = ProgramBuilder::new();
+        let mut b = FnBuilder::new("main", &[]);
+        let base = b.local_alloc(2);
+        let i0 = b.const_i64(0); let v0 = b.const_i64(7); b.local_set(base, i0, v0);
+        let g = b.local_get(base, i0); b.print(g);
+        let z = b.const_i64(0); b.ret(z); pb.add(b.finish());
+        let p = pb.build().unwrap();
+        let t = lower_to_beam(&p).expect("lower").to_abstract_text();
+        assert!(t.contains("make_tuple"), "{t}");
+        assert!(t.contains("setelement") && t.contains("element"), "{t}");
     }
 }

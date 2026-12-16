@@ -78,6 +78,7 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Maps,
         Feature::Arrays,
         Feature::Handles,
+        Feature::Locals,
     ]
     .into_iter()
     .collect()
@@ -134,7 +135,7 @@ pub fn lower_to_jvm(p0: &Program) -> Result<JvmClass, String> {
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) => {}
                     other => {
                         return Err(format!(
                             "ssa-jvm: instruction {:?} not supported on the JVM backend",
@@ -1225,6 +1226,29 @@ fn lower_inst(
         },
         Inst::HandleNew(r, ptr, _slot) => { code.push(JOp::Load(slot(*ptr))); code.push(JOp::Store(slot(*r))); }
         Inst::HandleGet(r, ptr) => { code.push(JOp::Load(slot(*ptr))); code.push(JOp::Store(slot(*r))); }
+        // --- per-invocation locals frame (a long[] indexed by (base+idx); base is the reg) ---
+        Inst::LocalAlloc(r, n) => {
+            code.push(JOp::Const(*n as i64));
+            code.push(JOp::L2I);
+            code.push(JOp::NewArrayLong);
+            code.push(JOp::AStore(slot(*r)));
+        }
+        Inst::LocalGet(r, base, idx) => {
+            code.push(JOp::ALoad(slot(*base)));
+            code.push(JOp::Checkcast(String::from("[J")));
+            code.push(JOp::Load(slot(*idx)));
+            code.push(JOp::L2I);
+            code.push(JOp::Laload);
+            code.push(JOp::Store(slot(*r)));
+        }
+        Inst::LocalSet(base, idx, val) => {
+            code.push(JOp::ALoad(slot(*base)));
+            code.push(JOp::Checkcast(String::from("[J")));
+            code.push(JOp::Load(slot(*idx)));
+            code.push(JOp::L2I);
+            code.push(JOp::Load(slot(*val)));
+            code.push(JOp::Lastore);
+        }
         other => return Err(format!("ssa-jvm: instruction {:?} unsupported", other)),
     }
     Ok(())
@@ -1297,5 +1321,25 @@ mod tests {
         assert!(j.contains("new java/util/HashMap"), "assembly:\n{j}");
         assert!(j.contains("java/util/HashMap/put"), "assembly:\n{j}");
         assert!(j.contains("java/util/HashMap/get"), "assembly:\n{j}");
+    }
+}
+
+#[cfg(test)]
+mod locals_tests {
+    use super::*;
+    use easy_lang_ir::{FnBuilder, ProgramBuilder};
+    #[test]
+    fn lowers_locals_frame() {
+        let mut pb = ProgramBuilder::new();
+        let mut b = FnBuilder::new("main", &[]);
+        let base = b.local_alloc(2);
+        let i0 = b.const_i64(0); let v0 = b.const_i64(7); b.local_set(base, i0, v0);
+        let g = b.local_get(base, i0); b.print(g);
+        let z = b.const_i64(0); b.ret(z); pb.add(b.finish());
+        let p = pb.build().unwrap();
+        let j = lower_to_jvm(&p).expect("lower").to_jasmin();
+        assert!(j.contains("newarray long"), "{j}");
+        assert!(j.contains("laload"), "{j}");
+        assert!(j.contains("lastore"), "{j}");
     }
 }

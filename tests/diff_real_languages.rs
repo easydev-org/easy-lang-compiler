@@ -2444,6 +2444,9 @@ fn diff_jvm_target() {
         // multi-declarator + string/number concat
         ("int main(){ int a=3, b=4, c=5; System.out.println(a+b+c); System.out.println(\"sum=\" + (a+b+c)); return 0; }",
          "public class M { public static void main(String[] x){ int a=3,b=4,c=5; System.out.println(a+b+c); System.out.println(\"sum=\"+(a+b+c)); } }", "multi-decl-strcat"),
+        // array-typed parameter (int[] xs) passed a list and indexed inside the callee
+        ("int sumArray(int[] xs, int n){ int s=0; int i=0; while(i<n){ s=s+xs[i]; i=i+1; } return s; } int main(){ int[] a=[10,20,30]; System.out.println(sumArray(a,3)); return 0; }",
+         "public class M { static int sumArray(int[] xs,int n){ int s=0; for(int i=0;i<n;i++) s+=xs[i]; return s; } public static void main(String[] x){ int[] a={10,20,30}; System.out.println(sumArray(a,3)); } }", "array-param"),
     ];
     for (i, (jamo, java, tag)) in cases.iter().enumerate() {
         let mine = match jvm_run(jamo, &format!("{}_{}", tag, i)) {

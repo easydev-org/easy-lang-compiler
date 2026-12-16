@@ -656,8 +656,9 @@ fn lower_inst(
                     code.push(JOp::I2L);
                     code.push(JOp::Store(slot(*r)));
                 } else {
-                    // ArrayList.size()
+                    // ((ArrayList) list).size()
                     code.push(JOp::ALoad(slot(a)));
+                    code.push(JOp::Checkcast(String::from("java/util/ArrayList")));
                     code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("size"), String::from("()I")));
                     code.push(JOp::I2L);
                     code.push(JOp::Store(slot(*r)));
@@ -677,8 +678,9 @@ fn lower_inst(
                 }
             }
             easy_lang_ir::CollOp::ListGet => {
-                // ((Long) list.get((int) idx)).longValue()
+                // ((Long) ((ArrayList) list).get((int) idx)).longValue()
                 code.push(JOp::ALoad(slot(args[0])));
+                code.push(JOp::Checkcast(String::from("java/util/ArrayList")));
                 code.push(JOp::Load(slot(args[1])));
                 code.push(JOp::L2I);
                 code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("get"), String::from("(I)Ljava/lang/Object;")));

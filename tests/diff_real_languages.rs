@@ -1361,6 +1361,12 @@ fn diff_crystal() {
         None => eprintln!("skip crystal"),
         Some(real) => assert_eq!(me, real, "crimo / elsif: our output != crystal output"),
     }
+    // lambda `->(x){ x*x }` bound to a var and called via `.call` => 49
+    let ml = ours("crimo", "def main\n  f = ->(x) { x * x }\n  puts f.call(7)\nend\n").unwrap();
+    match crystal_ref("f = ->(x : Int32) { x * x }\nputs f.call(7)\n", "c-lambda") {
+        None => eprintln!("skip crystal"),
+        Some(real) => assert_eq!(ml, real, "crimo / lambda: our output != crystal output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

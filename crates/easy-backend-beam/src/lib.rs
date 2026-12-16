@@ -63,6 +63,8 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Arrays,
         Feature::Handles,
         Feature::Locals,
+        Feature::Compaction,
+        Feature::Messaging,
     ]
     .into_iter()
     .collect()
@@ -102,7 +104,7 @@ pub fn lower_to_beam(p0: &Program) -> Result<BeamModule, String> {
                     Inst::CollOp(..) => {}
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::GcCompact(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -130,6 +132,14 @@ pub fn lower_to_beam(p0: &Program) -> Result<BeamModule, String> {
     }
     // Helper: set_nth(List, I1based, V) — immutable list index-assign, used by DictSet.
     funcs.push(beam_set_nth());
+    // Helpers for messaging (only when used): recv_tag(Mailbox, Tag) -> {Value, RestMailbox};
+    // recv_any(Mailbox) -> last value or 0.
+    if p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i|
+        matches!(i, Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..))))) {
+        funcs.push(beam_mbox_get());
+        funcs.push(beam_recv_tag());
+        funcs.push(beam_recv_any());
+    }
     funcs.push(BeamFun {
         name: String::from("main"),
         arity: 0,
@@ -341,6 +351,76 @@ fn beam_set_nth() -> BeamFun {
         )],
     };
     BeamFun { name: String::from("set_nth"), arity: 3, clauses: alloc::vec![clause] }
+}
+
+/// `mbox_get()` — the '$mailbox' list (or [] when unset).
+fn beam_mbox_get() -> BeamFun {
+    let clause = Clause {
+        params: alloc::vec![],
+        guards: alloc::vec![],
+        body: alloc::vec![Form::Case(
+            alloc::boxed::Box::new(Form::CallRemote(String::from("erlang"), String::from("get"),
+                alloc::vec![Form::Atom(String::from("'$mailbox'"))])),
+            alloc::vec![
+                (Form::Atom(String::from("undefined")), alloc::vec![Form::Nil]),
+                (Form::Var(String::from("V")), alloc::vec![Form::Var(String::from("V"))]),
+            ],
+        )],
+    };
+    BeamFun { name: String::from("mbox_get"), arity: 0, clauses: alloc::vec![clause] }
+}
+
+/// `recv_tag(Mailbox, Tag)` — first {Tag,Val} whose Tag == Tag, or {0, Mailbox}.
+fn beam_recv_tag() -> BeamFun {
+    let m = || Form::Var(String::from("M"));
+    let t = || Form::Var(String::from("T"));
+    // clause: recv_tag([], T) -> {0, []}
+    let empty = Clause {
+        params: alloc::vec![String::from("M"), String::from("T")],
+        guards: alloc::vec![],
+        body: alloc::vec![Form::Case(
+            alloc::boxed::Box::new(m()),
+            alloc::vec![
+                (Form::Nil, alloc::vec![Form::Tuple(alloc::vec![Form::Integer(0), Form::Nil])]),
+                (Form::Cons(alloc::boxed::Box::new(Form::Var(String::from("H"))), alloc::boxed::Box::new(Form::Var(String::from("R")))), alloc::vec![
+                    // case H of {T, V} -> {V, R}; _ -> case recv_tag(R, T) of {V2, R2} -> {V2, [H|R2]} end end
+                    Form::Case(alloc::boxed::Box::new(Form::Var(String::from("H"))), alloc::vec![
+                        (Form::Tuple(alloc::vec![t(), Form::Var(String::from("V"))]), alloc::vec![
+                            Form::Tuple(alloc::vec![Form::Var(String::from("V")), Form::Var(String::from("R"))])
+                        ]),
+                        (Form::Var(String::from("_")), alloc::vec![
+                            Form::Case(alloc::boxed::Box::new(Form::CallLocal(String::from("recv_tag"),
+                                alloc::vec![Form::Var(String::from("R")), t()])), alloc::vec![
+                                (Form::Tuple(alloc::vec![Form::Var(String::from("V2")), Form::Var(String::from("R2"))]), alloc::vec![
+                                    Form::Tuple(alloc::vec![Form::Var(String::from("V2")),
+                                        Form::Cons(alloc::boxed::Box::new(Form::Var(String::from("H"))), alloc::boxed::Box::new(Form::Var(String::from("R2"))))])
+                                ]),
+                            ])
+                        ]),
+                    ])
+                ]),
+            ],
+        )],
+    };
+    BeamFun { name: String::from("recv_tag"), arity: 2, clauses: alloc::vec![empty] }
+}
+
+/// `recv_any(Mailbox)` — value of the last message, or 0.
+fn beam_recv_any() -> BeamFun {
+    let clause = Clause {
+        params: alloc::vec![String::from("M")],
+        guards: alloc::vec![],
+        body: alloc::vec![Form::Case(
+            alloc::boxed::Box::new(Form::CallRemote(String::from("lists"), String::from("reverse"),
+                alloc::vec![Form::Var(String::from("M"))])),
+            alloc::vec![
+                (Form::Nil, alloc::vec![Form::Integer(0)]),
+                (Form::Cons(alloc::boxed::Box::new(Form::Tuple(alloc::vec![Form::Var(String::from("_")), Form::Var(String::from("V"))])), alloc::boxed::Box::new(Form::Var(String::from("_")))),
+                    alloc::vec![Form::Var(String::from("V"))]),
+            ],
+        )],
+    };
+    BeamFun { name: String::from("recv_any"), arity: 1, clauses: alloc::vec![clause] }
 }
 
 fn block_fn(fi: usize, bi: usize) -> String {
@@ -777,6 +857,42 @@ fn lower_inst_into(
             body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
                 alloc::vec![key, updated]));
         }
+        Inst::GcCompact(r, _roots) => { /* managed GC compacts on its own; a manual compact is a no-op (0 objects moved). */
+            val.insert(*r, Form::Integer(0));
+        }
+        Inst::SendMsg(tag, sval) => {
+            // mailbox in the process dictionary: key '$mailbox' holds a list of {Tag, Val}.
+            let t = rd(val, *tag)?; let v = rd(val, *sval)?;
+            let key = Form::Atom(String::from("'$mailbox'"));
+            let cur = Form::CallLocal(String::from("mbox_get"), alloc::vec![]);
+            let msg = Form::Tuple(alloc::vec![t, v]);
+            let appended = Form::CallRemote(String::from("lists"), String::from("append"),
+                alloc::vec![cur, Form::List(alloc::vec![msg])]);
+            body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
+                alloc::vec![key, appended]));
+        }
+        Inst::RecvTag(r, tag) => {
+            // Find the first {Tag,V} with Tag==tag, remove it, yield V (or 0).
+            let t = rd(val, *tag)?;
+            let key = Form::Atom(String::from("'$mailbox'"));
+            let cur = Form::CallLocal(String::from("mbox_get"), alloc::vec![]);
+            // helper receive_tag(Mailbox, Tag) -> {Value, RestMailbox}
+            // EAGER: bind the result tuple once (it has side effects: restoring the rest mailbox).
+            let resv = format!("__recv_{}", r);
+            let res = Form::CallLocal(String::from("recv_tag"), alloc::vec![cur, t]);
+            body.push(Form::Match(alloc::boxed::Box::new(Form::Var(resv.clone())), alloc::boxed::Box::new(res)));
+            let rest = Form::CallRemote(String::from("erlang"), String::from("element"),
+                alloc::vec![Form::Integer(2), Form::Var(resv.clone())]);
+            body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
+                alloc::vec![key, rest]));
+            val.insert(*r, Form::CallRemote(String::from("erlang"), String::from("element"),
+                alloc::vec![Form::Integer(1), Form::Var(resv)]));
+        }
+        Inst::RecvAny(r) => {
+            let cur = Form::CallLocal(String::from("mbox_get"), alloc::vec![]);
+            // last message's value, or 0
+            val.insert(*r, Form::CallLocal(String::from("recv_any"), alloc::vec![cur]));
+        }
         other => return Err(format!("ssa-beam: instruction {:?} unsupported", other)),
     }
     Ok(())
@@ -934,5 +1050,23 @@ mod locals_tests {
         let t = lower_to_beam(&p).expect("lower").to_abstract_text();
         assert!(t.contains("make_tuple"), "{t}");
         assert!(t.contains("setelement") && t.contains("element"), "{t}");
+    }
+}
+
+#[cfg(test)]
+mod messaging_tests {
+    use super::*;
+    use easy_lang_ir::{FnBuilder, ProgramBuilder};
+    #[test]
+    fn lowers_send_receive() {
+        let mut pb = ProgramBuilder::new();
+        let mut b = FnBuilder::new("main", &[]);
+        let tag = b.const_i64(1); let val = b.const_i64(42);
+        b.send_msg(tag, val);
+        let g = b.recv_tag(tag); b.print(g);
+        let z = b.const_i64(0); b.ret(z); pb.add(b.finish());
+        let p = pb.build().unwrap();
+        let out = lower_to_beam(&p).map(|m| m.to_abstract_text()).expect("lower");
+        assert!(out.contains("recv_tag"), "{out}");
     }
 }

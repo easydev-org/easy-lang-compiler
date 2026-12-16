@@ -1027,13 +1027,13 @@ impl FnBuilder {
     }
     /// `dst = recv {tag}`.
     pub fn recv_tag(&mut self, tag: Reg) -> Reg {
-        let r = self.fresh(Ty::Unit);
+        let r = self.fresh(Ty::I64);
         self.push(Inst::RecvTag(r, tag));
         r
     }
     /// `dst = recv` (any).
     pub fn recv_any(&mut self) -> Reg {
-        let r = self.fresh(Ty::Unit);
+        let r = self.fresh(Ty::I64);
         self.push(Inst::RecvAny(r));
         r
     }

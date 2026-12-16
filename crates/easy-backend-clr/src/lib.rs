@@ -95,6 +95,8 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Arrays,
         Feature::Handles,
         Feature::Locals,
+        Feature::Compaction,
+        Feature::Messaging,
     ]
     .into_iter()
     .collect()
@@ -148,7 +150,7 @@ pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
                     Inst::Builtin(_, easy_lang_ir::B::Append, _) => {}
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::GcCompact(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -192,12 +194,32 @@ pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
     entry.code.push(CilOp::Ret);
     methods.push(entry);
 
+    let uses_msg = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i|
+        matches!(i, Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..)))));
+    let mut static_fields = alloc::vec![
+        (String::from("excPending"), String::from("int64")),
+        (String::from("excTag"), String::from("string")),
+    ];
+    if uses_msg {
+        static_fields.push((String::from("mailbox"), String::from("class [mscorlib]System.Collections.ArrayList")));
+        // .cctor initialises the static mailbox.
+        methods.push(ClrMethod {
+            name: String::from(".cctor"),
+            params: Vec::new(),
+            ret: String::from("void"),
+            max_stack: 2,
+            locals: Vec::new(),
+            code: alloc::vec![
+                CilOp::Newobj(String::from("[mscorlib]System.Collections.ArrayList::.ctor()")),
+                CilOp::Stsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::mailbox")),
+                CilOp::Ret,
+            ],
+            entry: false,
+        });
+    }
     Ok(ClrAssembly {
         name: String::from(ASSEMBLY),
-        static_fields: alloc::vec![
-            (String::from("excPending"), String::from("int64")),
-            (String::from("excTag"), String::from("string")),
-        ],
+        static_fields,
         methods,
     })
 }
@@ -234,6 +256,9 @@ fn lower_func(f: &Func, fi: usize, field_index: &alloc::collections::BTreeMap<St
     for r in 0..f.types.len() {
         locals.push((format!("arrsum_{}", r), String::from("int64")));
         locals.push((format!("arri_{}", r), String::from("int64")));
+        // Messaging scratch (loop index / limit).
+        locals.push((format!("mb_i_{}", r), String::from("int64")));
+        locals.push((format!("mb_lim_{}", r), String::from("int64")));
     }
 
     let mut code = Vec::new();
@@ -905,6 +930,76 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
             code.push(CilOp::Ldloc(local_name(*val)));
             code.push(CilOp::StelemI8);
         }
+        Inst::GcCompact(r, _roots) => { /* managed GC compacts on its own; a manual compact is a no-op (0 objects moved). */
+            code.push(CilOp::LdcI8(0));
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::SendMsg(tag, val) => {
+            // mailbox.Add(new object[]{tag, val})
+            code.push(CilOp::Ldsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::mailbox")));
+            code.push(CilOp::LdcI8(2)); code.push(CilOp::ConvI4);
+            code.push(CilOp::NewarrI8); code.push(CilOp::Dup);
+            code.push(CilOp::LdcI8(0)); code.push(CilOp::ConvI4); code.push(CilOp::Ldloc(local_name(*tag))); code.push(CilOp::StelemI8);
+            code.push(CilOp::Dup);
+            code.push(CilOp::LdcI8(1)); code.push(CilOp::ConvI4); code.push(CilOp::Ldloc(local_name(*val))); code.push(CilOp::StelemI8);
+            code.push(CilOp::Callvirt(String::from("int32 [mscorlib]System.Collections.ArrayList::Add(object)")));
+            code.push(CilOp::Pop);
+        }
+        Inst::RecvTag(r, tag) => {
+            let top = format!("mbt_{}", r); let next = format!("mbn_{}", r); let done = format!("mbd_{}", r);
+            code.push(CilOp::LdcI8(0)); code.push(CilOp::Stloc(local_name(*r)));
+            code.push(CilOp::Ldsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::mailbox")));
+            code.push(CilOp::Callvirt(String::from("int32 [mscorlib]System.Collections.ArrayList::get_Count()")));
+            code.push(CilOp::ConvI8); code.push(CilOp::Stloc(format!("mb_lim_{}", r)));
+            code.push(CilOp::LdcI8(0)); code.push(CilOp::Stloc(format!("mb_i_{}", r)));
+            code.push(CilOp::Label(top.clone()));
+            code.push(CilOp::Ldloc(format!("mb_i_{}", r)));
+            code.push(CilOp::Ldloc(format!("mb_lim_{}", r)));
+            code.push(CilOp::Clt); code.push(CilOp::Brfalse(done.clone()));
+            // msg = mailbox[i]; if msg[0]==tag -> remove(i); r=msg[1]; goto done
+            code.push(CilOp::Ldsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::mailbox")));
+            code.push(CilOp::Ldloc(format!("mb_i_{}", r))); code.push(CilOp::ConvI4);
+            code.push(CilOp::Callvirt(String::from("object [mscorlib]System.Collections.ArrayList::get_Item(int32)")));
+            code.push(CilOp::Castclass(String::from("int64[]")));
+            code.push(CilOp::LdcI8(0)); code.push(CilOp::ConvI4); code.push(CilOp::LdelemI8);
+            code.push(CilOp::Ldloc(local_name(*tag))); code.push(CilOp::Ceq);
+            code.push(CilOp::Brfalse(next.clone()));
+            // read msg[1] BEFORE removing (removal would shift indices).
+            code.push(CilOp::Ldsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::mailbox")));
+            code.push(CilOp::Ldloc(format!("mb_i_{}", r))); code.push(CilOp::ConvI4);
+            code.push(CilOp::Callvirt(String::from("object [mscorlib]System.Collections.ArrayList::get_Item(int32)")));
+            code.push(CilOp::Castclass(String::from("int64[]")));
+            code.push(CilOp::LdcI8(1)); code.push(CilOp::ConvI4); code.push(CilOp::LdelemI8);
+            code.push(CilOp::Stloc(local_name(*r)));
+            code.push(CilOp::Ldsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::mailbox")));
+            code.push(CilOp::Ldloc(format!("mb_i_{}", r))); code.push(CilOp::ConvI4);
+            code.push(CilOp::Callvirt(String::from("void [mscorlib]System.Collections.ArrayList::RemoveAt(int32)")));
+            code.push(CilOp::Br(done.clone()));
+            code.push(CilOp::Label(next));
+            code.push(CilOp::Ldloc(format!("mb_i_{}", r))); code.push(CilOp::LdcI8(1)); code.push(CilOp::Add);
+            code.push(CilOp::Stloc(format!("mb_i_{}", r)));
+            code.push(CilOp::Br(top));
+            code.push(CilOp::Label(done));
+        }
+        Inst::RecvAny(r) => {
+            let empty = format!("mbe_{}", r); let done = format!("mbed_{}", r);
+            code.push(CilOp::Ldsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::mailbox")));
+            code.push(CilOp::Callvirt(String::from("int32 [mscorlib]System.Collections.ArrayList::get_Count()")));
+            code.push(CilOp::Brfalse(empty.clone()));
+            code.push(CilOp::Ldsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::mailbox")));
+            code.push(CilOp::Ldsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::mailbox")));
+            code.push(CilOp::Callvirt(String::from("int32 [mscorlib]System.Collections.ArrayList::get_Count()")));
+            code.push(CilOp::LdcI8(1)); code.push(CilOp::ConvI4);
+            code.push(CilOp::Sub);
+            code.push(CilOp::Callvirt(String::from("object [mscorlib]System.Collections.ArrayList::get_Item(int32)")));
+            code.push(CilOp::Castclass(String::from("int64[]")));
+            code.push(CilOp::LdcI8(1)); code.push(CilOp::ConvI4); code.push(CilOp::LdelemI8);
+            code.push(CilOp::Stloc(local_name(*r)));
+            code.push(CilOp::Br(done.clone()));
+            code.push(CilOp::Label(empty));
+            code.push(CilOp::LdcI8(0)); code.push(CilOp::Stloc(local_name(*r)));
+            code.push(CilOp::Label(done));
+        }
         other => return Err(format!("ssa-clr: instruction {:?} unsupported", other)),
     }
     Ok(())
@@ -1029,5 +1124,23 @@ mod locals_tests {
         assert!(il.contains("newarr int64"), "{il}");
         assert!(il.contains("ldelem.i8"), "{il}");
         assert!(il.contains("stelem.i8"), "{il}");
+    }
+}
+
+#[cfg(test)]
+mod messaging_tests {
+    use super::*;
+    use easy_lang_ir::{FnBuilder, ProgramBuilder};
+    #[test]
+    fn lowers_send_receive() {
+        let mut pb = ProgramBuilder::new();
+        let mut b = FnBuilder::new("main", &[]);
+        let tag = b.const_i64(1); let val = b.const_i64(42);
+        b.send_msg(tag, val);
+        let g = b.recv_tag(tag); b.print(g);
+        let z = b.const_i64(0); b.ret(z); pb.add(b.finish());
+        let p = pb.build().unwrap();
+        let out = lower_to_clr(&p).map(|c| c.to_il()).expect("lower");
+        assert!(out.contains("ArrayList"), "{out}");
     }
 }

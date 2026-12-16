@@ -135,7 +135,7 @@ pub fn lower_to_jvm(p0: &Program) -> Result<JvmClass, String> {
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) => {}
                     other => {
                         return Err(format!(
                             "ssa-jvm: instruction {:?} not supported on the JVM backend",
@@ -188,13 +188,33 @@ pub fn lower_to_jvm(p0: &Program) -> Result<JvmClass, String> {
     entry.code.push(JOp::Return);
     methods.push(entry);
 
+    let uses_msg = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i|
+        matches!(i, Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..)))));
+    let mut static_fields = alloc::vec![
+        (String::from("excPending"), String::from("J")),
+        (String::from("excTag"), String::from("Ljava/lang/String;")),
+    ];
+    if uses_msg {
+        static_fields.push((String::from("mailbox"), String::from("Ljava/util/ArrayList;")));
+        methods.push(JvmMethod {
+            name: String::from("<clinit>"),
+            desc: String::from("()V"),
+            is_static: true,
+            max_locals: 1,
+            max_stack: 2,
+            code: alloc::vec![
+                JOp::New(String::from("java/util/ArrayList")),
+                JOp::DupRef,
+                JOp::InvokeSpecial(String::from("java/util/ArrayList"), String::from("<init>"), String::from("()V")),
+                JOp::PutStatic(String::from(CLASS_NAME), String::from("mailbox"), String::from("Ljava/util/ArrayList;")),
+                JOp::Return,
+            ],
+        });
+    }
     Ok(JvmClass {
         name: String::from(CLASS_NAME),
         super_name: String::from(OBJECT),
-        static_fields: alloc::vec![
-            (String::from("excPending"), String::from("J")),
-            (String::from("excTag"), String::from("Ljava/lang/String;")),
-        ],
+        static_fields,
         methods,
     })
 }
@@ -263,6 +283,9 @@ fn lower_func(f: &Func, fi: usize, field_index: &alloc::collections::BTreeMap<St
     alloc.reserve((max_phi as u16) * 2 + 4);
     let scratch_ref_base = alloc.next();
     alloc.reserve(max_phi as u16 + 4);
+    // Two scratch longs for messaging (loop index / limit).
+    let msg_scratch = alloc.next();
+    alloc.reserve(4);
 
     let slot = |r: Reg| reg_slot[r as usize];
     let mut code: Vec<JOp> = Vec::new();
@@ -290,7 +313,7 @@ fn lower_func(f: &Func, fi: usize, field_index: &alloc::collections::BTreeMap<St
     for (bi, b) in f.blocks.iter().enumerate() {
         code.push(JOp::Label(block_label(bi)));
         for ins in &b.insts {
-            lower_inst(&mut code, ins, &slot, &is_str, &is_actually_str, &is_bool, &is_i32, &is_f64, field_index, arities, fn_rets)?;
+            lower_inst(&mut code, ins, &slot, &is_str, &is_actually_str, &is_bool, &is_i32, &is_f64, field_index, arities, fn_rets, msg_scratch)?;
         }
         // Terminator.
         match &b.term {
@@ -526,6 +549,7 @@ fn lower_inst(
     field_index: &alloc::collections::BTreeMap<String, u32>,
     arities: &[usize],
     fn_rets: &[Ty],
+    msg_scratch: u16,
 ) -> Result<(), String> {
     match ins {
         Inst::I64(r, v) => {
@@ -1249,6 +1273,67 @@ fn lower_inst(
             code.push(JOp::Load(slot(*val)));
             code.push(JOp::Lastore);
         }
+        Inst::SendMsg(tag, val) => {
+            // mailbox.add(new long[]{tag, val})
+            code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("mailbox"), String::from("Ljava/util/ArrayList;")));
+            code.push(JOp::Const(2)); code.push(JOp::L2I); code.push(JOp::NewArrayLong);
+            code.push(JOp::DupRef); code.push(JOp::Const(0)); code.push(JOp::L2I); code.push(JOp::Load(slot(*tag))); code.push(JOp::Lastore);
+            code.push(JOp::DupRef); code.push(JOp::Const(1)); code.push(JOp::L2I); code.push(JOp::Load(slot(*val))); code.push(JOp::Lastore);
+            code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("add"), String::from("(Ljava/lang/Object;)Z")));
+            code.push(JOp::PopInt);
+        }
+        Inst::RecvTag(r, tag) => {
+            let top = format!("mb_top_{}", r);
+            let next = format!("mb_next_{}", r);
+            let done = format!("mb_done_{}", r);
+            // r defaults to 0; limit = mailbox.size(); i = 0
+            code.push(JOp::Const(0)); code.push(JOp::Store(slot(*r)));
+            code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("mailbox"), String::from("Ljava/util/ArrayList;")));
+            code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("size"), String::from("()I")));
+            code.push(JOp::I2L); code.push(JOp::Store(msg_scratch + 2));
+            code.push(JOp::Const(0)); code.push(JOp::Store(msg_scratch));
+            code.push(JOp::Label(top.clone()));
+            code.push(JOp::Load(msg_scratch)); code.push(JOp::Load(msg_scratch + 2));
+            code.push(JOp::LCmp); code.push(JOp::IfGe(done.clone()));
+            // msg = get(i); if msg[0]==tag -> remove(i), r = msg[1], goto done
+            code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("mailbox"), String::from("Ljava/util/ArrayList;")));
+            code.push(JOp::Load(msg_scratch)); code.push(JOp::L2I);
+            code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("get"), String::from("(I)Ljava/lang/Object;")));
+            code.push(JOp::Checkcast(String::from("[J")));
+            code.push(JOp::Const(0)); code.push(JOp::L2I); code.push(JOp::Laload); // msg[0], array consumed
+            code.push(JOp::Load(slot(*tag))); code.push(JOp::LCmp);
+            code.push(JOp::IfNe(next.clone()));
+            code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("mailbox"), String::from("Ljava/util/ArrayList;")));
+            code.push(JOp::Load(msg_scratch)); code.push(JOp::L2I);
+            code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("remove"), String::from("(I)Ljava/lang/Object;")));
+            code.push(JOp::Checkcast(String::from("[J")));
+            code.push(JOp::Const(1)); code.push(JOp::L2I); code.push(JOp::Laload); // msg[1]
+            code.push(JOp::Store(slot(*r)));
+            code.push(JOp::Goto(done.clone()));
+            code.push(JOp::Label(next));
+            code.push(JOp::Load(msg_scratch)); code.push(JOp::Const(1)); code.push(JOp::LAdd); code.push(JOp::Store(msg_scratch));
+            code.push(JOp::Goto(top));
+            code.push(JOp::Label(done));
+        }
+        Inst::RecvAny(r) => {
+            let empty = format!("mba_empty_{}", r);
+            let done = format!("mba_done_{}", r);
+            code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("mailbox"), String::from("Ljava/util/ArrayList;")));
+            code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("size"), String::from("()I")));
+            code.push(JOp::IfEq(empty.clone()));
+            code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("mailbox"), String::from("Ljava/util/ArrayList;")));
+            code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("mailbox"), String::from("Ljava/util/ArrayList;")));
+            code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("size"), String::from("()I")));
+            code.push(JOp::IConst1); code.push(JOp::IXor);
+            code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("remove"), String::from("(I)Ljava/lang/Object;")));
+            code.push(JOp::Checkcast(String::from("[J")));
+            code.push(JOp::Const(1)); code.push(JOp::L2I); code.push(JOp::Laload); // msg[1]
+            code.push(JOp::Store(slot(*r)));
+            code.push(JOp::Goto(done.clone()));
+            code.push(JOp::Label(empty));
+            code.push(JOp::Const(0)); code.push(JOp::Store(slot(*r)));
+            code.push(JOp::Label(done));
+        }
         other => return Err(format!("ssa-jvm: instruction {:?} unsupported", other)),
     }
     Ok(())
@@ -1341,5 +1426,23 @@ mod locals_tests {
         assert!(j.contains("newarray long"), "{j}");
         assert!(j.contains("laload"), "{j}");
         assert!(j.contains("lastore"), "{j}");
+    }
+}
+
+#[cfg(test)]
+mod messaging_tests {
+    use super::*;
+    use easy_lang_ir::{FnBuilder, ProgramBuilder};
+    #[test]
+    fn lowers_send_receive() {
+        let mut pb = ProgramBuilder::new();
+        let mut b = FnBuilder::new("main", &[]);
+        let tag = b.const_i64(1); let val = b.const_i64(42);
+        b.send_msg(tag, val);
+        let g = b.recv_tag(tag); b.print(g);
+        let z = b.const_i64(0); b.ret(z); pb.add(b.finish());
+        let p = pb.build().unwrap();
+        let out = lower_to_jvm(&p).map(|c| c.to_jasmin()).expect("lower");
+        assert!(out.contains("mailbox"), "{out}");
     }
 }

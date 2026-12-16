@@ -160,6 +160,16 @@ fn diff_python() {
         "def sq(x):\n    return x * x\ndef apply(f, x):\n    return f(x)\ndef main():\n    print(apply(sq, 7))\n",
         "def sq(x): return x*x\ndef ap(f, x): return f(x)\nprint(ap(sq, 7))\n",
         "python3", &[], "py", "higher-order");
+    // string method `s.upper()` => HI
+    check("pyomo",
+        "def main():\n    s = \"hi\"\n    print(s.upper())\n",
+        "s = \"hi\"\nprint(s.upper())\n",
+        "python3", &[], "py", "str-method");
+    // list method `xs.append(3)` then index => 3
+    check("pyomo",
+        "def main():\n    xs = [1, 2]\n    xs.append(3)\n    print(xs[2])\n",
+        "xs = [1, 2]\nxs.append(3)\nprint(xs[2])\n",
+        "python3", &[], "py", "list-append");
 }
 
 // ---------------------------------------------------------------------------------------------

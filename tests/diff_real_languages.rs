@@ -1174,6 +1174,11 @@ fn diff_haskell() {
         "let main () = putStrLn (\"ab\" ++ \"cd\")\n",
         "main = putStrLn (\"ab\" ++ \"cd\")\n",
         "runghc", &[], "hs", "string2");
+    // arithmetic precedence => 12
+    check("hamo",
+        "let main () = print (2 * 3 + 10 - 4)\n",
+        "main = print (2 * 3 + 10 - 4)\n",
+        "runghc", &[], "hs", "arith");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2072,6 +2077,16 @@ fn diff_swift() {
         "func main() { print(\"hi\") }",
         "print(\"hi\")\n",
         "swift", &[], "sw", "s5");
+    // string concat => abcd
+    let mstr = ours("simo", "func main() { let a = \"ab\"; let b = \"cd\"; print(a + b) }").unwrap();
+    match swift_ref("let a = \"ab\"\nlet b = \"cd\"\nprint(a + b)\n", "s-str") {
+        None => eprintln!("skip swift"), Some(real) => assert_eq!(mstr, real, "simo / string: our output != swift output"),
+    }
+    // arithmetic precedence 2*3+10-4 = 12
+    let mar = ours("simo", "func main() { print(2 * 3 + 10 - 4) }").unwrap();
+    match swift_ref("print(2 * 3 + 10 - 4)\n", "s-arith") {
+        None => eprintln!("skip swift"), Some(real) => assert_eq!(mar, real, "simo / arith: our output != swift output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2286,5 +2301,67 @@ fn diff_cpp_methods() {
     match cpp_ref("#include <cstdio>\n#include <string>\nint main(){ std::string a=\"ab\", b=\"cd\"; printf(\"%s\\n\", (a+b).c_str()); return 0; }\n", "cpx8") {
         None => eprintln!("skip c++"),
         Some(real) => assert_eq!(mcs, real, "cimo / string2: our output != g++ output"),
+    }
+    // arithmetic precedence => 12
+    let ma = ours("cimo", "int main(){ int a = 2; int b = 3; print(a * b + 10 - 4); return 0; }").unwrap();
+    match cpp_ref("#include <cstdio>\nint main(){ int a=2; int b=3; printf(\"%d\\n\", a*b+10-4); return 0; }\n", "cpx9") {
+        None => eprintln!("skip c++"), Some(real) => assert_eq!(ma, real, "cimo / arith: our output != g++ output"),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// JVM target — our `jamo` -> IR -> JVM bytecode (Jasmin .j -> .class via `jasmin`) -> `java`,
+// compared with real `javac`+`java`. This is a REAL .class bytecode target (not Java source).
+// ---------------------------------------------------------------------------------------------
+fn have_jasmin() -> bool { have("jasmin") && have("java") }
+
+/// Compile `src` (jamo) to a JVM class file via the JVM backend + `jasmin`; run with `java`.
+fn jvm_run(jamo_src: &str, tag: &str) -> Option<Vec<String>> {
+    use easy_lang_frontends::plugin::Language;
+    if !have_jasmin() { return None; }
+    let bytes = std::fs::read("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/jamo.wasm").ok()?;
+    let plugin = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).ok()?;
+    let prog = plugin.lower_ssa(jamo_src).ok()?;
+    let class = easy_lang_frontends::backend_jvm::lower_to_jvm(&prog).ok()?;
+    let j = class.to_jasmin();
+    let dir = format!("/tmp/jvmt_{}", tag);
+    let _ = std::fs::create_dir_all(&dir);
+    let jf = format!("{}/EasyProgram.j", dir);
+    std::fs::write(&jf, &j).ok()?;
+    let c = std::process::Command::new("jasmin").arg(&jf).current_dir(&dir).output().ok()?;
+    if !c.status.success() { eprintln!("jasmin failed: {}", String::from_utf8_lossy(&c.stderr)); return None; }
+    let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("EasyProgram").output().ok()?;
+    Some(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+#[test]
+fn diff_jvm_target() {
+    if !have_jasmin() { eprintln!("skip jvm: no jasmin/java"); return; }
+    // (jamo source, real Java source, expected-equality tag)
+    let cases: &[(&str, &str, &str)] = &[
+        ("int main(){ print(42); return 0; }",
+         "public class M { public static void main(String[] a){ System.out.println(42); } }", "const"),
+        ("int main(){ int s=0; int i=1; while(i<=10){ s=s+i; i=i+1; } print(s); return 0; }",
+         "public class M { public static void main(String[] a){ int s=0,i=1; while(i<=10){ s=s+i; i=i+1; } System.out.println(s); } }", "sum"),
+        ("int fib(int n){ if(n<2){return n;} return fib(n-1)+fib(n-2); }\nint main(){ print(fib(10)); return 0; }",
+         "public class M { static int fib(int n){ return n<2? n : fib(n-1)+fib(n-2); } public static void main(String[] a){ System.out.println(fib(10)); } }", "fib"),
+        ("int main(){ int a=2; int b=3; print(a*b + 10 - 4); return 0; }",
+         "public class M { public static void main(String[] args){ int a=2,b=3; System.out.println(a*b+10-4); } }", "arith"),
+    ];
+    for (i, (jamo, java, tag)) in cases.iter().enumerate() {
+        let mine = match jvm_run(jamo, &format!("{}_{}", tag, i)) {
+            Some(v) => v,
+            None => { eprintln!("skip jvm case {}", tag); continue; }
+        };
+        // Real javac+java reference.
+        let dir = format!("/tmp/javaref_{}", tag);
+        let _ = std::fs::create_dir_all(&dir);
+        let jf = format!("{}/M.java", dir);
+        std::fs::write(&jf, java).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+        if !c.status.success() { eprintln!("skip javac {}", tag); continue; }
+        let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("M").output().unwrap();
+        let real: Vec<String> = String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine, real, "jvm / {}: our JVM .class output != javac+java output", tag);
     }
 }

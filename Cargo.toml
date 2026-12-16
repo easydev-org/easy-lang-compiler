@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/easy-lang-ir", "crates/easy-lang-abi", "crates/easy-lang-runtime", "crates/easy-lang-backend-core", "crates/easy-lang-backends", "crates/easy-backend-js"]
+members = ["crates/easy-lang-ir", "crates/easy-lang-abi", "crates/easy-lang-runtime", "crates/easy-lang-backend-core", "crates/easy-lang-backends", "crates/easy-backend-js", "crates/easy-lang-jvm-ir", "crates/easy-backend-jvm"]
 # The wasm plugins + example are independent crates (their own target/build); keep them out.
 exclude = ["sdk/lang0000-plugin", "sdk/lang0001-plugin", "sdk/lang0002-plugin", "sdk/lang0003-plugin", "sdk/lang0004-plugin", "sdk/example-calc", "sdk/easy-lang-sdk"]
 
@@ -25,5 +25,6 @@ easy-lang-ir = { version = "0.1.0", path = "crates/easy-lang-ir" }
 easy-lang-abi = { version = "0.1.0", path = "crates/easy-lang-abi" }
 easy-lang-runtime = { version = "0.1.0", path = "crates/easy-lang-runtime" }
 easy-lang-backends = { version = "0.1.0", path = "crates/easy-lang-backends" }
+easy-backend-jvm = { version = "0.1.0", path = "crates/easy-backend-jvm" }
 easy-lang-backend-core = { version = "0.1.0", path = "crates/easy-lang-backend-core" }
 wasmi = { version = "2.0.6", default-features = false, features = ["validate", "libm", "auto-dispatch"] }

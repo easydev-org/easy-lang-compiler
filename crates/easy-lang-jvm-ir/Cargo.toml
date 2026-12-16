@@ -1,0 +1,13 @@
+[package]
+name = "easy-lang-jvm-ir"
+version = "0.1.0"
+edition = "2021"
+description = "JVM-target IR: a small stack-machine IL plus a Jasmin (.class assembly) serializer"
+license = "MIT"
+repository = "https://github.com/easydev-org/easy-lang-compiler"
+
+[lib]
+name = "easy_lang_jvm_ir"
+path = "src/lib.rs"
+
+[dependencies]

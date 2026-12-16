@@ -1,0 +1,246 @@
+//! **JVM-target IR** — a small stack-machine instruction set that the canonical
+//! `easy_lang_ir::Program` is lowered into *once* (`easy-backend-jvm::lower_to_jvm`), then
+//! serialised to Jasmin `.class` assembly by [`JvmClass::to_jasmin`].
+//!
+//! Layering (mirrors how the native side is structured):
+//!
+//! ```text
+//!   easy-lang-ir (canonical SSA)
+//!          │  lower (once)
+//!          ▼
+//!   easy-lang-jvm-ir  (JvmClass / JvmMethod / JOp)  ← pure data, unit-testable
+//!          │  to_jasmin()  (mechanical)
+//!          ▼
+//!   Jasmin .j text  ──jasmin──▶  .class bytecode
+//! ```
+//!
+//! Modelling choices: the canonical IR is i64-centric, so every value is a JVM `long` and every
+//! `Reg` becomes a JVM local slot. `long` occupies **two** local slots, which is why slot numbers
+//! are assigned by a small allocator rather than equal to the register number.
+#![no_std]
+#![allow(dead_code)]
+
+extern crate alloc;
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+/// A JVM operand — the abstract mapping of IR registers to JVM locals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Operand {
+    /// A local variable slot (holds a `long`). Assigned by [`SlotAlloc`].
+    Local(u16),
+    /// An immediate `long` constant.
+    Imm(i64),
+}
+
+/// One stack-machine operation. Deliberately small: just what the i64 subset of the canonical IR
+/// needs. Anything else is a hard error during lowering (never a silent miscompile).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JOp {
+    /// Push a `long` constant (`ldc2_w`).
+    Const(i64),
+    /// `lload slot` — push local `long`.
+    Load(u16),
+    /// `lstore slot` — pop into local.
+    Store(u16),
+    /// Pop a `long` and discard it (`lpop`).
+    Pop,
+    /// `dup2` (long is two slots).
+    Dup,
+    /// Binary long arithmetic: add/sub/mul/div/rem/and/or/xor/shl/shr.
+    LAdd,
+    LSub,
+    LMul,
+    LDiv,
+    LRem,
+    LAnd,
+    LOr,
+    LXor,
+    LShl,
+    LShr,
+    /// `lneg`.
+    LNeg,
+    /// Compare two longs, push int -1/0/1 (`lcmp`).
+    LCmp,
+    /// Push int constants (`iconst_0` / `iconst_1`).
+    IConst0,
+    IConst1,
+    /// `i2l`.
+    I2L,
+    /// `l2i`.
+    L2I,
+    /// Conditional branch on an `int` on the stack.
+    IfEq(String),
+    IfNe(String),
+    IfLt(String),
+    IfLe(String),
+    IfGt(String),
+    IfGe(String),
+    /// Unconditional branch.
+    Goto(String),
+    /// Define a label at this position.
+    Label(String),
+    /// Invoke a static method `class/name(desc)` — the descriptor ends with `)J` for value calls.
+    InvokeStatic(String, String, String),
+    /// Invoke a virtual method.
+    InvokeVirtual(String, String, String),
+    /// Read a static field.
+    GetStatic(String, String, String),
+    /// Return a `long`.
+    LReturn,
+    /// Return `void`.
+    Return,
+}
+
+/// A method in the JVM-target IR.
+#[derive(Clone, Debug)]
+pub struct JvmMethod {
+    pub name: String,
+    /// JVM descriptor, e.g. `(JJ)J`.
+    pub desc: String,
+    pub is_static: bool,
+    pub max_locals: u16,
+    pub max_stack: u16,
+    pub code: Vec<JOp>,
+}
+
+/// A class in the JVM-target IR.
+#[derive(Clone, Debug)]
+pub struct JvmClass {
+    /// Internal name, e.g. `EasyProgram`.
+    pub name: String,
+    /// Superclass internal name, e.g. `java/lang/Object`.
+    pub super_name: String,
+    pub methods: Vec<JvmMethod>,
+}
+
+impl JvmClass {
+    /// Serialise to Jasmin (`.j`) assembly text. This is mechanical: one line (or label) per op.
+    pub fn to_jasmin(&self) -> String {
+        let mut out = String::new();
+        out.push_str(&format!(".class public {}\n", self.name));
+        out.push_str(&format!(".super {}\n", self.super_name));
+        for m in &self.methods {
+            out.push('\n');
+            let acc = if m.is_static { "public static" } else { "public" };
+            out.push_str(&format!(".method {acc} {}{}\n", m.name, m.desc));
+            out.push_str(&format!("    .limit stack {}\n", m.max_stack));
+            out.push_str(&format!("    .limit locals {}\n", m.max_locals));
+            for op in &m.code {
+                match op {
+                    // Labels must be flush-left in Jasmin.
+                    JOp::Label(_) => { out.push_str(&jasmin_op(op)); out.push('\n'); }
+                    _ => { out.push_str("    "); out.push_str(&jasmin_op(op)); out.push('\n'); }
+                }
+            }
+            out.push_str(".end method\n");
+        }
+        out
+    }
+}
+
+/// Render one [`JOp`] as Jasmin assembly. Labels are emitted flush-left, like `jasmin` expects.
+fn jasmin_op(op: &JOp) -> String {
+    match op {
+        JOp::Const(v) => format!("ldc2_w {v}"),
+        JOp::Load(s) => format!("lload {s}"),
+        JOp::Store(s) => format!("lstore {s}"),
+        JOp::Pop => "pop2".to_string(),
+        JOp::Dup => "dup2".to_string(),
+        JOp::LAdd => "ladd".to_string(),
+        JOp::LSub => "lsub".to_string(),
+        JOp::LMul => "lmul".to_string(),
+        JOp::LDiv => "ldiv".to_string(),
+        JOp::LRem => "lrem".to_string(),
+        JOp::LAnd => "land".to_string(),
+        JOp::LOr => "lor".to_string(),
+        JOp::LXor => "lxor".to_string(),
+        JOp::LShl => "lshl".to_string(),
+        JOp::LShr => "lshr".to_string(),
+        JOp::LNeg => "lneg".to_string(),
+        JOp::LCmp => "lcmp".to_string(),
+        JOp::IConst0 => "iconst_0".to_string(),
+        JOp::IConst1 => "iconst_1".to_string(),
+        JOp::I2L => "i2l".to_string(),
+        JOp::L2I => "l2i".to_string(),
+        JOp::IfEq(l) => format!(" ifeq {l}"),
+        JOp::IfNe(l) => format!(" ifne {l}"),
+        JOp::IfLt(l) => format!(" iflt {l}"),
+        JOp::IfLe(l) => format!(" ifle {l}"),
+        JOp::IfGt(l) => format!(" ifgt {l}"),
+        JOp::IfGe(l) => format!(" ifge {l}"),
+        JOp::Goto(l) => format!(" goto {l}"),
+        JOp::Label(l) => format!("{l}:"),
+        JOp::InvokeStatic(c, n, d) => format!("invokestatic {c}/{n}{d}"),
+        JOp::InvokeVirtual(c, n, d) => format!("invokevirtual {c}/{n}{d}"),
+        JOp::GetStatic(c, n, d) => format!("getstatic {c}/{n} {d}"),
+        JOp::LReturn => "lreturn".to_string(),
+        JOp::Return => "return".to_string(),
+    }
+}
+
+/// Allocates JVM local slots aware that a `long` occupies **two** slots.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SlotAlloc {
+    next: u16,
+}
+
+impl SlotAlloc {
+    pub fn new() -> Self {
+        SlotAlloc { next: 0 }
+    }
+    /// Reserve one `long` (two slots) and return its (even-or-odd) base slot.
+    pub fn alloc_long(&mut self) -> u16 {
+        let s = self.next;
+        self.next += 2;
+        s
+    }
+    /// Reserve space for a method argument or scratch slot of the given width.
+    pub fn reserve(&mut self, slots: u16) {
+        self.next += slots;
+    }
+    pub fn next(&self) -> u16 {
+        self.next
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slot_allocator_doubles_for_longs() {
+        let mut a = SlotAlloc::new();
+        assert_eq!(a.alloc_long(), 0);
+        assert_eq!(a.alloc_long(), 2);
+        assert_eq!(a.next(), 4);
+    }
+
+    #[test]
+    fn jasmin_text_has_labels_flush_left() {
+        let c = JvmClass {
+            name: "T".into(),
+            super_name: "java/lang/Object".into(),
+            methods: alloc::vec![JvmMethod {
+                name: "main".into(),
+                desc: "([Ljava/lang/String;)V".into(),
+                is_static: true,
+                max_locals: 1,
+                max_stack: 3,
+                code: alloc::vec![
+                    JOp::GetStatic("java/lang/System".into(), "out".into(), "Ljava/io/PrintStream;".into()),
+                    JOp::Const(42),
+                    JOp::InvokeVirtual("java/io/PrintStream".into(), "println".into(), "(J)V".into()),
+                    JOp::Return,
+                ],
+            }],
+        };
+        let j = c.to_jasmin();
+        assert!(j.contains(".class public T"));
+        assert!(j.contains("invokestatic") == false);
+        assert!(j.contains("ldc2_w 42"));
+        assert!(j.contains(".limit stack 3"));
+    }
+}

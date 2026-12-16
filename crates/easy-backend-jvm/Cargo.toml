@@ -1,0 +1,16 @@
+[package]
+name = "easy-backend-jvm"
+version = "0.1.0"
+edition = "2021"
+description = "JVM bytecode (.class) generator for the easy-lang SSA IR"
+license = "MIT"
+repository = "https://github.com/easydev-org/easy-lang-compiler"
+
+[lib]
+name = "easy_backend_jvm"
+path = "src/lib.rs"
+
+[dependencies]
+easy-lang-ir = { version = "0.1.0", path = "../easy-lang-ir" }
+easy-lang-backend-core = { version = "0.1.0", path = "../easy-lang-backend-core" }
+easy-lang-jvm-ir = { version = "0.1.0", path = "../easy-lang-jvm-ir" }

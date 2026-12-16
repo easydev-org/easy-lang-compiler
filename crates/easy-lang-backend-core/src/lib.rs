@@ -38,6 +38,9 @@ pub enum Output {
     Wasm,
     /// JavaScript source (`.js`) — runs in any JS engine / browser.
     Js,
+    /// JVM `.class` bytecode. The backend emits Jasmin `.j` assembly; `jasmin` produces the
+    /// `.class` file. (Appended at the END for tag stability.)
+    Jvm,
 }
 
 /// How a backend executes / is deployed.

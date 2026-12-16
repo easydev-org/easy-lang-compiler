@@ -130,6 +130,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "easy-backend-jvm"
+version = "0.1.0"
+dependencies = [
+ "easy-lang-backend-core",
+ "easy-lang-ir",
+ "easy-lang-jvm-ir",
+]
+
+[[package]]
 name = "easy-elf"
 version = "0.1.0"
 
@@ -154,6 +163,7 @@ dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
  "easy-backend-js",
+ "easy-backend-jvm",
  "easy-elf",
  "easy-lang-backend-core",
  "easy-lang-ir",
@@ -164,6 +174,7 @@ dependencies = [
 name = "easy-lang-frontends"
 version = "0.1.0"
 dependencies = [
+ "easy-backend-jvm",
  "easy-elf",
  "easy-lang-abi",
  "easy-lang-backend-core",
@@ -180,6 +191,10 @@ dependencies = [
  "postcard",
  "serde",
 ]
+
+[[package]]
+name = "easy-lang-jvm-ir"
+version = "0.1.0"
 
 [[package]]
 name = "easy-lang-runtime"

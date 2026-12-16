@@ -636,6 +636,11 @@ fn diff_php() {
         "function add($a, $b) { return $a + $b; }\nfunction sq($x) { return $x * $x; }\nfunction main() { echo sq(add(2, 3)); }",
         "<?php function add($a,$b){return $a+$b;} function sq($x){return $x*$x;} echo sq(add(2,3)), \"\\n\";\n",
         "php", &[], "php", "compose");
+    // string concatenation with `.` => abcd
+    check("phamo",
+        "function main() { $a = \"ab\"; $b = \"cd\"; echo $a . $b; }",
+        "<?php $a=\"ab\"; $b=\"cd\"; echo $a . $b, \"\\n\";\n",
+        "php", &[], "php", "concat");
 }
 
 // ---------------------------------------------------------------------------------------------

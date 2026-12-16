@@ -2438,6 +2438,9 @@ fn diff_jvm_target() {
         // class getter/setter with mutable field state
         ("class Box { int v; int get(){ return this.v; } void set(int x){ this.v = x; } } int main(){ Box b = new Box(); b.set(42); print(b.get()); return 0; }",
          "public class M { static class Box { int v; int get(){ return v; } void set(int x){ v = x; } } public static void main(String[] a){ Box b=new Box(); b.set(42); System.out.println(b.get()); } }", "getset"),
+        // compound assignment + increment/decrement + boolean print
+        ("int main(){ int x=10; x+=5; x-=3; x*=2; x++; System.out.println(x); System.out.println(x>20); return 0; }",
+         "public class M { public static void main(String[] a){ int x=10; x+=5; x-=3; x*=2; x++; System.out.println(x); System.out.println(x>20); } }", "compound-inc-bool"),
     ];
     for (i, (jamo, java, tag)) in cases.iter().enumerate() {
         let mine = match jvm_run(jamo, &format!("{}_{}", tag, i)) {

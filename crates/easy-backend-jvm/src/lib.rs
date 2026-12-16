@@ -220,6 +220,7 @@ fn lower_func(f: &Func, fi: usize, field_index: &alloc::collections::BTreeMap<St
     let reg_types: Vec<Ty> = f.types.clone();
     let is_str = |r: Reg| reg_is_ref[r as usize];           // "is a reference slot"
     let is_actually_str = |r: Reg| reg_types[r as usize] == Ty::Str;
+    let is_bool = |r: Reg| reg_types[r as usize] == Ty::Bool;
     // Scratch regions for phi staging: one long-scratch cursor (2 slots each) and one
     // ref-scratch cursor (1 slot each), sized to the largest edge.
     let max_phi = f
@@ -263,7 +264,7 @@ fn lower_func(f: &Func, fi: usize, field_index: &alloc::collections::BTreeMap<St
     for (bi, b) in f.blocks.iter().enumerate() {
         code.push(JOp::Label(block_label(bi)));
         for ins in &b.insts {
-            lower_inst(&mut code, ins, &slot, &is_str, &is_actually_str, field_index, arities)?;
+            lower_inst(&mut code, ins, &slot, &is_str, &is_actually_str, &is_bool, field_index, arities)?;
         }
         // Terminator.
         match &b.term {
@@ -432,6 +433,7 @@ fn lower_inst(
     slot: &impl Fn(Reg) -> u16,
     is_ref: &impl Fn(Reg) -> bool,
     is_str: &impl Fn(Reg) -> bool,
+    is_bool: &impl Fn(Reg) -> bool,
     field_index: &alloc::collections::BTreeMap<String, u32>,
     arities: &[usize],
 ) -> Result<(), String> {
@@ -608,6 +610,22 @@ fn lower_inst(
                 ));
             } else if is_ref(*reg) {
                 return Err(format!("ssa-jvm: printing an aggregate <{}> unsupported", reg));
+            } else if is_bool(*reg) {
+                // Java PrintStream.println(boolean) prints true/false: convert 0/1 -> boolean.
+                code.push(JOp::Load(slot(*reg)));
+                code.push(JOp::Const(0));
+                code.push(JOp::LCmp);
+                code.push(JOp::IfNe(format!("bool_true_{}", reg)));
+                code.push(JOp::IConst0);
+                code.push(JOp::Goto(format!("bool_done_{}", reg)));
+                code.push(JOp::Label(format!("bool_true_{}", reg)));
+                code.push(JOp::IConst1);
+                code.push(JOp::Label(format!("bool_done_{}", reg)));
+                code.push(JOp::InvokeVirtual(
+                    String::from(PRINT_STREAM),
+                    String::from("println"),
+                    String::from("(Z)V"),
+                ));
             } else {
                 code.push(JOp::Load(slot(*reg)));
                 code.push(JOp::InvokeVirtual(

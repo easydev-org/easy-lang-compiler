@@ -1192,6 +1192,12 @@ fn diff_kotlin() {
         None => eprintln!("skip kotlin"),
         Some(real) => assert_eq!(mine14, real, "komo / exception-subtype: our output != kotlin output"),
     }
+    // collection builder: mutableListOf(3,1,4) for-sum (8) + size (3)
+    let mine15 = ours("komo", "fun main() { val xs = mutableListOf(3, 1, 4); var s = 0; var i = 0; while (i < xs.size) { s = s + xs[i]; i = i + 1 }; println(s); println(xs.size) }").unwrap();
+    match kotlin_ref("fun main() { val xs = mutableListOf(3, 1, 4); var s = 0; for (x in xs) { s = s + x }; println(s); println(xs.size) }\n", "k15") {
+        None => eprintln!("skip kotlin"),
+        Some(real) => assert_eq!(mine15, real, "komo / collection-builder: our output != kotlin output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1581,6 +1587,12 @@ fn diff_csharp() {
     match csharp_ref("class Counter { int n; public void inc(){ n=n+1; } public int get(){ return n; } }\nclass P { static void Main(){ Counter c=new Counter(); c.inc(); c.inc(); c.inc(); System.Console.WriteLine(c.get()); } }\n", "cs16") {
         None => eprintln!("skip c#"),
         Some(real) => assert_eq!(ms12, real, "chamo / mutable-object: our output != C# output"),
+    }
+    // generic collection API: List<int> Add/Count/index => 8
+    let ms13 = ours("chamo", "int main(){ List<int> xs = new List<int>(); xs.Add(3); xs.Add(1); xs.Add(4); int s = 0; for (int i = 0; i < xs.Count; i = i + 1) { s = s + xs[i]; } print(s); return 0; }").unwrap();
+    match csharp_ref("using System.Collections.Generic;\nclass P { static void Main(){ var xs = new List<int>(); xs.Add(3); xs.Add(1); xs.Add(4); int s=0; for(int i=0;i<xs.Count;i=i+1){ s=s+xs[i]; } System.Console.WriteLine(s); } }\n", "cs17") {
+        None => eprintln!("skip c#"),
+        Some(real) => assert_eq!(ms13, real, "chamo / generic-collection: our output != C# output"),
     }
 }
 

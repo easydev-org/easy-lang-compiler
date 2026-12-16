@@ -651,6 +651,16 @@ fn diff_php() {
         "function main() { $a = \"ab\"; $b = \"cd\"; echo $a . $b; }",
         "<?php $a=\"ab\"; $b=\"cd\"; echo $a . $b, \"\\n\";\n",
         "php", &[], "php", "concat");
+    // array + while sum => 8
+    check("phamo",
+        "function main() { $a = [3, 1, 4]; $s = 0; $i = 0; while ($i < 3) { $s = $s + $a[$i]; $i = $i + 1; } echo $s; }",
+        "<?php $a=[3,1,4]; $s=0; $i=0; while($i<3){$s=$s+$a[$i];$i=$i+1;} echo $s, \"\\n\";\n",
+        "php", &[], "php", "array-while");
+    // string output
+    check("phamo",
+        "function main() { echo \"hello\"; }",
+        "<?php echo \"hello\", \"\\n\";\n",
+        "php", &[], "php", "string2");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -969,6 +979,16 @@ fn diff_ocaml() {
         "let sign x = if x > 0 then 1 else if x < 0 then -1 else 0\n\nlet () = print_int (sign 5 + sign (-3) + sign 0)\n",
         "let sign x = if x > 0 then 1 else if x < 0 then -1 else 0\nlet () = print_int (sign 5 + sign (-3) + sign 0)\n",
         "ocaml", "ml", "nested-sign");
+    // string concatenation "ab" ^ "cd" => abcd
+    check_ml("ocamo",
+        "let () = print_string (\"ab\" ^ \"cd\")\n",
+        "let () = print_string (\"ab\" ^ \"cd\")\n",
+        "ocaml", "ml", "str-concat");
+    // three-function chain c (b (a 10)) = (10+1)*2-3 = 19
+    check_ml("ocamo",
+        "let a x = x + 1\n\nlet b x = x * 2\n\nlet c x = x - 3\n\nlet () = print_int (c (b (a 10)))\n",
+        "let a x = x + 1\nlet b x = x * 2\nlet c x = x - 3\nlet () = print_int (c (b (a 10)))\n",
+        "ocaml", "ml", "fn-chain");
 }
 
 // ---------------------------------------------------------------------------------------------

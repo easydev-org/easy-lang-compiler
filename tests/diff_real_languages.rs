@@ -631,6 +631,11 @@ fn diff_php() {
         "function main() { try { throw \"X\"; } catch (e) { echo 1; } echo 2; }",
         "<?php function main() { try { throw new Exception(\"X\"); } catch (Exception $e) { echo 1, \"\\n\"; } echo 2, \"\\n\"; } main();\n",
         "php", &[], "php", "try");
+    // multi-function composition sq(add(2,3)) = 25
+    check("phamo",
+        "function add($a, $b) { return $a + $b; }\nfunction sq($x) { return $x * $x; }\nfunction main() { echo sq(add(2, 3)); }",
+        "<?php function add($a,$b){return $a+$b;} function sq($x){return $x*$x;} echo sq(add(2,3)), \"\\n\";\n",
+        "php", &[], "php", "compose");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -939,6 +944,11 @@ fn diff_ocaml() {
         "module M = struct\nlet double x = x * 2\nend\n\nlet () = print_string \"double is M.double\"\n",
         "module M = struct let double x = x * 2 end\nlet () = print_string \"double is M.double\"\n",
         "ocaml", "ml", "module-string-safe");
+    // multi-function composition dbl (inc 20) = 42
+    check_ml("ocamo",
+        "let inc x = x + 1\n\nlet dbl x = x * 2\n\nlet () = print_int (dbl (inc 20))\n",
+        "let inc x = x + 1\nlet dbl x = x * 2\nlet () = print_int (dbl (inc 20))\n",
+        "ocaml", "ml", "compose2");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1406,6 +1416,12 @@ fn diff_crystal() {
     match crystal_ref("xs = [3, 1, 4]\ns = 0\nxs.each { |x| s = s + x }\nputs s\n", "c-each") {
         None => eprintln!("skip crystal"),
         Some(real) => assert_eq!(me, real, "crimo / each: our output != crystal output"),
+    }
+    // inline lambda `(->(x){..}).call(41)` bound then printed => 42
+    let mi = ours("crimo", "def main\n  r = (->(x) { x + 1 }).call(41)\n  puts r\nend\n").unwrap();
+    match crystal_ref("r = (->(x : Int32) { x + 1 }).call(41)\nputs r\n", "c-inline-lambda") {
+        None => eprintln!("skip crystal"),
+        Some(real) => assert_eq!(mi, real, "crimo / inline-lambda: our output != crystal output"),
     }
 }
 

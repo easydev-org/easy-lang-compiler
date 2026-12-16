@@ -1218,6 +1218,11 @@ fn diff_elixir() {
         "def main\n  x = 3.5\n  y = 2.0\n  IO.puts x + y\n  IO.puts 10.0 / 4.0\nend\n",
         "x = 3.5\ny = 2.0\nIO.puts x + y\nIO.puts 10.0 / 4.0\n",
         "elixir", &[], "exs", "float-arith");
+    // multi-clause lambda (pattern heads)
+    check("eximo",
+        "def main\n  f = fn 0 -> 100; n -> n * 2 end\n  IO.puts f(0)\n  IO.puts f(5)\nend\n",
+        "f = fn 0 -> 100; n -> n * 2 end\nIO.puts f.(0)\nIO.puts f.(5)\n",
+        "elixir", &[], "exs", "multi-clause-fn");
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -61,9 +61,6 @@ impl Backend for ClrBackend {
     fn tier(&self) -> Tier {
         Tier::Aot
     }
-    fn supports_program(&self, p: &Program) -> bool {
-        ssa_clr_supported(p)
-    }
     fn supported_features(&self) -> BTreeSet<Feature> {
         supported()
     }
@@ -72,6 +69,7 @@ impl Backend for ClrBackend {
         let asm = lower_to_clr(program)?;
         Ok(asm.to_il().into_bytes())
     }
+
 }
 
 fn supported() -> BTreeSet<Feature> {
@@ -101,7 +99,7 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Atomics,
         Feature::Generators,
         Feature::Syscall,
-        Feature::Fibers,
+        Feature::Coroutines,
     ]
     .into_iter()
     .collect()
@@ -155,7 +153,7 @@ pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
                     Inst::Builtin(_, easy_lang_ir::B::Append, _) => {}
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::GcCompact(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..) | Inst::GenNew(..) | Inst::GenStep(..) | Inst::Yield(..) | Inst::Syscall(..) | Inst::CtxSwitch(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::GcCompact(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..) | Inst::GenNew(..) | Inst::GenStep(..) | Inst::Yield(..) | Inst::Syscall(..) | Inst::SpawnTask(..) | Inst::Await(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -1173,6 +1171,19 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
         }
         Inst::Syscall(r, _args) => { code.push(CilOp::LdcI8(0)); code.push(CilOp::Stloc(local_name(*r))); }
         Inst::CtxSwitch(_save, _next) => {}
+        Inst::SpawnTask(r, fidx, args) => {
+            // Eager structured-concurrency model: run f(fidx,args) now; handle = its result.
+            for a in args { code.push(CilOp::Ldloc(local_name(*a))); }
+            let ps: Vec<&str> = args.iter().map(|a| clr_ty(types.get(*a as usize).copied().unwrap_or(Ty::I64))).collect();
+            code.push(CilOp::Call(format!("{0} {1}::f{2}({3})", clr_ty(fn_rets.get(*fidx as usize).copied().unwrap_or(Ty::I64)), ASSEMBLY, fidx, ps.join(", "))));
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::Await(r, h) => {
+            code.push(CilOp::Ldloc(local_name(*h))); code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::SpawnDyn(_, _, _) => {
+            return Err("ssa-clr: SpawnDyn (dynamic target) unsupported".into());
+        }
         other => return Err(format!("ssa-clr: instruction {:?} unsupported", other)),
     }
     Ok(())

@@ -29,9 +29,6 @@ impl Backend for BeamBackend {
     fn tier(&self) -> Tier {
         Tier::Aot
     }
-    fn supports_program(&self, p: &Program) -> bool {
-        ssa_beam_supported(p)
-    }
     fn supported_features(&self) -> BTreeSet<Feature> {
         supported()
     }
@@ -40,6 +37,7 @@ impl Backend for BeamBackend {
         let m = lower_to_beam(program)?;
         Ok(m.to_abstract_text().into_bytes())
     }
+
 }
 
 fn supported() -> BTreeSet<Feature> {
@@ -69,7 +67,7 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Atomics,
         Feature::Generators,
         Feature::Syscall,
-        Feature::Fibers,
+        Feature::Coroutines,
     ]
     .into_iter()
     .collect()
@@ -109,7 +107,7 @@ pub fn lower_to_beam(p0: &Program) -> Result<BeamModule, String> {
                     Inst::CollOp(..) => {}
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::GcCompact(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..) | Inst::GenNew(..) | Inst::GenStep(..) | Inst::Yield(..) | Inst::Syscall(..) | Inst::CtxSwitch(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::GcCompact(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..) | Inst::GenNew(..) | Inst::GenStep(..) | Inst::Yield(..) | Inst::Syscall(..) | Inst::SpawnTask(..) | Inst::Await(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -1082,6 +1080,18 @@ fn lower_inst_into(
         }
         Inst::Syscall(r, _args) => { val.insert(*r, Form::Integer(0)); }
         Inst::CtxSwitch(_save, _next) => {}
+        Inst::SpawnTask(r, fidx, args) => {
+            // Eager structured concurrency: run f(fidx,args) now; the handle carries its result.
+            let a: Vec<Form> = args.iter().map(|x| rd(val, *x)).collect::<Result<_, _>>()?;
+            val.insert(*r, Form::CallLocal(format!("f{}", fidx), a));
+        }
+        Inst::Await(r, h) => {
+            let e = rd(val, *h)?;
+            val.insert(*r, e);
+        }
+        Inst::SpawnDyn(_, _, _) => {
+            return Err("ssa-beam: SpawnDyn (dynamic target) unsupported".into());
+        }
         other => return Err(format!("ssa-beam: instruction {:?} unsupported", other)),
     }
     Ok(())

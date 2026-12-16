@@ -62,15 +62,34 @@ pub trait Backend {
     fn tier(&self) -> Tier {
         Tier::Aot
     }
-    /// Can this backend encode the whole program?
-    fn supports_program(&self, p: &Program) -> bool;
     /// Compile a program to this backend's bytes.
     fn compile(&self, program: &Program) -> Result<Vec<u8>, String>;
 
     /// The IR feature set this target can encode. Default: everything (a full backend). A partial
-    /// backend (e.g. the JS subset) overrides this so `can_compile`/`why_not` are exact.
+    /// backend (e.g. the JS subset) overrides this so the gate is exact. **This is the single
+    /// source of truth for "can this target encode that program"** — `supports_program`,
+    /// `can_compile` and `Backends::select` all derive from it, so a target's declared capabilities
+    /// and its actual behaviour cannot drift apart.
     fn supported_features(&self) -> alloc::collections::BTreeSet<Feature> {
         features::ALL_FEATURES.iter().copied().collect()
+    }
+
+    /// Can this backend encode the whole program? Derived from the feature-subset test plus an
+    /// optional finer instruction-level check. Concrete backends must NOT override this with their
+    /// own copy of the subset logic — override [`Self::check_instructions`] instead when a target
+    /// has constraints narrower than its coarse feature set (e.g. wasm rejects `NewAgg` even though
+    /// it broadly supports `Lists`).
+    fn supports_program(&self, p: &Program) -> bool {
+        let have = self.supported_features();
+        let want = features::program_features(p);
+        want.iter().all(|f| have.contains(f)) && self.check_instructions(p).is_none()
+    }
+
+    /// Optional fine-grained instruction check: `None` if the program is encodable, else a
+    /// human-readable reason. Default: no extra constraint. This is the ONE place a target may add
+    /// precision beyond its [`Self::supported_features`]; `supports_program`/`select` honour it.
+    fn check_instructions(&self, _p: &Program) -> Option<String> {
+        None
     }
 }
 

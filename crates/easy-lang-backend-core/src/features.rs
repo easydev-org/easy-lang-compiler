@@ -52,7 +52,10 @@ pub enum Feature {
     Memory,
     /// Atomic read-modify-write (`AtomicOp`).
     Atomics,
-    /// Fiber context switches (`CtxSwitch`).
+    /// **Stackful fibers** — a raw stack-pointer context switch (`CtxSwitch`). This is the
+    /// bare-metal mechanism (goroutine-like with a real stack); a managed VM cannot swap stack
+    /// pointers, so only the native target can encode it. (Distinct from `Coroutines`: the
+    /// stackless async/await model that maps everywhere.)
     Fibers,
     /// Mutable local slots / stack frames (`LocalAlloc/LocalGet/LocalSet`).
     Locals,
@@ -73,6 +76,12 @@ pub enum Feature {
     /// Exception raising / unwinding (`Raise/ExcPending/ExcTakeValue/ExcTakeTag`). A backend that
     /// cannot represent a pending exception must reject such programs rather than ignore them.
     Exceptions,
+    /// **Coroutines / async-await** (stackless) — `SpawnTask/Await/SpawnDyn`: start a computation
+    /// and join it. This is a *semantic* primitive each target maps onto its own model: JS
+    /// `Promise`/`async`, JVM virtual threads / an Executor, CLR `Task`, BEAM processes, native
+    /// threads. Unlike `Fibers` (a raw stack switch), it needs no control of the machine stack, so it
+    /// is available on every target. Appended at the END for tag stability.
+    Coroutines,
 }
 
 impl Feature {
@@ -96,7 +105,7 @@ impl Feature {
             Feature::Syscall => "syscall",
             Feature::Memory => "memory",
             Feature::Atomics => "atomics",
-            Feature::Fibers => "fibers",
+            Feature::Fibers => "stackful-fibers",
             Feature::Locals => "locals",
             Feature::Thunks => "thunks",
             Feature::ExternLink => "extern-link",
@@ -105,6 +114,7 @@ impl Feature {
             Feature::Handles => "handles",
             Feature::Compaction => "compaction",
             Feature::Exceptions => "exceptions",
+            Feature::Coroutines => "coroutines",
         }
     }
 }
@@ -133,14 +143,27 @@ fn classify(ins: &Inst, f: &mut BTreeSet<Feature>) {
         Inst::Call(..) => { f.insert(Feature::Call); }
         Inst::CallExtern(..) => { f.insert(Feature::Call); f.insert(Feature::ExternLink); }
         Inst::Builtin(..) => {
-            // Builtins span string/list/dict/scalar helper families; treat as the union of the
-            // collection/string families the backend must provide, plus scalar helpers.
+            // Builtins span string/list/dict/scalar helper families and the instruction carries no
+            // operand types, so we conservatively require the whole helper family. (A backend that
+            // implements the builtins already implements these.)
             f.insert(Feature::ScalarArith);
             f.insert(Feature::Strings);
             f.insert(Feature::Lists);
             f.insert(Feature::Dicts);
         }
-        Inst::CollOp(..) => { f.insert(Feature::Lists); f.insert(Feature::Dicts); f.insert(Feature::Strings); }
+        // CollOp is classified per-variant so a program that only measures a string (`Len`) does not
+        // get charged for dictionary support it never uses (which would be a false negative on
+        // dict-less targets). Lists/Dicts/Strings are only required by the ops that act on them.
+        Inst::CollOp(_, op, _) => {
+            use easy_lang_ir::CollOp::*;
+            match op {
+                NewList | Concat | ListGet | Slice => { f.insert(Feature::Lists); }
+                NewDict | DictGet | DictSet | DictRemove | DictGetOr => { f.insert(Feature::Dicts); }
+                // `Len` works on strings, lists and dicts; it only needs the string/list primitive,
+                // so it does not force Dicts.
+                Len => { f.insert(Feature::Strings); f.insert(Feature::Lists); }
+            }
+        }
         Inst::NewAgg(..) | Inst::AggGet(..) | Inst::AggSet(..) => { f.insert(Feature::Lists); }
         Inst::NewRec(..) | Inst::FieldGet(..) | Inst::FieldSet(..)
         | Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..)
@@ -152,8 +175,11 @@ fn classify(ins: &Inst, f: &mut BTreeSet<Feature>) {
             f.insert(Feature::Closures);
         }
         Inst::MakeThunk(..) | Inst::Force(..) => { f.insert(Feature::Thunks); }
-        Inst::Tick(..) | Inst::GenNew(..) | Inst::GenStep(..) | Inst::Yield(..) | Inst::SpawnTask(..) | Inst::Await(..)
-        | Inst::SpawnDyn(..) | Inst::Schedule(..) => { f.insert(Feature::Generators); }
+        Inst::Tick(..) | Inst::GenNew(..) | Inst::GenStep(..) | Inst::Yield(..) | Inst::Schedule(..) => {
+            f.insert(Feature::Generators);
+        }
+        // Stackless async/await (coroutine) — maps onto every target's own scheduler primitive.
+        Inst::SpawnTask(..) | Inst::Await(..) | Inst::SpawnDyn(..) => { f.insert(Feature::Coroutines); }
         Inst::SendMsg(..) | Inst::SendMsgTo(..) | Inst::RecvMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) => {
             f.insert(Feature::Messaging);
         }
@@ -162,6 +188,7 @@ fn classify(ins: &Inst, f: &mut BTreeSet<Feature>) {
             f.insert(Feature::Memory);
         }
         Inst::AtomicOp(..) => { f.insert(Feature::Atomics); }
+        // A raw stack-pointer switch is a *stackful fiber* (bare-metal only).
         Inst::CtxSwitch(..) => { f.insert(Feature::Fibers); }
         Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) => { f.insert(Feature::Locals); }
         Inst::RefNew(..) | Inst::RefGet(..) | Inst::RefSet(..) => { f.insert(Feature::Records); }
@@ -189,5 +216,5 @@ pub const ALL_FEATURES: &[Feature] = &[
     Feature::Maps, Feature::Closures, Feature::Generators, Feature::Messaging, Feature::Syscall,
     Feature::Memory, Feature::Atomics, Feature::Fibers, Feature::Locals, Feature::Thunks,
     Feature::ExternLink, Feature::TypeTags, Feature::StringLength, Feature::Handles,
-    Feature::Compaction, Feature::Exceptions,
+    Feature::Compaction, Feature::Exceptions, Feature::Coroutines,
 ];

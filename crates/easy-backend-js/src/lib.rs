@@ -39,9 +39,6 @@ impl Backend for JsBackend {
     fn tier(&self) -> Tier {
         Tier::Aot
     }
-    fn supports_program(&self, p: &Program) -> bool {
-        ssa_js_supported(p)
-    }
 
     /// The JS target's feature set: scalars, control flow, calls, print, strings, lists, dicts,
     /// records/objects, arrays, vectors, and maps. NOT: closures, generators, messaging, syscalls,
@@ -51,6 +48,7 @@ impl Backend for JsBackend {
             Feature::ScalarArith, Feature::ControlFlow, Feature::Call, Feature::Print,
             Feature::Strings, Feature::Lists, Feature::Dicts, Feature::Records,
             Feature::Arrays, Feature::Vectors, Feature::Maps, Feature::TypeTags, Feature::StringLength,
+            Feature::Coroutines,
         ].into_iter().collect()
     }
     fn compile(&self, program: &Program) -> Result<Vec<u8>, String> {
@@ -213,6 +211,16 @@ fn emit_inst(out: &mut String, f: &Func, ins: &Inst) -> Result<(), String> {
             out.push_str(&format!("{}r{} = f{}({});\n", ind, r, fi, a.join(", ")));
         }
         Inst::Print(a) => out.push_str(&format!("{}__print(r{});\n", ind, a)),
+        // Coroutines (stackless async/await). The IR uses a structured spawn+join; the portable,
+        // value-correct mapping is eager here (spawn runs the task body now, the handle carries its
+        // result, await joins) — identical semantics to the JVM/CLR/BEAM targets. A JS expression
+        // program is single-tick, so this is a real coroutine result, not an unresolved Promise.
+        Inst::SpawnTask(r, fi, args) => {
+            let a: Vec<String> = args.iter().map(|x| format!("r{}", x)).collect();
+            out.push_str(&format!("{}r{} = f{}({});\n", ind, r, fi, a.join(", ")));
+        }
+        Inst::Await(r, h) => out.push_str(&format!("{}r{} = r{}; /* join: task already evaluated (eager coroutine) */\n", ind, r, h)),
+        Inst::SpawnDyn(_, _, _) => return Err("easy-backend-js: SpawnDyn (dynamic target) unsupported".into()),
         // Aggregates (tuple/list values) -> JS arrays.
         Inst::NewAgg(r, vals) => {
             let a: Vec<String> = vals.iter().map(|x| format!("r{}", x)).collect();
@@ -472,7 +480,7 @@ pub fn ssa_js_supported(p: &Program) -> bool {
                 | Inst::VecOp(..) | Inst::MapOp(..)
                 | Inst::ArrOp(.., _, _)
                 | Inst::TyOf(..) | Inst::StrLenBytes(..) | Inst::StrCharCount(..)
-                | Inst::TruncI32(..)))
+                | Inst::TruncI32(..) | Inst::SpawnTask(..) | Inst::Await(..)))
         })
     })
 }

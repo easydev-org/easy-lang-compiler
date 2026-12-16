@@ -1018,7 +1018,7 @@ impl FnBuilder {
     }
     /// `dst = await(handle)` — run a task to completion, producing its result.
     pub fn await_task(&mut self, handle: Reg) -> Reg {
-        let r = self.fresh(Ty::Unit);
+        let r = self.fresh(Ty::I64);
         self.push(Inst::Await(r, handle));
         r
     }

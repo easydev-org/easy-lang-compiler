@@ -40,11 +40,14 @@ impl Backend for NativeSsaBackend {
     fn tier(&self) -> Tier {
         Tier::Aot
     }
-    fn supports_program(&self, _p: &Program) -> bool {
-        true
-    }
     fn compile(&self, program: &Program) -> Result<Vec<u8>, String> {
         crate::ssa_native::compile_program_elf(program)
+    }
+    /// Native (cranelift) supports every IR feature except exceptions: it has no cross-frame
+    /// pending-exception unwind, so `Raise/Exc*` programs are rejected rather than miscompiled.
+    fn supported_features(&self) -> alloc::collections::BTreeSet<easy_lang_backend_core::Feature> {
+        use easy_lang_backend_core::Feature::*;
+        easy_lang_backend_core::features::ALL_FEATURES.iter().copied().filter(|f| *f != Exceptions).collect()
     }
 }
 
@@ -60,9 +63,6 @@ impl Backend for WasmSsaBackend {
     fn tier(&self) -> Tier {
         Tier::Aot
     }
-    fn supports_program(&self, p: &Program) -> bool {
-        crate::ssa_wasm::ssa_wasm_supported(p)
-    }
     /// The wasm subset: ints/bools/strings/lists/dicts/records/arrays/calls/closures/print. It
     /// cannot encode messaging, syscalls, raw linear memory, atomics, fibers, lazy thunks, or
     /// functional maps — declaring that makes `missing_features` explain *why* a program is
@@ -70,7 +70,14 @@ impl Backend for WasmSsaBackend {
     fn supported_features(&self) -> alloc::collections::BTreeSet<easy_lang_backend_core::Feature> {
         use easy_lang_backend_core::Feature::*;
         [ScalarArith, ControlFlow, Call, Print, Strings, Lists, Dicts, Records,
-         Arrays, Closures, Generators].into_iter().collect()
+         Arrays, Closures, Generators, TypeTags, StringLength].into_iter().collect()
+    }
+    /// The wasm codegen has a few constraints narrower than the coarse feature set (e.g. `NewAgg`
+    /// tuple aggregates are not representable even though `Lists` broadly is). This is the single
+    /// place that precision lives; `supports_program` derives from it.
+    fn check_instructions(&self, p: &Program) -> Option<String> {
+        if crate::ssa_wasm::ssa_wasm_supported(p) { None }
+        else { Some(alloc::format!("ssa-wasm32: program uses instructions outside the wasm subset")) }
     }
     fn compile(&self, program: &Program) -> Result<Vec<u8>, String> {
         crate::ssa_wasm::SsaWasmBackend.compile_ssa(program)

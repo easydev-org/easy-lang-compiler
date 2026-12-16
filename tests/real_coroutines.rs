@@ -123,13 +123,15 @@ fn js_runs_spawn_await_on_promises() {
     assert_eq!(out, "703");
 }
 
-/// Native (bare-metal) uses a real forked process + pipe round-trip (no libc, so raw fork/pipe/
-/// wait4 syscalls), NOT an eager in-process call.
+/// Native (bare-metal) spawns a real shared-memory goroutine: a raw `SYS_clone` with
+/// `CLONE_VM|CLONE_THREAD` (so the child shares this address space — a goroutine, not a process)
+/// and a futex-based join. The executable is freestanding (no libc), so the compiler emits its own
+/// clone trampoline. We assert the binary runs and — when strace is available — that it actually
+/// used `clone(CLONE_VM...)` and `futex`, NOT `fork`.
 #[test]
-fn native_forks_a_process_and_reads_the_result() {
-    // x86-64 Linux only (the native ELF is a freestanding x86-64 image).
+fn native_spawns_a_shared_memory_goroutine() {
     if std::env::consts::ARCH != "x86_64" || !cfg!(target_os = "linux") {
-        eprintln!("skip: native fork path is x86-64 Linux only");
+        eprintln!("skip: native goroutine path is x86-64 Linux only");
         return;
     }
     let p = multi_arg_prog();
@@ -140,7 +142,22 @@ fn native_forks_a_process_and_reads_the_result() {
     let path = "/tmp/easy_real_coro_native.elf";
     std::fs::write(path, &elf).unwrap();
     let _ = std::process::Command::new("chmod").arg("+x").arg(path).status();
+
+    // Run it; must print 703.
     let o = std::process::Command::new("timeout").arg("5").arg(path).output().expect("run native elf");
-    let out = String::from_utf8_lossy(&o.stdout);
-    assert_eq!(out.trim(), "703", "forked native task must compute 7*100+3");
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "703", "goroutine task must compute 7*100+3");
+
+    // Prove it is a shared-memory clone (goroutine), not a forked process, when strace is present.
+    let have_strace = std::process::Command::new("strace").arg("-V").output().map(|o| o.status.success()).unwrap_or(false);
+    if have_strace {
+        let st = std::process::Command::new("strace")
+            .args(["-f", "-e", "trace=clone,fork,vfork,futex", path])
+            .output().expect("strace");
+        let trace = String::from_utf8_lossy(&st.stderr);
+        assert!(trace.contains("clone("), "expected a clone() syscall for the goroutine; trace:\n{trace}");
+        assert!(trace.contains("CLONE_VM"), "goroutine must share the address space (CLONE_VM); trace:\n{trace}");
+        assert!(trace.contains("futex("), "await must use a futex join; trace:\n{trace}");
+        assert!(!trace.contains("fork(") && !trace.contains("vfork("),
+            "native concurrency must be a goroutine (clone), not a forked process; trace:\n{trace}");
+    }
 }

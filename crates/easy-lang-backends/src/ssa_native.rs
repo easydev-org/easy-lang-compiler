@@ -35,8 +35,12 @@
 //! - actor mailboxes (SendMsg/RecvTag/RecvAny): an in-segment mailbox at DATA_OFFSET+12MiB; messages
 //!   are (tag,value) pairs; selective receive compares tags and shifts order (FIFO), rendering
 //!   "tag=val"/"none" -- so Onyx actor messaging is observable on the native backend
-//! - async tasks (SpawnTask/Await): SpawnTask runs the task eagerly, stores its result in an mmap
-//!   heap cell, returns the cell as the handle; Await loads it (SpawnDyn still interpreter)
+//! - async tasks (SpawnTask/Await): REAL shared-memory goroutines. SpawnTask mmaps a control block
+//!   (result / done / up to 6 args) and a private stack, then calls the emitted clone trampoline
+//!   with `CLONE_VM|CLONE_THREAD` (a raw `SYS_clone`): the child runs the task body on its own stack
+//!   in the SAME address space, writes its result, sets `done`, and `SYS_exit`s. Await is a
+//!   futex-based join (`FUTEX_WAIT` on `done`). This is a goroutine, not a forked process.
+//!   (SpawnDyn still routes to the interpreter.)
 //!
 //! Anything else (closures `MakeClosure/CallInd/Apply`, coroutines `GenNew/Yield/SpawnTask/Await`,
 //! dynamic objects/aggregates, string builtins) currently emits a 0 stub here. Such programs are
@@ -87,6 +91,51 @@ const CTX_SWITCH_STUB: &[u8] = &[
     0x48, 0x89, 0xf4,             // mov rsp, rsi
     0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5b, 0x5d, // pop r15..rbp
     0xc3,                         // ret
+];
+
+/// Shared-memory goroutine trampoline. Called as
+/// `clone_task(flags, child_stack_top, fn_ptr, argbuf_ptr, cell_ptr) -> tid (parent) / never (child)`.
+///
+/// It issues a raw `SYS_clone` (56) with `CLONE_VM|CLONE_THREAD|...` so the child shares this
+/// address space (a real goroutine, not a forked process). The child loads up to six integer
+/// arguments from `argbuf`, calls `fn_ptr(arg0..arg5)`, writes the result and a `done` flag into
+/// `cell[0]` / `cell[1]` (int), then wakes the parent's `FUTEX_WAIT` and `SYS_exit`s. The parent
+/// returns the child tid. Built and byte-verified offline; `objdump` of this exact sequence:
+/// {@code 41 54 41 55 41 56 49 89 d4 49 89 cd 4d 89 c6 31 d2 45 31 d2 b8 38 00 00 00 0f 05 ...}.
+const GOROUTINE_STUB: &[u8] = &[
+    0x41, 0x54,                    // push r12
+    0x41, 0x55,                    // push r13
+    0x41, 0x56,                    // push r14
+    0x49, 0x89, 0xd4,              // mov r12, rdx      (fn)
+    0x49, 0x89, 0xcd,              // mov r13, rcx      (argbuf)
+    0x4d, 0x89, 0xc6,              // mov r14, r8       (cell)
+    0x31, 0xd2,                    // xor edx, edx      (ptid = NULL)
+    0x45, 0x31, 0xd2,              // xor r10d, r10d    (tls = NULL)
+    0xb8, 0x38, 0x00, 0x00, 0x00,  // mov eax, 56       (SYS_clone)
+    0x0f, 0x05,                    // syscall
+    0x48, 0x85, 0xc0,              // test rax, rax
+    0x75, 0x44,                    // jne 1f  (+0x44 -> 0x65)
+    0x49, 0x8b, 0x7d, 0x00,        // mov rdi, [r13+0]
+    0x49, 0x8b, 0x75, 0x08,        // mov rsi, [r13+8]
+    0x49, 0x8b, 0x55, 0x10,        // mov rdx, [r13+16]
+    0x49, 0x8b, 0x4d, 0x18,        // mov rcx, [r13+24]
+    0x4d, 0x8b, 0x45, 0x20,        // mov r8,  [r13+32]
+    0x4d, 0x8b, 0x4d, 0x28,        // mov r9,  [r13+40]
+    0x41, 0xff, 0xd4,              // call r12
+    0x49, 0x89, 0x06,              // mov [r14+0], rax  (cell[0]=result)
+    0x41, 0xc7, 0x46, 0x08, 0x01, 0x00, 0x00, 0x00, // mov dword [r14+8], 1 (done)
+    0x49, 0x8d, 0x7e, 0x08,        // lea rdi, [r14+8]
+    0xbe, 0x01, 0x00, 0x00, 0x00,  // mov esi, 1        (FUTEX_WAKE)
+    0xba, 0x01, 0x00, 0x00, 0x00,  // mov edx, 1
+    0xb8, 0xca, 0x00, 0x00, 0x00,  // mov eax, 202      (SYS_futex)
+    0x0f, 0x05,                    // syscall
+    0x31, 0xff,                    // xor edi, edi
+    0xb8, 0x3c, 0x00, 0x00, 0x00,  // mov eax, 60       (SYS_exit)
+    0x0f, 0x05,                    // syscall
+    0x41, 0x5e,                    // pop r14
+    0x41, 0x5d,                    // pop r13
+    0x41, 0x5c,                    // pop r12
+    0xc3,                          // ret
 ];
 
 /// Process-global lock serializing cranelift compiles (the vendored cranelift's timing uses
@@ -304,6 +353,9 @@ pub fn compile_program_at_base_data(p0: &Program, base: u64, data_va: u64) -> Re
     let ctx_off = body.len();
     starts.push(ctx_off);
     body.extend_from_slice(CTX_SWITCH_STUB);
+    let gor_off = body.len();
+    starts.push(gor_off);
+    body.extend_from_slice(GOROUTINE_STUB);
     // patch relative calls + absolute func addresses (target indices include the stubs)
     for (ci, cf) in compiled.iter().enumerate() {
         for &(field_off, target) in &cf.call_fixups {
@@ -455,6 +507,16 @@ fn compile_one(isa: &dyn TargetIsa, f: &Func, all: &[Func], gfields: &alloc::col
         csig.returns.push(AbiParam::new(types::I64));
         let sr = fb.import_signature(csig);
         let nref = fb.func.declare_imported_user_function(ir::UserExternalName { namespace: 0, index: all.len() as u32 + 1 });
+        let fr = fb.import_function(ir::ExtFuncData { name: ir::ExternalName::user(nref), signature: sr, colocated: true });
+        funcrefs.push(fr);
+    }
+    // goroutine stub (index all.len()+2): clone_task(flags, stack, fn, argbuf, cell) -> i64.
+    {
+        let mut csig = Signature::new(isa.default_call_conv());
+        for _ in 0..5 { csig.params.push(AbiParam::new(types::I64)); }
+        csig.returns.push(AbiParam::new(types::I64));
+        let sr = fb.import_signature(csig);
+        let nref = fb.func.declare_imported_user_function(ir::UserExternalName { namespace: 0, index: all.len() as u32 + 2 });
         let fr = fb.import_function(ir::ExtFuncData { name: ir::ExternalName::user(nref), signature: sr, colocated: true });
         funcrefs.push(fr);
     }
@@ -1788,7 +1850,7 @@ fn emit_obj_release(fb: &mut FunctionBuilder, funcrefs: &[ir::FuncRef], ptr: ir:
         let c = fb.ins().iconst(types::I8, *ch as i64);
         fb.ins().store(ir::MemFlags::new(), c, buf, i as i32);
     }
-    let fr = funcrefs[funcrefs.len() - 2]; // syscall stub
+    let fr = funcrefs[funcrefs.len() - 3]; // syscall stub
     let nr = fb.ins().iconst(types::I64, 1);
     let one = fb.ins().iconst(types::I64, 1);
     let len = fb.ins().iconst(types::I64, 7);
@@ -3014,7 +3076,7 @@ fn emit_memcpy(fb: &mut FunctionBuilder, dst: ir::Value, src: ir::Value, len: ir
 fn emit_concat(fb: &mut FunctionBuilder, funcrefs: &[ir::FuncRef], a: ir::Value, b: ir::Value) -> ir::Value {
     const CAP: i64 = 4096;
     let nf = funcrefs.len();
-    let fr = funcrefs[nf - 2];
+    let fr = funcrefs[nf - 3];
     // Spill the operands to stack slots BEFORE the mmap syscall: the syscall clobbers caller-saved
     // registers, and `a`/`b` may currently live only in registers (e.g. function parameters), so
     // reading their lengths after the call could see garbage. Slots keep them intact.
@@ -3687,9 +3749,9 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
             reg_val.insert(*r, base);
         }
         Inst::Syscall(r, args) => {
-            // call the syscall stub (func index = funcrefs.len()-2) with 7 SysV args
+            // call the syscall stub (func index = funcrefs.len()-3) with 7 SysV args
             let n = funcrefs.len();
-            let fr = funcrefs[n - 2];
+            let fr = funcrefs[n - 3];
             let mut cargs = Vec::new();
             for a in args { cargs.push(get(reg_val, *a)?); }
             while cargs.len() < 7 { let z = fb.ins().iconst(types::I64, 0); cargs.push(z); }
@@ -3698,7 +3760,7 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
         }
         Inst::CtxSwitch(save, sp) => {
             let n = funcrefs.len();
-            let fr = funcrefs[n - 1];
+            let fr = funcrefs[n - 2]; // ctx_switch stub (goroutine stub was appended after it)
             let a = get(reg_val, *save)?;
             let b = get(reg_val, *sp)?;
             fb.ins().call(fr, &[a, b]);
@@ -3732,7 +3794,7 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
             // mmap(nr=9, addr=0, len=n*8, prot=3, flags=MAP_PRIVATE|MAP_ANON=34, fd=-1, off=0)
             // via the syscall stub (funcrefs[n-2]); returns a usable memory base address.
             let nf = funcrefs.len();
-            let fr = funcrefs[nf - 2];
+            let fr = funcrefs[nf - 3];
             let nr = fb.ins().iconst(types::I64, 9);
             let addr = fb.ins().iconst(types::I64, 0);
             let len = fb.ins().iconst(types::I64, ((*n as i64) * 8).max(8));
@@ -3938,134 +4000,76 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
             reg_val.insert(*found, has64);
         }
         Inst::SpawnTask(r, fidx, args) => {
-            // REAL concurrency on the bare-metal target: fork a child that runs the task body on its
-            // own execution context and writes the result back through a pipe. The parent forks and
-            // keeps (pid, read-fd) in a 16-byte heap cell as the handle. Await reads the result and
-            // reaps the child with wait4. Native is freestanding (no libc/threads), so fork/pipe/
-            // wait4 are the right primitives — and this is genuinely concurrent, not an eager call.
-            let sys = funcrefs[funcrefs.len() - 2];
-            let fds_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 16, 3));
-            let fds = fb.ins().stack_addr(types::I64, fds_slot, 0);
-            // pipe2(fds, 0)
-            let a0 = fb.ins().iconst(types::I64, 293);
-            let a1 = fds;
-            let a2 = fb.ins().iconst(types::I64, 0);
-            let a3 = fb.ins().iconst(types::I64, 0);
-            let a4 = fb.ins().iconst(types::I64, 0);
-            let a5 = fb.ins().iconst(types::I64, 0);
-            let a6 = fb.ins().iconst(types::I64, 0);
-            let c = fb.ins().call(sys, &[a0, a1, a2, a3, a4, a5, a6]);
-            let _ = fb.inst_results(c)[0];
-            // pipe2 writes two *int32* descriptors at offsets 0 and 4; read them as I32 and
-            // zero-extend (reading 8-byte i64s gives a wrong descriptor).
-            let fdr32 = fb.ins().load(types::I32, ir::MemFlags::new(), fds, 0);
-            let fdw32 = fb.ins().load(types::I32, ir::MemFlags::new(), fds, 4);
-            let fdr = fb.ins().uextend(types::I64, fdr32);
-            let fdw = fb.ins().uextend(types::I64, fdw32);
-            // fork()
-            let b0 = fb.ins().iconst(types::I64, 57);
-            let b1 = fb.ins().iconst(types::I64, 0);
-            let b2 = fb.ins().iconst(types::I64, 0);
-            let b3 = fb.ins().iconst(types::I64, 0);
-            let b4 = fb.ins().iconst(types::I64, 0);
-            let b5 = fb.ins().iconst(types::I64, 0);
-            let b6 = fb.ins().iconst(types::I64, 0);
-            let cf = fb.ins().call(sys, &[b0, b1, b2, b3, b4, b5, b6]);
-            let pid = fb.inst_results(cf)[0];
-            let is_child = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, pid, 0);
-            let child_b = fb.create_block();
-            let parent_b = fb.create_block();
-            // Pass fdw as a block param: an SSA value must cross the branch explicitly (a value
-            // defined in the parent block is not implicitly visible in the child block).
-            fb.append_block_param(child_b, types::I64);
-            fb.ins().brif(is_child, child_b, &[fdw], parent_b, &[]);
-            // ---- child: run fN(args), write result, exit ----
-            fb.switch_to_block(child_b);
-            let fdw_c = fb.block_params(child_b)[0];
-            let tf = *funcrefs.get(*fidx as usize).ok_or_else(|| alloc::format!("task target {} out of range", fidx))?;
-            let mut cargs = Vec::with_capacity(args.len());
-            for a in args { cargs.push(get(reg_val, *a)?); }
-            let tc = fb.ins().call(tf, &cargs);
-            let child_res = fb.inst_results(tc)[0];
-            let res_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
-            let res_addr = fb.ins().stack_addr(types::I64, res_slot, 0);
-            fb.ins().store(ir::MemFlags::new(), child_res, res_addr, 0);
-            // write(fdw, &res, 8)
-            let w0 = fb.ins().iconst(types::I64, 1);
-            let w1 = fdw_c;
-            let w2 = res_addr;
-            let w3 = fb.ins().iconst(types::I64, 8);
-            let w4 = fb.ins().iconst(types::I64, 0);
-            let w5 = fb.ins().iconst(types::I64, 0);
-            let w6 = fb.ins().iconst(types::I64, 0);
-            let cw = fb.ins().call(sys, &[w0, w1, w2, w3, w4, w5, w6]);
-            let _ = fb.inst_results(cw)[0];
-            // exit(0)
-            let e0 = fb.ins().iconst(types::I64, 60);
-            let e1 = fb.ins().iconst(types::I64, 0);
-            let e2 = fb.ins().iconst(types::I64, 0);
-            let e3 = fb.ins().iconst(types::I64, 0);
-            let e4 = fb.ins().iconst(types::I64, 0);
-            let e5 = fb.ins().iconst(types::I64, 0);
-            let e6 = fb.ins().iconst(types::I64, 0);
-            let ce = fb.ins().call(sys, &[e0, e1, e2, e3, e4, e5, e6]);
-            let _ = fb.inst_results(ce)[0];
-            fb.ins().trap(ir::TrapCode::user(1).unwrap());
-            // ---- parent: mmap [pid][fd] cell, close write end ----
-            fb.switch_to_block(parent_b);
-            let cell_len = fb.ins().iconst(types::I64, 16);
+            // REAL shared-memory goroutine. mmap a small control block:
+            //   [0]  result (i64)          — written by the child
+            //   [8]  done   (int)          — 1 once the child has written the result
+            //   [16] arg0..arg5 (i64 x6)   — task arguments the child loads
+            // mmap a private stack (256 KiB), then call the clone trampoline with
+            // CLONE_VM|CLONE_THREAD so the child shares this address space. The parent keeps the
+            // control block pointer as the handle and does NOT block. Await FUTEX_WAITs on `done`.
+            if args.len() > 6 {
+                return Err(alloc::format!("native: SpawnTask supports at most 6 arguments (got {})", args.len()));
+            }
+            let sys = funcrefs[funcrefs.len() - 3];
+            let gor = funcrefs[funcrefs.len() - 1];
+            let zero = fb.ins().iconst(types::I64, 0);
+            let neg1 = fb.ins().iconst(types::I64, -1);
             let prot = fb.ins().iconst(types::I64, 3);
             let mflags = fb.ins().iconst(types::I64, 34);
-            let mfd = fb.ins().iconst(types::I64, -1);
-            let m0 = fb.ins().iconst(types::I64, 9);
-            let m1 = fb.ins().iconst(types::I64, 0);
-            let cm = fb.ins().call(sys, &[m0, m1, cell_len, prot, mflags, mfd, m1]);
-            let cell = fb.inst_results(cm)[0];
-            fb.ins().store(ir::MemFlags::new(), pid, cell, 0);
-            fb.ins().store(ir::MemFlags::new(), fdr, cell, 8);
-            // close(fdw)
-            let k0 = fb.ins().iconst(types::I64, 3);
-            let k1 = fdw;
-            let k2 = fb.ins().iconst(types::I64, 0);
-            let k3 = fb.ins().iconst(types::I64, 0);
-            let k4 = fb.ins().iconst(types::I64, 0);
-            let k5 = fb.ins().iconst(types::I64, 0);
-            let k6 = fb.ins().iconst(types::I64, 0);
-            let ck = fb.ins().call(sys, &[k0, k1, k2, k3, k4, k5, k6]);
-            let _ = fb.inst_results(ck)[0];
-            reg_val.insert(*r, cell);
+            // ctrl = mmap(NULL, 64, RW, PRIVATE|ANON, -1, 0)
+            let ctrl_len = fb.ins().iconst(types::I64, 64);
+            let s0 = fb.ins().iconst(types::I64, 9);
+            let c = fb.ins().call(sys, &[s0, zero, ctrl_len, prot, mflags, neg1, zero]);
+            let ctrl = fb.inst_results(c)[0];
+            // stack = mmap(NULL, 262144, RW, PRIVATE|ANON, -1, 0); top = (stack+size) & ~15
+            let stk_len = fb.ins().iconst(types::I64, 262144);
+            let s1 = fb.ins().iconst(types::I64, 9);
+            let cs = fb.ins().call(sys, &[s1, zero, stk_len, prot, mflags, neg1, zero]);
+            let stack = fb.inst_results(cs)[0];
+            let top_raw = fb.ins().iadd(stack, stk_len);
+            let align = fb.ins().iconst(types::I64, -16);
+            let stack_top = fb.ins().band(top_raw, align);
+            // store args into ctrl[16 + 8*i]
+            for (i, a) in args.iter().enumerate() {
+                let v = get(reg_val, *a)?;
+                let off = 16 + 8 * i as i32;
+                fb.ins().store(ir::MemFlags::new(), v, ctrl, off);
+            }
+            // fn address: a sentinel that compile_program* patches to base + starts[fidx].
+            let sentinel = 0xAA00_0000_0000_0000u64 | (*fidx as u64);
+            let fnaddr = fb.ins().iconst(types::I64, sentinel as i64);
+            // flags = CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|SIGCHLD
+            let flags = fb.ins().iconst(types::I64, 0x100 | 0x200 | 0x400 | 0x800 | 0x10000 | 0x40000);
+            // argbuf pointer = ctrl + 16
+            let argbuf = fb.ins().iadd_imm(ctrl, 16);
+            // tid = clone_task(flags, stack_top, fnaddr, argbuf, ctrl)
+            let cg = fb.ins().call(gor, &[flags, stack_top, fnaddr, argbuf, ctrl]);
+            let _tid = fb.inst_results(cg)[0];
+            reg_val.insert(*r, ctrl);
         }
         Inst::Await(r, h) => {
-            // Read the 8-byte result from the pipe, then reap the child with wait4.
-            let sys = funcrefs[funcrefs.len() - 2];
-            let cell = get(reg_val, *h)?;
-            let pid = fb.ins().load(types::I64, ir::MemFlags::new(), cell, 0);
-            let fdr = fb.ins().load(types::I64, ir::MemFlags::new(), cell, 8);
-            let out_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
-            let out_addr = fb.ins().stack_addr(types::I64, out_slot, 0);
-            let zi = fb.ins().iconst(types::I64, 0);
-            fb.ins().store(ir::MemFlags::new(), zi, out_addr, 0);
-            // read(fdr, &out, 8)
-            let r0 = fb.ins().iconst(types::I64, 0);
-            let r1 = fdr;
-            let r2 = out_addr;
-            let r3 = fb.ins().iconst(types::I64, 8);
-            let r4 = fb.ins().iconst(types::I64, 0);
-            let r5 = fb.ins().iconst(types::I64, 0);
-            let r6 = fb.ins().iconst(types::I64, 0);
-            let cr = fb.ins().call(sys, &[r0, r1, r2, r3, r4, r5, r6]);
-            let _ = fb.inst_results(cr)[0];
-            // wait4(pid, NULL, 0, NULL)
-            let q0 = fb.ins().iconst(types::I64, 61);
-            let q1 = pid;
-            let q2 = fb.ins().iconst(types::I64, 0);
-            let q3 = fb.ins().iconst(types::I64, 0);
-            let q4 = fb.ins().iconst(types::I64, 0);
-            let q5 = fb.ins().iconst(types::I64, 0);
-            let q6 = fb.ins().iconst(types::I64, 0);
-            let cq = fb.ins().call(sys, &[q0, q1, q2, q3, q4, q5, q6]);
-            let _ = fb.inst_results(cq)[0];
-            let v = fb.ins().load(types::I64, ir::MemFlags::new(), out_addr, 0);
+            // FUTEX_WAIT on the control block's `done` int until it is 1, then read the result.
+            // Passing expected value 0 to FUTEX_WAIT means a wake that arrives before we sleep is
+            // not lost: futex returns EAGAIN immediately when *addr != 0, and we re-check anyway.
+            let sys = funcrefs[funcrefs.len() - 3];
+            let ctrl = get(reg_val, *h)?;
+            let done_addr = fb.ins().iadd_imm(ctrl, 8);
+            let hdr = fb.create_block();
+            let wait_b = fb.create_block();
+            let done_b = fb.create_block();
+            fb.ins().jump(hdr, &[]);
+            fb.switch_to_block(hdr);
+            let d = fb.ins().load(types::I32, ir::MemFlags::new(), ctrl, 8);
+            let is_done = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, d, 0);
+            fb.ins().brif(is_done, done_b, &[], wait_b, &[]);
+            fb.switch_to_block(wait_b);
+            let zero = fb.ins().iconst(types::I64, 0);
+            let s = fb.ins().iconst(types::I64, 202);
+            let cc = fb.ins().call(sys, &[s, done_addr, zero, zero, zero, zero, zero]);
+            let _ = fb.inst_results(cc)[0];
+            fb.ins().jump(hdr, &[]);
+            fb.switch_to_block(done_b);
+            let v = fb.ins().load(types::I64, ir::MemFlags::new(), ctrl, 0);
             reg_val.insert(*r, v);
         }
         Inst::SpawnDyn(_, _, _) => {
@@ -4105,7 +4109,7 @@ fn emit_inst(fb: &mut FunctionBuilder, types: &[easy_lang_ir::Ty], reg_val: &mut
         Inst::Print(a) => {
             let v = get(reg_val, *a)?;
             let nf = funcrefs.len();
-            let fr = funcrefs[nf - 2]; // syscall stub
+            let fr = funcrefs[nf - 3]; // syscall stub
             if let Some((names, is_cell)) = rec_slot.get(a) {
                 // A struct value: a cell wrapping a record (Sylth) or a record base directly (Kael).
                 emit_print_record(fb, fr, v, field_index, names, *is_cell);
@@ -4219,7 +4223,7 @@ const _: Option<Arc<()>> = None;
 fn emit_dict_new(fb: &mut FunctionBuilder, funcrefs: &[ir::FuncRef]) -> ir::Value {
     const CAP: i64 = 4096;
     let nf = funcrefs.len();
-    let fr = funcrefs[nf - 2]; // syscall stub (mmap)
+    let fr = funcrefs[nf - 3]; // syscall stub (mmap)
     let nr = fb.ins().iconst(types::I64, 9);
     let a0 = fb.ins().iconst(types::I64, 0);
     let lb = fb.ins().iconst(types::I64, (CAP * 2 + 2) * 8);
@@ -4411,7 +4415,7 @@ fn emit_collop(
                     // [len @0][cap @8][elements from 16]. mmap (CAP+2)*8 bytes.
                     const CAP: i64 = 4096;
                     let nf = funcrefs.len();
-                    let fr = funcrefs[nf - 2];
+                    let fr = funcrefs[nf - 3];
                     let nr = fb.ins().iconst(types::I64, 9);
                     let addr0 = fb.ins().iconst(types::I64, 0);
                     let len_b = fb.ins().iconst(types::I64, (CAP + 2) * 8);
@@ -4806,7 +4810,7 @@ fn emit_builtin(
                 // allocate a fresh list with the same capacity convention as NewList.
                 const CAP: i64 = 4096;
                 let nf = funcrefs.len();
-                let fr = funcrefs[nf - 2];
+                let fr = funcrefs[nf - 3];
                 let nr = fb.ins().iconst(types::I64, 9);
                 let a0 = fb.ins().iconst(types::I64, 0);
                 let lb = fb.ins().iconst(types::I64, (CAP + 2) * 8);
@@ -5063,7 +5067,7 @@ fn emit_arrop(
                 ArrOp::Zeros => {
                     // mmap(nr, 0, n*8, 3, 34, -1, 0); base = array of n i64 (0-init by mmap)
                     let nf = funcrefs.len();
-                    let fz = funcrefs[nf - 2];
+                    let fz = funcrefs[nf - 3];
                     let nr = fb.ins().iconst(types::I64, 9);
                     let a0 = fb.ins().iconst(types::I64, 0);
                     let len = if args.is_empty() { fb.ins().iconst(types::I64, 8) } else {

@@ -133,6 +133,12 @@ pub enum JOp {
     Dup2D,
     /// `newarray long` — allocate a `long[]` of the int count on top of stack.
     NewArrayLong,
+    /// `newarray int` — allocate an `int[]`.
+    NewArrayInt,
+    /// `iaload`/`iastore` — int[] element access.
+    IALoad, IAStore,
+    /// `aaload` — Object[] element read.
+    AALoad,
     /// `laload` / `lastore` — read/write an element of a `long[]`.
     Laload,
     Lastore,
@@ -270,6 +276,10 @@ fn jasmin_op(op: &JOp) -> String {
         JOp::D2L => "d2l".to_string(),
         JOp::Dup2D => "dup2".to_string(),
         JOp::NewArrayLong => "newarray long".to_string(),
+        JOp::NewArrayInt => "newarray int".to_string(),
+        JOp::IALoad => "iaload".to_string(),
+        JOp::IAStore => "iastore".to_string(),
+        JOp::AALoad => "aaload".to_string(),
         JOp::Laload => "laload".to_string(),
         JOp::Lastore => "lastore".to_string(),
     }

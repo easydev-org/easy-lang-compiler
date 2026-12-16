@@ -1001,7 +1001,7 @@ impl FnBuilder {
     /// `(dst, found) = gen_step(gen)` — resume a generator: `dst` is the yielded value,
     /// `found` is 1 if it yielded or 0 when exhausted.
     pub fn gen_step(&mut self, gen: Reg) -> (Reg, Reg) {
-        let v = self.fresh(Ty::Unit);
+        let v = self.fresh(Ty::I64);
         let f = self.fresh(Ty::I64);
         self.push(Inst::GenStep(v, f, gen));
         (v, f)

@@ -99,6 +99,7 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Messaging,
         Feature::Memory,
         Feature::Atomics,
+        Feature::Generators,
     ]
     .into_iter()
     .collect()
@@ -152,7 +153,7 @@ pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
                     Inst::Builtin(_, easy_lang_ir::B::Append, _) => {}
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::GcCompact(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::GcCompact(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..) | Inst::GenNew(..) | Inst::GenStep(..) | Inst::Yield(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -196,6 +197,13 @@ pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
     entry.code.push(CilOp::Ret);
     methods.push(entry);
 
+    let uses_gen = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i|
+        matches!(i, Inst::GenNew(..) | Inst::GenStep(..) | Inst::Yield(..)))));
+    if uses_gen {
+        methods.push(clr_gen_push());
+        methods.push(clr_gen_has());
+        methods.push(clr_gen_take());
+    }
     let uses_msg = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i|
         matches!(i, Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..)))));
     let mut static_fields = alloc::vec![
@@ -206,11 +214,18 @@ pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
         matches!(i, Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..)
             | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..)))));
     if uses_msg { static_fields.push((String::from("mailbox"), String::from("class [mscorlib]System.Collections.ArrayList"))); }
+    let uses_gen = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i|
+        matches!(i, Inst::GenNew(..) | Inst::GenStep(..) | Inst::Yield(..)))));
+    if uses_gen {
+        static_fields.push((String::from("genLists"), String::from("class [mscorlib]System.Collections.ArrayList")));
+        static_fields.push((String::from("genCur"), String::from("class [mscorlib]System.Collections.ArrayList")));
+        static_fields.push((String::from("genCursor"), String::from("int32[]")));
+    }
     if uses_mem {
         static_fields.push((String::from("heap"), String::from("int64[]")));
         static_fields.push((String::from("heapTop"), String::from("int64")));
     }
-    if uses_msg || uses_mem {
+    if uses_msg || uses_mem || uses_gen {
         let mut cc: Vec<CilOp> = Vec::new();
         if uses_mem {
             cc.push(CilOp::LdcI8(1048576)); cc.push(CilOp::ConvI4); cc.push(CilOp::NewarrI8);
@@ -221,6 +236,12 @@ pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
             cc.push(CilOp::Newobj(String::from("[mscorlib]System.Collections.ArrayList::.ctor()")));
             cc.push(CilOp::Stsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::mailbox")));
         }
+        if uses_gen {
+            cc.push(CilOp::Newobj(String::from("[mscorlib]System.Collections.ArrayList::.ctor()")));
+            cc.push(CilOp::Stsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::genLists")));
+            cc.push(CilOp::LdcI8(65536)); cc.push(CilOp::ConvI4); cc.push(CilOp::NewarrI4);
+            cc.push(CilOp::Stsfld(String::from("int32[] EasyProgram::genCursor")));
+        }
         cc.push(CilOp::Ret);
         methods.push(ClrMethod { name: String::from(".cctor"), params: Vec::new(), ret: String::from("void"), max_stack: 3, locals: Vec::new(), code: cc, entry: false });
     }
@@ -229,6 +250,55 @@ pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
         static_fields,
         methods,
     })
+}
+
+fn mk_method(name: &str, params: Vec<String>, ret: &str, nlocal: u16, code: Vec<CilOp>) -> ClrMethod {
+    ClrMethod { name: String::from(name), params, ret: String::from(ret), max_stack: 8, locals: (0..nlocal).map(|i| (format!("l{}", i), String::from("int64"))).collect(), code, entry: false }
+}
+fn clr_gen_push() -> ClrMethod {
+    // void gen_push(int64 v) { genCur.Add((object)v); }
+    mk_method("gen_push", alloc::vec![String::from("int64")], "void", 1, alloc::vec![
+        CilOp::Ldsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::genCur")),
+        CilOp::Ldarg(0), CilOp::Box(String::from(I8)),
+        CilOp::Callvirt(String::from("int32 [mscorlib]System.Collections.ArrayList::Add(object)")),
+        CilOp::Pop, CilOp::Ret,
+    ])
+}
+fn clr_gen_has() -> ClrMethod {
+    // int64 gen_has(int64 gid) { return genCursor[gid] < ((ArrayList)genLists[gid]).Count ? 1 : 0; }
+    let done = String::from("gh_done");
+    mk_method("gen_has", alloc::vec![String::from("int64")], "int64", 1, alloc::vec![
+        CilOp::Ldsfld(String::from("int32[] EasyProgram::genCursor")),
+        CilOp::Ldarg(0), CilOp::ConvI4, CilOp::LdelemI4, CilOp::ConvI8,
+        CilOp::Ldsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::genLists")),
+        CilOp::Ldarg(0), CilOp::ConvI4,
+        CilOp::Callvirt(String::from("object [mscorlib]System.Collections.ArrayList::get_Item(int32)")),
+        CilOp::Castclass(String::from("class [mscorlib]System.Collections.ArrayList")),
+        CilOp::Callvirt(String::from("int32 [mscorlib]System.Collections.ArrayList::get_Count()")),
+        CilOp::ConvI8, CilOp::Clt, CilOp::Brfalse(done.clone()),
+        CilOp::LdcI8(1), CilOp::Ret,
+        CilOp::Label(done), CilOp::LdcI8(0), CilOp::Ret,
+    ])
+}
+fn clr_gen_take() -> ClrMethod {
+    // int64 gen_take(int64 gid) { long g=gid; int c=genCursor[g]; long v=unbox(genLists[g][c]); genCursor[g]=c+1; return v; }
+    mk_method("gen_take", alloc::vec![String::from("int64")], "int64", 3, alloc::vec![
+        CilOp::Ldarg(0), CilOp::Stloc(String::from("l0")),                    // g
+        CilOp::Ldsfld(String::from("int32[] EasyProgram::genCursor")),
+        CilOp::Ldloc(String::from("l0")), CilOp::ConvI4, CilOp::LdelemI4, CilOp::ConvI8, CilOp::Stloc(String::from("l1")), // c
+        CilOp::Ldsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::genLists")),
+        CilOp::Ldloc(String::from("l0")), CilOp::ConvI4,
+        CilOp::Callvirt(String::from("object [mscorlib]System.Collections.ArrayList::get_Item(int32)")),
+        CilOp::Castclass(String::from("class [mscorlib]System.Collections.ArrayList")),
+        CilOp::Ldloc(String::from("l1")), CilOp::ConvI4,
+        CilOp::Callvirt(String::from("object [mscorlib]System.Collections.ArrayList::get_Item(int32)")),
+        CilOp::UnboxAny(String::from(I8)), CilOp::Stloc(String::from("l2")),    // v
+        CilOp::Ldsfld(String::from("int32[] EasyProgram::genCursor")),
+        CilOp::Ldloc(String::from("l0")), CilOp::ConvI4,
+        CilOp::Ldloc(String::from("l1")), CilOp::LdcI8(1), CilOp::Add, CilOp::ConvI4,
+        CilOp::StelemI4,
+        CilOp::Ldloc(String::from("l2")), CilOp::Ret,
+    ])
 }
 
 fn repeat_i64(n: usize) -> String {
@@ -1066,6 +1136,39 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
                 }
             }
         }
+        Inst::GenNew(r, fidx, args) => {
+            // gid = genLists.Count; genLists.Add(new ArrayList); genCur = that; call f(fidx,args)
+            code.push(CilOp::Ldsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::genLists")));
+            code.push(CilOp::Callvirt(String::from("int32 [mscorlib]System.Collections.ArrayList::get_Count()")));
+            code.push(CilOp::ConvI8); code.push(CilOp::Stloc(local_name(*r)));
+            code.push(CilOp::Ldsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::genLists")));
+            code.push(CilOp::Newobj(String::from("[mscorlib]System.Collections.ArrayList::.ctor()")));
+            code.push(CilOp::Dup); code.push(CilOp::Stsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::genCur")));
+            code.push(CilOp::Callvirt(String::from("int32 [mscorlib]System.Collections.ArrayList::Add(object)")));
+            code.push(CilOp::Pop);
+            for a in args { code.push(CilOp::Ldloc(local_name(*a))); }
+            let ps: Vec<&str> = args.iter().map(|a| clr_ty(types.get(*a as usize).copied().unwrap_or(Ty::I64))).collect();
+            code.push(CilOp::Call(format!("{0} {1}::f{2}({3})", clr_ty(fn_rets.get(*fidx as usize).copied().unwrap_or(Ty::I64)), ASSEMBLY, fidx, ps.join(", "))));
+            code.push(CilOp::Pop);
+        }
+        Inst::Yield(vreg) => {
+            code.push(CilOp::Ldloc(local_name(*vreg)));
+            code.push(CilOp::Call(String::from("void EasyProgram::gen_push(int64)")));
+        }
+        Inst::GenStep(vr, found, gen) => {
+            code.push(CilOp::Ldloc(local_name(*gen)));
+            code.push(CilOp::Call(String::from("int64 EasyProgram::gen_has(int64)")));
+            code.push(CilOp::Stloc(local_name(*found)));
+            let no = format!("gs_no_{}", vr);
+            code.push(CilOp::Ldloc(local_name(*found))); code.push(CilOp::LdcI8(0)); code.push(CilOp::Ceq); code.push(CilOp::Brtrue(no.clone()));
+            code.push(CilOp::Ldloc(local_name(*gen)));
+            code.push(CilOp::Call(String::from("int64 EasyProgram::gen_take(int64)")));
+            code.push(CilOp::Stloc(local_name(*vr)));
+            code.push(CilOp::Br(format!("gs_done_{}", vr)));
+            code.push(CilOp::Label(no));
+            code.push(CilOp::LdcI8(0)); code.push(CilOp::Stloc(local_name(*vr)));
+            code.push(CilOp::Label(format!("gs_done_{}", vr)));
+        }
         other => return Err(format!("ssa-clr: instruction {:?} unsupported", other)),
     }
     Ok(())
@@ -1227,5 +1330,32 @@ mod mem_tests {
         let p = pb.build().unwrap();
         let out = lower_to_clr(&p).map(|c| c.to_il()).expect("lower");
         assert!(out.contains("heap"), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod gen_tests {
+    use super::*;
+    use easy_lang_ir::{FnBuilder, ProgramBuilder};
+    #[test]
+    fn lowers_generator() {
+        let mut pb = ProgramBuilder::new();
+        { let mut b = FnBuilder::new("f1", &[]);
+          for v in [10i64, 20, 30] { let r = b.const_i64(v); b.yield_val(r); }
+          let z = b.const_i64(0); b.ret(z); pb.add(b.finish()); }
+        { let mut b = FnBuilder::new("main", &[]);
+          let g = b.gen_new(0, &[]); b.define("g", g);
+          let z0 = b.const_i64(0); b.define("v", z0); b.define("fv", z0);
+          b.while_loop(
+            |bb| { let gg = bb.load("g")?; let (v, f) = bb.gen_step(gg);
+              bb.define("v", v); bb.define("fv", f);
+              let fv = bb.load("fv")?; let zero = bb.const_i64(0);
+              Ok(bb.bin(easy_lang_ir::BinOp::Ne, fv, zero)) },
+            |bb| { let v = bb.load("v")?; bb.print(v); Ok(()) },
+          ).unwrap();
+          let z = b.const_i64(0); b.ret(z); pb.add(b.finish()); }
+        let p = pb.build().unwrap();
+        let out = lower_to_clr(&p).map(|c| c.to_il()).expect("lower");
+        assert!(out.contains("gen_push"), "{out}");
     }
 }

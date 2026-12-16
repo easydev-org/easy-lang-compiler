@@ -69,6 +69,10 @@ pub enum CilOp {
     UnboxAny(String),
     /// `newarr int64` — allocate an int64 array of the int count on the stack.
     NewarrI8,
+    /// `newarr int32` — allocate an int32[] array.
+    NewarrI4,
+    /// `ldelem.i4` / `stelem.i4` — int32[] element access.
+    LdelemI4, StelemI4,
     /// `ldelem.i8` / `stelem.i8` — read/write an int64[] element.
     LdelemI8,
     StelemI8,
@@ -199,6 +203,9 @@ fn cil_op(op: &CilOp) -> String {
         CilOp::Box(t) => format!("box {t}"),
         CilOp::UnboxAny(t) => format!("unbox.any {t}"),
         CilOp::NewarrI8 => "newarr int64".to_string(),
+        CilOp::NewarrI4 => "newarr int32".to_string(),
+        CilOp::LdelemI4 => "ldelem.i4".to_string(),
+        CilOp::StelemI4 => "stelem.i4".to_string(),
         CilOp::LdelemI8 => "ldelem.i8".to_string(),
         CilOp::StelemI8 => "stelem.i8".to_string(),
         CilOp::Castclass(t) => format!("castclass {t}"),

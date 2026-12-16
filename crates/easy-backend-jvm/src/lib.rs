@@ -83,6 +83,7 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Messaging,
         Feature::Memory,
         Feature::Atomics,
+        Feature::Generators,
     ]
     .into_iter()
     .collect()
@@ -139,7 +140,7 @@ pub fn lower_to_jvm(p0: &Program) -> Result<JvmClass, String> {
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::GcCompact(..) | Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::GcCompact(..) | Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..) | Inst::GenNew(..) | Inst::GenStep(..) | Inst::Yield(..) => {}
                     other => {
                         return Err(format!(
                             "ssa-jvm: instruction {:?} not supported on the JVM backend",
@@ -206,7 +207,14 @@ pub fn lower_to_jvm(p0: &Program) -> Result<JvmClass, String> {
         static_fields.push((String::from("heapTop"), String::from("J")));
     }
     if uses_msg { static_fields.push((String::from("mailbox"), String::from("Ljava/util/ArrayList;"))); }
-    if uses_mem || uses_msg {
+    let uses_gen = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i|
+        matches!(i, Inst::GenNew(..) | Inst::GenStep(..) | Inst::Yield(..)))));
+    if uses_gen {
+        static_fields.push((String::from("genLists"), String::from("Ljava/util/ArrayList;")));
+        static_fields.push((String::from("genCur"), String::from("Ljava/util/ArrayList;")));
+        static_fields.push((String::from("genCursor"), String::from("[I")));
+    }
+    if uses_mem || uses_msg || uses_gen {
         let mut cc: Vec<JOp> = Vec::new();
         if uses_mem {
             cc.push(JOp::Const(1048576)); cc.push(JOp::L2I); cc.push(JOp::NewArrayLong);
@@ -220,8 +228,20 @@ pub fn lower_to_jvm(p0: &Program) -> Result<JvmClass, String> {
             cc.push(JOp::InvokeSpecial(String::from("java/util/ArrayList"), String::from("<init>"), String::from("()V")));
             cc.push(JOp::PutStatic(String::from(CLASS_NAME), String::from("mailbox"), String::from("Ljava/util/ArrayList;")));
         }
+        if uses_gen {
+            cc.push(JOp::New(String::from("java/util/ArrayList"))); cc.push(JOp::DupRef);
+            cc.push(JOp::InvokeSpecial(String::from("java/util/ArrayList"), String::from("<init>"), String::from("()V")));
+            cc.push(JOp::PutStatic(String::from(CLASS_NAME), String::from("genLists"), String::from("Ljava/util/ArrayList;")));
+            cc.push(JOp::Const(65536)); cc.push(JOp::L2I); cc.push(JOp::NewArrayInt);
+            cc.push(JOp::PutStatic(String::from(CLASS_NAME), String::from("genCursor"), String::from("[I")));
+        }
         cc.push(JOp::Return);
         methods.push(JvmMethod { name: String::from("<clinit>"), desc: String::from("()V"), is_static: true, max_locals: 1, max_stack: 3, code: cc });
+    }
+    if uses_gen {
+        methods.push(jvm_gen_push());
+        methods.push(jvm_gen_has());
+        methods.push(jvm_gen_take());
     }
     Ok(JvmClass {
         name: String::from(CLASS_NAME),
@@ -231,6 +251,64 @@ pub fn lower_to_jvm(p0: &Program) -> Result<JvmClass, String> {
     })
 }
 
+
+fn jvm_gen_push() -> JvmMethod {
+    // static void gen_push(long v) { genCur.add(Long.valueOf(v)); }
+    JvmMethod { name: String::from("gen_push"), desc: String::from("(J)V"), is_static: true, max_locals: 2, max_stack: 3, code: alloc::vec![
+        JOp::GetStatic(String::from(CLASS_NAME), String::from("genCur"), String::from("Ljava/util/ArrayList;")),
+        JOp::Load(0),
+        JOp::InvokeStatic(String::from("java/lang/Long"), String::from("valueOf"), String::from("(J)Ljava/lang/Long;")),
+        JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("add"), String::from("(Ljava/lang/Object;)Z")),
+        JOp::PopInt,
+        JOp::Return,
+    ] }
+}
+fn jvm_gen_has() -> JvmMethod {
+    // static long gen_has(long gid) { return cursor[gid] < list(gid).size() ? 1 : 0; }
+    JvmMethod { name: String::from("gen_has"), desc: String::from("(J)J"), is_static: true, max_locals: 2, max_stack: 8, code: alloc::vec![
+        JOp::GetStatic(String::from(CLASS_NAME), String::from("genCursor"), String::from("[I")),
+        JOp::Load(0), JOp::L2I, JOp::IALoad, JOp::I2L,      // cursor[gid]
+        JOp::GetStatic(String::from(CLASS_NAME), String::from("genLists"), String::from("Ljava/util/ArrayList;")),
+        JOp::Load(0), JOp::L2I,
+        JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("get"), String::from("(I)Ljava/lang/Object;")),
+        JOp::Checkcast(String::from("java/util/ArrayList")),
+        JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("size"), String::from("()I")),
+        JOp::I2L,
+        JOp::LCmp,
+        JOp::IfLt(String::from("gh_true")),
+        JOp::Const(0), JOp::Goto(String::from("gh_done")),
+        JOp::Label(String::from("gh_true")), JOp::Const(1),
+        JOp::Label(String::from("gh_done")),
+        JOp::LReturn,
+    ] }
+}
+fn jvm_gen_take() -> JvmMethod {
+    // static long gen_take(long gid) {
+    //   int c = cursor[gid];
+    //   long v = ((Long)((ArrayList)genLists.get(gid)).get(c)).longValue();
+    //   cursor[gid] = c + 1;   // gid kept in local 2
+    //   return v;
+    // }
+    JvmMethod { name: String::from("gen_take"), desc: String::from("(J)J"), is_static: true, max_locals: 8, max_stack: 8, code: alloc::vec![
+        JOp::Load(0), JOp::Store(2),                                   // local2 = gid
+        JOp::GetStatic(String::from(CLASS_NAME), String::from("genCursor"), String::from("[I")),
+        JOp::Load(2), JOp::L2I, JOp::IALoad, JOp::I2L, JOp::Store(4),   // local4 = cursor[gid]
+        JOp::GetStatic(String::from(CLASS_NAME), String::from("genLists"), String::from("Ljava/util/ArrayList;")),
+        JOp::Load(2), JOp::L2I,
+        JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("get"), String::from("(I)Ljava/lang/Object;")),
+        JOp::Checkcast(String::from("java/util/ArrayList")),
+        JOp::Load(4), JOp::L2I,
+        JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("get"), String::from("(I)Ljava/lang/Object;")),
+        JOp::Checkcast(String::from("java/lang/Long")),
+        JOp::InvokeVirtual(String::from("java/lang/Long"), String::from("longValue"), String::from("()J")),
+        JOp::Store(6),                                                 // local6 = value
+        JOp::GetStatic(String::from(CLASS_NAME), String::from("genCursor"), String::from("[I")),
+        JOp::Load(2), JOp::L2I,                                        // index gid
+        JOp::Load(4), JOp::Const(1), JOp::LAdd, JOp::L2I,              // c+1
+        JOp::IAStore,
+        JOp::Load(6), JOp::LReturn,
+    ] }
+}
 fn func_desc(f: &Func) -> String {
     // Descriptor must match the slot allocator: `Ty::Str` -> String, `Ty::Unit` (aggregates/objects,
     // a reference) -> Object, everything else -> long.
@@ -1420,6 +1498,50 @@ fn lower_inst(
         Inst::GcCompact(r, _roots) => { /* managed GC compacts on its own; no-op (0 moved). */
             code.push(JOp::Const(0)); code.push(JOp::Store(slot(*r)));
         }
+        Inst::GenNew(r, fidx, args) => {
+            // gid = genLists.size(); genLists.add(new ArrayList); genCur = that list; call f(fidx,args)
+            code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("genLists"), String::from("Ljava/util/ArrayList;")));
+            code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("size"), String::from("()I")));
+            code.push(JOp::I2L); code.push(JOp::Store(slot(*r)));        // gid
+            code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("genLists"), String::from("Ljava/util/ArrayList;")));
+            code.push(JOp::New(String::from("java/util/ArrayList"))); code.push(JOp::DupRef);
+            code.push(JOp::InvokeSpecial(String::from("java/util/ArrayList"), String::from("<init>"), String::from("()V")));
+            code.push(JOp::DupRef);
+            code.push(JOp::PutStatic(String::from(CLASS_NAME), String::from("genCur"), String::from("Ljava/util/ArrayList;")));
+            code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("add"), String::from("(Ljava/lang/Object;)Z")));
+            code.push(JOp::PopInt);
+            // call the generator function (its Yield appends to genCur)
+            for a in args { if is_ref(*a) { code.push(JOp::ALoad(slot(*a))); } else { code.push(JOp::Load(slot(*a))); } }
+            {
+                let rt = fn_rets.get(*fidx as usize).copied().unwrap_or(Ty::I64);
+                let mut desc = String::from("(");
+                for a in args { desc.push_str(if is_str(*a) { "Ljava/lang/String;" } else if is_ref(*a) { "Ljava/lang/Object;" } else { "J" }); }
+                desc.push(')');
+                desc.push_str(if matches!(rt, Ty::Unit | Ty::Str) { "J" } else { "J" });
+                code.push(JOp::InvokeStatic(String::from(CLASS_NAME), format!("f{}", fidx), desc));
+                code.push(JOp::Pop); // discard generator return (pop2 for the long)
+            }
+        }
+        Inst::Yield(vreg) => {
+            // append the yielded value to genCur
+            code.push(JOp::Load(slot(*vreg)));
+            code.push(JOp::InvokeStatic(String::from(CLASS_NAME), String::from("gen_push"), String::from("(J)V")));
+        }
+        Inst::GenStep(vr, found, gen) => {
+            // found = gen_has(gen); vr = found ? gen_take(gen) : 0
+            code.push(JOp::Load(slot(*gen)));
+            code.push(JOp::InvokeStatic(String::from(CLASS_NAME), String::from("gen_has"), String::from("(J)J")));
+            code.push(JOp::Store(slot(*found)));
+            let no = format!("gs_no_{}", vr);
+            code.push(JOp::Load(slot(*found))); code.push(JOp::Const(0)); code.push(JOp::LCmp); code.push(JOp::IfEq(no.clone()));
+            code.push(JOp::Load(slot(*gen)));
+            code.push(JOp::InvokeStatic(String::from(CLASS_NAME), String::from("gen_take"), String::from("(J)J")));
+            code.push(JOp::Store(slot(*vr)));
+            code.push(JOp::Goto(format!("gs_done_{}", vr)));
+            code.push(JOp::Label(no));
+            code.push(JOp::Const(0)); code.push(JOp::Store(slot(*vr)));
+            code.push(JOp::Label(format!("gs_done_{}", vr)));
+        }
         other => return Err(format!("ssa-jvm: instruction {:?} unsupported", other)),
     }
     Ok(())
@@ -1549,5 +1671,32 @@ mod mem_tests {
         let p = pb.build().unwrap();
         let out = lower_to_jvm(&p).map(|c| c.to_jasmin()).expect("lower");
         assert!(out.contains("heap"), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod gen_tests {
+    use super::*;
+    use easy_lang_ir::{FnBuilder, ProgramBuilder};
+    #[test]
+    fn lowers_generator() {
+        let mut pb = ProgramBuilder::new();
+        { let mut b = FnBuilder::new("f1", &[]);
+          for v in [10i64, 20, 30] { let r = b.const_i64(v); b.yield_val(r); }
+          let z = b.const_i64(0); b.ret(z); pb.add(b.finish()); }
+        { let mut b = FnBuilder::new("main", &[]);
+          let g = b.gen_new(0, &[]); b.define("g", g);
+          let z0 = b.const_i64(0); b.define("v", z0); b.define("fv", z0);
+          b.while_loop(
+            |bb| { let gg = bb.load("g")?; let (v, f) = bb.gen_step(gg);
+              bb.define("v", v); bb.define("fv", f);
+              let fv = bb.load("fv")?; let zero = bb.const_i64(0);
+              Ok(bb.bin(easy_lang_ir::BinOp::Ne, fv, zero)) },
+            |bb| { let v = bb.load("v")?; bb.print(v); Ok(()) },
+          ).unwrap();
+          let z = b.const_i64(0); b.ret(z); pb.add(b.finish()); }
+        let p = pb.build().unwrap();
+        let out = lower_to_jvm(&p).map(|c| c.to_jasmin()).expect("lower");
+        assert!(out.contains("gen_push"), "{out}");
     }
 }

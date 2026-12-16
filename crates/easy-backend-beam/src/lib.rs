@@ -67,6 +67,7 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Messaging,
         Feature::Memory,
         Feature::Atomics,
+        Feature::Generators,
     ]
     .into_iter()
     .collect()
@@ -106,7 +107,7 @@ pub fn lower_to_beam(p0: &Program) -> Result<BeamModule, String> {
                     Inst::CollOp(..) => {}
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::GcCompact(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::GcCompact(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..) | Inst::GenNew(..) | Inst::GenStep(..) | Inst::Yield(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -147,6 +148,11 @@ pub fn lower_to_beam(p0: &Program) -> Result<BeamModule, String> {
         funcs.push(beam_heap_top());
         funcs.push(beam_heap_load());
         funcs.push(beam_heap_store());
+    }
+    if p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i|
+        matches!(i, Inst::GenNew(..) | Inst::GenStep(..) | Inst::Yield(..))))) {
+        funcs.push(beam_gen_getmap());
+        funcs.push(beam_gen_step());
     }
     funcs.push(BeamFun {
         name: String::from("main"),
@@ -466,6 +472,50 @@ fn beam_heap_store() -> BeamFun {
     ]);
     let body = Form::Block(alloc::vec![put, Form::Var(String::from("V"))]);
     BeamFun { name: String::from("heap_store"), arity: 2, clauses: alloc::vec![Clause { params: alloc::vec![String::from("A"), String::from("V")], guards: alloc::vec![], body: alloc::vec![body] }] }
+}
+
+/// gen_getmap() -> the 'gens' map (or #{}).
+fn beam_gen_getmap() -> BeamFun {
+    let clause = Clause { params: alloc::vec![], guards: alloc::vec![], body: alloc::vec![Form::Case(
+        alloc::boxed::Box::new(Form::CallRemote(String::from("erlang"), String::from("get"), alloc::vec![Form::Atom(String::from("'gens'"))])),
+        alloc::vec![(Form::Atom(String::from("undefined")), alloc::vec![Form::EmptyMap]), (Form::Var(String::from("M")), alloc::vec![Form::Var(String::from("M"))])],
+    )] };
+    BeamFun { name: String::from("gen_getmap"), arity: 0, clauses: alloc::vec![clause] }
+}
+/// gen_step(Gid) -> {Value, Found}; advances the cursor stored in 'gens'.
+fn beam_gen_step() -> BeamFun {
+    let g = || Form::Var(String::from("G"));
+    let getmap = || Form::CallLocal(String::from("gen_getmap"), alloc::vec![]);
+    let map = || Form::CallLocal(String::from("gen_getmap"), alloc::vec![]);
+    // State = maps:get(Gid, Map, {[],0}) -> {List, Cur}
+    let state = Form::CallRemote(String::from("maps"), String::from("get"),
+        alloc::vec![g(), map(), Form::Tuple(alloc::vec![Form::Nil, Form::Integer(0)])]);
+    // body: case lists:nthtail(Cur, List) of [] -> {0,0}; [V|_] -> put new state, {V,1}
+    let body = Form::Case(alloc::boxed::Box::new(state), alloc::vec![
+        (Form::Tuple(alloc::vec![Form::Var(String::from("L")), Form::Var(String::from("C"))]), alloc::vec![
+            Form::Case(alloc::boxed::Box::new(Form::CallRemote(String::from("lists"), String::from("nthtail"),
+                alloc::vec![Form::Var(String::from("C")), Form::Var(String::from("L"))])), alloc::vec![
+                (Form::Nil, alloc::vec![Form::Tuple(alloc::vec![Form::Integer(0), Form::Integer(0)])]),
+                (Form::Cons(alloc::boxed::Box::new(Form::Var(String::from("V"))), alloc::boxed::Box::new(Form::Var(String::from("_")))), alloc::vec![
+                    // put updated state {L, C+1}
+                    Form::Block(alloc::vec![
+                        Form::CallRemote(String::from("erlang"), String::from("put"), alloc::vec![
+                            Form::Atom(String::from("'gens'")),
+                            Form::CallRemote(String::from("maps"), String::from("put"), alloc::vec![
+                                g(),
+                                Form::Tuple(alloc::vec![Form::Var(String::from("L")),
+                                    Form::BinOp(String::from("+"), alloc::boxed::Box::new(Form::Var(String::from("C"))), alloc::boxed::Box::new(Form::Integer(1)))]),
+                                Form::CallLocal(String::from("gen_getmap"), alloc::vec![]),
+                            ]),
+                        ]),
+                        Form::Tuple(alloc::vec![Form::Var(String::from("V")), Form::Integer(1)]),
+                    ])
+                ]),
+            ])
+        ]),
+    ]);
+    let _ = getmap;
+    BeamFun { name: String::from("gen_step"), arity: 1, clauses: alloc::vec![Clause { params: alloc::vec![String::from("G")], guards: alloc::vec![], body: alloc::vec![body] }] }
 }
 
 fn block_fn(fi: usize, bi: usize) -> String {
@@ -993,6 +1043,41 @@ fn lower_inst_into(
                 val.insert(*r, Form::Var(oldv));
             }
         }
+        Inst::GenNew(r, fidx, args) => {
+            // gid = unique id; 'gens' map: gid -> {List, Cursor(0)}. gencur collects yields.
+            let gid = Form::CallRemote(String::from("erlang"), String::from("unique_integer"),
+                alloc::vec![Form::List(alloc::vec![Form::Atom(String::from("positive"))])]);
+            let gv = format!("__gid_{}", r);
+            body.push(Form::Match(alloc::boxed::Box::new(Form::Var(gv.clone())), alloc::boxed::Box::new(gid)));
+            body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
+                alloc::vec![Form::Atom(String::from("'gencur'")), Form::Nil]));
+            let a: Vec<Form> = args.iter().map(|x| rd(val, *x)).collect::<Result<_, _>>()?;
+            body.push(Form::CallLocal(format!("f{}", fidx), a));
+            let cur = Form::CallRemote(String::from("erlang"), String::from("get"), alloc::vec![Form::Atom(String::from("'gencur'"))]);
+            let gens = Form::CallLocal(String::from("gen_getmap"), alloc::vec![]);
+            let updated = Form::CallRemote(String::from("maps"), String::from("put"),
+                alloc::vec![Form::Var(gv.clone()), Form::Tuple(alloc::vec![cur, Form::Integer(0)]), gens]);
+            body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
+                alloc::vec![Form::Atom(String::from("'gens'")), updated]));
+            val.insert(*r, Form::Var(gv));
+        }
+        Inst::Yield(vreg) => {
+            let v = rd(val, *vreg)?;
+            let cur = Form::CallRemote(String::from("erlang"), String::from("get"), alloc::vec![Form::Atom(String::from("'gencur'"))]);
+            let appended = Form::CallRemote(String::from("lists"), String::from("append"), alloc::vec![cur, Form::List(alloc::vec![v])]);
+            body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
+                alloc::vec![Form::Atom(String::from("'gencur'")), appended]));
+        }
+        Inst::GenStep(vr, found, gen) => {
+            // res = gen_step(gid) -> {Value, Found}; handles cursor advance internally.
+            let ge = rd(val, *gen)?;
+            // EAGER: gen_step has side effects (advances the cursor); bind once.
+            let rv = format!("__gs_{}", vr);
+            let res = Form::CallLocal(String::from("gen_step"), alloc::vec![ge]);
+            body.push(Form::Match(alloc::boxed::Box::new(Form::Var(rv.clone())), alloc::boxed::Box::new(res)));
+            val.insert(*vr, Form::CallRemote(String::from("erlang"), String::from("element"), alloc::vec![Form::Integer(1), Form::Var(rv.clone())]));
+            val.insert(*found, Form::CallRemote(String::from("erlang"), String::from("element"), alloc::vec![Form::Integer(2), Form::Var(rv)]));
+        }
         other => return Err(format!("ssa-beam: instruction {:?} unsupported", other)),
     }
     Ok(())
@@ -1187,5 +1272,32 @@ mod mem_tests {
         let p = pb.build().unwrap();
         let out = lower_to_beam(&p).map(|m| m.to_abstract_text()).expect("lower");
         assert!(out.contains("heap_store"), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod gen_tests {
+    use super::*;
+    use easy_lang_ir::{FnBuilder, ProgramBuilder};
+    #[test]
+    fn lowers_generator() {
+        let mut pb = ProgramBuilder::new();
+        { let mut b = FnBuilder::new("f1", &[]);
+          for v in [10i64, 20, 30] { let r = b.const_i64(v); b.yield_val(r); }
+          let z = b.const_i64(0); b.ret(z); pb.add(b.finish()); }
+        { let mut b = FnBuilder::new("main", &[]);
+          let g = b.gen_new(0, &[]); b.define("g", g);
+          let z0 = b.const_i64(0); b.define("v", z0); b.define("fv", z0);
+          b.while_loop(
+            |bb| { let gg = bb.load("g")?; let (v, f) = bb.gen_step(gg);
+              bb.define("v", v); bb.define("fv", f);
+              let fv = bb.load("fv")?; let zero = bb.const_i64(0);
+              Ok(bb.bin(easy_lang_ir::BinOp::Ne, fv, zero)) },
+            |bb| { let v = bb.load("v")?; bb.print(v); Ok(()) },
+          ).unwrap();
+          let z = b.const_i64(0); b.ret(z); pb.add(b.finish()); }
+        let p = pb.build().unwrap();
+        let out = lower_to_beam(&p).map(|m| m.to_abstract_text()).expect("lower");
+        assert!(out.contains("gen_step"), "{out}");
     }
 }

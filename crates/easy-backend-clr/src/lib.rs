@@ -116,6 +116,7 @@ pub fn lower_to_clr(p: &Program) -> Result<ClrAssembly, String> {
                     | Inst::Bin(..) | Inst::Select(..) | Inst::Call(..) | Inst::Print(..)
                     | Inst::Str(..) => {}
                     Inst::CollOp(..) => {}
+                    Inst::Builtin(_, easy_lang_ir::B::Append, _) => {}
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
@@ -476,6 +477,16 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
         }
         Inst::ExcTakeTag(r) => {
             code.push(CilOp::Ldsfld(format!("string {}::excTag", ASSEMBLY)));
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::Builtin(r, easy_lang_ir::B::Append, args) if args.len() == 2 => {
+            code.push(CilOp::Ldloc(local_name(args[0])));
+            code.push(CilOp::Castclass(String::from(LIST_REF)));
+            code.push(CilOp::Ldloc(local_name(args[1])));
+            code.push(CilOp::Box(String::from(I8)));
+            code.push(CilOp::Callvirt(format!("int32 {}::Add(object)", LIST_REF)));
+            code.push(CilOp::Pop);
+            code.push(CilOp::Ldloc(local_name(args[0])));
             code.push(CilOp::Stloc(local_name(*r)));
         }
         Inst::NewObj(r, fields) => {

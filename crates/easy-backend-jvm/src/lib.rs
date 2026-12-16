@@ -114,6 +114,7 @@ pub fn lower_to_jvm(p: &Program) -> Result<JvmClass, String> {
                     | Inst::Bin(..) | Inst::Select(..) | Inst::Call(..) | Inst::Print(..)
                     | Inst::Str(..) => {}
                     Inst::CollOp(..) => {}
+                    Inst::Builtin(_, easy_lang_ir::B::Append, _) => {}
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
@@ -175,18 +176,24 @@ pub fn lower_to_jvm(p: &Program) -> Result<JvmClass, String> {
 }
 
 fn func_desc(f: &Func) -> String {
+    // Descriptor must match the slot allocator: `Ty::Str` -> String, `Ty::Unit` (aggregates/objects,
+    // a reference) -> Object, everything else -> long.
+    let ty_desc = |t: Ty| match t {
+        Ty::Str => "Ljava/lang/String;",
+        Ty::Unit => "Ljava/lang/Object;",
+        _ => "J",
+    };
     let params = f.blocks.first().map(|b| b.params.clone()).unwrap_or_default();
     let mut d = String::from("(");
     for p in &params {
-        d.push_str(if f.types[*p as usize] == Ty::Str { "Ljava/lang/String;" } else { "J" });
+        d.push_str(ty_desc(f.types[*p as usize]));
     }
     d.push(')');
-    // Return type: the type of the entry block's `Ret` register (all our functions return one type).
     let ret_ty = match &f.blocks.first().map(|b| &b.term) {
         Some(Term::Ret(r)) => f.types.get(*r as usize).copied().unwrap_or(Ty::I64),
         _ => Ty::I64,
     };
-    d.push_str(if ret_ty == Ty::Str { "Ljava/lang/String;" } else { "J" });
+    d.push_str(ty_desc(ret_ty));
     d
 }
 
@@ -663,6 +670,16 @@ fn lower_inst(
             }
             other => return Err(format!("ssa-jvm: CollOp {:?} unsupported", other)),
         }
+        Inst::Builtin(r, easy_lang_ir::B::Append, args) if args.len() == 2 => {
+            // ArrayList.add(box(val)); yield the list (as Object).
+            code.push(JOp::ALoad(slot(args[0])));
+            code.push(JOp::Checkcast(String::from("java/util/ArrayList")));
+            emit_box_long(code, slot(args[1]));
+            code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("add"), String::from("(Ljava/lang/Object;)Z")));
+            code.push(JOp::PopInt);
+            code.push(JOp::ALoad(slot(args[0])));
+            code.push(JOp::AStore(slot(*r)));
+        }
         // --- closures (non-capturing): a function value is its index as i64 ---
         Inst::MakeClosure(r, fidx, caps) => {
             if !caps.is_empty() {
@@ -694,6 +711,7 @@ fn lower_inst(
         Inst::ObjGet(r, obj, name) => {
             let idx = *field_index.get(name).ok_or_else(|| format!("ssa-jvm: unknown field `{name}`"))?;
             code.push(JOp::ALoad(slot(*obj)));
+            code.push(JOp::Checkcast(String::from("[J")));
             code.push(JOp::Const(idx as i64));
             code.push(JOp::L2I);
             code.push(JOp::Laload);
@@ -702,6 +720,7 @@ fn lower_inst(
         Inst::ObjSet(obj, name, val) => {
             let idx = *field_index.get(name).ok_or_else(|| format!("ssa-jvm: unknown field `{name}`"))?;
             code.push(JOp::ALoad(slot(*obj)));
+            code.push(JOp::Checkcast(String::from("[J")));
             code.push(JOp::Const(idx as i64));
             code.push(JOp::L2I);
             code.push(JOp::Load(slot(*val)));

@@ -829,6 +829,11 @@ impl Interp {
                 let a = self.get(regs, *arg)?.clone();
                 let (fi, mut args) = match fv {
                     SVal::Clo(fi, caps) => (fi, caps),
+                    // A string value names a top-level function (`'sq'` in PHP / string callback).
+                    SVal::Str(name) => match prog.funcs.iter().position(|f| f.name == name) {
+                        Some(i) => (i as u16, alloc::vec::Vec::new()),
+                        None => return Err(SsaError::Type("apply non-closure".into())),
+                    },
                     _ => return Err(SsaError::Type("apply non-closure".into())),
                 };
                 args.push(a);

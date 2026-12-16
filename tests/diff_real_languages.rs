@@ -583,6 +583,11 @@ fn diff_php() {
         "function main() { echo \"hi\"; }",
         "<?php echo \"hi\", \"\\n\";\n",
         "php", &[], "php", "string");
+    // higher-order function via a string-named callback => 49
+    check("phamo",
+        "function sq($x) { return $x * $x; }\nfunction apply($f, $x) { return $f($x); }\nfunction main() { echo apply('sq', 7); }",
+        "<?php function sq($x) { return $x * $x; } function apply($f, $x) { return $f($x); } echo apply('sq', 7), \"\\n\";\n",
+        "php", &[], "php", "higher-order");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -848,6 +853,11 @@ fn diff_ocaml() {
         "let cls x = if x > 10 then 2 else if x > 0 then 1 else 0\n\nlet () = print_int (cls 5 + cls 15 + cls (-3))\n",
         "let cls x = if x > 10 then 2 else if x > 0 then 1 else 0\nlet () = print_int (cls 5 + cls 15 + cls (-3))\n",
         "ocaml", "ml", "nested");
+    // higher-order function: apply sq 7 = 49
+    check_ml("ocamo",
+        "let apply f x = f x\n\nlet sq x = x * x\n\nlet () = print_int (apply sq 7)\n",
+        "let apply f x = f x\nlet sq x = x * x\nlet () = print_int (apply sq 7)\n",
+        "ocaml", "ml", "higher-order");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1279,6 +1289,12 @@ fn diff_crystal() {
     match crystal_ref("def check(n)\n  if n < 0\n    return 0\n  end\n  return n * 2\nend\nputs check(-5)\nputs check(7)\n", "c-early") {
         None => eprintln!("skip crystal"),
         Some(real) => assert_eq!(me, real, "crimo / early: our output != crystal output"),
+    }
+    // multi-function composition: sq(add(2,3)) = 25
+    let mc = ours("crimo", "def add(a, b)\n  return a + b\nend\ndef sq(x)\n  return x * x\nend\ndef main\n  puts sq(add(2, 3))\nend\n").unwrap();
+    match crystal_ref("def add(a, b)\n  return a + b\nend\ndef sq(x)\n  return x * x\nend\nputs sq(add(2, 3))\n", "c-compose") {
+        None => eprintln!("skip crystal"),
+        Some(real) => assert_eq!(mc, real, "crimo / compose: our output != crystal output"),
     }
 }
 

@@ -487,6 +487,17 @@ fn diff_pascal() {
         let rn: Vec<String> = String::from_utf8_lossy(&on.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         assert_eq!(mine_nl, rn, "pamo / nested: our output != fpc output");
     }
+
+    // array declaration + index + for-iteration => 8
+    let ours_arr = "program darr;\nvar a: array[1..3] of integer; s, i: integer;\nbegin\n  a[1] := 3; a[2] := 1; a[3] := 4;\n  s := 0;\n  for i := 1 to 3 do s := s + a[i];\n  writeln(s)\nend.";
+    let mine_arr = plugin.lower_ssa(ours_arr).map(|p| easy_lang_frontends::ssa::Interp::run_program(&p)).unwrap().unwrap();
+    std::fs::write("/tmp/darr.pas", "program darr;\nvar a: array[1..3] of integer; s, i: integer;\nbegin\n  a[1] := 3; a[2] := 1; a[3] := 4;\n  s := 0;\n  for i := 1 to 3 do s := s + a[i];\n  writeln(s)\nend.\n").unwrap();
+    let ca = std::process::Command::new("fpc").args(["-v0","-FE/tmp","/tmp/darr.pas"]).output().unwrap();
+    if ca.status.success() {
+        let oa = std::process::Command::new("/tmp/darr").output().unwrap();
+        let ra: Vec<String> = String::from_utf8_lossy(&oa.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine_arr, ra, "pamo / array: our output != fpc output");
+    }
 }
 
 #[test]
@@ -1352,6 +1363,18 @@ fn diff_julia() {
         "function main()\n  println(\"hi\")\nend\n",
         "println(\"hi\")\n",
         "julia", &[], "jl", "j5");
+    // higher-order function => 49
+    let mh = ours("jumo", "function sq(x)\n  return x * x\nend\nfunction apply(f, x)\n  return f(x)\nend\nfunction main()\n  println(apply(sq, 7))\nend\n").unwrap();
+    match julia_ref("sq(x) = x * x\napply(f, x) = f(x)\nprintln(apply(sq, 7))\n", "j-ho") {
+        None => eprintln!("skip julia"),
+        Some(real) => assert_eq!(mh, real, "jumo / higher-order: our output != julia output"),
+    }
+    // string output
+    let ms = ours("jumo", "function main()\n  println(\"hi\")\nend\n").unwrap();
+    match julia_ref("println(\"hi\")\n", "j-str") {
+        None => eprintln!("skip julia"),
+        Some(real) => assert_eq!(ms, real, "jumo / string: our output != julia output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

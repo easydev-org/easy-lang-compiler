@@ -920,6 +920,18 @@ fn diff_java() {
         let real19: Vec<String> = String::from_utf8_lossy(&o19.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         assert_eq!(mine19, real19, "jamo / std-exception-nomatch: our output != java output");
     }
+
+    // Java package + import declarations (skipped; qualified names resolve at emit) => 42
+    let ours20 = "package demo;\nimport java.util.ArrayList;\nint main(){ print(40 + 2); return 0; }";
+    let pj20 = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let mine20 = easy_lang_frontends::ssa::Interp::run_program(&pj20.lower_ssa(ours20).unwrap()).unwrap();
+    std::fs::write("/tmp/Main20.java", "package demo;\nimport java.util.ArrayList;\npublic class Main20 { public static void main(String[] a){ System.out.println(40 + 2); } }\n").unwrap();
+    let c20 = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main20.java").output().unwrap();
+    if c20.status.success() {
+        let o20 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("demo.Main20").output().unwrap();
+        let real20: Vec<String> = String::from_utf8_lossy(&o20.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine20, real20, "jamo / package-import: our output != java output");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1009,6 +1021,21 @@ fn diff_ocaml() {
         "let a x = x + 1\n\nlet b x = x * 2\n\nlet c x = x - 3\n\nlet () = print_int (c (b (a 10)))\n",
         "let a x = x + 1\nlet b x = x * 2\nlet c x = x - 3\nlet () = print_int (c (b (a 10)))\n",
         "ocaml", "ml", "fn-chain");
+    // early-return style conditional check(-5)+check(7) = 0+14 = 14
+    check_ml("ocamo",
+        "let check n = if n < 0 then 0 else n * 2\n\nlet () = print_int (check (-5) + check 7)\n",
+        "let check n = if n < 0 then 0 else n * 2\nlet () = print_int (check (-5) + check 7)\n",
+        "ocaml", "ml", "early");
+    // recursive factorial = 120
+    check_ml("ocamo",
+        "let rec fact n = if n < 2 then 1 else n * fact (n - 1)\n\nlet () = print_int (fact 5)\n",
+        "let rec fact n = if n < 2 then 1 else n * fact (n - 1)\nlet () = print_int (fact 5)\n",
+        "ocaml", "ml", "fact2");
+    // chained string concat => xyz
+    check_ml("ocamo",
+        "let () = print_string (\"x\" ^ \"y\" ^ \"z\")\n",
+        "let () = print_string (\"x\" ^ \"y\" ^ \"z\")\n",
+        "ocaml", "ml", "str-chain");
 }
 
 // ---------------------------------------------------------------------------------------------

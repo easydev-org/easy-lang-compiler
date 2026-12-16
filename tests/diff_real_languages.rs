@@ -1142,6 +1142,11 @@ fn diff_haskell() {
         "let main () = putStrLn (\"ab\" ++ \"cd\")\n",
         "main = putStrLn (\"ab\" ++ \"cd\")\n",
         "runghc", &[], "hs", "string");
+    // string concat => abcd
+    check("hamo",
+        "let main () = putStrLn (\"ab\" ++ \"cd\")\n",
+        "main = putStrLn (\"ab\" ++ \"cd\")\n",
+        "runghc", &[], "hs", "string2");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1799,6 +1804,12 @@ fn diff_racket() {
         None => eprintln!("skip racket"),
         Some(real) => assert_eq!(mine5, real, "rkimo / sumrec: our output != racket output"),
     }
+    // arithmetic precedence (2*3)+(10-4) = 12
+    let m6 = ours("rkimo", "(define (main) (print (+ (* 2 3) (- 10 4))))").unwrap();
+    match racket_ref("#lang racket\n(displayln (+ (* 2 3) (- 10 4)))\n", "r6") {
+        None => eprintln!("skip racket"),
+        Some(real) => assert_eq!(m6, real, "rkimo / arith: our output != racket output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1841,6 +1852,12 @@ fn diff_clojure() {
     match clojure_ref("(defn s [n] (if (= n 0) 0 (+ n (s (- n 1)))))\n(println (s 10))\n", "cl5") {
         None => eprintln!("skip clojure"),
         Some(real) => assert_eq!(mine5, real, "clomo / sumrec: our output != clojure output"),
+    }
+    // arithmetic precedence (2*3)+(10-4) = 12
+    let m6 = ours("clomo", "(defn main [] (println (+ (* 2 3) (- 10 4))))").unwrap();
+    match clojure_ref("(println (+ (* 2 3) (- 10 4)))\n", "cl6") {
+        None => eprintln!("skip clojure"),
+        Some(real) => assert_eq!(m6, real, "clomo / arith: our output != clojure output"),
     }
 }
 
@@ -2060,7 +2077,7 @@ fn strip_ansi(s: &str) -> String {
 fn diff_elm() {
     // Pure arithmetic both can evaluate: 20 + 22 = 42.
     // several pure-arithmetic expressions both can evaluate
-    for (i, expr) in ["20 + 22", "7 * 6", "100 - 58", "50 * 2", "6 * 7", "(2 + 3) * (4 + 1)"].iter().enumerate() {
+    for (i, expr) in ["20 + 22", "7 * 6", "100 - 58", "50 * 2", "6 * 7", "(2 + 3) * (4 + 1)", "2 * 3 + 10 - 4", "100 * 100", "(7 - 2) * (6 - 2)"].iter().enumerate() {
         let src = format!("int main() {{ print({}); return 0 }}", expr);
         let mine = ours("elomo", &src).unwrap();
         match elm_repl_eval(expr) {
@@ -2143,6 +2160,21 @@ fn diff_fsharp() {
     match fsharp_ref("let rec fact n = if n < 2 then 1 else n * fact (n - 1)\nprintfn \"%A\" (fact 5)\n", "fs6") {
         None => eprintln!("skip f#"),
         Some(real) => assert_eq!(m6, real, "fsimo / fact: our output != F# output"),
+    }
+    // early-return conditional check(-5)+check(7) = 0+14 = 14
+    let m7 = ours("fsimo", "let check a = if a < 0 then 0 else a * 2\n\nlet main () = printfn \"%A\" (check (-5) + check 7)\n").unwrap();
+    match fsharp_ref("let check a = if a < 0 then 0 else a * 2\nprintfn \"%A\" (check (-5) + check 7)\n", "fs7") {
+        None => eprintln!("skip f#"), Some(real) => assert_eq!(m7, real, "fsimo / early: our output != F# output"),
+    }
+    // arithmetic precedence 2*3+10-4 = 12
+    let m8 = ours("fsimo", "let main () = printfn \"%A\" (2 * 3 + 10 - 4)\n").unwrap();
+    match fsharp_ref("printfn \"%A\" (2 * 3 + 10 - 4)\n", "fs8") {
+        None => eprintln!("skip f#"), Some(real) => assert_eq!(m8, real, "fsimo / arith: our output != F# output"),
+    }
+    // recursive sum 1..10 = 55
+    let m9 = ours("fsimo", "let rec sumto n = if n <= 0 then 0 else n + sumto (n - 1)\n\nlet main () = printfn \"%A\" (sumto 10)\n").unwrap();
+    match fsharp_ref("let rec sumto n = if n <= 0 then 0 else n + sumto (n - 1)\nprintfn \"%A\" (sumto 10)\n", "fs9") {
+        None => eprintln!("skip f#"), Some(real) => assert_eq!(m9, real, "fsimo / sumto: our output != F# output"),
     }
 }
 

@@ -1847,6 +1847,11 @@ fn diff_racket() {
         None => eprintln!("skip racket"),
         Some(real) => assert_eq!(m6, real, "rkimo / arith: our output != racket output"),
     }
+    // multi-function composition dbl(inc 20) = 42
+    let m7 = ours("rkimo", "(define (inc2 x) (+ x 1))\n(define (dbl x) (* x 2))\n(define (main) (print (dbl (inc2 20))))").unwrap();
+    match racket_ref("#lang racket\n(define (inc2 x) (+ x 1))\n(define (dbl x) (* x 2))\n(displayln (dbl (inc2 20)))\n", "r7") {
+        None => eprintln!("skip racket"), Some(real) => assert_eq!(m7, real, "rkimo / compose: our output != racket output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1895,6 +1900,11 @@ fn diff_clojure() {
     match clojure_ref("(println (+ (* 2 3) (- 10 4)))\n", "cl6") {
         None => eprintln!("skip clojure"),
         Some(real) => assert_eq!(m6, real, "clomo / arith: our output != clojure output"),
+    }
+    // multi-function composition dbl(inc2 20) = 42
+    let m7 = ours("clomo", "(defn inc2 [x] (+ x 1))\n(defn dbl [x] (* x 2))\n(defn main [] (println (dbl (inc2 20))))").unwrap();
+    match clojure_ref("(defn inc2 [x] (+ x 1))\n(defn dbl [x] (* x 2))\n(println (dbl (inc2 20)))\n", "cl7") {
+        None => eprintln!("skip clojure"), Some(real) => assert_eq!(m7, real, "clomo / compose: our output != clojure output"),
     }
 }
 

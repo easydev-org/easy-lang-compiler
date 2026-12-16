@@ -170,6 +170,16 @@ fn diff_python() {
         "def main():\n    xs = [1, 2]\n    xs.append(3)\n    print(xs[2])\n",
         "xs = [1, 2]\nxs.append(3)\nprint(xs[2])\n",
         "python3", &[], "py", "list-append");
+    // builtin abs => 8
+    check("pyomo",
+        "def main():\n    print(abs(-5) + abs(3))\n",
+        "print(abs(-5) + abs(3))\n",
+        "python3", &[], "py", "abs");
+    // `import math` is accepted (module funcs resolve by qualified name); abs still works
+    check("pyomo",
+        "import math\ndef main():\n    print(abs(-7))\n",
+        "import math\nprint(abs(-7))\n",
+        "python3", &[], "py", "import");
 }
 
 // ---------------------------------------------------------------------------------------------

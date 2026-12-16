@@ -385,6 +385,11 @@ fn diff_ruby() {
         "def check(n)\n  if n < 0\n    return 0\n  end\n  return n * 2\nend\ndef main\n  puts check(-5)\n  puts check(7)\nend\n",
         "def check(n); return 0 if n < 0; n*2; end\nputs check(-5); puts check(7)\n",
         "ruby", &[], "rb", "early");
+    // if/elsif/else chain (implicit-return branch values) => 1,2,0
+    check("rbomo",
+        "def cls(x)\n  if x > 10\n    2\n  elsif x > 0\n    1\n  else\n    0\n  end\nend\ndef main\n  puts cls(5)\n  puts cls(15)\n  puts cls(-3)\nend\n",
+        "def cls(x)\n  if x > 10 then 2 elsif x > 0 then 1 else 0 end\nend\nputs cls(5); puts cls(15); puts cls(-3)\n",
+        "ruby", &[], "rb", "elsif");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1349,6 +1354,12 @@ fn diff_crystal() {
     match crystal_ref("a = \"ab\"\nb = \"cd\"\nputs a + b\n", "c-str") {
         None => eprintln!("skip crystal"),
         Some(real) => assert_eq!(mst, real, "crimo / string: our output != crystal output"),
+    }
+    // if/elsif/else chain (implicit-return branch values) => 1,2,0
+    let me = ours("crimo", "def cls(x)\n  if x > 10\n    2\n  elsif x > 0\n    1\n  else\n    0\n  end\nend\ndef main\n  puts cls(5)\n  puts cls(15)\n  puts cls(-3)\nend\n").unwrap();
+    match crystal_ref("def cls(x)\n  if x > 10\n    2\n  elsif x > 0\n    1\n  else\n    0\n  end\nend\nputs cls(5)\nputs cls(15)\nputs cls(-3)\n", "c-elsif") {
+        None => eprintln!("skip crystal"),
+        Some(real) => assert_eq!(me, real, "crimo / elsif: our output != crystal output"),
     }
 }
 

@@ -964,6 +964,11 @@ fn diff_ocaml() {
         "let inc x = x + 1\n\nlet dbl x = x * 2\n\nlet () = print_int (dbl (inc 20))\n",
         "let inc x = x + 1\nlet dbl x = x * 2\nlet () = print_int (dbl (inc 20))\n",
         "ocaml", "ml", "compose2");
+    // nested conditional sign(5)+sign(-3)+sign(0) = 1+(-1)+0 = 0
+    check_ml("ocamo",
+        "let sign x = if x > 0 then 1 else if x < 0 then -1 else 0\n\nlet () = print_int (sign 5 + sign (-3) + sign 0)\n",
+        "let sign x = if x > 0 then 1 else if x < 0 then -1 else 0\nlet () = print_int (sign 5 + sign (-3) + sign 0)\n",
+        "ocaml", "ml", "nested-sign");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1437,6 +1442,12 @@ fn diff_crystal() {
     match crystal_ref("r = (->(x : Int32) { x + 1 }).call(41)\nputs r\n", "c-inline-lambda") {
         None => eprintln!("skip crystal"),
         Some(real) => assert_eq!(mi, real, "crimo / inline-lambda: our output != crystal output"),
+    }
+    // multiple outputs 1,2,3
+    let mm = ours("crimo", "def main\n  puts 1\n  puts 2\n  puts 3\nend\n").unwrap();
+    match crystal_ref("puts 1\nputs 2\nputs 3\n", "c-multi") {
+        None => eprintln!("skip crystal"),
+        Some(real) => assert_eq!(mm, real, "crimo / multi-out: our output != crystal output"),
     }
 }
 

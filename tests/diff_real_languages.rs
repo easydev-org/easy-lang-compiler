@@ -180,6 +180,11 @@ fn diff_python() {
         "import math\ndef main():\n    print(abs(-7))\n",
         "import math\nprint(abs(-7))\n",
         "python3", &[], "py", "import");
+    // extended hierarchy: raise IndexError is caught by except LookupError (subtype) => 1,2
+    check("pyomo",
+        "def main():\n    try:\n        raise IndexError\n    except LookupError as e:\n        print(1)\n    print(2)\n",
+        "try:\n    raise IndexError()\nexcept LookupError as e:\n    print(1)\nprint(2)\n",
+        "python3", &[], "py", "exc-subtype");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -562,6 +567,16 @@ fn diff_pascal() {
         let raw = String::from_utf8_lossy(&ov.stdout).trim().to_string();
         let rv: Vec<String> = raw.chars().map(|c| c.to_string()).collect();
         assert_eq!(mine_vr, rv, "pamo / variant-record: our output != fpc output");
+    }
+    // write(42) => 42
+    let ours_w = "program d;\nbegin\n  write(42)\nend.";
+    let mine_w = plugin.lower_ssa(ours_w).map(|p| easy_lang_frontends::ssa::Interp::run_program(&p)).unwrap().unwrap();
+    std::fs::write("/tmp/pw.pas", "program pw; begin write(42) end.\n").unwrap();
+    let cw = std::process::Command::new("fpc").args(["-v0","-FE/tmp","/tmp/pw.pas"]).output().unwrap();
+    if cw.status.success() {
+        let ow = std::process::Command::new("/tmp/pw").output().unwrap();
+        let rw: Vec<String> = String::from_utf8_lossy(&ow.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine_w, rw, "pamo / write: our output != fpc output");
     }
 }
 
@@ -980,6 +995,18 @@ fn diff_java() {
         let real22: Vec<String> = String::from_utf8_lossy(&o22.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         assert_eq!(mine22, real22, "jamo / compose: our output != java output");
     }
+
+    // extended std hierarchy: throw UnsupportedOperationException caught by catch(RuntimeException) => 1,2
+    let ours23 = "int main(){ try { throw \"UnsupportedOperationException\"; } catch (RuntimeException e) { print(1); } print(2); return 0; }";
+    let pj23 = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let mine23 = easy_lang_frontends::ssa::Interp::run_program(&pj23.lower_ssa(ours23).unwrap()).unwrap();
+    std::fs::write("/tmp/Main23.java", "public class Main23 { public static void main(String[] a){ try { throw new UnsupportedOperationException(\"x\"); } catch (RuntimeException e) { System.out.println(1); } System.out.println(2); } }\n").unwrap();
+    let c23 = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main23.java").output().unwrap();
+    if c23.status.success() {
+        let o23 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main23").output().unwrap();
+        let real23: Vec<String> = String::from_utf8_lossy(&o23.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine23, real23, "jamo / exc-subtype2: our output != java output");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1374,6 +1401,16 @@ fn diff_groovy() {
     match groovy_ref("def r = 0; def i = 0\nwhile (i < 6) { if (i < 3) { r = r + i } else { r = r + i * 10 }; i = i + 1 }\nprintln r\n", "g-nested") {
         None => eprintln!("skip groovy"),
         Some(real) => assert_eq!(mg, real, "gromo / nested: our output != groovy output"),
+    }
+    let mstr = ours("gromo", "def main() { println \"ab\" + \"cd\" }").unwrap();
+    match groovy_ref("println \"ab\" + \"cd\"\n", "g-str") {
+        None => eprintln!("skip groovy"),
+        Some(real) => assert_eq!(mstr, real, "gromo / string: our output != groovy output"),
+    }
+    let me = ours("gromo", "def check(n) { if (n < 0) { return 0 } return n * 2 }\ndef main() { println check(-5); println check(7) }").unwrap();
+    match groovy_ref("def check(n) { if (n < 0) { return 0 }; return n * 2 }\nprintln check(-5); println check(7)\n", "g-early") {
+        None => eprintln!("skip groovy"),
+        Some(real) => assert_eq!(me, real, "gromo / early: our output != groovy output"),
     }
 }
 
@@ -2234,5 +2271,10 @@ fn diff_cpp_methods() {
     match cpp_ref("#include <cstdio>\n#include <vector>\nint main(){ std::vector<int> v; v.push_back(3); v.push_back(1); v.push_back(4); int s=0; for (int i=0; i < (int)v.size(); i=i+1) { s = s + v[i]; } printf(\"%d\\n\", s); return 0; }\n", "cpx7") {
         None => eprintln!("skip c++"),
         Some(real) => assert_eq!(mv, real, "cimo / vector: our output != g++ output"),
+    }
+    let mcs = ours("cimo", "int main(){ String a = \"ab\"; String b = \"cd\"; print(a + b); return 0; }").unwrap();
+    match cpp_ref("#include <cstdio>\n#include <string>\nint main(){ std::string a=\"ab\", b=\"cd\"; printf(\"%s\\n\", (a+b).c_str()); return 0; }\n", "cpx8") {
+        None => eprintln!("skip c++"),
+        Some(real) => assert_eq!(mcs, real, "cimo / string2: our output != g++ output"),
     }
 }

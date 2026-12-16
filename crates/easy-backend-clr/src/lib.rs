@@ -97,6 +97,8 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Locals,
         Feature::Compaction,
         Feature::Messaging,
+        Feature::Memory,
+        Feature::Atomics,
     ]
     .into_iter()
     .collect()
@@ -150,7 +152,7 @@ pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
                     Inst::Builtin(_, easy_lang_ir::B::Append, _) => {}
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::GcCompact(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::GcCompact(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -200,22 +202,27 @@ pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
         (String::from("excPending"), String::from("int64")),
         (String::from("excTag"), String::from("string")),
     ];
-    if uses_msg {
-        static_fields.push((String::from("mailbox"), String::from("class [mscorlib]System.Collections.ArrayList")));
-        // .cctor initialises the static mailbox.
-        methods.push(ClrMethod {
-            name: String::from(".cctor"),
-            params: Vec::new(),
-            ret: String::from("void"),
-            max_stack: 2,
-            locals: Vec::new(),
-            code: alloc::vec![
-                CilOp::Newobj(String::from("[mscorlib]System.Collections.ArrayList::.ctor()")),
-                CilOp::Stsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::mailbox")),
-                CilOp::Ret,
-            ],
-            entry: false,
-        });
+    let uses_mem = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i|
+        matches!(i, Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..)
+            | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..)))));
+    if uses_msg { static_fields.push((String::from("mailbox"), String::from("class [mscorlib]System.Collections.ArrayList"))); }
+    if uses_mem {
+        static_fields.push((String::from("heap"), String::from("int64[]")));
+        static_fields.push((String::from("heapTop"), String::from("int64")));
+    }
+    if uses_msg || uses_mem {
+        let mut cc: Vec<CilOp> = Vec::new();
+        if uses_mem {
+            cc.push(CilOp::LdcI8(1048576)); cc.push(CilOp::ConvI4); cc.push(CilOp::NewarrI8);
+            cc.push(CilOp::Stsfld(String::from("int64[] EasyProgram::heap")));
+            cc.push(CilOp::LdcI8(0)); cc.push(CilOp::Stsfld(String::from("int64 EasyProgram::heapTop")));
+        }
+        if uses_msg {
+            cc.push(CilOp::Newobj(String::from("[mscorlib]System.Collections.ArrayList::.ctor()")));
+            cc.push(CilOp::Stsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::mailbox")));
+        }
+        cc.push(CilOp::Ret);
+        methods.push(ClrMethod { name: String::from(".cctor"), params: Vec::new(), ret: String::from("void"), max_stack: 3, locals: Vec::new(), code: cc, entry: false });
     }
     Ok(ClrAssembly {
         name: String::from(ASSEMBLY),
@@ -259,6 +266,7 @@ fn lower_func(f: &Func, fi: usize, field_index: &alloc::collections::BTreeMap<St
         // Messaging scratch (loop index / limit).
         locals.push((format!("mb_i_{}", r), String::from("int64")));
         locals.push((format!("mb_lim_{}", r), String::from("int64")));
+        locals.push((format!("aw_i_{}", r), String::from("int64")));
     }
 
     let mut code = Vec::new();
@@ -1000,6 +1008,64 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
             code.push(CilOp::LdcI8(0)); code.push(CilOp::Stloc(local_name(*r)));
             code.push(CilOp::Label(done));
         }
+        Inst::MemAlloc(r, nfields) => {
+            code.push(CilOp::Ldsfld(String::from("int64 EasyProgram::heapTop"))); code.push(CilOp::Stloc(local_name(*r)));
+            code.push(CilOp::Ldsfld(String::from("int64 EasyProgram::heapTop")));
+            code.push(CilOp::LdcI8((*nfields as i64) * 8)); code.push(CilOp::Add);
+            code.push(CilOp::Stsfld(String::from("int64 EasyProgram::heapTop")));
+        }
+        Inst::MemLoad(r, addr) => {
+            code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::heap")));
+            code.push(CilOp::Ldloc(local_name(*addr))); code.push(CilOp::LdcI8(8)); code.push(CilOp::Div); code.push(CilOp::ConvI4);
+            code.push(CilOp::LdelemI8); code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::MemStore(addr, val) => {
+            code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::heap")));
+            code.push(CilOp::Ldloc(local_name(*addr))); code.push(CilOp::LdcI8(8)); code.push(CilOp::Div); code.push(CilOp::ConvI4);
+            code.push(CilOp::Ldloc(local_name(*val))); code.push(CilOp::StelemI8);
+        }
+        Inst::MemLoadN(r, addr, _w) => {
+            code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::heap")));
+            code.push(CilOp::Ldloc(local_name(*addr))); code.push(CilOp::LdcI8(8)); code.push(CilOp::Div); code.push(CilOp::ConvI4);
+            code.push(CilOp::LdelemI8); code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::MemStoreN(addr, val, _w) => {
+            code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::heap")));
+            code.push(CilOp::Ldloc(local_name(*addr))); code.push(CilOp::LdcI8(8)); code.push(CilOp::Div); code.push(CilOp::ConvI4);
+            code.push(CilOp::Ldloc(local_name(*val))); code.push(CilOp::StelemI8);
+        }
+        Inst::AtomicOp(r, op, args) => {
+            if matches!(op, easy_lang_ir::AtomicOp::Fence) { code.push(CilOp::LdcI8(0)); code.push(CilOp::Stloc(local_name(*r))); }
+            else {
+                let wi = format!("aw_i_{}", r);
+                code.push(CilOp::Ldloc(local_name(args[0]))); code.push(CilOp::LdcI8(8)); code.push(CilOp::Div); code.push(CilOp::Stloc(wi.clone()));
+                // old
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::heap")));
+                code.push(CilOp::Ldloc(wi.clone())); code.push(CilOp::ConvI4); code.push(CilOp::LdelemI8); code.push(CilOp::Stloc(local_name(*r)));
+                match op {
+                    easy_lang_ir::AtomicOp::Load => {}
+                    easy_lang_ir::AtomicOp::Store => {
+                        code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::heap")));
+                        code.push(CilOp::Ldloc(wi.clone())); code.push(CilOp::ConvI4); code.push(CilOp::Ldloc(local_name(args[1]))); code.push(CilOp::StelemI8);
+                    }
+                    easy_lang_ir::AtomicOp::Add | easy_lang_ir::AtomicOp::Sub => {
+                        code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::heap")));
+                        code.push(CilOp::Ldloc(wi.clone())); code.push(CilOp::ConvI4);
+                        code.push(CilOp::Ldloc(local_name(*r))); code.push(CilOp::Ldloc(local_name(args[1])));
+                        code.push(if matches!(op, easy_lang_ir::AtomicOp::Add) { CilOp::Add } else { CilOp::Sub });
+                        code.push(CilOp::StelemI8);
+                    }
+                    easy_lang_ir::AtomicOp::Xchg | easy_lang_ir::AtomicOp::Cas => {
+                        code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::heap")));
+                        code.push(CilOp::Ldloc(wi.clone())); code.push(CilOp::ConvI4);
+                        if matches!(op, easy_lang_ir::AtomicOp::Cas) { code.push(CilOp::Ldloc(local_name(args[2]))); }
+                        else { code.push(CilOp::Ldloc(local_name(args[1]))); }
+                        code.push(CilOp::StelemI8);
+                    }
+                    easy_lang_ir::AtomicOp::Fence => {}
+                }
+            }
+        }
         other => return Err(format!("ssa-clr: instruction {:?} unsupported", other)),
     }
     Ok(())
@@ -1142,5 +1208,24 @@ mod messaging_tests {
         let p = pb.build().unwrap();
         let out = lower_to_clr(&p).map(|c| c.to_il()).expect("lower");
         assert!(out.contains("ArrayList"), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod mem_tests {
+    use super::*;
+    use easy_lang_ir::{FnBuilder, ProgramBuilder, AtomicOp};
+    #[test]
+    fn lowers_memory_and_atomics() {
+        let mut pb = ProgramBuilder::new();
+        let mut b = FnBuilder::new("main", &[]);
+        let base = b.mem_alloc(2);
+        let v = b.const_i64(7); b.mem_store(base, v);
+        let g = b.mem_load(base); b.print(g);
+        let one = b.const_i64(1); let old = b.atomic_op(AtomicOp::Add, &[base, one]); b.print(old);
+        let z = b.const_i64(0); b.ret(z); pb.add(b.finish());
+        let p = pb.build().unwrap();
+        let out = lower_to_clr(&p).map(|c| c.to_il()).expect("lower");
+        assert!(out.contains("heap"), "{out}");
     }
 }

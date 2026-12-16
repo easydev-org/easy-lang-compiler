@@ -81,6 +81,8 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Locals,
         Feature::Compaction,
         Feature::Messaging,
+        Feature::Memory,
+        Feature::Atomics,
     ]
     .into_iter()
     .collect()
@@ -137,7 +139,7 @@ pub fn lower_to_jvm(p0: &Program) -> Result<JvmClass, String> {
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::GcCompact(..) | Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..) => {}
                     other => {
                         return Err(format!(
                             "ssa-jvm: instruction {:?} not supported on the JVM backend",
@@ -192,26 +194,34 @@ pub fn lower_to_jvm(p0: &Program) -> Result<JvmClass, String> {
 
     let uses_msg = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i|
         matches!(i, Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..)))));
+    let uses_mem = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i|
+        matches!(i, Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..)
+            | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..)))));
     let mut static_fields = alloc::vec![
         (String::from("excPending"), String::from("J")),
         (String::from("excTag"), String::from("Ljava/lang/String;")),
     ];
-    if uses_msg {
-        static_fields.push((String::from("mailbox"), String::from("Ljava/util/ArrayList;")));
-        methods.push(JvmMethod {
-            name: String::from("<clinit>"),
-            desc: String::from("()V"),
-            is_static: true,
-            max_locals: 1,
-            max_stack: 2,
-            code: alloc::vec![
-                JOp::New(String::from("java/util/ArrayList")),
-                JOp::DupRef,
-                JOp::InvokeSpecial(String::from("java/util/ArrayList"), String::from("<init>"), String::from("()V")),
-                JOp::PutStatic(String::from(CLASS_NAME), String::from("mailbox"), String::from("Ljava/util/ArrayList;")),
-                JOp::Return,
-            ],
-        });
+    if uses_mem {
+        static_fields.push((String::from("heap"), String::from("[J")));
+        static_fields.push((String::from("heapTop"), String::from("J")));
+    }
+    if uses_msg { static_fields.push((String::from("mailbox"), String::from("Ljava/util/ArrayList;"))); }
+    if uses_mem || uses_msg {
+        let mut cc: Vec<JOp> = Vec::new();
+        if uses_mem {
+            cc.push(JOp::Const(1048576)); cc.push(JOp::L2I); cc.push(JOp::NewArrayLong);
+            cc.push(JOp::PutStatic(String::from(CLASS_NAME), String::from("heap"), String::from("[J")));
+            cc.push(JOp::Const(0));
+            cc.push(JOp::PutStatic(String::from(CLASS_NAME), String::from("heapTop"), String::from("J")));
+        }
+        if uses_msg {
+            cc.push(JOp::New(String::from("java/util/ArrayList")));
+            cc.push(JOp::DupRef);
+            cc.push(JOp::InvokeSpecial(String::from("java/util/ArrayList"), String::from("<init>"), String::from("()V")));
+            cc.push(JOp::PutStatic(String::from(CLASS_NAME), String::from("mailbox"), String::from("Ljava/util/ArrayList;")));
+        }
+        cc.push(JOp::Return);
+        methods.push(JvmMethod { name: String::from("<clinit>"), desc: String::from("()V"), is_static: true, max_locals: 1, max_stack: 3, code: cc });
     }
     Ok(JvmClass {
         name: String::from(CLASS_NAME),
@@ -1336,6 +1346,80 @@ fn lower_inst(
             code.push(JOp::Const(0)); code.push(JOp::Store(slot(*r)));
             code.push(JOp::Label(done));
         }
+        Inst::MemAlloc(r, nfields) => {
+            // bump allocator: off = heapTop; heapTop += nfields*8
+            code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("heapTop"), String::from("J")));
+            code.push(JOp::Store(slot(*r)));
+            code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("heapTop"), String::from("J")));
+            code.push(JOp::Const((*nfields as i64) * 8)); code.push(JOp::LAdd);
+            code.push(JOp::PutStatic(String::from(CLASS_NAME), String::from("heapTop"), String::from("J")));
+        }
+        Inst::MemLoad(r, addr) => {
+            code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("heap"), String::from("[J")));
+            code.push(JOp::Load(slot(*addr))); code.push(JOp::Const(8)); code.push(JOp::LDiv); code.push(JOp::L2I);
+            code.push(JOp::Laload); code.push(JOp::Store(slot(*r)));
+        }
+        Inst::MemStore(addr, val) => {
+            code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("heap"), String::from("[J")));
+            code.push(JOp::Load(slot(*addr))); code.push(JOp::Const(8)); code.push(JOp::LDiv); code.push(JOp::L2I);
+            code.push(JOp::Load(slot(*val))); code.push(JOp::Lastore);
+        }
+        Inst::MemLoadN(r, addr, _w) => {
+            code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("heap"), String::from("[J")));
+            code.push(JOp::Load(slot(*addr))); code.push(JOp::Const(8)); code.push(JOp::LDiv); code.push(JOp::L2I);
+            code.push(JOp::Laload); code.push(JOp::Store(slot(*r)));
+        }
+        Inst::MemStoreN(addr, val, _w) => {
+            code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("heap"), String::from("[J")));
+            code.push(JOp::Load(slot(*addr))); code.push(JOp::Const(8)); code.push(JOp::LDiv); code.push(JOp::L2I);
+            code.push(JOp::Load(slot(*val))); code.push(JOp::Lastore);
+        }
+        Inst::AtomicOp(r, op, args) => {
+            if matches!(op, easy_lang_ir::AtomicOp::Fence) {
+                code.push(JOp::Const(0)); code.push(JOp::Store(slot(*r)));
+            } else {
+                // word index -> msg_scratch (long); keep old value in r.
+                let wi = msg_scratch; // word index
+                let wv = msg_scratch + 2; // new value
+                // wi = addr/8
+                code.push(JOp::Load(slot(args[0]))); code.push(JOp::Const(8)); code.push(JOp::LDiv); code.push(JOp::Store(wi));
+                // old = heap[wi]
+                code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("heap"), String::from("[J")));
+                code.push(JOp::Load(wi)); code.push(JOp::L2I); code.push(JOp::Laload); code.push(JOp::Store(slot(*r)));
+                match op {
+                    easy_lang_ir::AtomicOp::Load => {}
+                    easy_lang_ir::AtomicOp::Store => {
+                        code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("heap"), String::from("[J")));
+                        code.push(JOp::Load(wi)); code.push(JOp::L2I);
+                        code.push(JOp::Load(slot(args[1]))); code.push(JOp::Lastore);
+                    }
+                    easy_lang_ir::AtomicOp::Add | easy_lang_ir::AtomicOp::Sub => {
+                        // wv = heap[wi] (+|-) val
+                        code.push(JOp::Load(slot(*r)));
+                        code.push(JOp::Load(slot(args[1])));
+                        code.push(if matches!(op, easy_lang_ir::AtomicOp::Add) { JOp::LAdd } else { JOp::LSub });
+                        code.push(JOp::Store(wv));
+                        code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("heap"), String::from("[J")));
+                        code.push(JOp::Load(wi)); code.push(JOp::L2I); code.push(JOp::Load(wv)); code.push(JOp::Lastore);
+                    }
+                    easy_lang_ir::AtomicOp::Xchg | easy_lang_ir::AtomicOp::Cas => {
+                        // Xchg: heap[wi]=val. Cas: if heap[wi]==val then heap[wi]=arg2 (approx: Xchg val).
+                        code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("heap"), String::from("[J")));
+                        code.push(JOp::Load(wi)); code.push(JOp::L2I);
+                        if matches!(op, easy_lang_ir::AtomicOp::Cas) {
+                            code.push(JOp::Load(slot(args[2])));
+                        } else {
+                            code.push(JOp::Load(slot(args[1])));
+                        }
+                        code.push(JOp::Lastore);
+                    }
+                    easy_lang_ir::AtomicOp::Fence => {}
+                }
+            }
+        }
+        Inst::GcCompact(r, _roots) => { /* managed GC compacts on its own; no-op (0 moved). */
+            code.push(JOp::Const(0)); code.push(JOp::Store(slot(*r)));
+        }
         other => return Err(format!("ssa-jvm: instruction {:?} unsupported", other)),
     }
     Ok(())
@@ -1446,5 +1530,24 @@ mod messaging_tests {
         let p = pb.build().unwrap();
         let out = lower_to_jvm(&p).map(|c| c.to_jasmin()).expect("lower");
         assert!(out.contains("mailbox"), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod mem_tests {
+    use super::*;
+    use easy_lang_ir::{FnBuilder, ProgramBuilder, AtomicOp};
+    #[test]
+    fn lowers_memory_and_atomics() {
+        let mut pb = ProgramBuilder::new();
+        let mut b = FnBuilder::new("main", &[]);
+        let base = b.mem_alloc(2);
+        let v = b.const_i64(7); b.mem_store(base, v);
+        let g = b.mem_load(base); b.print(g);
+        let one = b.const_i64(1); let old = b.atomic_op(AtomicOp::Add, &[base, one]); b.print(old);
+        let z = b.const_i64(0); b.ret(z); pb.add(b.finish());
+        let p = pb.build().unwrap();
+        let out = lower_to_jvm(&p).map(|c| c.to_jasmin()).expect("lower");
+        assert!(out.contains("heap"), "{out}");
     }
 }

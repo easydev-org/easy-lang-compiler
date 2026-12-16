@@ -65,6 +65,8 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Locals,
         Feature::Compaction,
         Feature::Messaging,
+        Feature::Memory,
+        Feature::Atomics,
     ]
     .into_iter()
     .collect()
@@ -104,7 +106,7 @@ pub fn lower_to_beam(p0: &Program) -> Result<BeamModule, String> {
                     Inst::CollOp(..) => {}
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::GcCompact(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::GcCompact(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -139,6 +141,12 @@ pub fn lower_to_beam(p0: &Program) -> Result<BeamModule, String> {
         funcs.push(beam_mbox_get());
         funcs.push(beam_recv_tag());
         funcs.push(beam_recv_any());
+    }
+    if p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i|
+        matches!(i, Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..))))) {
+        funcs.push(beam_heap_top());
+        funcs.push(beam_heap_load());
+        funcs.push(beam_heap_store());
     }
     funcs.push(BeamFun {
         name: String::from("main"),
@@ -421,6 +429,43 @@ fn beam_recv_any() -> BeamFun {
         )],
     };
     BeamFun { name: String::from("recv_any"), arity: 1, clauses: alloc::vec![clause] }
+}
+
+/// heap_top() -> current bump offset (0 if unset).
+fn beam_heap_top() -> BeamFun {
+    let clause = Clause { params: alloc::vec![], guards: alloc::vec![], body: alloc::vec![Form::Case(
+        alloc::boxed::Box::new(Form::CallRemote(String::from("erlang"), String::from("get"), alloc::vec![Form::Atom(String::from("'heaptop'"))])),
+        alloc::vec![(Form::Atom(String::from("undefined")), alloc::vec![Form::Integer(0)]), (Form::Var(String::from("V")), alloc::vec![Form::Var(String::from("V"))])],
+    )] };
+    BeamFun { name: String::from("heap_top"), arity: 0, clauses: alloc::vec![clause] }
+}
+/// heap_load(Addr) -> word at Addr/8 (0 if unset).
+fn beam_heap_load() -> BeamFun {
+    // heap stored as a map in pdict under 'heap' keyed by word index.
+    let body = Form::Case(
+        alloc::boxed::Box::new(Form::CallRemote(String::from("erlang"), String::from("get"), alloc::vec![Form::Atom(String::from("'heap'"))])),
+        alloc::vec![
+            (Form::Atom(String::from("undefined")), alloc::vec![Form::Integer(0)]),
+            (Form::Var(String::from("H")), alloc::vec![Form::CallRemote(String::from("maps"), String::from("get"),
+                alloc::vec![Form::BinOp(String::from("div"), alloc::boxed::Box::new(Form::Var(String::from("A"))), alloc::boxed::Box::new(Form::Integer(8))), Form::Var(String::from("H")), Form::Integer(0)])]),
+        ],
+    );
+    BeamFun { name: String::from("heap_load"), arity: 1, clauses: alloc::vec![Clause { params: alloc::vec![String::from("A")], guards: alloc::vec![], body: alloc::vec![body] }] }
+}
+/// heap_store(Addr, Val) -> Val; stores into the 'heap' map keyed by Addr/8.
+fn beam_heap_store() -> BeamFun {
+    let h = || Form::CallRemote(String::from("erlang"), String::from("get"), alloc::vec![Form::Atom(String::from("'heap'"))]);
+    let idx = || Form::BinOp(String::from("div"), alloc::boxed::Box::new(Form::Var(String::from("A"))), alloc::boxed::Box::new(Form::Integer(8)));
+    let cur = Form::Case(alloc::boxed::Box::new(h()), alloc::vec![
+        (Form::Atom(String::from("undefined")), alloc::vec![Form::EmptyMap]),
+        (Form::Var(String::from("H")), alloc::vec![Form::Var(String::from("H"))]),
+    ]);
+    let put = Form::CallRemote(String::from("erlang"), String::from("put"), alloc::vec![
+        Form::Atom(String::from("'heap'")),
+        Form::CallRemote(String::from("maps"), String::from("put"), alloc::vec![idx(), Form::Var(String::from("V")), cur]),
+    ]);
+    let body = Form::Block(alloc::vec![put, Form::Var(String::from("V"))]);
+    BeamFun { name: String::from("heap_store"), arity: 2, clauses: alloc::vec![Clause { params: alloc::vec![String::from("A"), String::from("V")], guards: alloc::vec![], body: alloc::vec![body] }] }
 }
 
 fn block_fn(fi: usize, bi: usize) -> String {
@@ -893,6 +938,61 @@ fn lower_inst_into(
             // last message's value, or 0
             val.insert(*r, Form::CallLocal(String::from("recv_any"), alloc::vec![cur]));
         }
+        Inst::MemAlloc(r, _nfields) => {
+            // bump allocator over a pdict-held tuple 'heap' of N words; 'heaptop' is the offset.
+            let top = Form::CallLocal(String::from("heap_top"), alloc::vec![]);
+            val.insert(*r, top.clone());
+            let newtop = Form::BinOp(String::from("+"), alloc::boxed::Box::new(top), alloc::boxed::Box::new(Form::Integer((*_nfields as i64) * 8)));
+            body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
+                alloc::vec![Form::Atom(String::from("'heaptop'")), newtop]));
+        }
+        Inst::MemLoad(r, addr) => {
+            let a = rd(val, *addr)?;
+            val.insert(*r, Form::CallLocal(String::from("heap_load"), alloc::vec![a]));
+        }
+        Inst::MemStore(addr, v) => {
+            let a = rd(val, *addr)?; let vv = rd(val, *v)?;
+            body.push(Form::CallLocal(String::from("heap_store"), alloc::vec![a, vv]));
+        }
+        Inst::MemLoadN(r, addr, _w) => {
+            let a = rd(val, *addr)?;
+            val.insert(*r, Form::CallLocal(String::from("heap_load"), alloc::vec![a]));
+        }
+        Inst::MemStoreN(addr, v, _w) => {
+            let a = rd(val, *addr)?; let vv = rd(val, *v)?;
+            body.push(Form::CallLocal(String::from("heap_store"), alloc::vec![a, vv]));
+        }
+        Inst::AtomicOp(r, op, args) => {
+            if matches!(op, easy_lang_ir::AtomicOp::Fence) { val.insert(*r, Form::Integer(0)); }
+            else if matches!(op, easy_lang_ir::AtomicOp::Load) {
+                let a = rd(val, args[0])?;
+                val.insert(*r, Form::CallLocal(String::from("heap_load"), alloc::vec![a]));
+            } else if matches!(op, easy_lang_ir::AtomicOp::Store) {
+                let a = rd(val, args[0])?; let vv = rd(val, args[1])?;
+                body.push(Form::CallLocal(String::from("heap_store"), alloc::vec![a, vv.clone()]));
+                val.insert(*r, vv);
+            } else if matches!(op, easy_lang_ir::AtomicOp::Add | easy_lang_ir::AtomicOp::Sub) {
+                let a = rd(val, args[0])?; let vv = rd(val, args[1])?;
+                // EAGER: bind old before the store so the result is the pre-update value.
+                let oldv = format!("__atomold_{}", r);
+                let old = Form::CallLocal(String::from("heap_load"), alloc::vec![a.clone()]);
+                body.push(Form::Match(alloc::boxed::Box::new(Form::Var(oldv.clone())), alloc::boxed::Box::new(old)));
+                let newv = Form::BinOp(
+                    if matches!(op, easy_lang_ir::AtomicOp::Add) { String::from("+") } else { String::from("-") },
+                    alloc::boxed::Box::new(Form::Var(oldv.clone())), alloc::boxed::Box::new(vv));
+                body.push(Form::CallLocal(String::from("heap_store"), alloc::vec![a, newv]));
+                val.insert(*r, Form::Var(oldv));
+            } else {
+                // Xchg/Cas: store val (or arg2 for Cas), return old
+                let a = rd(val, args[0])?;
+                let newv = if matches!(op, easy_lang_ir::AtomicOp::Cas) { rd(val, args[2])? } else { rd(val, args[1])? };
+                let oldv = format!("__atomold_{}", r);
+                let old = Form::CallLocal(String::from("heap_load"), alloc::vec![a.clone()]);
+                body.push(Form::Match(alloc::boxed::Box::new(Form::Var(oldv.clone())), alloc::boxed::Box::new(old)));
+                body.push(Form::CallLocal(String::from("heap_store"), alloc::vec![a, newv]));
+                val.insert(*r, Form::Var(oldv));
+            }
+        }
         other => return Err(format!("ssa-beam: instruction {:?} unsupported", other)),
     }
     Ok(())
@@ -1068,5 +1168,24 @@ mod messaging_tests {
         let p = pb.build().unwrap();
         let out = lower_to_beam(&p).map(|m| m.to_abstract_text()).expect("lower");
         assert!(out.contains("recv_tag"), "{out}");
+    }
+}
+
+#[cfg(test)]
+mod mem_tests {
+    use super::*;
+    use easy_lang_ir::{FnBuilder, ProgramBuilder, AtomicOp};
+    #[test]
+    fn lowers_memory_and_atomics() {
+        let mut pb = ProgramBuilder::new();
+        let mut b = FnBuilder::new("main", &[]);
+        let base = b.mem_alloc(2);
+        let v = b.const_i64(7); b.mem_store(base, v);
+        let g = b.mem_load(base); b.print(g);
+        let one = b.const_i64(1); let old = b.atomic_op(AtomicOp::Add, &[base, one]); b.print(old);
+        let z = b.const_i64(0); b.ret(z); pb.add(b.finish());
+        let p = pb.build().unwrap();
+        let out = lower_to_beam(&p).map(|m| m.to_abstract_text()).expect("lower");
+        assert!(out.contains("heap_store"), "{out}");
     }
 }

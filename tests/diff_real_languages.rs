@@ -1203,6 +1203,11 @@ fn diff_elixir() {
         "def check(n)\n  if n < 0\n    return 0\n  end\n  return n * 2\nend\ndef main\n  IO.puts check(-5)\n  IO.puts check(7)\nend\n",
         "defmodule T do\n  def check(n) do\n    if n < 0, do: (0), else: n * 2\n  end\nend\nIO.puts T.check(-5)\nIO.puts T.check(7)\n",
         "elixir", &[], "exs", "early");
+    // list index in a loop (list passed as a parameter)
+    check("eximo",
+        "def sum(xs, n)\n  s = 0\n  i = 0\n  while i < n\n    s = s + xs[i]\n    i = i + 1\n  end\n  return s\nend\ndef main\n  IO.puts sum([3, 1, 4], 3)\nend\n",
+        "defmodule T do\n  def sum(xs, n), do: Enum.take(xs, n) |> Enum.sum()\nend\nIO.puts T.sum([3, 1, 4], 3)\n",
+        "elixir", &[], "exs", "list-index");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2430,6 +2435,9 @@ fn diff_jvm_target() {
         // higher-order: apply a function value  => 49
         ("int sq(int x){ return x*x; }\nint main(){ print(sq(7)); return 0; }",
          "public class M { static long sq(long x){ return x*x; } public static void main(String[] a){ System.out.println(sq(7)); } }", "fn-value"),
+        // class getter/setter with mutable field state
+        ("class Box { int v; int get(){ return this.v; } void set(int x){ this.v = x; } } int main(){ Box b = new Box(); b.set(42); print(b.get()); return 0; }",
+         "public class M { static class Box { int v; int get(){ return v; } void set(int x){ v = x; } } public static void main(String[] a){ Box b=new Box(); b.set(42); System.out.println(b.get()); } }", "getset"),
     ];
     for (i, (jamo, java, tag)) in cases.iter().enumerate() {
         let mine = match jvm_run(jamo, &format!("{}_{}", tag, i)) {
@@ -2498,6 +2506,8 @@ fn diff_clr_target() {
          "using System; class P { public long x, y; } class M { static void Main(){ var p=new P(); p.x=3; p.y=4; Console.WriteLine(p.x+p.y); } }", "object"),
         ("int sq(int x){ return x*x; }\nint main(){ print(sq(7)); return 0; }",
          "using System; class M { static long sq(long x){ return x*x; } static void Main(){ Console.WriteLine(sq(7)); } }", "fn-value"),
+        ("class Box { int v; int get(){ return this.v; } void set(int x){ this.v = x; } } int main(){ Box b = new Box(); b.set(42); print(b.get()); return 0; }",
+         "class Box { public long v; public long get(){ return v; } public void set(long x){ v = x; } } class M { static void Main(){ Box b=new Box(); b.set(42); System.Console.WriteLine(b.get()); } }", "getset"),
     ];
     for (i, (jamo, cs, tag)) in cases.iter().enumerate() {
         let mine = match clr_run(jamo, &format!("{}_{}", tag, i)) { Some(v) => v, None => { eprintln!("skip clr {}", tag); continue; } };

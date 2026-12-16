@@ -88,6 +88,8 @@ pub enum JOp {
     InvokeStatic(String, String, String),
     /// Invoke a virtual method.
     InvokeVirtual(String, String, String),
+    /// Invoke an interface method.
+    InvokeInterface(String, String, String),
     /// Read a static field.
     GetStatic(String, String, String),
     /// Write a static field: `putstatic <class>/<name> <desc>`.
@@ -224,6 +226,7 @@ fn jasmin_op(op: &JOp) -> String {
         JOp::Label(l) => format!("{l}:"),
         JOp::InvokeStatic(c, n, d) => format!("invokestatic {c}/{n}{d}"),
         JOp::InvokeVirtual(c, n, d) => format!("invokevirtual {c}/{n}{d}"),
+        JOp::InvokeInterface(c, n, d) => format!("invokeinterface {c}/{n}{d} 1"),
         JOp::GetStatic(c, n, d) => format!("getstatic {c}/{n} {d}"),
         JOp::PutStatic(c, n, d) => format!("putstatic {c}/{n} {d}"),
         JOp::LReturn => "lreturn".to_string(),

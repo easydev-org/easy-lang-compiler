@@ -74,6 +74,9 @@ fn supported() -> BTreeSet<Feature> {
         Feature::TypeTags,
         Feature::ExternLink,
         Feature::Thunks,
+        Feature::Vectors,
+        Feature::Maps,
+        Feature::Arrays,
     ]
     .into_iter()
     .collect()
@@ -130,7 +133,7 @@ pub fn lower_to_jvm(p0: &Program) -> Result<JvmClass, String> {
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) => {}
                     other => {
                         return Err(format!(
                             "ssa-jvm: instruction {:?} not supported on the JVM backend",
@@ -1060,6 +1063,140 @@ fn lower_inst(
             code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("excTag"), String::from("Ljava/lang/String;")));
             code.push(JOp::AStore(slot(*r)));
         }
+        // --- growable integer vectors (ArrayList<Long>) ---
+        Inst::VecOp(r, op, args) => match op {
+            easy_lang_ir::VecOp::New => {
+                code.push(JOp::New(String::from("java/util/ArrayList")));
+                code.push(JOp::DupRef);
+                code.push(JOp::InvokeSpecial(String::from("java/util/ArrayList"), String::from("<init>"), String::from("()V")));
+                code.push(JOp::AStore(slot(*r)));
+            }
+            easy_lang_ir::VecOp::Push => {
+                code.push(JOp::ALoad(slot(args[0])));
+                code.push(JOp::Checkcast(String::from("java/util/ArrayList")));
+                emit_box_long(code, slot(args[1]));
+                code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("add"), String::from("(Ljava/lang/Object;)Z")));
+                code.push(JOp::PopInt);
+                code.push(JOp::ALoad(slot(args[0])));
+                code.push(JOp::AStore(slot(*r)));
+            }
+            easy_lang_ir::VecOp::Len => {
+                code.push(JOp::ALoad(slot(args[0])));
+                code.push(JOp::Checkcast(String::from("java/util/ArrayList")));
+                code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("size"), String::from("()I")));
+                code.push(JOp::I2L);
+                code.push(JOp::Store(slot(*r)));
+            }
+            easy_lang_ir::VecOp::Get => {
+                code.push(JOp::ALoad(slot(args[0])));
+                code.push(JOp::Checkcast(String::from("java/util/ArrayList")));
+                code.push(JOp::Load(slot(args[1])));
+                code.push(JOp::L2I);
+                code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("get"), String::from("(I)Ljava/lang/Object;")));
+                code.push(JOp::Checkcast(String::from("java/lang/Long")));
+                code.push(JOp::InvokeVirtual(String::from("java/lang/Long"), String::from("longValue"), String::from("()J")));
+                code.push(JOp::Store(slot(*r)));
+            }
+            easy_lang_ir::VecOp::Set => {
+                code.push(JOp::ALoad(slot(args[0])));
+                code.push(JOp::Checkcast(String::from("java/util/ArrayList")));
+                code.push(JOp::Load(slot(args[1])));
+                code.push(JOp::L2I);
+                emit_box_long(code, slot(args[2]));
+                code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("set"), String::from("(ILjava/lang/Object;)Ljava/lang/Object;")));
+                code.push(JOp::PopInt);
+                code.push(JOp::Const(0));
+                code.push(JOp::Store(slot(*r)));
+            }
+        },
+        // --- persistent maps (HashMap<Long,Long>) ---
+        Inst::MapOp(r, op, args) => match op {
+            easy_lang_ir::MapKind::New => {
+                code.push(JOp::New(String::from("java/util/HashMap")));
+                code.push(JOp::DupRef);
+                code.push(JOp::InvokeSpecial(String::from("java/util/HashMap"), String::from("<init>"), String::from("()V")));
+                code.push(JOp::AStore(slot(*r)));
+            }
+            easy_lang_ir::MapKind::Assoc => {
+                // copy orig into a fresh HashMap, put(k, v).
+                code.push(JOp::New(String::from("java/util/HashMap")));
+                code.push(JOp::DupRef);
+                code.push(JOp::InvokeSpecial(String::from("java/util/HashMap"), String::from("<init>"), String::from("()V")));
+                code.push(JOp::AStore(slot(*r)));
+                code.push(JOp::ALoad(slot(*r)));
+                code.push(JOp::ALoad(slot(args[0])));
+                code.push(JOp::Checkcast(String::from("java/util/HashMap")));
+                code.push(JOp::InvokeVirtual(String::from("java/util/HashMap"), String::from("putAll"), String::from("(Ljava/util/Map;)V")));
+                code.push(JOp::ALoad(slot(*r)));
+                emit_box_long(code, slot(args[1]));
+                emit_box_long(code, slot(args[2]));
+                code.push(JOp::InvokeVirtual(String::from("java/util/HashMap"), String::from("put"), String::from("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;")));
+                code.push(JOp::PopInt);
+            }
+            easy_lang_ir::MapKind::Get => {
+                code.push(JOp::ALoad(slot(args[0])));
+                code.push(JOp::Checkcast(String::from("java/util/HashMap")));
+                emit_box_long(code, slot(args[1]));
+                code.push(JOp::InvokeVirtual(String::from("java/util/HashMap"), String::from("get"), String::from("(Ljava/lang/Object;)Ljava/lang/Object;")));
+                code.push(JOp::Checkcast(String::from("java/lang/Long")));
+                code.push(JOp::InvokeVirtual(String::from("java/lang/Long"), String::from("longValue"), String::from("()J")));
+                code.push(JOp::Store(slot(*r)));
+            }
+            easy_lang_ir::MapKind::Count => {
+                code.push(JOp::ALoad(slot(args[0])));
+                code.push(JOp::Checkcast(String::from("java/util/HashMap")));
+                code.push(JOp::InvokeVirtual(String::from("java/util/HashMap"), String::from("size"), String::from("()I")));
+                code.push(JOp::I2L);
+                code.push(JOp::Store(slot(*r)));
+            }
+        },
+        // --- numeric arrays (flat long[], 1-based indexing) ---
+        Inst::ArrOp(r, op, args) => match op {
+            easy_lang_ir::ArrOp::Zeros => {
+                // A flat long[] of length = product of dims (1-D common case: dims[0]).
+                if let Some(d0) = args.first() {
+                    code.push(JOp::Load(slot(*d0)));
+                    code.push(JOp::L2I);
+                } else {
+                    code.push(JOp::IConst0);
+                }
+                code.push(JOp::NewArrayLong);
+                code.push(JOp::AStore(slot(*r)));
+            }
+            easy_lang_ir::ArrOp::Sum => {
+                // Sum a flat long[]: fold via a loop would be long; use java.util.Arrays.stream().sum().
+                code.push(JOp::ALoad(slot(args[0])));
+                code.push(JOp::Checkcast(String::from("[J")));
+                code.push(JOp::InvokeStatic(String::from("java/util/Arrays"), String::from("stream"), String::from("([J)Ljava/util/stream/LongStream;")));
+                code.push(JOp::InvokeInterface(String::from("java/util/stream/LongStream"), String::from("sum"), String::from("()J")));
+                code.push(JOp::Store(slot(*r)));
+            }
+            easy_lang_ir::ArrOp::Index | easy_lang_ir::ArrOp::IndexBounded => {
+                code.push(JOp::ALoad(slot(args[0])));
+                code.push(JOp::Checkcast(String::from("[J")));
+                code.push(JOp::Load(slot(args[1])));
+                code.push(JOp::Const(1));
+                code.push(JOp::LSub);   // 1-based -> 0-based
+                code.push(JOp::L2I);
+                code.push(JOp::Laload);
+                code.push(JOp::Store(slot(*r)));
+            }
+            easy_lang_ir::ArrOp::Set | easy_lang_ir::ArrOp::SetBounded => {
+                code.push(JOp::ALoad(slot(args[0])));
+                code.push(JOp::Checkcast(String::from("[J")));
+                code.push(JOp::Load(slot(args[1])));
+                code.push(JOp::Const(1));
+                code.push(JOp::LSub);
+                code.push(JOp::L2I);
+                code.push(JOp::Load(slot(args[2])));
+                code.push(JOp::Lastore);
+                // ArrOp::Set has no result register.
+            }
+            easy_lang_ir::ArrOp::Bcast(_) => {
+                // Broadcast arithmetic is complex; not needed by the demos — reject clearly.
+                return Err("ssa-jvm: ArrOp::Bcast unsupported".into());
+            }
+        },
         other => return Err(format!("ssa-jvm: instruction {:?} unsupported", other)),
     }
     Ok(())

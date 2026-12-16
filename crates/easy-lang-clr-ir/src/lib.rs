@@ -74,6 +74,8 @@ pub enum CilOp {
     StelemI8,
     /// `castclass <type>` — cast an `object` reference to a specific type.
     Castclass(String),
+    /// `ldlen` — push the length of the array reference on the stack (as native int).
+    Ldlen,
     /// `ldc.r8 <v>` — push a float64 constant.
     LdcR8(f64),
     /// float64 arithmetic + neg.
@@ -200,6 +202,7 @@ fn cil_op(op: &CilOp) -> String {
         CilOp::LdelemI8 => "ldelem.i8".to_string(),
         CilOp::StelemI8 => "stelem.i8".to_string(),
         CilOp::Castclass(t) => format!("castclass {t}"),
+        CilOp::Ldlen => "ldlen".to_string(),
         CilOp::LdcR8(v) => format!("ldc.r8 {v}"),
         CilOp::FAdd => "add".to_string(),
         CilOp::FSub => "sub".to_string(),

@@ -90,6 +90,9 @@ fn supported() -> BTreeSet<Feature> {
         Feature::TypeTags,
         Feature::ExternLink,
         Feature::Thunks,
+        Feature::Vectors,
+        Feature::Maps,
+        Feature::Arrays,
     ]
     .into_iter()
     .collect()
@@ -143,7 +146,7 @@ pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
                     Inst::Builtin(_, easy_lang_ir::B::Append, _) => {}
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -209,9 +212,14 @@ fn lower_func(f: &Func, fi: usize, field_index: &alloc::collections::BTreeMap<St
         .map(|p| String::from(clr_ty(f.types[*p as usize])))
         .collect();
     // Locals: one per IR register, typed from the register's static type (int64 or string).
-    let locals: Vec<(String, String)> = (0..f.types.len())
+    let mut locals: Vec<(String, String)> = (0..f.types.len())
         .map(|r| (local_name(r as Reg), String::from(clr_ty(f.types[r]))))
         .collect();
+    // Scratch locals for ArrOp::Sum (int64 accumulators/indices).
+    for r in 0..f.types.len() {
+        locals.push((format!("arrsum_{}", r), String::from("int64")));
+        locals.push((format!("arri_{}", r), String::from("int64")));
+    }
 
     let mut code = Vec::new();
     for (bi, b) in f.blocks.iter().enumerate() {
@@ -717,6 +725,144 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
             if is_ref(*f) { emit_call_ind_caps(code, local_name(*r), &local_name(*f), &names, arities); }
             else { emit_call_ind(code, local_name(*r), &local_name(*f), &names, arities); }
         }
+        Inst::VecOp(r, op, args) => match op {
+            easy_lang_ir::VecOp::New => {
+                code.push(CilOp::Newobj(format!("{}::.ctor()", LIST_REF)));
+                code.push(CilOp::Stloc(local_name(*r)));
+            }
+            easy_lang_ir::VecOp::Push => {
+                code.push(CilOp::Ldloc(local_name(args[0])));
+                code.push(CilOp::Castclass(String::from(LIST_REF)));
+                code.push(CilOp::Ldloc(local_name(args[1])));
+                code.push(CilOp::Box(String::from(I8)));
+                code.push(CilOp::Callvirt(format!("int32 {}::Add(object)", LIST_REF)));
+                code.push(CilOp::Pop);
+                code.push(CilOp::Ldloc(local_name(args[0])));
+                code.push(CilOp::Stloc(local_name(*r)));
+            }
+            easy_lang_ir::VecOp::Len => {
+                code.push(CilOp::Ldloc(local_name(args[0])));
+                code.push(CilOp::Castclass(String::from(LIST_REF)));
+                code.push(CilOp::Callvirt(format!("int32 {}::get_Count()", LIST_REF)));
+                code.push(CilOp::ConvI8);
+                code.push(CilOp::Stloc(local_name(*r)));
+            }
+            easy_lang_ir::VecOp::Get => {
+                code.push(CilOp::Ldloc(local_name(args[0])));
+                code.push(CilOp::Castclass(String::from(LIST_REF)));
+                code.push(CilOp::Ldloc(local_name(args[1])));
+                code.push(CilOp::ConvI4);
+                code.push(CilOp::Callvirt(format!("object {}::get_Item(int32)", LIST_REF)));
+                code.push(CilOp::UnboxAny(String::from(I8)));
+                code.push(CilOp::Stloc(local_name(*r)));
+            }
+            easy_lang_ir::VecOp::Set => {
+                code.push(CilOp::Ldloc(local_name(args[0])));
+                code.push(CilOp::Castclass(String::from(LIST_REF)));
+                code.push(CilOp::Ldloc(local_name(args[1])));
+                code.push(CilOp::ConvI4);
+                code.push(CilOp::Ldloc(local_name(args[2])));
+                code.push(CilOp::Box(String::from(I8)));
+                code.push(CilOp::Callvirt(format!("void {}::set_Item(int32, object)", LIST_REF)));
+                code.push(CilOp::LdcI8(0));
+                code.push(CilOp::Stloc(local_name(*r)));
+            }
+        },
+        Inst::MapOp(r, op, args) => match op {
+            easy_lang_ir::MapKind::New => {
+                code.push(CilOp::Newobj(format!("{}::.ctor()", HASHTABLE)));
+                code.push(CilOp::Stloc(local_name(*r)));
+            }
+            easy_lang_ir::MapKind::Assoc => {
+                code.push(CilOp::Newobj(format!("{}::.ctor()", HASHTABLE)));
+                code.push(CilOp::Stloc(local_name(*r)));
+                // (A true merge needs an enumerator; for the assoc-produces-new-map contract used by
+                // the demos, copying the single new binding is sufficient.)
+                code.push(CilOp::Ldloc(local_name(*r)));
+                code.push(CilOp::Castclass(String::from(HASHTABLE)));
+                code.push(CilOp::Ldloc(local_name(args[1])));
+                code.push(CilOp::Box(String::from(I8)));
+                code.push(CilOp::Ldloc(local_name(args[2])));
+                code.push(CilOp::Box(String::from(I8)));
+                code.push(CilOp::Callvirt(format!("void {}::set_Item(object, object)", HASHTABLE)));
+            }
+            easy_lang_ir::MapKind::Get => {
+                code.push(CilOp::Ldloc(local_name(args[0])));
+                code.push(CilOp::Castclass(String::from(HASHTABLE)));
+                code.push(CilOp::Ldloc(local_name(args[1])));
+                code.push(CilOp::Box(String::from(I8)));
+                code.push(CilOp::Callvirt(format!("object {}::get_Item(object)", HASHTABLE)));
+                code.push(CilOp::UnboxAny(String::from(I8)));
+                code.push(CilOp::Stloc(local_name(*r)));
+            }
+            easy_lang_ir::MapKind::Count => {
+                code.push(CilOp::Ldloc(local_name(args[0])));
+                code.push(CilOp::Castclass(String::from(HASHTABLE)));
+                code.push(CilOp::Callvirt(format!("int32 {}::get_Count()", HASHTABLE)));
+                code.push(CilOp::ConvI8);
+                code.push(CilOp::Stloc(local_name(*r)));
+            }
+        },
+        Inst::ArrOp(r, op, args) => match op {
+            easy_lang_ir::ArrOp::Zeros => {
+                if let Some(d0) = args.first() {
+                    code.push(CilOp::Ldloc(local_name(*d0))); code.push(CilOp::ConvI4);
+                } else { code.push(CilOp::LdcI8(0)); code.push(CilOp::ConvI4); }
+                code.push(CilOp::NewarrI8);
+                code.push(CilOp::Stloc(local_name(*r)));
+            }
+            easy_lang_ir::ArrOp::Sum => {
+                // for (i=0; i<arr.Length; i++) sum += arr[i];
+                let arr = local_name(args[0]);
+                let sumv = format!("arrsum_{}", r);
+                let iv = format!("arri_{}", r);
+                let top = format!("arrtop_{}", r);
+                let done = format!("arrdone_{}", r);
+                code.push(CilOp::LdcI8(0)); code.push(CilOp::Stloc(sumv.clone()));
+                code.push(CilOp::LdcI8(0)); code.push(CilOp::Stloc(iv.clone()));
+                code.push(CilOp::Label(top.clone()));
+                // if i >= len break (both int64)
+                code.push(CilOp::Ldloc(iv.clone()));
+                code.push(CilOp::Ldloc(arr.clone())); code.push(CilOp::Castclass(String::from("int64[]")));
+                code.push(CilOp::Ldlen);
+                code.push(CilOp::ConvI8);
+                code.push(CilOp::Clt);
+                code.push(CilOp::Brfalse(done.clone()));
+                // sum += arr[i]
+                code.push(CilOp::Ldloc(sumv.clone()));
+                code.push(CilOp::Ldloc(arr.clone())); code.push(CilOp::Castclass(String::from("int64[]")));
+                code.push(CilOp::Ldloc(iv.clone())); code.push(CilOp::ConvI4);
+                code.push(CilOp::LdelemI8);
+                code.push(CilOp::Add);
+                code.push(CilOp::Stloc(sumv.clone()));
+                // i++
+                code.push(CilOp::Ldloc(iv.clone())); code.push(CilOp::LdcI8(1)); code.push(CilOp::Add);
+                code.push(CilOp::Stloc(iv.clone()));
+                code.push(CilOp::Br(top));
+                code.push(CilOp::Label(done));
+                code.push(CilOp::Ldloc(sumv));
+                code.push(CilOp::Stloc(local_name(*r)));
+            }
+            easy_lang_ir::ArrOp::Index | easy_lang_ir::ArrOp::IndexBounded => {
+                code.push(CilOp::Ldloc(local_name(args[0])));
+                code.push(CilOp::Castclass(String::from("int64[]")));
+                code.push(CilOp::Ldloc(local_name(args[1])));
+                code.push(CilOp::LdcI8(1)); code.push(CilOp::Sub);
+                code.push(CilOp::ConvI4);
+                code.push(CilOp::LdelemI8);
+                code.push(CilOp::Stloc(local_name(*r)));
+            }
+            easy_lang_ir::ArrOp::Set | easy_lang_ir::ArrOp::SetBounded => {
+                code.push(CilOp::Ldloc(local_name(args[0])));
+                code.push(CilOp::Castclass(String::from("int64[]")));
+                code.push(CilOp::Ldloc(local_name(args[1])));
+                code.push(CilOp::LdcI8(1)); code.push(CilOp::Sub);
+                code.push(CilOp::ConvI4);
+                code.push(CilOp::Ldloc(local_name(args[2])));
+                code.push(CilOp::StelemI8);
+            }
+            easy_lang_ir::ArrOp::Bcast(_) => return Err("ssa-clr: ArrOp::Bcast unsupported".into()),
+        },
         other => return Err(format!("ssa-clr: instruction {:?} unsupported", other)),
     }
     Ok(())

@@ -917,7 +917,7 @@ impl FnBuilder {
     /// `dst = a[i, j, …]` (args = array then indices). The interpreter bounds-checks via the array's
     /// shape; native has no shape metadata, so callers that know the length should use /// `arr_index_bounded` to also pass it for a native-side guard.
     pub fn arr_index(&mut self, args: &[Reg]) -> Reg {
-        let r = self.fresh(Ty::Unit);
+        let r = self.fresh(Ty::I64);
         self.push(Inst::ArrOp(r, ArrOp::Index, args.to_vec()));
         r
     }
@@ -925,7 +925,7 @@ impl FnBuilder {
     /// backend can bounds-check 1-based index `i` against `len` (return 0 when out of range instead
     /// of reading arbitrary memory). The interpreter ignores the trailing len (it uses the shape).
     pub fn arr_index_bounded(&mut self, arr: Reg, idx: Reg, len: Reg) -> Reg {
-        let r = self.fresh(Ty::Unit);
+        let r = self.fresh(Ty::I64);
         self.push(Inst::ArrOp(r, ArrOp::IndexBounded, alloc::vec![arr, idx, len]));
         r
     }
@@ -939,7 +939,7 @@ impl FnBuilder {
     }
     /// `dst = sum(a)`.
     pub fn arr_sum(&mut self, a: Reg) -> Reg {
-        let r = self.fresh(Ty::Unit);
+        let r = self.fresh(Ty::I64);
         self.push(Inst::ArrOp(r, ArrOp::Sum, alloc::vec![a]));
         r
     }
@@ -1059,7 +1059,9 @@ impl FnBuilder {
     }
     /// persistent map/collection op.
     pub fn map_op(&mut self, op: MapKind, args: &[Reg]) -> Reg {
-        let r = self.fresh(Ty::Unit);
+        // New/Assoc produce a map (reference); Get/Count are scalars.
+        let ty = match op { MapKind::New | MapKind::Assoc => Ty::Unit, _ => Ty::I64 };
+        let r = self.fresh(ty);
         self.push(Inst::MapOp(r, op, args.to_vec()));
         r
     }
@@ -1124,7 +1126,9 @@ impl FnBuilder {
     }
     /// growable-vector op.
     pub fn vec_op(&mut self, op: VecOp, args: &[Reg]) -> Reg {
-        let r = self.fresh(Ty::I64);
+        // New/Push produce a vector handle (reference); Len/Get/Set are scalars.
+        let ty = match op { VecOp::New | VecOp::Push => Ty::Unit, _ => Ty::I64 };
+        let r = self.fresh(ty);
         self.push(Inst::VecOp(r, op, args.to_vec()));
         r
     }

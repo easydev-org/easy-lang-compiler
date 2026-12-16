@@ -2450,6 +2450,9 @@ fn diff_jvm_target() {
         // string-element array
         ("int main(){ String[] names=[\"alice\",\"bob\",\"carol\"]; int i=0; while(i<len(names)){ System.out.println(names[i]); i=i+1; } return 0; }",
          "public class M { public static void main(String[] a){ String[] n={\"alice\",\"bob\",\"carol\"}; for(String s:n) System.out.println(s); } }", "string-array"),
+        // nested array int[][]
+        ("int main(){ int[][] grid=[[1,2],[3,4]]; System.out.println(grid[0][0]+grid[1][1]); return 0; }",
+         "public class M { public static void main(String[] a){ int[][] g={{1,2},{3,4}}; System.out.println(g[0][0]+g[1][1]); } }", "nested-array"),
     ];
     for (i, (jamo, java, tag)) in cases.iter().enumerate() {
         let mine = match jvm_run(jamo, &format!("{}_{}", tag, i)) {

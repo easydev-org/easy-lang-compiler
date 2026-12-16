@@ -692,6 +692,10 @@ fn lower_inst(
                     // String element: cast to String, store into the reference slot (no unbox).
                     code.push(JOp::Checkcast(String::from("java/lang/String")));
                     code.push(JOp::AStore(slot(*r)));
+                } else if is_ref(*r) {
+                    // Aggregate element (e.g. inner list of a nested array): already an Object,
+                    // just store into the reference slot (no unbox).
+                    code.push(JOp::AStore(slot(*r)));
                 } else {
                     code.push(JOp::Checkcast(String::from("java/lang/Long")));
                     code.push(JOp::InvokeVirtual(String::from("java/lang/Long"), String::from("longValue"), String::from("()J")));

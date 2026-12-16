@@ -87,6 +87,9 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Records,
         Feature::Closures,
         Feature::Dicts,
+        Feature::TypeTags,
+        Feature::ExternLink,
+        Feature::Thunks,
     ]
     .into_iter()
     .collect()
@@ -104,7 +107,15 @@ fn local_name(r: Reg) -> String {
 }
 
 /// Lower a program to a CLR assembly. `fN` are static methods over int64; `Main` is the entry.
-pub fn lower_to_clr(p: &Program) -> Result<ClrAssembly, String> {
+pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
+    // Resolve CallExtern by name to a direct Call (link-time name resolution).
+    let mut p_owned = p0.clone();
+    for f in &mut p_owned.funcs { for b in &mut f.blocks { for ins in &mut b.insts {
+        if let Inst::CallExtern(dst, name, args) = ins {
+            if let Some(fi) = p0.find(name) { *ins = Inst::Call(*dst, fi, args.clone()); }
+        }
+    } } }
+    let p = &p_owned;
     if p.funcs.is_empty() {
         return Err("ssa-clr: program has no functions".into());
     }
@@ -132,7 +143,7 @@ pub fn lower_to_clr(p: &Program) -> Result<ClrAssembly, String> {
                     Inst::Builtin(_, easy_lang_ir::B::Append, _) => {}
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -582,6 +593,31 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
             } else {
                 code.push(CilOp::Call(String::from(WRITELINE)));
             }
+        }
+        Inst::MakeThunk(r, fidx, caps) => {
+            if caps.is_empty() {
+                code.push(CilOp::LdcI8(*fidx as i64));
+                code.push(CilOp::Stloc(local_name(*r)));
+            } else {
+                code.push(CilOp::LdcI8((caps.len() + 1) as i64)); code.push(CilOp::ConvI4);
+                code.push(CilOp::NewarrI8); code.push(CilOp::Stloc(local_name(*r)));
+                code.push(CilOp::Ldloc(local_name(*r))); code.push(CilOp::LdcI8(0)); code.push(CilOp::ConvI4);
+                code.push(CilOp::LdcI8(*fidx as i64)); code.push(CilOp::StelemI8);
+                for (k, c) in caps.iter().enumerate() {
+                    code.push(CilOp::Ldloc(local_name(*r))); code.push(CilOp::LdcI8((k+1) as i64)); code.push(CilOp::ConvI4);
+                    code.push(CilOp::Ldloc(local_name(*c))); code.push(CilOp::StelemI8);
+                }
+            }
+        }
+        Inst::Force(r, t) => {
+            if is_ref(*t) { emit_call_ind_caps(code, local_name(*r), &local_name(*t), &[], arities); }
+            else { emit_call_ind(code, local_name(*r), &local_name(*t), &[], arities); }
+        }
+        Inst::TyOf(r, a) => {
+            let t = types.get(*a as usize).copied().unwrap_or(Ty::I64);
+            let tag: i64 = match t { Ty::Bool => 1, Ty::Str | Ty::Unit => 2, _ => 0 };
+            code.push(CilOp::LdcI8(tag));
+            code.push(CilOp::Stloc(local_name(*r)));
         }
         Inst::TruncI32(r, a) => {
             code.push(CilOp::Ldloc(local_name(*a)));

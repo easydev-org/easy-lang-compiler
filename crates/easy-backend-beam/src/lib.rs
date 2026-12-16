@@ -55,6 +55,9 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Records,
         Feature::Closures,
         Feature::Dicts,
+        Feature::TypeTags,
+        Feature::ExternLink,
+        Feature::Thunks,
     ]
     .into_iter()
     .collect()
@@ -73,7 +76,15 @@ fn vname(r: Reg) -> String {
 
 /// Lower the program to a BEAM module. `fN` are functions over integers; `main/0` is exported and
 /// prints its result via `erlang:display/1` for parity with the other backends' `Print`.
-pub fn lower_to_beam(p: &Program) -> Result<BeamModule, String> {
+pub fn lower_to_beam(p0: &Program) -> Result<BeamModule, String> {
+    // Resolve CallExtern by name to a direct Call (link-time name resolution).
+    let mut p_owned = p0.clone();
+    for f in &mut p_owned.funcs { for b in &mut f.blocks { for ins in &mut b.insts {
+        if let Inst::CallExtern(dst, name, args) = ins {
+            if let Some(fi) = p0.find(name) { *ins = Inst::Call(*dst, fi, args.clone()); }
+        }
+    } } }
+    let p = &p_owned;
     if p.funcs.is_empty() {
         return Err("ssa-beam: program has no functions".into());
     }
@@ -86,7 +97,7 @@ pub fn lower_to_beam(p: &Program) -> Result<BeamModule, String> {
                     Inst::CollOp(..) => {}
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -560,6 +571,24 @@ fn lower_inst_into(
                 alloc::vec![Form::Atom(format!("'{}'", name)), vv, cur]);
             body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
                 alloc::vec![key, updated]));
+        }
+        Inst::MakeThunk(r, fidx, caps) => {
+            if caps.is_empty() {
+                val.insert(*r, Form::Integer(*fidx as i64));
+            } else {
+                let mut elems = alloc::vec![Form::Integer(*fidx as i64)];
+                for c in caps { elems.push(rd(val, *c)?); }
+                val.insert(*r, Form::Tuple(elems));
+            }
+        }
+        Inst::Force(r, t) => {
+            let te = rd(val, *t)?;
+            val.insert(*r, beam_call_ind(&te, &[], arities));
+        }
+        Inst::TyOf(r, a) => {
+            let t = types.get(*a as usize).copied();
+            let tag: i64 = match t { Some(easy_lang_ir::Ty::Bool) => 1, Some(easy_lang_ir::Ty::Str) | Some(easy_lang_ir::Ty::Unit) => 2, _ => 0 };
+            val.insert(*r, Form::Integer(tag));
         }
         Inst::TruncI32(r, a) => {
             let e = rd(val, *a)?;

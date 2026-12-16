@@ -71,6 +71,9 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Records,
         Feature::Closures,
         Feature::Dicts,
+        Feature::TypeTags,
+        Feature::ExternLink,
+        Feature::Thunks,
     ]
     .into_iter()
     .collect()
@@ -86,7 +89,15 @@ pub fn ssa_jvm_supported(p: &Program) -> bool {
 
 /// Lower a whole program to a single JVM class. Function `fN` is a static method returning `long`;
 /// `main([Ljava/lang/String;)V` calls `f0` and discards its result.
-pub fn lower_to_jvm(p: &Program) -> Result<JvmClass, String> {
+pub fn lower_to_jvm(p0: &Program) -> Result<JvmClass, String> {
+    // Resolve CallExtern by name to a direct Call (link-time name resolution).
+    let mut p_owned = p0.clone();
+    for f in &mut p_owned.funcs { for b in &mut f.blocks { for ins in &mut b.insts {
+        if let Inst::CallExtern(dst, name, args) = ins {
+            if let Some(fi) = p0.find(name) { *ins = Inst::Call(*dst, fi, args.clone()); }
+        }
+    } } }
+    let p = &p_owned;
     if p.funcs.is_empty() {
         return Err("ssa-jvm: program has no functions".into());
     }
@@ -119,7 +130,7 @@ pub fn lower_to_jvm(p: &Program) -> Result<JvmClass, String> {
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) => {}
                     other => {
                         return Err(format!(
                             "ssa-jvm: instruction {:?} not supported on the JVM backend",
@@ -983,6 +994,40 @@ fn lower_inst(
             code.push(JOp::L2I);
             code.push(JOp::Load(slot(*val)));
             code.push(JOp::Lastore);
+        }
+        Inst::MakeThunk(r, fidx, caps) => {
+            // A thunk is a 0-arg closure over its captures (evaluated by Force). Reuse the closure
+            // representation: plain i64 fidx when no captures, else long[]{fidx, caps…}.
+            if caps.is_empty() {
+                code.push(JOp::Const(*fidx as i64));
+                code.push(JOp::Store(slot(*r)));
+            } else {
+                code.push(JOp::Const((caps.len() + 1) as i64));
+                code.push(JOp::L2I);
+                code.push(JOp::NewArrayLong);
+                code.push(JOp::AStore(slot(*r)));
+                code.push(JOp::ALoad(slot(*r))); code.push(JOp::Const(0)); code.push(JOp::L2I);
+                code.push(JOp::Const(*fidx as i64)); code.push(JOp::Lastore);
+                for (k, c) in caps.iter().enumerate() {
+                    code.push(JOp::ALoad(slot(*r))); code.push(JOp::Const((k+1) as i64)); code.push(JOp::L2I);
+                    code.push(JOp::Load(slot(*c))); code.push(JOp::Lastore);
+                }
+            }
+        }
+        Inst::Force(r, t) => {
+            // Force = call the thunk with no extra args (arity == caps count).
+            if is_ref(*t) {
+                emit_call_ind_caps(code, slot(*r), slot(*t), &[], arities, true);
+            } else {
+                emit_call_ind(code, slot(*r), slot(*t), &[], arities);
+            }
+        }
+        Inst::TyOf(r, a) => {
+            // Runtime type tag: 0=Int, 1=Bool, 2=Aggregate/reference. Determined statically from the
+            // source register's type (these demos are statically typed at the IR level).
+            let tag: i64 = if is_ref(*a) { 2 } else if is_bool(*a) { 1 } else { 0 };
+            code.push(JOp::Const(tag));
+            code.push(JOp::Store(slot(*r)));
         }
         Inst::TruncI32(r, a) => {
             code.push(JOp::Load(slot(*a)));

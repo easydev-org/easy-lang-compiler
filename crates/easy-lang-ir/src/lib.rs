@@ -876,13 +876,14 @@ impl FnBuilder {
     }
     /// `dst = thunk(func, captured…)`.
     pub fn make_thunk(&mut self, fidx: u16, caps: &[Reg]) -> Reg {
-        let r = self.fresh(Ty::Unit);
+        // A non-capturing thunk is its function index (i64); a capturing one is a reference.
+        let r = self.fresh(if caps.is_empty() { Ty::I64 } else { Ty::Unit });
         self.push(Inst::MakeThunk(r, fidx, caps.to_vec()));
         r
     }
     /// `dst = force(thunk)`.
     pub fn force(&mut self, t: Reg) -> Reg {
-        let r = self.fresh(Ty::Unit);
+        let r = self.fresh(Ty::I64);
         self.push(Inst::Force(r, t));
         r
     }

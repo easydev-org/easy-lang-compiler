@@ -71,6 +71,8 @@ pub enum JOp {
     I2L,
     /// `l2i`.
     L2I,
+    /// `ixor` — XOR two ints (used to invert a boolean 0/1).
+    IXor,
     /// Conditional branch on an `int` on the stack.
     IfEq(String),
     IfNe(String),
@@ -92,6 +94,16 @@ pub enum JOp {
     LReturn,
     /// Return `void`.
     Return,
+    /// `ldc "..."` — push a string constant (a reference; 1 slot).
+    ConstStr(String),
+    /// `aload slot` — push a reference local (1 slot).
+    ALoad(u16),
+    /// `astore slot` — pop into a reference local (1 slot).
+    AStore(u16),
+    /// `areturn` — return a reference value.
+    AReturn,
+    /// `ldc 0` (aconst_null) — push a null reference.
+    AConstNull,
 }
 
 /// A method in the JVM-target IR.
@@ -165,6 +177,7 @@ fn jasmin_op(op: &JOp) -> String {
         JOp::IConst1 => "iconst_1".to_string(),
         JOp::I2L => "i2l".to_string(),
         JOp::L2I => "l2i".to_string(),
+        JOp::IXor => "ixor".to_string(),
         JOp::IfEq(l) => format!(" ifeq {l}"),
         JOp::IfNe(l) => format!(" ifne {l}"),
         JOp::IfLt(l) => format!(" iflt {l}"),
@@ -178,6 +191,14 @@ fn jasmin_op(op: &JOp) -> String {
         JOp::GetStatic(c, n, d) => format!("getstatic {c}/{n} {d}"),
         JOp::LReturn => "lreturn".to_string(),
         JOp::Return => "return".to_string(),
+        JOp::ConstStr(s) => {
+            let esc = s.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("ldc \"{esc}\"")
+        }
+        JOp::ALoad(s) => format!("aload {s}"),
+        JOp::AStore(s) => format!("astore {s}"),
+        JOp::AReturn => "areturn".to_string(),
+        JOp::AConstNull => "aconst_null".to_string(),
     }
 }
 
@@ -195,6 +216,12 @@ impl SlotAlloc {
     pub fn alloc_long(&mut self) -> u16 {
         let s = self.next;
         self.next += 2;
+        s
+    }
+    /// Reserve one reference (`String`/object, one slot) and return its base slot.
+    pub fn reserve_ref(&mut self) -> u16 {
+        let s = self.next;
+        self.next += 1;
         s
     }
     /// Reserve space for a method argument or scratch slot of the given width.

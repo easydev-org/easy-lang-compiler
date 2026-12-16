@@ -46,6 +46,8 @@ pub enum CilOp {
     Label(String),
     /// Call a static method: `call <ret> Class::Name(<args>)`.
     Call(String),
+    /// Call a virtual/instance method: `callvirt instance <ret> Class::Name(<args>)`.
+    Callvirt(String),
     /// `ldstr` + `call void [mscorlib]System.Console::WriteLine(int64)` handled by the emitter.
     /// Push a string literal (used only if we widen beyond ints).
     Ldstr(String),
@@ -55,6 +57,10 @@ pub enum CilOp {
     ConvI4,
     /// `conv.i8` from int32.
     ConvI8,
+    /// `dup` (single slot — used for strings/references, not for int64 which needs `dup2`).
+    Dup,
+    /// `ldnull` — push a null reference.
+    Ldnull,
 }
 
 #[derive(Clone, Debug)]
@@ -146,6 +152,7 @@ fn cil_op(op: &CilOp) -> String {
         CilOp::Br(l) => format!("br {l}"),
         CilOp::Label(l) => format!("{l}:"),
         CilOp::Call(sig) => format!("call {sig}"),
+        CilOp::Callvirt(sig) => format!("callvirt instance {sig}"),
         CilOp::Ldstr(s) => {
             let esc = s.replace('\\', "\\\\").replace('"', "\\\"");
             format!("ldstr \"{esc}\"")
@@ -153,6 +160,8 @@ fn cil_op(op: &CilOp) -> String {
         CilOp::Ret => "ret".to_string(),
         CilOp::ConvI4 => "conv.i4".to_string(),
         CilOp::ConvI8 => "conv.i8".to_string(),
+        CilOp::Dup => "dup".to_string(),
+        CilOp::Ldnull => "ldnull".to_string(),
     }
 }
 

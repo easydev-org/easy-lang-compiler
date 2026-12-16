@@ -2409,6 +2409,12 @@ fn diff_jvm_target() {
          "public class M { static int fib(int n){ return n<2? n : fib(n-1)+fib(n-2); } public static void main(String[] a){ System.out.println(fib(10)); } }", "fib"),
         ("int main(){ int a=2; int b=3; print(a*b + 10 - 4); return 0; }",
          "public class M { public static void main(String[] args){ int a=2,b=3; System.out.println(a*b+10-4); } }", "arith"),
+        // string print / concat / length
+        ("int main(){ string a = \"ab\"; string b = \"cd\"; print(a + b); print(len(a) + len(b)); return 0; }",
+         "public class M { public static void main(String[] a){ String x=\"ab\", y=\"cd\"; System.out.println(x+y); System.out.println(x.length()+y.length()); } }", "strings"),
+        // same-function try/catch by tag
+        ("int main(){ int r=0; try { throw \"X\"; } catch (X e) { r=1; } print(r); return 0; }",
+         "public class M { public static void main(String[] a){ int r=0; try { throw new RuntimeException(); } catch (RuntimeException e) { r=1; } System.out.println(r); } }", "catch"),
     ];
     for (i, (jamo, java, tag)) in cases.iter().enumerate() {
         let mine = match jvm_run(jamo, &format!("{}_{}", tag, i)) {
@@ -2462,6 +2468,10 @@ fn diff_clr_target() {
          "class M { static void Main(){ int a=2,b=3; System.Console.WriteLine(a*b+10-4); } }", "arith"),
         ("int main(){ int s=0; int i=1; while(i<=10){ s=s+i; i=i+1; } print(s); return 0; }",
          "class M { static void Main(){ int s=0,i=1; while(i<=10){ s=s+i; i=i+1; } System.Console.WriteLine(s); } }", "sum"),
+        ("int main(){ string a = \"ab\"; string b = \"cd\"; print(a + b); print(len(a) + len(b)); return 0; }",
+         "class M { static void Main(){ string x=\"ab\", y=\"cd\"; System.Console.WriteLine(x+y); System.Console.WriteLine(x.Length+y.Length); } }", "strings"),
+        ("int main(){ int r=0; try { throw \"X\"; } catch (X e) { r=1; } print(r); return 0; }",
+         "using System; class M { static void Main(){ int r=0; try { throw new Exception(); } catch (Exception e) { r=1; } Console.WriteLine(r); } }", "catch"),
     ];
     for (i, (jamo, cs, tag)) in cases.iter().enumerate() {
         let mine = match clr_run(jamo, &format!("{}_{}", tag, i)) { Some(v) => v, None => { eprintln!("skip clr {}", tag); continue; } };
@@ -2514,6 +2524,12 @@ fn diff_beam_target() {
          "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [2*3+10-4]).\n", "arith"),
         ("int main(){ int s=0; int i=1; while(i<=10){ s=s+i; i=i+1; } print(s); return 0; }",
          "-module(m).\n-export([main/0]).\nmain() -> S=lists:sum(lists:seq(1,10)), io:format(\"~p~n\", [S]).\n", "sum"),
+        // string print / concat / length (Erlang strings are char lists; ~s prints them)
+        ("int main(){ string a = \"ab\"; string b = \"cd\"; print(a + b); print(len(a) + len(b)); return 0; }",
+         "-module(m).\n-export([main/0]).\nmain() -> X=\"ab\", Y=\"cd\", io:format(\"~s~n\", [X++Y]), io:format(\"~p~n\", [length(X)+length(Y)]).\n", "strings"),
+        // same-function try/catch by tag
+        ("int main(){ int r=0; try { throw \"X\"; } catch (X e) { r=1; } print(r); return 0; }",
+         "-module(m).\n-export([main/0]).\nmain() -> R = try throw(x) catch x -> 1 end, io:format(\"~p~n\", [R]).\n", "catch"),
         ("int fib(int n){ if(n<2){ return n; } return fib(n-1)+fib(n-2); } int main(){ print(fib(10)); return 0; }",
          "-module(m).\n-export([main/0,f/1]).\nf(0)->0; f(1)->1; f(N)->f(N-1)+f(N-2).\nmain() -> io:format(\"~p~n\", [f(10)]).\n", "fib"),
     ];

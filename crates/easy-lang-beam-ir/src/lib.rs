@@ -42,6 +42,11 @@ pub enum Form {
     Case(alloc::boxed::Box<Form>, Vec<(Form, Vec<Form>)>),
     /// `{match, Line, Pattern, Expr}` — bind `Pattern` (usually a var) to `Expr`.
     Match(alloc::boxed::Box<Form>, alloc::boxed::Box<Form>),
+    /// `{string, Line, "chars"}` — an Erlang string literal (a char list). Erlang strings are
+    /// lists of code points, so `++` concatenates and `length/1` measures them.
+    Str(alloc::string::String),
+    /// `{cons, Line, H, T}` chains / `{nil, Line}` — a proper list literal (e.g. format args).
+    List(Vec<Form>),
 }
 
 /// One clause of a function: `{clause, Line, Params, Guards, Body}`.
@@ -179,6 +184,19 @@ fn form(f: &Form) -> String {
             form(expr)
         )
         .replace(", ", ","),
+        Form::Str(text) => {
+            // `{string,1,"..."}` — escape quotes/backslashes for the Erlang term lexer.
+            let esc = text.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("{{string,1,\"{esc}\"}}")
+        }
+        Form::List(elems) => {
+            // Build a proper list `[e1, e2, …]` as nested cons cells ending in nil.
+            let mut acc = String::from("{nil,1}");
+            for e in elems.iter().rev() {
+                acc = format!("{{cons,1,{}, {}}}", form(e), acc).replace(", ", ",");
+            }
+            acc
+        }
         Form::Case(expr, clauses) => {
             let cs: Vec<String> = clauses
                 .iter()

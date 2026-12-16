@@ -23,7 +23,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use easy_lang_backend_core::{Backend, Feature, Output, Tier};
-use easy_lang_ir::{BinOp, Func, Inst, Program, Reg, Term};
+use easy_lang_ir::{BinOp, Func, Inst, Program, Reg, Term, Ty};
 use easy_lang_jvm_ir::{JOp, JvmClass, JvmMethod, SlotAlloc};
 
 const CLASS_NAME: &str = "EasyProgram";
@@ -64,6 +64,8 @@ fn supported() -> BTreeSet<Feature> {
         Feature::ControlFlow,
         Feature::Call,
         Feature::Print,
+        Feature::Strings,
+        Feature::StringLength,
     ]
     .into_iter()
     .collect()
@@ -89,7 +91,9 @@ pub fn lower_to_jvm(p: &Program) -> Result<JvmClass, String> {
             for ins in &b.insts {
                 match ins {
                     Inst::I64(..) | Inst::Bool(..) | Inst::Copy(..) | Inst::Neg(..) | Inst::Not(..)
-                    | Inst::Bin(..) | Inst::Select(..) | Inst::Call(..) | Inst::Print(..) => {}
+                    | Inst::Bin(..) | Inst::Select(..) | Inst::Call(..) | Inst::Print(..)
+                    | Inst::Str(..) => {}
+                    Inst::CollOp(_, easy_lang_ir::CollOp::Len, _) => {}
                     other => {
                         return Err(format!(
                             "ssa-jvm: instruction {:?} not supported on the JVM backend",
@@ -118,12 +122,19 @@ pub fn lower_to_jvm(p: &Program) -> Result<JvmClass, String> {
     for _ in &p.funcs[0].blocks[0].params {
         entry.code.push(JOp::Const(0));
     }
+    let entry_desc = func_desc(&p.funcs[0]);
+    let ret_str = entry_desc.ends_with("Ljava/lang/String;");
     entry.code.push(JOp::InvokeStatic(
         String::from(CLASS_NAME),
         String::from("f0"),
-        func_desc(&p.funcs[0]),
+        entry_desc,
     ));
-    entry.code.push(JOp::Pop);
+    if ret_str {
+        // `pop` removes a single reference slot (a long would need pop2).
+        entry.code.push(JOp::Pop);
+    } else {
+        entry.code.push(JOp::Pop);
+    }
     entry.code.push(JOp::Return);
     methods.push(entry);
 
@@ -135,12 +146,18 @@ pub fn lower_to_jvm(p: &Program) -> Result<JvmClass, String> {
 }
 
 fn func_desc(f: &Func) -> String {
-    let n = f.blocks.first().map(|b| b.params.len()).unwrap_or(0);
+    let params = f.blocks.first().map(|b| b.params.clone()).unwrap_or_default();
     let mut d = String::from("(");
-    for _ in 0..n {
-        d.push('J');
+    for p in &params {
+        d.push_str(if f.types[*p as usize] == Ty::Str { "Ljava/lang/String;" } else { "J" });
     }
-    d.push_str(")J");
+    d.push(')');
+    // Return type: the type of the entry block's `Ret` register (all our functions return one type).
+    let ret_ty = match &f.blocks.first().map(|b| &b.term) {
+        Some(Term::Ret(r)) => f.types.get(*r as usize).copied().unwrap_or(Ty::I64),
+        _ => Ty::I64,
+    };
+    d.push_str(if ret_ty == Ty::Str { "Ljava/lang/String;" } else { "J" });
     d
 }
 
@@ -149,18 +166,23 @@ fn func_desc(f: &Func) -> String {
 /// Slot assignment: the first `nparams` long slots are the parameters; every IR register gets a
 /// dedicated long slot after that (so `Reg r` → slot `param_base + 2*r`, since a long is 2 slots).
 fn lower_func(f: &Func, fi: usize) -> Result<JvmMethod, String> {
-    let nparams = f.blocks.first().map(|b| b.params.len()).unwrap_or(0) as u16;
-
-    // Assign a long slot per register, plus scratch slots for phi copies at block edges.
+    // JVM slot layout depends on type width: a `long` is 2 slots, a reference (Str) is 1.
+    let entry_params: Vec<Reg> = f.blocks.first().map(|b| b.params.clone()).unwrap_or_default();
     let mut alloc = SlotAlloc::new();
-    for _ in 0..nparams {
-        alloc.alloc_long();
+    // Incoming method args occupy the leading slots in declaration order (width-aware).
+    for p in &entry_params {
+        alloc.reserve(if f.types[*p as usize] == Ty::Str { 1 } else { 2 });
     }
     let mut reg_slot: Vec<u16> = Vec::with_capacity(f.types.len());
-    for _ in 0..f.types.len() {
-        reg_slot.push(alloc.alloc_long());
+    let mut reg_is_str: Vec<bool> = Vec::with_capacity(f.types.len());
+    for &t in &f.types {
+        let is_str = t == Ty::Str;
+        reg_is_str.push(is_str);
+        reg_slot.push(if is_str { alloc.reserve_ref() } else { alloc.alloc_long() });
     }
-    // Scratch slots used to stage phi arguments before writing block params (avoids overlap).
+    let is_str = |r: Reg| reg_is_str[r as usize];
+    // Scratch regions for phi staging: one long-scratch cursor (2 slots each) and one
+    // ref-scratch cursor (1 slot each), sized to the largest edge.
     let max_phi = f
         .blocks
         .iter()
@@ -171,19 +193,29 @@ fn lower_func(f: &Func, fi: usize) -> Result<JvmMethod, String> {
         })
         .max()
         .unwrap_or(0);
-    let scratch_base = alloc.next();
-    alloc.reserve(max_phi as u16 * 2);
-    // Two more scratch longs for comparison/select temporaries.
-    alloc.reserve(4);
+    let scratch_long_base = alloc.next();
+    alloc.reserve((max_phi as u16) * 2 + 4);
+    let scratch_ref_base = alloc.next();
+    alloc.reserve(max_phi as u16 + 4);
 
     let slot = |r: Reg| reg_slot[r as usize];
     let mut code: Vec<JOp> = Vec::new();
     // Prologue: copy the method's incoming long arguments into the block-0 param registers' slots
     // (JVM args live at slots 0,2,4,…; IR block params are registers).
     if let Some(b0) = f.blocks.first() {
-        for (k, pref) in b0.params.iter().enumerate() {
-            code.push(JOp::Load((k as u16) * 2)); // incoming arg slot for the k-th long
-            code.push(JOp::Store(reg_slot[*pref as usize]));
+        // Walk incoming args in declaration order accumulating slot offsets (width-aware).
+        let mut off: u16 = 0;
+        for pref in b0.params.iter() {
+            let pref_str = is_str(*pref);
+            if pref_str {
+                code.push(JOp::ALoad(off));
+                code.push(JOp::AStore(reg_slot[*pref as usize]));
+                off += 1;
+            } else {
+                code.push(JOp::Load(off));
+                code.push(JOp::Store(reg_slot[*pref as usize]));
+                off += 2;
+            }
         }
     }
     // Each block param also needs a slot; reuse the register slot when the param register is known,
@@ -192,20 +224,28 @@ fn lower_func(f: &Func, fi: usize) -> Result<JvmMethod, String> {
     for (bi, b) in f.blocks.iter().enumerate() {
         code.push(JOp::Label(block_label(bi)));
         for ins in &b.insts {
-            lower_inst(&mut code, ins, &slot)?;
+            lower_inst(&mut code, ins, &slot, &is_str)?;
         }
         // Terminator.
         match &b.term {
             Term::Ret(r) => {
-                code.push(JOp::Load(slot(*r)));
-                code.push(JOp::LReturn);
+                if is_str(*r) {
+                    code.push(JOp::ALoad(slot(*r)));
+                    code.push(JOp::AReturn);
+                } else {
+                    code.push(JOp::Load(slot(*r)));
+                    code.push(JOp::LReturn);
+                }
             }
             Term::Halt => {
                 code.push(JOp::Const(0));
                 code.push(JOp::LReturn);
             }
             Term::Jmp(target, args) => {
-                emit_phi_args(&mut code, args, &f.blocks[*target as usize].params, &slot, scratch_base, 0)?;
+                {
+                    let mut sl = scratch_long_base; let mut sr = scratch_ref_base;
+                    emit_phi_args(&mut code, args, &f.blocks[*target as usize].params, &slot, &is_str, &mut sl, &mut sr)?;
+                }
                 code.push(JOp::Goto(block_label(*target as usize)));
             }
             Term::Br(cond, t_blk, t_args, f_blk, f_args) => {
@@ -216,11 +256,17 @@ fn lower_func(f: &Func, fi: usize) -> Result<JvmMethod, String> {
                 code.push(JOp::LCmp);
                 code.push(JOp::IfEq(l_else.clone()));
                 // then arm
-                emit_phi_args(&mut code, t_args, &f.blocks[*t_blk as usize].params, &slot, scratch_base, 0)?;
+                {
+                    let mut sl = scratch_long_base; let mut sr = scratch_ref_base;
+                    emit_phi_args(&mut code, t_args, &f.blocks[*t_blk as usize].params, &slot, &is_str, &mut sl, &mut sr)?;
+                }
                 code.push(JOp::Goto(block_label(*t_blk as usize)));
                 // else arm
                 code.push(JOp::Label(l_else));
-                emit_phi_args(&mut code, f_args, &f.blocks[*f_blk as usize].params, &slot, scratch_base, 0)?;
+                {
+                    let mut sl = scratch_long_base; let mut sr = scratch_ref_base;
+                    emit_phi_args(&mut code, f_args, &f.blocks[*f_blk as usize].params, &slot, &is_str, &mut sl, &mut sr)?;
+                }
                 code.push(JOp::Goto(block_label(*f_blk as usize)));
             }
         }
@@ -269,22 +315,36 @@ fn emit_phi_args(
     args: &[Reg],
     params: &[Reg],
     slot: &impl Fn(Reg) -> u16,
-    scratch_base: u16,
-    offset: usize,
+    is_str: &impl Fn(Reg) -> bool,
+    scratch_long: &mut u16,
+    scratch_ref: &mut u16,
 ) -> Result<(), String> {
-    // Stage into scratch first so parallel assignment is safe, then commit.
-    for (k, a) in args.iter().enumerate() {
-        let tmp = scratch_base + ((offset + k) as u16) * 2;
-        code.push(JOp::Load(slot(*a)));
-        code.push(JOp::Store(tmp));
+    // Stage into scratch first so a parallel edge (swap) is safe. Strings and longs use
+    // separate scratch regions because their slot widths and load/store ops differ.
+    let mut staged: Vec<(u16, bool)> = Vec::new();
+    for a in args.iter() {
+        if is_str(*a) {
+            let t = *scratch_ref; *scratch_ref += 1;
+            code.push(JOp::ALoad(slot(*a)));
+            code.push(JOp::AStore(t));
+            staged.push((t, true));
+        } else {
+            let t = *scratch_long; *scratch_long += 2;
+            code.push(JOp::Load(slot(*a)));
+            code.push(JOp::Store(t));
+            staged.push((t, false));
+        }
     }
     for (k, p) in params.iter().enumerate() {
-        if k >= args.len() {
-            break;
+        if k >= staged.len() { break; }
+        let (t, was_str) = staged[k];
+        if was_str || is_str(*p) {
+            code.push(JOp::ALoad(t));
+            code.push(JOp::AStore(slot(*p)));
+        } else {
+            code.push(JOp::Load(t));
+            code.push(JOp::Store(slot(*p)));
         }
-        let tmp = scratch_base + ((offset + k) as u16) * 2;
-        code.push(JOp::Load(tmp));
-        code.push(JOp::Store(slot(*p)));
     }
     Ok(())
 }
@@ -293,19 +353,29 @@ fn lower_inst(
     code: &mut Vec<JOp>,
     ins: &Inst,
     slot: &impl Fn(Reg) -> u16,
+    is_str: &impl Fn(Reg) -> bool,
 ) -> Result<(), String> {
     match ins {
         Inst::I64(r, v) => {
             code.push(JOp::Const(*v));
             code.push(JOp::Store(slot(*r)));
         }
+        Inst::Str(r, v) => {
+            code.push(JOp::ConstStr(v.clone()));
+            code.push(JOp::AStore(slot(*r)));
+        }
         Inst::Bool(r, v) => {
             code.push(JOp::Const(if *v { 1 } else { 0 }));
             code.push(JOp::Store(slot(*r)));
         }
         Inst::Copy(r, a) => {
-            code.push(JOp::Load(slot(*a)));
-            code.push(JOp::Store(slot(*r)));
+            if is_str(*a) || is_str(*r) {
+                code.push(JOp::ALoad(slot(*a)));
+                code.push(JOp::AStore(slot(*r)));
+            } else {
+                code.push(JOp::Load(slot(*a)));
+                code.push(JOp::Store(slot(*r)));
+            }
         }
         Inst::Neg(r, a) => {
             code.push(JOp::Load(slot(*a)));
@@ -326,6 +396,37 @@ fn lower_inst(
             code.push(JOp::Store(slot(*r)));
         }
         Inst::Bin(r, op, a, b) => {
+            // String concatenation `a + b` -> a.concat(b) via String::concat / StringBuilder.
+            if matches!(op, BinOp::Add) && (is_str(*a) || is_str(*b)) {
+                code.push(JOp::ALoad(slot(*a)));
+                code.push(JOp::ALoad(slot(*b)));
+                // Instance method: a.concat(b).
+                code.push(JOp::InvokeVirtual(
+                    String::from("java/lang/String"),
+                    String::from("concat"),
+                    String::from("(Ljava/lang/String;)Ljava/lang/String;"),
+                ));
+                code.push(JOp::AStore(slot(*r)));
+                return Ok(());
+            }
+            // String equality (== / !=) uses String.equals, not long compare.
+            if matches!(op, BinOp::Eq | BinOp::Ne) && (is_str(*a) || is_str(*b)) {
+                code.push(JOp::ALoad(slot(*a)));
+                code.push(JOp::ALoad(slot(*b)));
+                code.push(JOp::InvokeVirtual(
+                    String::from("java/lang/String"),
+                    String::from("equals"),
+                    String::from("(Ljava/lang/Object;)Z"),
+                ));
+                if matches!(op, BinOp::Ne) {
+                    // equals yields int 0/1; XOR with 1 inverts it (still int).
+                    code.push(JOp::IConst1);
+                    code.push(JOp::IXor);
+                }
+                code.push(JOp::I2L);
+                code.push(JOp::Store(slot(*r)));
+                return Ok(());
+            }
             match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::BitAnd
                 | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
@@ -387,19 +488,28 @@ fn lower_inst(
         }
         Inst::Call(r, target, args) => {
             for a in args {
-                code.push(JOp::Load(slot(*a)));
+                if is_str(*a) {
+                    code.push(JOp::ALoad(slot(*a)));
+                } else {
+                    code.push(JOp::Load(slot(*a)));
+                }
             }
             let mut desc = String::from("(");
-            for _ in args {
-                desc.push('J');
+            for a in args {
+                desc.push_str(if is_str(*a) { "Ljava/lang/String;" } else { "J" });
             }
-            desc.push_str(")J");
+            desc.push(')');
+            desc.push_str(if is_str(*r) { "Ljava/lang/String;" } else { "J" });
             code.push(JOp::InvokeStatic(
                 String::from(CLASS_NAME),
                 format!("f{}", target),
                 desc,
             ));
-            code.push(JOp::Store(slot(*r)));
+            if is_str(*r) {
+                code.push(JOp::AStore(slot(*r)));
+            } else {
+                code.push(JOp::Store(slot(*r)));
+            }
         }
         Inst::Print(reg) => {
             code.push(JOp::GetStatic(
@@ -407,12 +517,36 @@ fn lower_inst(
                 String::from("out"),
                 String::from("Ljava/io/PrintStream;"),
             ));
-            code.push(JOp::Load(slot(*reg)));
-            code.push(JOp::InvokeVirtual(
-                String::from(PRINT_STREAM),
-                String::from("println"),
-                String::from("(J)V"),
-            ));
+            if is_str(*reg) {
+                code.push(JOp::ALoad(slot(*reg)));
+                code.push(JOp::InvokeVirtual(
+                    String::from(PRINT_STREAM),
+                    String::from("println"),
+                    String::from("(Ljava/lang/String;)V"),
+                ));
+            } else {
+                code.push(JOp::Load(slot(*reg)));
+                code.push(JOp::InvokeVirtual(
+                    String::from(PRINT_STREAM),
+                    String::from("println"),
+                    String::from("(J)V"),
+                ));
+            }
+        }
+        Inst::CollOp(r, easy_lang_ir::CollOp::Len, args) => {
+            let a = args[0];
+            if is_str(a) {
+                code.push(JOp::ALoad(slot(a)));
+                code.push(JOp::InvokeVirtual(
+                    String::from("java/lang/String"),
+                    String::from("length"),
+                    String::from("()I"),
+                ));
+                code.push(JOp::I2L);
+                code.push(JOp::Store(slot(*r)));
+            } else {
+                return Err(format!("ssa-jvm: CollOp::Len on non-string <{}> unsupported", a));
+            }
         }
         other => return Err(format!("ssa-jvm: instruction {:?} unsupported", other)),
     }

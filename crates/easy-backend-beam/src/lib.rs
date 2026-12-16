@@ -48,6 +48,8 @@ fn supported() -> BTreeSet<Feature> {
         Feature::ControlFlow,
         Feature::Call,
         Feature::Print,
+        Feature::Strings,
+        Feature::StringLength,
     ]
     .into_iter()
     .collect()
@@ -75,7 +77,8 @@ pub fn lower_to_beam(p: &Program) -> Result<BeamModule, String> {
             for ins in &b.insts {
                 match ins {
                     Inst::I64(..) | Inst::Bool(..) | Inst::Copy(..) | Inst::Neg(..) | Inst::Not(..)
-                    | Inst::Bin(..) | Inst::Call(..) | Inst::Print(..) => {}
+                    | Inst::Bin(..) | Inst::Call(..) | Inst::Print(..) | Inst::Str(..) => {}
+                    Inst::CollOp(_, easy_lang_ir::CollOp::Len, _) => {}
                     other => {
                         return Err(format!(
                             "ssa-beam: instruction {:?} not supported on the BEAM backend",
@@ -138,7 +141,7 @@ fn lower_single(f: &Func, fi: usize) -> Result<BeamFun, String> {
     let mut body: Vec<Form> = Vec::new();
     let mut val: BTreeMap<Reg, Form> = Default::default();
     for ins in &b.insts {
-        lower_inst_into(&mut body, &mut val, ins, None)?;
+        lower_inst_into(&mut body, &mut val, ins, None, &f.types)?;
     }
     let ret = match &b.term {
         Term::Ret(r) => get(&val, *r)?,
@@ -183,7 +186,7 @@ fn lower_multi(f: &Func, fi: usize) -> Result<Vec<BeamFun>, String> {
         let mut val: BTreeMap<Reg, Form> = Default::default();
         let mut body: Vec<Form> = Vec::new();
         for ins in &b.insts {
-            lower_inst_into(&mut body, &mut val, ins, Some(&state))?;
+            lower_inst_into(&mut body, &mut val, ins, Some(&state), &f.types)?;
         }
         // Read a register: local value if known, else threaded out of the incoming state tuple.
         let rd = |v: &BTreeMap<Reg, Form>, r: Reg| -> Form {
@@ -267,6 +270,7 @@ fn lower_inst_into(
     val: &mut BTreeMap<Reg, Form>,
     ins: &Inst,
     state: Option<&str>,
+    types: &[easy_lang_ir::Ty],
 ) -> Result<(), String> {
     // Reading a register falls back to the threaded state tuple when the value was produced in a
     // predecessor block (multi-block mode).
@@ -299,9 +303,19 @@ fn lower_inst_into(
             let e = rd(val, *a)?;
             val.insert(*r, truthy_not(e));
         }
+        Inst::Str(r, text) => {
+            val.insert(*r, Form::Str(text.clone()));
+        }
         Inst::Bin(r, op, a, bb) => {
             let ea = rd(val, *a)?;
             let eb = rd(val, *bb)?;
+            // String concatenation: `+` on strings is Erlang `++` (both are char lists).
+            if matches!(op, easy_lang_ir::BinOp::Add)
+                && (matches!(&ea, Form::Str(_)) || matches!(&eb, Form::Str(_)))
+            {
+                val.insert(*r, Form::BinOp(String::from("++"), alloc::boxed::Box::new(ea), alloc::boxed::Box::new(eb)));
+                return Ok(());
+            }
             let form = if op.is_compare() {
                 // Normalise boolean atoms to integer 1/0 so printing and branching agree with
                 // the JVM/CLR/native backends.
@@ -325,11 +339,26 @@ fn lower_inst_into(
         }
         Inst::Print(reg) => {
             let e = rd(val, *reg)?;
-            body.push(Form::CallRemote(
-                String::from("erlang"),
-                String::from("display"),
-                alloc::vec![e],
-            ));
+            let is_str = matches!(types.get(*reg as usize), Some(easy_lang_ir::Ty::Str));
+            if is_str {
+                // Print a string followed by a newline (matches PrintStream.println / WriteLine).
+                // io:format/2 takes (Format, Args) where Args is a LIST of format arguments.
+                body.push(Form::CallRemote(
+                    String::from("io"),
+                    String::from("format"),
+                    alloc::vec![Form::Str(String::from("~s~n")), Form::List(alloc::vec![e])],
+                ));
+            } else {
+                body.push(Form::CallRemote(
+                    String::from("erlang"),
+                    String::from("display"),
+                    alloc::vec![e],
+                ));
+            }
+        }
+        Inst::CollOp(r, easy_lang_ir::CollOp::Len, args) => {
+            let e = rd(val, args[0])?;
+            val.insert(*r, Form::CallRemote(String::from("erlang"), String::from("length"), alloc::vec![e]));
         }
         other => return Err(format!("ssa-beam: instruction {:?} unsupported", other)),
     }

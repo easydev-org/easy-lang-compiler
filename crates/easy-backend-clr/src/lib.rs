@@ -17,10 +17,19 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use easy_lang_backend_core::{Backend, Feature, Output, Tier};
 use easy_lang_clr_ir::{CilOp, ClrAssembly, ClrMethod};
-use easy_lang_ir::{BinOp, Func, Inst, Program, Reg, Term};
+use easy_lang_ir::{BinOp, Func, Inst, Program, Reg, Term, Ty};
 
 const ASSEMBLY: &str = "EasyProgram";
 const WRITELINE: &str = "void [mscorlib]System.Console::WriteLine(int64)";
+const WRITELINE_STR: &str = "void [mscorlib]System.Console::WriteLine(string)";
+
+/// CLR type of an IR register (int64 for everything numeric, `string` for `Ty::Str`).
+fn clr_ty(t: Ty) -> &'static str {
+    match t {
+        Ty::Str => "string",
+        _ => "int64",
+    }
+}
 
 /// The CLR backend.
 pub struct ClrBackend;
@@ -54,6 +63,8 @@ fn supported() -> BTreeSet<Feature> {
         Feature::ControlFlow,
         Feature::Call,
         Feature::Print,
+        Feature::Strings,
+        Feature::StringLength,
     ]
     .into_iter()
     .collect()
@@ -80,7 +91,9 @@ pub fn lower_to_clr(p: &Program) -> Result<ClrAssembly, String> {
             for ins in &b.insts {
                 match ins {
                     Inst::I64(..) | Inst::Bool(..) | Inst::Copy(..) | Inst::Neg(..) | Inst::Not(..)
-                    | Inst::Bin(..) | Inst::Select(..) | Inst::Call(..) | Inst::Print(..) => {}
+                    | Inst::Bin(..) | Inst::Select(..) | Inst::Call(..) | Inst::Print(..)
+                    | Inst::Str(..) => {}
+                    Inst::CollOp(_, easy_lang_ir::CollOp::Len, _) => {}
                     other => {
                         return Err(format!(
                             "ssa-clr: instruction {:?} not supported on the CLR backend",
@@ -134,14 +147,14 @@ fn repeat_i64(n: usize) -> String {
 }
 
 fn lower_func(f: &Func, fi: usize) -> Result<ClrMethod, String> {
-    let nparams = f.blocks.first().map(|b| b.params.len()).unwrap_or(0);
-    let mut params_vec = Vec::new();
-    for _ in 0..nparams {
-        params_vec.push(String::from("int64"));
-    }
-    // Locals: one per IR register.
+    let entry_params: Vec<Reg> = f.blocks.first().map(|b| b.params.clone()).unwrap_or_default();
+    let params_vec: Vec<String> = entry_params
+        .iter()
+        .map(|p| String::from(clr_ty(f.types[*p as usize])))
+        .collect();
+    // Locals: one per IR register, typed from the register's static type (int64 or string).
     let locals: Vec<(String, String)> = (0..f.types.len())
-        .map(|r| (local_name(r as Reg), String::from("int64")))
+        .map(|r| (local_name(r as Reg), String::from(clr_ty(f.types[r]))))
         .collect();
 
     let mut code = Vec::new();
@@ -158,7 +171,7 @@ fn lower_func(f: &Func, fi: usize) -> Result<ClrMethod, String> {
             }
         }
         for ins in &b.insts {
-            lower_inst(&mut code, ins)?;
+            lower_inst(&mut code, &f.types, ins)?;
         }
         match &b.term {
             Term::Ret(r) => {
@@ -210,10 +223,14 @@ fn block_label(bi: usize) -> String {
     format!("b{}", bi)
 }
 
-fn lower_inst(code: &mut Vec<CilOp>, ins: &Inst) -> Result<(), String> {
+fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst) -> Result<(), String> {
     match ins {
         Inst::I64(r, v) => {
             code.push(CilOp::LdcI8(*v));
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::Str(r, v) => {
+            code.push(CilOp::Ldstr(v.clone()));
             code.push(CilOp::Stloc(local_name(*r)));
         }
         Inst::Bool(r, v) => {
@@ -238,6 +255,15 @@ fn lower_inst(code: &mut Vec<CilOp>, ins: &Inst) -> Result<(), String> {
             code.push(CilOp::Stloc(local_name(*r)));
         }
         Inst::Bin(r, op, a, b) => match op {
+            BinOp::Add if types.get(*a as usize) == Some(&Ty::Str) || types.get(*b as usize) == Some(&Ty::Str) => {
+                // String concatenation -> String::Concat(string, string)
+                code.push(CilOp::Ldloc(local_name(*a)));
+                code.push(CilOp::Ldloc(local_name(*b)));
+                code.push(CilOp::Call(
+                    "string [mscorlib]System.String::Concat(string, string)".into(),
+                ));
+                code.push(CilOp::Stloc(local_name(*r)));
+            }
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::BitAnd
             | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
                 code.push(CilOp::Ldloc(local_name(*a)));
@@ -258,6 +284,23 @@ fn lower_inst(code: &mut Vec<CilOp>, ins: &Inst) -> Result<(), String> {
                 code.push(CilOp::Stloc(local_name(*r)));
             }
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                // String equality uses String::op_Equality (ceq would compare references/wrong types).
+                let a_str = types.get(*a as usize) == Some(&Ty::Str);
+                let b_str = types.get(*b as usize) == Some(&Ty::Str);
+                if (a_str || b_str) && matches!(op, BinOp::Eq | BinOp::Ne) {
+                    code.push(CilOp::Ldloc(local_name(*a)));
+                    code.push(CilOp::Ldloc(local_name(*b)));
+                    code.push(CilOp::Call(
+                        "bool [mscorlib]System.String::op_Equality(string, string)".into(),
+                    ));
+                    if matches!(op, BinOp::Ne) {
+                        code.push(CilOp::LdcI4(0));
+                        code.push(CilOp::Ceq);
+                    }
+                    code.push(CilOp::ConvI8);
+                    code.push(CilOp::Stloc(local_name(*r)));
+                    return Ok(());
+                }
                 code.push(CilOp::Ldloc(local_name(*a)));
                 code.push(CilOp::Ldloc(local_name(*b)));
                 match op {
@@ -307,21 +350,42 @@ fn lower_inst(code: &mut Vec<CilOp>, ins: &Inst) -> Result<(), String> {
             for a in args {
                 code.push(CilOp::Ldloc(local_name(*a)));
             }
-            let mut ps = Vec::new();
-            for _ in args {
-                ps.push("int64");
-            }
+            let ps: Vec<&str> = args
+                .iter()
+                .map(|a| clr_ty(types.get(*a as usize).copied().unwrap_or(Ty::I64)))
+                .collect();
+            let ret = clr_ty(types.get(*r as usize).copied().unwrap_or(Ty::I64));
             code.push(CilOp::Call(format!(
-                "int64 {0}::f{1}({2})",
+                "{0} {1}::f{2}({3})",
+                ret,
                 ASSEMBLY,
                 target,
                 ps.join(", ")
             )));
             code.push(CilOp::Stloc(local_name(*r)));
         }
+        Inst::CollOp(r, easy_lang_ir::CollOp::Len, args) => {
+            let a = args[0];
+            if types.get(a as usize) == Some(&Ty::Str) {
+                // string length -> instance get_Length
+                code.push(CilOp::Ldloc(local_name(a)));
+                code.push(CilOp::Callvirt(
+                    "int32 [mscorlib]System.String::get_Length()".into(),
+                ));
+                code.push(CilOp::ConvI8);
+                code.push(CilOp::Stloc(local_name(*r)));
+            } else {
+                return Err(format!("ssa-clr: CollOp::Len on non-string <{}> unsupported", a));
+            }
+        }
         Inst::Print(reg) => {
+            let t = types.get(*reg as usize).copied().unwrap_or(Ty::I64);
             code.push(CilOp::Ldloc(local_name(*reg)));
-            code.push(CilOp::Call(String::from(WRITELINE)));
+            if t == Ty::Str {
+                code.push(CilOp::Call(String::from(WRITELINE_STR)));
+            } else {
+                code.push(CilOp::Call(String::from(WRITELINE)));
+            }
         }
         other => return Err(format!("ssa-clr: instruction {:?} unsupported", other)),
     }

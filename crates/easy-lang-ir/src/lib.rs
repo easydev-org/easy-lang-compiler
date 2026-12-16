@@ -1428,7 +1428,7 @@ impl FnBuilder {
         // catch: pre + (__exc, __etag)
         let mut catch_names = pre_names.clone();
         catch_names.push((String::from("__exc"), Ty::I64));
-        catch_names.push((String::from("__etag"), Ty::I64));
+        catch_names.push((String::from("__etag"), Ty::Str));
         // finally: pre + (__exc, __etag, __pending)
         let mut fin_names = catch_names.clone();
         fin_names.push((String::from("__pending"), Ty::I64));
@@ -1519,7 +1519,7 @@ impl FnBuilder {
             // pending -> rethrow block (pre + __exc + __etag); else join.
             let mut re_names = pre_names.clone();
             re_names.push((String::from("__exc"), Ty::I64));
-            re_names.push((String::from("__etag"), Ty::I64));
+            re_names.push((String::from("__etag"), Ty::Str));
             let (re_id, re_params) = self.new_block(&re_names);
             let pre_regs2: Vec<Reg> = pre_names.iter().map(|(n, _)| *self.env.get(n).unwrap_or(&0)).collect();
             let mut re_entry = pre_regs2.clone();

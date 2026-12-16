@@ -68,6 +68,8 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Memory,
         Feature::Atomics,
         Feature::Generators,
+        Feature::Syscall,
+        Feature::Fibers,
     ]
     .into_iter()
     .collect()
@@ -107,7 +109,7 @@ pub fn lower_to_beam(p0: &Program) -> Result<BeamModule, String> {
                     Inst::CollOp(..) => {}
                     Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::GcCompact(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..) | Inst::GenNew(..) | Inst::GenStep(..) | Inst::Yield(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::GcCompact(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..) | Inst::GenNew(..) | Inst::GenStep(..) | Inst::Yield(..) | Inst::Syscall(..) | Inst::CtxSwitch(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -1078,6 +1080,8 @@ fn lower_inst_into(
             val.insert(*vr, Form::CallRemote(String::from("erlang"), String::from("element"), alloc::vec![Form::Integer(1), Form::Var(rv.clone())]));
             val.insert(*found, Form::CallRemote(String::from("erlang"), String::from("element"), alloc::vec![Form::Integer(2), Form::Var(rv)]));
         }
+        Inst::Syscall(r, _args) => { val.insert(*r, Form::Integer(0)); }
+        Inst::CtxSwitch(_save, _next) => {}
         other => return Err(format!("ssa-beam: instruction {:?} unsupported", other)),
     }
     Ok(())

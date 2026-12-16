@@ -155,7 +155,8 @@ fn main() {
     // module. Proves the IR is backend-independent (same IR as the native path).
     if argv[0] == "--wasm" { cmd_wasm(&argv); return; }
     if argv[0] == "--js" { cmd_js(&argv); return; }
-    if argv[0] == "--target-report" { cmd_target_report(&argv); return; }
+    if argv[0] == "--emit" { cmd_emit(&argv); return; }
+    if argv[0] == "--target-report" { cmd_emit_report(&argv); return; }
 
     // --earthvm-demo: the EXTERNAL heavy VM hosting multiple language frontends as a
     // service (connect-once, run-many), distinct from the embedded Nodule.
@@ -648,36 +649,109 @@ fn cmd_js(argv: &[String]) {
         std::process::exit(0);
     }
 
-fn cmd_target_report(argv: &[String]) {
-        // Usage: easyc --target-report <lang> <file> <output: native|wasm|js>
-        let lang_raw = argv.get(1).cloned().unwrap_or_default();
-        let lang = easy_lang_frontends::plugin::resolve_lang(&lang_raw).map(|s| s.to_string()).unwrap_or(lang_raw);
-        let file = match argv.get(2) { Some(f) => f.clone(), None => { eprintln!("usage: easyc --target-report <lang> <file> <native|wasm|js>"); std::process::exit(2); } };
-        let out_name = argv.get(3).cloned().unwrap_or_else(|| "js".to_string());
-        let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-        let prog = match easy_lang_frontends::plugin::builtin_by_name(lang.as_str()).and_then(|pl| pl.lower_ssa(&src).ok()) {
-            Some(p) => p,
-            None => { eprintln!("compile error lowering {}", lang); std::process::exit(1); }
-        };
-        use easy_lang_frontends::target::Output;
-        let want = match out_name.as_str() { "native" => Output::Native, "wasm" => Output::Wasm, "js" => Output::Js, other => { eprintln!("unknown output `{}`", other); std::process::exit(2); } };
-        let set = easy_lang_frontends::ssa_backends_default();
+/// Parse a CLI target name (`native|wasm|js|jvm|clr|beam`) into an [`Output`].
+fn parse_output(name: &str) -> Option<easy_lang_frontends::target::Output> {
+    use easy_lang_frontends::target::Output;
+    Some(match name {
+        "native" | "elf" => Output::Native,
+        "wasm" => Output::Wasm,
+        "js" => Output::Js,
+        "jvm" | "class" => Output::Jvm,
+        "clr" | "il" => Output::Clr,
+        "beam" | "erl" => Output::Beam,
+        _ => return None,
+    })
+}
+
+/// Default file extension for an output (used when `-o` is omitted).
+fn output_ext(o: easy_lang_frontends::target::Output) -> &'static str {
+    use easy_lang_frontends::target::Output;
+    match o {
+        Output::Native => "elf",
+        Output::Wasm => "wasm",
+        Output::Js => "js",
+        Output::Jvm => "j",
+        Output::Clr => "il",
+        Output::Beam => "beam_ast",
+    }
+}
+
+/// CLI: --emit <lang> <file> <native|wasm|js|jvm|clr|beam> [-o out]
+///
+/// The single, target-agnostic emit command. It lowers the language to the shared SSA IR and asks
+/// the backend registry for that output — so every registered target (including the managed VMs)
+/// is reachable from the command line, not just native/wasm/js.
+fn cmd_emit(argv: &[String]) {
+    let usage = "usage: easyc --emit <lang> <file> <native|wasm|js|jvm|clr|beam> [-o out]";
+    let lang_raw = argv.get(1).cloned().unwrap_or_default();
+    let lang = easy_lang_frontends::plugin::resolve_lang(&lang_raw).map(|s| s.to_string()).unwrap_or(lang_raw);
+    let file = match argv.get(2) { Some(f) => f.clone(), None => { eprintln!("{}", usage); std::process::exit(2); } };
+    let out_name = match argv.get(3) { Some(o) => o.clone(), None => { eprintln!("{}", usage); std::process::exit(2); } };
+    let want = match parse_output(&out_name) { Some(o) => o, None => { eprintln!("unknown output `{}` (want native|wasm|js|jvm|clr|beam)", out_name); std::process::exit(2); } };
+    let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
+    let prog = match easy_lang_frontends::plugin::builtin_by_name(lang.as_str()).and_then(|pl| pl.lower_ssa(&src).ok()) {
+        Some(p) => p,
+        None => { eprintln!("compile error lowering {}", lang); std::process::exit(1); }
+    };
+    let bytes = match easy_lang_frontends::compile_to(&prog, want) {
+        Ok(b) => b,
+        Err(e) => { eprintln!("{} backend: {}", out_name, e); std::process::exit(1); }
+    };
+    let out = if let Some(pos) = argv.iter().position(|a| a == "-o") {
+        argv.get(pos + 1).cloned().unwrap_or_else(|| format!("out.{}", output_ext(want)))
+    } else {
+        format!("out.{}", output_ext(want))
+    };
+    if let Err(e) = std::fs::write(&out, &bytes) { eprintln!("write {}: {}", out, e); std::process::exit(1); }
+    eprintln!("[{}] wrote {} ({} bytes)", out_name, out, bytes.len());
+    std::process::exit(0);
+}
+
+/// CLI: --target-report <lang> <file> [native|wasm|js|jvm|clr|beam]
+///
+/// With no target: report which registered targets accept the program (the *capability* answer).
+/// With a target: explain precisely why it is (not) accepted, using the same `why_not` diagnostic
+/// the compiler's gate uses — so a missing-feature list and a fine-grained instruction rejection
+/// are both surfaced.
+fn cmd_emit_report(argv: &[String]) {
+    let usage = "usage: easyc --target-report <lang> <file> [native|wasm|js|jvm|clr|beam]";
+    let lang_raw = argv.get(1).cloned().unwrap_or_default();
+    let lang = easy_lang_frontends::plugin::resolve_lang(&lang_raw).map(|s| s.to_string()).unwrap_or(lang_raw);
+    let file = match argv.get(2) { Some(f) => f.clone(), None => { eprintln!("{}", usage); std::process::exit(2); } };
+    let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
+    let prog = match easy_lang_frontends::plugin::builtin_by_name(lang.as_str()).and_then(|pl| pl.lower_ssa(&src).ok()) {
+        Some(p) => p,
+        None => { eprintln!("compile error lowering {}", lang); std::process::exit(1); }
+    };
+    let set = easy_lang_frontends::ssa_backends_default();
+    let feats = easy_lang_frontends::target::program_features(&prog);
+    println!("program uses: {:?}", feats.iter().map(|f| f.name()).collect::<Vec<_>>());
+
+    if let Some(out_name) = argv.get(3) {
+        let want = match parse_output(out_name) { Some(o) => o, None => { eprintln!("unknown output `{}` (want native|wasm|js|jvm|clr|beam)", out_name); std::process::exit(2); } };
         let be = match set.by_output(want) {
             Some(b) => b,
-            None => { eprintln!("no backend for {:?}", want); std::process::exit(1); }
+            None => { eprintln!("no backend registered for {:?}", want); std::process::exit(1); }
         };
-        let feats = easy_lang_frontends::target::program_features(&prog);
-        let missing = easy_lang_frontends::target::missing_features(be, &prog);
         println!("target: {:?} ({})", want, be.id());
-        println!("program uses: {:?}", feats.iter().map(|f| f.name()).collect::<Vec<_>>());
-        if missing.is_empty() {
-            println!("RESULT: OK — this program is entirely within the {:?} feature set", want);
-        } else {
-            println!("RESULT: BLOCKED — needs features outside {:?}: {:?}", want, missing.iter().map(|f| f.name()).collect::<Vec<_>>());
-            std::process::exit(3);
+        match easy_lang_frontends::target::why_not(be, &prog) {
+            None => println!("RESULT: OK — this program is entirely within the {:?} capabilities", want),
+            Some(why) => { println!("RESULT: BLOCKED — {}", why); std::process::exit(3); }
         }
-        std::process::exit(0);
+    } else {
+        use easy_lang_frontends::target::Output;
+        let mut any = false;
+        for o in [Output::Native, Output::Jvm, Output::Clr, Output::Beam, Output::Wasm, Output::Js] {
+            if let Some(be) = set.by_output(o) {
+                let ok = easy_lang_frontends::target::why_not(be, &prog).is_none();
+                if ok { any = true; }
+                println!("  {:<7} {:<24} {}", format!("{:?}", o), be.id(), if ok { "OK" } else { "blocked" });
+            }
+        }
+        if !any { std::process::exit(3); }
     }
+    std::process::exit(0);
+}
 
 /// CLI: --run
 fn cmd_run(argv: &[String]) {
@@ -2430,6 +2504,8 @@ fn print_help(argv: &[String]) {        eprintln!("easyc — the easy language f
         eprintln!("  easyc --run <name> <file>   # run a program by its language name (e.g. Kael, Gorn); AOT-first");
         eprintln!("  easyc --ssa <name> <file>   # run via the canonical SSA pipeline");
         eprintln!("  easyc --wasm <name> <file> [-o out.wasm]   # compile to portable WebAssembly");
+        eprintln!("  easyc --emit <name> <file> <native|wasm|js|jvm|clr|beam> [-o out]  # any registered target");
+        eprintln!("  easyc --target-report <name> <file> [target]  # which targets accept this program, and why not");
         eprintln!("");
         eprintln!("VMs / demos:");
         eprintln!("  easyc --interp-demo | --earthvm-demo | --earthvm-all | --gc-stats");

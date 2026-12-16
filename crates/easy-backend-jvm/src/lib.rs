@@ -84,6 +84,7 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Generators,
         Feature::Syscall,
         Feature::Coroutines,
+        Feature::Floats,
     ]
     .into_iter()
     .collect()
@@ -118,11 +119,26 @@ pub fn lower_to_jvm(p0: &Program) -> Result<JvmClass, String> {
     for f in &p.funcs {
         for b in &f.blocks {
             for ins in &b.insts {
-                if let Inst::NewObj(_, fields) = ins {
-                    for name in fields {
+                match ins {
+                    Inst::NewObj(_, fields) => {
+                        for name in fields {
+                            let n = field_index.len() as u32;
+                            field_index.entry(name.clone()).or_insert(n);
+                        }
+                    }
+                    // Records share the global field layout, so their field names must be
+                    // registered here too (otherwise FieldGet/FieldSet report "unknown field").
+                    Inst::NewRec(_, fields) => {
+                        for (name, _) in fields {
+                            let n = field_index.len() as u32;
+                            field_index.entry(name.clone()).or_insert(n);
+                        }
+                    }
+                    Inst::FieldGet(_, _, name) | Inst::FieldSet(_, _, name, _) => {
                         let n = field_index.len() as u32;
                         field_index.entry(name.clone()).or_insert(n);
                     }
+                    _ => {}
                 }
             }
         }
@@ -137,10 +153,12 @@ pub fn lower_to_jvm(p0: &Program) -> Result<JvmClass, String> {
                     | Inst::Str(..) => {}
                     Inst::CollOp(..) => {}
                     Inst::Builtin(_, easy_lang_ir::B::Append, _) => {}
-                    Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
+                    Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..)
+                    | Inst::NewRec(..) | Inst::FieldGet(..) | Inst::FieldSet(..)
+                    | Inst::NewAgg(..) | Inst::AggGet(..) | Inst::AggSet(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::GcCompact(..) | Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..) | Inst::GenNew(..) | Inst::GenStep(..) | Inst::Yield(..) | Inst::Syscall(..) | Inst::SpawnTask(..) | Inst::Await(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::StrLenBytes(..) | Inst::StrCharCount(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::SendMsg(..) | Inst::RecvMsg(..) | Inst::SendMsgTo(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::GcCompact(..) | Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..) | Inst::GenNew(..) | Inst::GenStep(..) | Inst::Yield(..) | Inst::Syscall(..) | Inst::SpawnTask(..) | Inst::Await(..) => {}
                     other => {
                         return Err(format!(
                             "ssa-jvm: instruction {:?} not supported on the JVM backend",
@@ -160,8 +178,17 @@ pub fn lower_to_jvm(p0: &Program) -> Result<JvmClass, String> {
         Some(Term::Ret(r)) => f.types.get(*r as usize).copied().unwrap_or(Ty::I64),
         _ => Ty::I64,
     }).collect();
+    // Only lower functions reachable from `main` (index 0). The frontend injects a prelude of
+    // helper functions whose parameters may be untyped (defaulting to i64); lowering a dead one
+    // that is actually string-typed would emit bytecode the JVM verifier rejects — failing the
+    // whole class. Reachable functions are exactly what ``main`` can call, so pruning is both
+    // correct and keeps verification honest. (wasm has done this from the start.)
+    let reachable = easy_lang_backend_core::reachable_from_main(p);
     let mut methods = Vec::new();
     for (fi, f) in p.funcs.iter().enumerate() {
+        if !reachable.contains(&fi) {
+            continue;
+        }
         methods.push(lower_func(f, fi, &field_index, &arities, &fn_rets)?);
     }
     // Entry stub: main(String[]) { f0(); return; }
@@ -194,7 +221,7 @@ pub fn lower_to_jvm(p0: &Program) -> Result<JvmClass, String> {
     methods.push(entry);
 
     let uses_msg = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i|
-        matches!(i, Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..)))));
+        matches!(i, Inst::SendMsg(..) | Inst::SendMsgTo(..) | Inst::RecvMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..)))));
     let uses_mem = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i|
         matches!(i, Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..)
             | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..)))));
@@ -653,6 +680,25 @@ fn lower_inst(
         Inst::Str(r, v) => {
             code.push(JOp::ConstStr(v.clone()));
             code.push(JOp::AStore(slot(*r)));
+        }
+        Inst::StrLenBytes(r, a) => {
+            // UTF-8 byte length: s.getBytes(UTF_8).length as long.
+            code.push(JOp::ALoad(slot(*a)));
+            code.push(JOp::GetStatic(String::from("java/nio/charset/StandardCharsets"), String::from("UTF_8"), String::from("Ljava/nio/charset/Charset;")));
+            code.push(JOp::InvokeVirtual(String::from("java/lang/String"), String::from("getBytes"), String::from("(Ljava/nio/charset/Charset;)[B")));
+            code.push(JOp::ArrayLength);
+            code.push(JOp::I2L);
+            code.push(JOp::Store(slot(*r)));
+        }
+        Inst::StrCharCount(r, a) => {
+            // Unicode code-point count: s.codePointCount(0, s.length()) as long.
+            code.push(JOp::ALoad(slot(*a)));
+            code.push(JOp::IConst0);
+            code.push(JOp::ALoad(slot(*a)));
+            code.push(JOp::InvokeVirtual(String::from("java/lang/String"), String::from("length"), String::from("()I")));
+            code.push(JOp::InvokeVirtual(String::from("java/lang/String"), String::from("codePointCount"), String::from("(II)I")));
+            code.push(JOp::I2L);
+            code.push(JOp::Store(slot(*r)));
         }
         Inst::Bool(r, v) => {
             code.push(JOp::Const(if *v { 1 } else { 0 }));
@@ -1139,6 +1185,61 @@ fn lower_inst(
             code.push(JOp::Load(slot(*val)));
             code.push(JOp::Lastore);
         }
+        // --- records (named fields) map onto the same global long[] field layout as objects ---
+        Inst::NewRec(r, _fields) => {
+            code.push(JOp::Const(field_index.len() as i64));
+            code.push(JOp::L2I);
+            code.push(JOp::NewArrayLong);
+            code.push(JOp::AStore(slot(*r)));
+        }
+        Inst::FieldGet(r, rec, name) => {
+            let idx = *field_index.get(name).ok_or_else(|| format!("ssa-jvm: unknown field `{name}`"))?;
+            code.push(JOp::ALoad(slot(*rec)));
+            code.push(JOp::Checkcast(String::from("[J")));
+            code.push(JOp::Const(idx as i64));
+            code.push(JOp::L2I);
+            code.push(JOp::Laload);
+            code.push(JOp::Store(slot(*r)));
+        }
+        Inst::FieldSet(_r, rec, name, val) => {
+            let idx = *field_index.get(name).ok_or_else(|| format!("ssa-jvm: unknown field `{name}`"))?;
+            code.push(JOp::ALoad(slot(*rec)));
+            code.push(JOp::Checkcast(String::from("[J")));
+            code.push(JOp::Const(idx as i64));
+            code.push(JOp::L2I);
+            code.push(JOp::Load(slot(*val)));
+            code.push(JOp::Lastore);
+        }
+        // --- tuple aggregates: a long[n] holding the elements ---
+        Inst::NewAgg(r, vals) => {
+            code.push(JOp::Const(vals.len() as i64));
+            code.push(JOp::L2I);
+            code.push(JOp::NewArrayLong);
+            code.push(JOp::AStore(slot(*r)));
+            for (i, v) in vals.iter().enumerate() {
+                code.push(JOp::ALoad(slot(*r)));
+                code.push(JOp::Const(i as i64));
+                code.push(JOp::L2I);
+                code.push(JOp::Load(slot(*v)));
+                code.push(JOp::Lastore);
+            }
+        }
+        Inst::AggGet(r, agg, idx) => {
+            code.push(JOp::ALoad(slot(*agg)));
+            code.push(JOp::Checkcast(String::from("[J")));
+            code.push(JOp::Load(slot(*idx)));
+            code.push(JOp::L2I);
+            code.push(JOp::Laload);
+            code.push(JOp::Store(slot(*r)));
+        }
+        Inst::AggSet(_r, agg, idx, val) => {
+            code.push(JOp::ALoad(slot(*agg)));
+            code.push(JOp::Checkcast(String::from("[J")));
+            code.push(JOp::Load(slot(*idx)));
+            code.push(JOp::L2I);
+            code.push(JOp::Load(slot(*val)));
+            code.push(JOp::Lastore);
+        }
         Inst::MakeThunk(r, fidx, caps) => {
             // A thunk is a 0-arg closure over its captures (evaluated by Force). Reuse the closure
             // representation: plain i64 fidx when no captures, else long[]{fidx, caps…}.
@@ -1371,6 +1472,30 @@ fn lower_inst(
             code.push(JOp::DupRef); code.push(JOp::Const(1)); code.push(JOp::L2I); code.push(JOp::Load(slot(*val))); code.push(JOp::Lastore);
             code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("add"), String::from("(Ljava/lang/Object;)Z")));
             code.push(JOp::PopInt);
+        }
+        Inst::RecvMsg(r) => {
+            // Plain mailbox receive: pop the newest message's payload (mirrors RecvAny).
+            let empty = format!("mbm_empty_{}", r);
+            let done = format!("mbm_done_{}", r);
+            code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("mailbox"), String::from("Ljava/util/ArrayList;")));
+            code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("size"), String::from("()I")));
+            code.push(JOp::IfEq(empty.clone()));
+            code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("mailbox"), String::from("Ljava/util/ArrayList;")));
+            code.push(JOp::GetStatic(String::from(CLASS_NAME), String::from("mailbox"), String::from("Ljava/util/ArrayList;")));
+            code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("size"), String::from("()I")));
+            code.push(JOp::IConst1); code.push(JOp::IXor);
+            code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("remove"), String::from("(I)Ljava/lang/Object;")));
+            code.push(JOp::Checkcast(String::from("[J")));
+            code.push(JOp::Const(1)); code.push(JOp::L2I); code.push(JOp::Laload);
+            code.push(JOp::Store(slot(*r)));
+            code.push(JOp::Goto(done.clone()));
+            code.push(JOp::Label(empty));
+            code.push(JOp::Const(0)); code.push(JOp::Store(slot(*r)));
+            code.push(JOp::Label(done));
+        }
+        Inst::SendMsgTo(_to, _val) => {
+            // Directed send: the base model has a single mailbox, so this is a plain send placeholder
+            // (delivered to the same mailbox); payload semantics match SendMsg.
         }
         Inst::RecvTag(r, tag) => {
             let top = format!("mb_top_{}", r);

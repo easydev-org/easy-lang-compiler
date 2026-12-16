@@ -44,3 +44,29 @@ fn stackful_fibers_are_native_only() {
         assert!(set.select(o, &p).is_none(), "raw CtxSwitch (stackful fiber) must NOT be accepted on {:?}", o);
     }
 }
+
+/// The diagnosis must name the *right* feature, and `why_not` must agree with selection on every
+/// target — so the CLI's `--target-report` and the compiler gate can never disagree.
+#[test]
+fn why_not_agrees_with_selection_and_names_stackful_fibers() {
+    use easy_lang_backend_core::{why_not, Feature};
+    let set = easy_lang_backends::default_set();
+
+    let coro = spawn_prog();
+    for o in [Output::Native, Output::Jvm, Output::Clr, Output::Beam, Output::Js] {
+        let be = set.by_output(o).expect("backend registered");
+        assert!(why_not(be, &coro).is_none(), "{:?} must accept coroutines", o);
+    }
+
+    let fiber = ctx_prog();
+    for o in [Output::Jvm, Output::Clr, Output::Beam, Output::Js] {
+        let be = set.by_output(o).expect("backend registered");
+        let why = why_not(be, &fiber).expect("raw CtxSwitch must be rejected");
+        assert!(why.contains("stackful-fibers"),
+            "{:?} should cite the stackful-fibers feature, got: {}", o, why);
+    }
+    // Native accepts it, so there is no diagnosis.
+    let native = set.by_output(Output::Native).unwrap();
+    assert!(why_not(native, &fiber).is_none());
+    let _ = Feature::Fibers;
+}

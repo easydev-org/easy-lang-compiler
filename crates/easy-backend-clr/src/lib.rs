@@ -100,6 +100,7 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Generators,
         Feature::Syscall,
         Feature::Coroutines,
+        Feature::Floats,
     ]
     .into_iter()
     .collect()
@@ -133,11 +134,26 @@ pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
     for f in &p.funcs {
         for b in &f.blocks {
             for ins in &b.insts {
-                if let Inst::NewObj(_, fields) = ins {
-                    for name in fields {
+                match ins {
+                    Inst::NewObj(_, fields) => {
+                        for name in fields {
+                            let n = field_index.len() as u32;
+                            field_index.entry(name.clone()).or_insert(n);
+                        }
+                    }
+                    // Records share the global field layout, so their field names must be
+                    // registered here too (otherwise FieldGet/FieldSet report "unknown field").
+                    Inst::NewRec(_, fields) => {
+                        for (name, _) in fields {
+                            let n = field_index.len() as u32;
+                            field_index.entry(name.clone()).or_insert(n);
+                        }
+                    }
+                    Inst::FieldGet(_, _, name) | Inst::FieldSet(_, _, name, _) => {
                         let n = field_index.len() as u32;
                         field_index.entry(name.clone()).or_insert(n);
                     }
+                    _ => {}
                 }
             }
         }
@@ -151,9 +167,11 @@ pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
                     | Inst::Str(..) => {}
                     Inst::CollOp(..) => {}
                     Inst::Builtin(_, easy_lang_ir::B::Append, _) => {}
-                    Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
+                    Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..)
+                    | Inst::NewRec(..) | Inst::FieldGet(..) | Inst::FieldSet(..)
+                    | Inst::NewAgg(..) | Inst::AggGet(..) | Inst::AggSet(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::GcCompact(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..) | Inst::GenNew(..) | Inst::GenStep(..) | Inst::Yield(..) | Inst::Syscall(..) | Inst::SpawnTask(..) | Inst::Await(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::StrLenBytes(..) | Inst::StrCharCount(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::GcCompact(..) | Inst::SendMsg(..) | Inst::RecvMsg(..) | Inst::SendMsgTo(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..) | Inst::GenNew(..) | Inst::GenStep(..) | Inst::Yield(..) | Inst::Syscall(..) | Inst::SpawnTask(..) | Inst::Await(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -170,8 +188,14 @@ pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
     let fn_rets: Vec<Ty> = p.funcs.iter().map(|f| match f.blocks.first().map(|b| &b.term) {
         Some(Term::Ret(r)) => f.types.get(*r as usize).copied().unwrap_or(Ty::I64), _ => Ty::I64,
     }).collect();
+    // Emit only reachable functions (see `easy_lang_backend_core::reachable_from_main`): the
+    // verifier checks every emitted method, and dead prelude helpers may be typed loosely.
+    let reachable = easy_lang_backend_core::reachable_from_main(p);
     let mut methods = Vec::new();
     for (fi, f) in p.funcs.iter().enumerate() {
+        if !reachable.contains(&fi) {
+            continue;
+        }
         methods.push(lower_func(f, fi, &field_index, &arities, &fn_rets)?);
     }
     // Entry: Main() { f0(<zeros>); }
@@ -205,7 +229,7 @@ pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
         methods.push(clr_gen_take());
     }
     let uses_msg = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i|
-        matches!(i, Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..)))));
+        matches!(i, Inst::SendMsg(..) | Inst::SendMsgTo(..) | Inst::RecvMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..)))));
     let mut static_fields = alloc::vec![
         (String::from("excPending"), String::from("int64")),
         (String::from("excTag"), String::from("string")),
@@ -418,6 +442,21 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
         }
         Inst::Str(r, v) => {
             code.push(CilOp::Ldstr(v.clone()));
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::StrLenBytes(r, a) => {
+            // UTF-8 byte length via Encoding.UTF8.GetByteCount(string), widened to int64.
+            code.push(CilOp::Call(String::from("class [mscorlib]System.Text.Encoding [mscorlib]System.Text.Encoding::get_UTF8()")));
+            code.push(CilOp::Ldloc(local_name(*a)));
+            code.push(CilOp::Callvirt(String::from("int32 [mscorlib]System.Text.Encoding::GetByteCount(string)")));
+            code.push(CilOp::ConvI8);
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::StrCharCount(r, a) => {
+            // UTF-16 code-unit count (System.String.Length), widened to int64.
+            code.push(CilOp::Ldloc(local_name(*a)));
+            code.push(CilOp::Callvirt(String::from("int32 [mscorlib]System.String::get_Length()")));
+            code.push(CilOp::ConvI8);
             code.push(CilOp::Stloc(local_name(*r)));
         }
         Inst::Bool(r, v) => {
@@ -724,6 +763,54 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
                 code.push(CilOp::Call(String::from(WRITELINE)));
             }
         }
+        Inst::NewRec(r, _fields) => {
+            code.push(CilOp::LdcI8(field_index.len() as i64));
+            code.push(CilOp::ConvI4);
+            code.push(CilOp::NewarrI8);
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::FieldGet(r, rec, name) => {
+            let idx = *field_index.get(name).ok_or_else(|| format!("ssa-clr: unknown field `{name}`"))?;
+            code.push(CilOp::Ldloc(local_name(*rec)));
+            code.push(CilOp::Castclass(String::from("int64[]")));
+            code.push(CilOp::LdcI8(idx as i64)); code.push(CilOp::ConvI4);
+            code.push(CilOp::LdelemI8);
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::FieldSet(_r, rec, name, val) => {
+            let idx = *field_index.get(name).ok_or_else(|| format!("ssa-clr: unknown field `{name}`"))?;
+            code.push(CilOp::Ldloc(local_name(*rec)));
+            code.push(CilOp::Castclass(String::from("int64[]")));
+            code.push(CilOp::LdcI8(idx as i64)); code.push(CilOp::ConvI4);
+            code.push(CilOp::Ldloc(local_name(*val)));
+            code.push(CilOp::StelemI8);
+        }
+        Inst::NewAgg(r, vals) => {
+            code.push(CilOp::LdcI8(vals.len() as i64));
+            code.push(CilOp::ConvI4);
+            code.push(CilOp::NewarrI8);
+            code.push(CilOp::Stloc(local_name(*r)));
+            for (i, v) in vals.iter().enumerate() {
+                code.push(CilOp::Ldloc(local_name(*r)));
+                code.push(CilOp::LdcI8(i as i64)); code.push(CilOp::ConvI4);
+                code.push(CilOp::Ldloc(local_name(*v)));
+                code.push(CilOp::StelemI8);
+            }
+        }
+        Inst::AggGet(r, agg, idx) => {
+            code.push(CilOp::Ldloc(local_name(*agg)));
+            code.push(CilOp::Castclass(String::from("int64[]")));
+            code.push(CilOp::Ldloc(local_name(*idx))); code.push(CilOp::ConvI4);
+            code.push(CilOp::LdelemI8);
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::AggSet(_r, agg, idx, val) => {
+            code.push(CilOp::Ldloc(local_name(*agg)));
+            code.push(CilOp::Castclass(String::from("int64[]")));
+            code.push(CilOp::Ldloc(local_name(*idx))); code.push(CilOp::ConvI4);
+            code.push(CilOp::Ldloc(local_name(*val)));
+            code.push(CilOp::StelemI8);
+        }
         Inst::MakeThunk(r, fidx, caps) => {
             if caps.is_empty() {
                 code.push(CilOp::LdcI8(*fidx as i64));
@@ -1023,6 +1110,26 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
             code.push(CilOp::Callvirt(String::from("int32 [mscorlib]System.Collections.ArrayList::Add(object)")));
             code.push(CilOp::Pop);
         }
+        Inst::RecvMsg(r) => {
+            // Plain receive: pop the newest mailbox message's payload (same as RecvAny).
+            let empty = format!("mbm_{}", r); let done = format!("mbmd_{}", r);
+            code.push(CilOp::Ldsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::mailbox")));
+            code.push(CilOp::Callvirt(String::from("int32 [mscorlib]System.Collections.ArrayList::get_Count()")));
+            code.push(CilOp::Brfalse(empty.clone()));
+            code.push(CilOp::Ldsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::mailbox")));
+            code.push(CilOp::Ldsfld(String::from("class [mscorlib]System.Collections.ArrayList EasyProgram::mailbox")));
+            code.push(CilOp::Callvirt(String::from("int32 [mscorlib]System.Collections.ArrayList::get_Count()")));
+            code.push(CilOp::LdcI8(1)); code.push(CilOp::ConvI4); code.push(CilOp::Sub);
+            code.push(CilOp::Callvirt(String::from("object [mscorlib]System.Collections.ArrayList::get_Item(int32)")));
+            code.push(CilOp::Castclass(String::from("int64[]")));
+            code.push(CilOp::LdcI8(1)); code.push(CilOp::ConvI4); code.push(CilOp::LdelemI8);
+            code.push(CilOp::Stloc(local_name(*r)));
+            code.push(CilOp::Br(done.clone()));
+            code.push(CilOp::Label(empty));
+            code.push(CilOp::LdcI8(0)); code.push(CilOp::Stloc(local_name(*r)));
+            code.push(CilOp::Label(done));
+        }
+        Inst::SendMsgTo(_to, _val) => {}
         Inst::RecvTag(r, tag) => {
             let top = format!("mbt_{}", r); let next = format!("mbn_{}", r); let done = format!("mbd_{}", r);
             code.push(CilOp::LdcI8(0)); code.push(CilOp::Stloc(local_name(*r)));

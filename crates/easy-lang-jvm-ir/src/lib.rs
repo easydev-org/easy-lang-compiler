@@ -142,6 +142,8 @@ pub enum JOp {
     /// `laload` / `lastore` — read/write an element of a `long[]`.
     Laload,
     Lastore,
+    /// `arraylength` — push the length of an array reference as an `int`.
+    ArrayLength,
 }
 
 /// A method in the JVM-target IR.
@@ -282,6 +284,7 @@ fn jasmin_op(op: &JOp) -> String {
         JOp::AALoad => "aaload".to_string(),
         JOp::Laload => "laload".to_string(),
         JOp::Lastore => "lastore".to_string(),
+        JOp::ArrayLength => "arraylength".to_string(),
     }
 }
 

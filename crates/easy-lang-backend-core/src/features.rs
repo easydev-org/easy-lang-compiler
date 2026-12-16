@@ -10,6 +10,24 @@
 //! So a language (or a single program) whose features all fall inside a target's set compiles to it
 //! directly; otherwise the difference names exactly what blocks it. This is the mechanism behind
 //! "a JS-shaped language targets JS; a syscall/memory-shaped one does not".
+//!
+//! ## The capability matrix is *per target*, not global
+//!
+//! Different targets legitimately accept different feature sets, and the same feature can have a
+//! different *implementation* per target:
+//!
+//! | feature        | native | JVM | CLR | BEAM | JS |
+//! |----------------|:------:|:---:|:---:|:----:|:--:|
+//! | `Coroutines` (spawn/await, stackless) | ✅ | ✅ | ✅ | ✅ | ✅ |
+//! | `Fibers` (raw `CtxSwitch`, stackful)  | ✅ | ❌ | ❌ | ❌ | ❌ |
+//! | `Floats` (IEEE-754)                   | ✅ | ✅ | ✅ | ✅ | ✅ |
+//!
+//! `Coroutines` is the *semantic* primitive: each target maps `SpawnTask/Await` onto its own
+//! scheduler (native thread, JVM virtual thread/Executor, CLR `Task`, BEAM process, JS promise).
+//! `Fibers` is the *mechanism* — a raw stack-pointer switch — which a managed VM cannot encode
+//! because it would corrupt the verifier's stack map and GC roots; only the bare-metal target
+//! declares it. This is why a program can be portable (coroutines) yet have a native-only fast
+//! path (fibers), and why JS can implement `async/await` without a stackful fiber.
 
 use alloc::collections::BTreeSet;
 use easy_lang_ir::{Inst, Program};
@@ -82,6 +100,11 @@ pub enum Feature {
     /// threads. Unlike `Fibers` (a raw stack switch), it needs no control of the machine stack, so it
     /// is available on every target. Appended at the END for tag stability.
     Coroutines,
+    /// IEEE-754 floating point (`F64`, float `Bin`/`Neg`/comparisons). Kept separate from
+    /// `ScalarArith` (integers/bools) because a target can support integer arithmetic without a
+    /// float representation — the wasm subset is exactly that case. Appended at the END for tag
+    /// stability.
+    Floats,
 }
 
 impl Feature {
@@ -115,6 +138,7 @@ impl Feature {
             Feature::Compaction => "compaction",
             Feature::Exceptions => "exceptions",
             Feature::Coroutines => "coroutines",
+            Feature::Floats => "floats",
         }
     }
 }
@@ -136,7 +160,8 @@ pub fn program_features(p: &Program) -> BTreeSet<Feature> {
 
 fn classify(ins: &Inst, f: &mut BTreeSet<Feature>) {
     match ins {
-        Inst::I64(..) | Inst::F64(..) | Inst::Bool(..) | Inst::Null(..) | Inst::Copy(..) | Inst::Neg(..)
+        Inst::F64(..) => { f.insert(Feature::ScalarArith); f.insert(Feature::Floats); }
+        Inst::I64(..) | Inst::Bool(..) | Inst::Null(..) | Inst::Copy(..) | Inst::Neg(..)
         | Inst::Not(..) | Inst::Bin(..) | Inst::Select(..) => { f.insert(Feature::ScalarArith); }
         Inst::Str(..) => { f.insert(Feature::Strings); }
         Inst::Print(..) => { f.insert(Feature::Print); }
@@ -216,5 +241,5 @@ pub const ALL_FEATURES: &[Feature] = &[
     Feature::Maps, Feature::Closures, Feature::Generators, Feature::Messaging, Feature::Syscall,
     Feature::Memory, Feature::Atomics, Feature::Fibers, Feature::Locals, Feature::Thunks,
     Feature::ExternLink, Feature::TypeTags, Feature::StringLength, Feature::Handles,
-    Feature::Compaction, Feature::Exceptions, Feature::Coroutines,
+    Feature::Compaction, Feature::Exceptions, Feature::Coroutines, Feature::Floats,
 ];

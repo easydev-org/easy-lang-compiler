@@ -105,17 +105,13 @@ pub fn compile_to(p: &Program, out: Output) -> Result<Vec<u8>, String> {
     match set.select(out, p) {
         Some(be) => be.compile(p),
         None => {
-            // Best diagnosis: find any backend for this output and list what it's missing.
-            let want = easy_lang_backend_core::program_features(p);
-            let have = set.by_output(out).map(|b| b.supported_features()).unwrap_or_default();
-            let missing: Vec<&str> = want.iter().filter(|f| !have.contains(f)).map(|f| f.name()).collect();
-            if missing.is_empty() {
-                Err(alloc::format!("no backend can encode this program for {:?}", out))
-            } else {
-                Err(alloc::format!(
-                    "program needs features not supported by the {:?} target: [{}]",
-                    out, missing.join(", ")
-                ))
+            // Give the *same* diagnosis the gate used: a missing-feature list, or the target's own
+            // fine-grained reason (e.g. wasm rejecting a specific instruction). Falls back to a
+            // generic message when no backend for this output is registered at all.
+            match set.by_output(out) {
+                Some(be) => Err(easy_lang_backend_core::why_not(be, p)
+                    .unwrap_or_else(|| alloc::format!("no backend can encode this program for {:?}", out))),
+                None => Err(alloc::format!("no backend registered for {:?}", out)),
             }
         }
     }

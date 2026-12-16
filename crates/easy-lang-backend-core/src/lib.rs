@@ -93,6 +93,41 @@ pub trait Backend {
     }
 }
 
+/// Indices of the functions reachable from `main` (index 0) through direct calls, closures,
+/// thunks, generators and spawned tasks.
+///
+/// Managed code generators that verify *every* emitted method (the JVM verifier, `ilasm`) must
+/// only emit reachable functions: a frontend may inject prelude helpers whose parameters are left
+/// untyped (defaulting to `i64`), and lowering a dead one as if it were string-typed would emit a
+/// method the verifier rejects — failing the whole class. Emitting only reachable functions is
+/// both correct and keeps the verifier honest. Unreachable functions can never be called.
+pub fn reachable_from_main(p: &Program) -> alloc::collections::BTreeSet<usize> {
+    let mut seen = alloc::collections::BTreeSet::new();
+    if p.funcs.is_empty() {
+        return seen;
+    }
+    let mut stack = alloc::vec![0usize];
+    while let Some(fi) = stack.pop() {
+        if fi >= p.funcs.len() || !seen.insert(fi) {
+            continue;
+        }
+        for b in &p.funcs[fi].blocks {
+            for ins in &b.insts {
+                if let easy_lang_ir::Inst::Call(_, t, _)
+                | easy_lang_ir::Inst::MakeClosure(_, t, _)
+                | easy_lang_ir::Inst::MakeThunk(_, t, _)
+                | easy_lang_ir::Inst::FnAddr(_, t)
+                | easy_lang_ir::Inst::GenNew(_, t, _)
+                | easy_lang_ir::Inst::SpawnTask(_, t, _) = ins
+                {
+                    stack.push(*t as usize);
+                }
+            }
+        }
+    }
+    seen
+}
+
 /// Why a program cannot target a base backend: the features it uses minus what the backend
 /// supports. Empty set = it CAN compile.
 pub fn missing_features(backend: &dyn Backend, p: &Program) -> alloc::collections::BTreeSet<Feature> {
@@ -103,7 +138,24 @@ pub fn missing_features(backend: &dyn Backend, p: &Program) -> alloc::collection
 
 /// Can `backend` compile `p`? (feature-subset test — the authoritative gate).
 pub fn can_compile(backend: &dyn Backend, p: &Program) -> bool {
-    missing_features(backend, p).is_empty()
+    why_not(backend, p).is_none()
+}
+
+/// The single diagnostic entry point: `None` if `backend` can encode `p`, else the reason.
+///
+/// This is what every caller (selection, CLI diagnosis) should use so a target's *coarse* feature
+/// gate and its *fine* [`Backend::check_instructions`] constraint are reported consistently.
+pub fn why_not(backend: &dyn Backend, p: &Program) -> Option<String> {
+    let missing = missing_features(backend, p);
+    if !missing.is_empty() {
+        let names: Vec<&str> = missing.iter().map(|f| f.name()).collect();
+        return Some(alloc::format!(
+            "program needs features not supported by {}: [{}]",
+            backend.id(),
+            names.join(", ")
+        ));
+    }
+    backend.check_instructions(p)
 }
 
 /// The set of registered backends + selection helpers.

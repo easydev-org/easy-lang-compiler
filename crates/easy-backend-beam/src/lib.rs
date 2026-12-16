@@ -68,6 +68,7 @@ fn supported() -> BTreeSet<Feature> {
         Feature::Generators,
         Feature::Syscall,
         Feature::Coroutines,
+        Feature::Floats,
     ]
     .into_iter()
     .collect()
@@ -105,9 +106,11 @@ pub fn lower_to_beam(p0: &Program) -> Result<BeamModule, String> {
                     Inst::I64(..) | Inst::Bool(..) | Inst::Copy(..) | Inst::Neg(..) | Inst::Not(..)
                     | Inst::Bin(..) | Inst::Call(..) | Inst::Print(..) | Inst::Str(..) => {}
                     Inst::CollOp(..) => {}
-                    Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) => {}
+                    Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..)
+                    | Inst::NewRec(..) | Inst::FieldGet(..) | Inst::FieldSet(..)
+                    | Inst::NewAgg(..) | Inst::AggGet(..) | Inst::AggSet(..) => {}
                     Inst::MakeClosure(..) | Inst::CallInd(..) | Inst::CallInd2(..) | Inst::Apply(..) => {}
-                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::GcCompact(..) | Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..) | Inst::GenNew(..) | Inst::GenStep(..) | Inst::Yield(..) | Inst::Syscall(..) | Inst::SpawnTask(..) | Inst::Await(..) => {}
+                    Inst::TruncI32(..) | Inst::F64(..) | Inst::TyOf(..) | Inst::StrLenBytes(..) | Inst::StrCharCount(..) | Inst::CallExtern(..) | Inst::MakeThunk(..) | Inst::Force(..) | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::GcCompact(..) | Inst::SendMsg(..) | Inst::RecvMsg(..) | Inst::SendMsgTo(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MemAlloc(..) | Inst::MemLoad(..) | Inst::MemStore(..) | Inst::MemLoadN(..) | Inst::MemStoreN(..) | Inst::AtomicOp(..) | Inst::GenNew(..) | Inst::GenStep(..) | Inst::Yield(..) | Inst::Syscall(..) | Inst::SpawnTask(..) | Inst::Await(..) => {}
                     Inst::Raise(..) | Inst::ExcPending(..) | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
                     other => {
                         return Err(format!(
@@ -121,8 +124,12 @@ pub fn lower_to_beam(p0: &Program) -> Result<BeamModule, String> {
     }
 
     let arities: Vec<usize> = p.funcs.iter().map(|f| f.blocks.first().map(|b| b.params.len()).unwrap_or(0)).collect();
+    let reachable = easy_lang_backend_core::reachable_from_main(p);
     let mut funcs = Vec::new();
     for (fi, f) in p.funcs.iter().enumerate() {
+        if !reachable.contains(&fi) {
+            continue;
+        }
         funcs.extend(lower_func(f, fi, &arities)?);
     }
     // Export `main/0` as a thin wrapper over the IR entry `f0`, so call sites keep the `fN`
@@ -138,7 +145,7 @@ pub fn lower_to_beam(p0: &Program) -> Result<BeamModule, String> {
     // Helpers for messaging (only when used): recv_tag(Mailbox, Tag) -> {Value, RestMailbox};
     // recv_any(Mailbox) -> last value or 0.
     if p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i|
-        matches!(i, Inst::SendMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..))))) {
+        matches!(i, Inst::SendMsg(..) | Inst::SendMsgTo(..) | Inst::RecvMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..))))) {
         funcs.push(beam_mbox_get());
         funcs.push(beam_recv_tag());
         funcs.push(beam_recv_any());
@@ -752,6 +759,62 @@ fn lower_inst_into(
             body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
                 alloc::vec![key, updated]));
         }
+        // Records map onto the same process-dictionary object model as NewObj: a fresh id whose
+        // field map holds the values (initialised to 0 for absent fields).
+        Inst::NewRec(r, fields) => {
+            let id = Form::CallRemote(String::from("erlang"), String::from("unique_integer"),
+                alloc::vec![Form::List(alloc::vec![Form::Atom(String::from("positive"))])]);
+            let v = format!("__recid_{}", r);
+            body.push(Form::Match(alloc::boxed::Box::new(Form::Var(v.clone())), alloc::boxed::Box::new(id)));
+            let mut m = Form::EmptyMap;
+            for (name, reg) in fields {
+                let fv = rd(val, *reg)?;
+                m = Form::CallRemote(String::from("maps"), String::from("put"),
+                    alloc::vec![Form::Atom(format!("'{}'", name)), fv, m]);
+            }
+            let key = Form::Tuple(alloc::vec![Form::Atom(String::from("obj")), Form::Var(v.clone())]);
+            body.push(Form::CallRemote(String::from("erlang"), String::from("put"), alloc::vec![key, m]));
+            val.insert(*r, Form::Var(v));
+        }
+        Inst::FieldGet(r, rec, name) => {
+            let oid = rd(val, *rec)?;
+            let key = Form::Tuple(alloc::vec![Form::Atom(String::from("obj")), oid]);
+            let m = Form::CallRemote(String::from("erlang"), String::from("get"), alloc::vec![key]);
+            let g = Form::CallRemote(String::from("maps"), String::from("get"),
+                alloc::vec![Form::Atom(format!("'{}'", name)), m, Form::Integer(0)]);
+            val.insert(*r, g);
+        }
+        Inst::FieldSet(_r, rec, name, vreg) => {
+            let oid = rd(val, *rec)?;
+            let vv = rd(val, *vreg)?;
+            let key = Form::Tuple(alloc::vec![Form::Atom(String::from("obj")), oid]);
+            let cur = Form::CallRemote(String::from("erlang"), String::from("get"), alloc::vec![key.clone()]);
+            let updated = Form::CallRemote(String::from("maps"), String::from("put"),
+                alloc::vec![Form::Atom(format!("'{}'", name)), vv, cur]);
+            body.push(Form::CallRemote(String::from("erlang"), String::from("put"), alloc::vec![key, updated]));
+        }
+        // Tuples are Erlang tuples; AggGet indexes them 0-based (element/2 is 1-based).
+        Inst::NewAgg(r, vals) => {
+            let mut elems = alloc::vec![];
+            for v in vals { elems.push(rd(val, *v)?); }
+            val.insert(*r, Form::Tuple(elems));
+        }
+        Inst::AggGet(r, agg, idx) => {
+            let a = rd(val, *agg)?;
+            let i = rd(val, *idx)?;
+            let one_based = Form::BinOp(String::from("+"), alloc::boxed::Box::new(i), alloc::boxed::Box::new(Form::Integer(1)));
+            val.insert(*r, Form::CallRemote(String::from("erlang"), String::from("element"),
+                alloc::vec![one_based, a]));
+        }
+        Inst::AggSet(r, agg, idx, v) => {
+            // Functional update: setelement(I+1, T, V).
+            let a = rd(val, *agg)?;
+            let i = rd(val, *idx)?;
+            let one_based = Form::BinOp(String::from("+"), alloc::boxed::Box::new(i), alloc::boxed::Box::new(Form::Integer(1)));
+            let nv = rd(val, *v)?;
+            val.insert(*r, Form::CallRemote(String::from("erlang"), String::from("setelement"),
+                alloc::vec![one_based, a, nv]));
+        }
         Inst::MakeThunk(r, fidx, caps) => {
             if caps.is_empty() {
                 val.insert(*r, Form::Integer(*fidx as i64));
@@ -769,6 +832,17 @@ fn lower_inst_into(
             let t = types.get(*a as usize).copied();
             let tag: i64 = match t { Some(easy_lang_ir::Ty::Bool) => 1, Some(easy_lang_ir::Ty::Str) | Some(easy_lang_ir::Ty::Unit) => 2, _ => 0 };
             val.insert(*r, Form::Integer(tag));
+        }
+        Inst::StrCharCount(r, a) => {
+            // Erlang strings are lists of code points, so length/1 is the character count.
+            let e = rd(val, *a)?;
+            val.insert(*r, Form::CallRemote(String::from("erlang"), String::from("length"), alloc::vec![e]));
+        }
+        Inst::StrLenBytes(r, a) => {
+            // UTF-8 byte length: byte_size(unicode:characters_to_binary(S)).
+            let e = rd(val, *a)?;
+            let bin = Form::CallRemote(String::from("unicode"), String::from("characters_to_binary"), alloc::vec![e]);
+            val.insert(*r, Form::CallRemote(String::from("erlang"), String::from("byte_size"), alloc::vec![bin]));
         }
         Inst::TruncI32(r, a) => {
             let e = rd(val, *a)?;
@@ -966,6 +1040,11 @@ fn lower_inst_into(
             body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
                 alloc::vec![key, appended]));
         }
+        Inst::RecvMsg(r) => {
+            let cur = Form::CallLocal(String::from("mbox_get"), alloc::vec![]);
+            val.insert(*r, Form::CallLocal(String::from("recv_any"), alloc::vec![cur]));
+        }
+        Inst::SendMsgTo(_to, _val) => {}
         Inst::RecvTag(r, tag) => {
             // Find the first {Tag,V} with Tag==tag, remove it, yield V (or 0).
             let t = rd(val, *tag)?;

@@ -529,6 +529,9 @@ fn diff_erlang() {
         // multi-clause if: cls(5)+cls(15)+cls(-3) = 1+2+0 = 3
         ("-module(t).\ncls(X) -> if X > 10 -> 2; X > 0 -> 1; true -> 0 end.\nmain() -> io:format(\"~p\", [cls(5) + cls(15) + cls(-3)]).",
          "-module(t).\n-export([main/0]).\nmain() -> io:format(\"~p\", [cls(5) + cls(15) + cls(-3)]).\ncls(X) -> if X > 10 -> 2; X > 0 -> 1; true -> 0 end.\n", "3"),
+        // bit syntax: `<<3:8, 4:8>>` packs to 0x0304 = 772 (real side unpacks via <<V:16>>)
+        ("-module(t).\nmain() -> io:format(\"~p\", [<<3:8, 4:8>>]).",
+         "-module(t).\n-export([main/0]).\nmain() -> Bin = <<3:8, 4:8>>, <<V:16>> = Bin, io:format(\"~p\", [V]).\n", "772"),
     ];
     for (ours_src, real_src, want) in cases {
         let p = plugin.lower_ssa(ours_src).unwrap();
@@ -588,6 +591,11 @@ fn diff_php() {
         "function sq($x) { return $x * $x; }\nfunction apply($f, $x) { return $f($x); }\nfunction main() { echo apply('sq', 7); }",
         "<?php function sq($x) { return $x * $x; } function apply($f, $x) { return $f($x); } echo apply('sq', 7), \"\\n\";\n",
         "php", &[], "php", "higher-order");
+    // array + C-style for => 8
+    check("phamo",
+        "function main() { $a = [3, 1, 4]; $s = 0; for ($i = 0; $i < 3; $i = $i + 1) { $s = $s + $a[$i]; } echo $s; }",
+        "<?php $a=[3,1,4]; $s=0; for($i=0;$i<3;$i=$i+1){$s=$s+$a[$i];} echo $s, \"\\n\";\n",
+        "php", &[], "php", "array");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1316,6 +1324,12 @@ fn diff_crystal() {
     match crystal_ref("def main\n  begin\n    raise \"X\"\n  rescue ex\n    puts 1\n  end\n  puts 2\nend\nmain\n", "c-try") {
         None => eprintln!("skip crystal"),
         Some(real) => assert_eq!(mt, real, "crimo / try: our output != crystal output"),
+    }
+    // string concatenation => abcd
+    let mst = ours("crimo", "def main\n  a = \"ab\"\n  b = \"cd\"\n  puts a + b\nend\n").unwrap();
+    match crystal_ref("a = \"ab\"\nb = \"cd\"\nputs a + b\n", "c-str") {
+        None => eprintln!("skip crystal"),
+        Some(real) => assert_eq!(mst, real, "crimo / string: our output != crystal output"),
     }
 }
 

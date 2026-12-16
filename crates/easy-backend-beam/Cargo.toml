@@ -1,0 +1,16 @@
+[package]
+name = "easy-backend-beam"
+version = "0.1.0"
+edition = "2021"
+description = "beam backend for the easy-lang SSA IR"
+license = "MIT"
+repository = "https://github.com/easydev-org/easy-lang-compiler"
+
+[lib]
+name = "easy_backend_beam"
+path = "src/lib.rs"
+
+[dependencies]
+easy-lang-ir = { version = "0.1.0", path = "../easy-lang-ir" }
+easy-lang-backend-core = { version = "0.1.0", path = "../easy-lang-backend-core" }
+easy-lang-beam-ir = { version = "0.1.0", path = "../easy-lang-beam-ir" }

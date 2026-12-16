@@ -85,6 +85,8 @@ pub use easy_lang_ir as ir_model;
 // `crate::ssa` is the runtime crate root (Interp/SVal + it re-exports the IR crate).
 pub use easy_lang_runtime as ssa;
 pub use easy_backend_jvm as backend_jvm;
+pub use easy_backend_clr as backend_clr;
+pub use easy_backend_beam as backend_beam;
 pub use easy_lang_backends::ssa_wasm;
 pub use easy_lang_backends::ssa_native;
 pub mod lang0005;

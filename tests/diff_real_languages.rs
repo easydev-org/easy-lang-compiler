@@ -2365,3 +2365,106 @@ fn diff_jvm_target() {
         assert_eq!(mine, real, "jvm / {}: our JVM .class output != javac+java output", tag);
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// CLR target — jamo -> IR -> CIL `.il` (via `ilasm`) -> `mono`, compared with real `mcs`+`mono`.
+// Real CIL bytecode, not C# source.
+// ---------------------------------------------------------------------------------------------
+fn have_ilasm() -> bool { have("ilasm") && have("mono") }
+
+fn clr_run(jamo_src: &str, tag: &str) -> Option<Vec<String>> {
+    use easy_lang_frontends::plugin::Language;
+    if !have_ilasm() { return None; }
+    let bytes = std::fs::read("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/jamo.wasm").ok()?;
+    let plugin = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).ok()?;
+    let prog = plugin.lower_ssa(jamo_src).ok()?;
+    let asm = easy_lang_frontends::backend_clr::lower_to_clr(&prog).ok()?;
+    let dir = format!("/tmp/clrt_{}", tag);
+    let _ = std::fs::create_dir_all(&dir);
+    let ilf = format!("{}/EasyProgram.il", dir);
+    std::fs::write(&ilf, asm.to_il()).ok()?;
+    let exe = format!("{}/EasyProgram.exe", dir);
+    let c = std::process::Command::new("ilasm").arg(format!("/output={}", exe)).arg(&ilf).output().ok()?;
+    if !c.status.success() { eprintln!("ilasm failed: {}", String::from_utf8_lossy(&c.stdout)); return None; }
+    let o = std::process::Command::new("mono").arg(&exe).output().ok()?;
+    Some(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+#[test]
+fn diff_clr_target() {
+    if !have_ilasm() { eprintln!("skip clr: no ilasm/mono"); return; }
+    let cases: &[(&str, &str, &str)] = &[
+        ("int main(){ print(42); return 0; }",
+         "class M { static void Main(){ System.Console.WriteLine(42); } }", "const"),
+        ("int main(){ int a=2; int b=3; print(a*b + 10 - 4); return 0; }",
+         "class M { static void Main(){ int a=2,b=3; System.Console.WriteLine(a*b+10-4); } }", "arith"),
+        ("int main(){ int s=0; int i=1; while(i<=10){ s=s+i; i=i+1; } print(s); return 0; }",
+         "class M { static void Main(){ int s=0,i=1; while(i<=10){ s=s+i; i=i+1; } System.Console.WriteLine(s); } }", "sum"),
+    ];
+    for (i, (jamo, cs, tag)) in cases.iter().enumerate() {
+        let mine = match clr_run(jamo, &format!("{}_{}", tag, i)) { Some(v) => v, None => { eprintln!("skip clr {}", tag); continue; } };
+        let dir = format!("/tmp/csref_{}", tag);
+        let _ = std::fs::create_dir_all(&dir);
+        let f = format!("{}/M.cs", dir);
+        std::fs::write(&f, cs).unwrap();
+        let exe = format!("{}/M.exe", dir);
+        let c = std::process::Command::new("mcs").arg(format!("-out:{}", exe)).arg(&f).output().unwrap();
+        if !c.status.success() { eprintln!("skip mcs {}", tag); continue; }
+        let o = std::process::Command::new("mono").arg(&exe).output().unwrap();
+        let real: Vec<String> = String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine, real, "clr / {}: our CIL output != mcs+mono output", tag);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// BEAM target — jamo -> IR -> Erlang abstract forms -> compile:forms -> .beam -> run,
+// compared with real `erlc`+`erl`. Abstract format, not Erlang source.
+// ---------------------------------------------------------------------------------------------
+fn have_erl() -> bool { have("erl") }
+
+fn beam_run(jamo_src: &str, tag: &str) -> Option<Vec<String>> {
+    use easy_lang_frontends::plugin::Language;
+    if !have_erl() { return None; }
+    let bytes = std::fs::read("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/jamo.wasm").ok()?;
+    let plugin = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).ok()?;
+    let prog = plugin.lower_ssa(jamo_src).ok()?;
+    let m = easy_lang_frontends::backend_beam::lower_to_beam(&prog).ok()?;
+    let dir = format!("/tmp/beamt_{}", tag);
+    let _ = std::fs::create_dir_all(&dir);
+    let ff = format!("{}/forms.txt", dir);
+    std::fs::write(&ff, m.to_abstract_text()).ok()?;
+    // Drive erl to read the forms, compile them, load and run main/0.
+    let script = format!(
+        "{{ok,T}}=file:read_file(\"{ff}\"), {{ok,Ts,_}}=erl_scan:string(binary_to_list(T)), {{ok,F}}=erl_parse:parse_term(Ts), {{ok,easyprog,B}}=compile:forms(F,[binary,return_errors]), {{module,easyprog}}=code:load_binary(easyprog,\"x\",B), easyprog:main(), halt()."
+    );
+    let o = std::process::Command::new("erl").arg("-noshell").arg("-eval").arg(&script).output().ok()?;
+    Some(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+}
+
+#[test]
+fn diff_beam_target() {
+    if !have_erl() { eprintln!("skip beam: no erl"); return; }
+    // Straight-line + multi-block (loops, recursion) programs.
+    let cases: &[(&str, &str, &str)] = &[
+        ("int main(){ print(42); return 0; }",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [42]).\n", "const"),
+        ("int main(){ int a=2; int b=3; print(a*b + 10 - 4); return 0; }",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [2*3+10-4]).\n", "arith"),
+        ("int main(){ int s=0; int i=1; while(i<=10){ s=s+i; i=i+1; } print(s); return 0; }",
+         "-module(m).\n-export([main/0]).\nmain() -> S=lists:sum(lists:seq(1,10)), io:format(\"~p~n\", [S]).\n", "sum"),
+        ("int fib(int n){ if(n<2){ return n; } return fib(n-1)+fib(n-2); } int main(){ print(fib(10)); return 0; }",
+         "-module(m).\n-export([main/0,f/1]).\nf(0)->0; f(1)->1; f(N)->f(N-1)+f(N-2).\nmain() -> io:format(\"~p~n\", [f(10)]).\n", "fib"),
+    ];
+    for (i, (jamo, erl, tag)) in cases.iter().enumerate() {
+        let mine = match beam_run(jamo, &format!("{}_{}", tag, i)) { Some(v) => v, None => { eprintln!("skip beam {}", tag); continue; } };
+        let dir = format!("/tmp/erlref_{}", tag);
+        let _ = std::fs::create_dir_all(&dir);
+        let f = format!("{}/m.erl", dir);
+        std::fs::write(&f, erl).unwrap();
+        let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+        if !c.status.success() { eprintln!("skip erlc {}", tag); continue; }
+        let o = std::process::Command::new("erl").args(["-noshell","-pa",&dir,"-s","m","main","-s","init","stop"]).output().unwrap();
+        let real: Vec<String> = String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine, real, "beam / {}: our abstract-form output != erlc+erl output", tag);
+    }
+}

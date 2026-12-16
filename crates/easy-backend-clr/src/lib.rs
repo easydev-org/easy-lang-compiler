@@ -1,0 +1,329 @@
+//! CLR backend: lowers the canonical IR **once** into the CLR-target IR (`ClrAssembly`), then
+//! serialises to CIL `.il` assembly which `ilasm` assembles into a real PE/CIL assembly. We never
+//! emit C# source and never write PE bytes ourselves.
+//!
+//! ```text
+//!   easy-lang-ir --lower_to_clr--> easy-lang-clr-ir (ClrAssembly/ClrMethod/CilOp)
+//!                --to_il()-------> .il --ilasm--> .exe (real CIL)
+//! ```
+#![no_std]
+#![allow(dead_code)]
+
+extern crate alloc;
+
+use alloc::collections::BTreeSet;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use easy_lang_backend_core::{Backend, Feature, Output, Tier};
+use easy_lang_clr_ir::{CilOp, ClrAssembly, ClrMethod};
+use easy_lang_ir::{BinOp, Func, Inst, Program, Reg, Term};
+
+const ASSEMBLY: &str = "EasyProgram";
+const WRITELINE: &str = "void [mscorlib]System.Console::WriteLine(int64)";
+
+/// The CLR backend.
+pub struct ClrBackend;
+
+impl Backend for ClrBackend {
+    fn id(&self) -> &'static str {
+        "ssa-clr"
+    }
+    fn output(&self) -> Output {
+        Output::Clr
+    }
+    fn tier(&self) -> Tier {
+        Tier::Aot
+    }
+    fn supports_program(&self, p: &Program) -> bool {
+        ssa_clr_supported(p)
+    }
+    fn supported_features(&self) -> BTreeSet<Feature> {
+        supported()
+    }
+    /// Returns **CIL `.il` assembly text**; the driver runs `ilasm` to produce the `.exe`.
+    fn compile(&self, program: &Program) -> Result<Vec<u8>, String> {
+        let asm = lower_to_clr(program)?;
+        Ok(asm.to_il().into_bytes())
+    }
+}
+
+fn supported() -> BTreeSet<Feature> {
+    [
+        Feature::ScalarArith,
+        Feature::ControlFlow,
+        Feature::Call,
+        Feature::Print,
+    ]
+    .into_iter()
+    .collect()
+}
+
+pub fn ssa_clr_supported(p: &Program) -> bool {
+    let have = supported();
+    easy_lang_backend_core::program_features(p)
+        .into_iter()
+        .all(|f| have.contains(&f))
+}
+
+fn local_name(r: Reg) -> String {
+    format!("L{}", r)
+}
+
+/// Lower a program to a CLR assembly. `fN` are static methods over int64; `Main` is the entry.
+pub fn lower_to_clr(p: &Program) -> Result<ClrAssembly, String> {
+    if p.funcs.is_empty() {
+        return Err("ssa-clr: program has no functions".into());
+    }
+    for f in &p.funcs {
+        for b in &f.blocks {
+            for ins in &b.insts {
+                match ins {
+                    Inst::I64(..) | Inst::Bool(..) | Inst::Copy(..) | Inst::Neg(..) | Inst::Not(..)
+                    | Inst::Bin(..) | Inst::Select(..) | Inst::Call(..) | Inst::Print(..) => {}
+                    other => {
+                        return Err(format!(
+                            "ssa-clr: instruction {:?} not supported on the CLR backend",
+                            other
+                        ))
+                    }
+                }
+            }
+        }
+    }
+
+    let mut methods = Vec::new();
+    for (fi, f) in p.funcs.iter().enumerate() {
+        methods.push(lower_func(f, fi)?);
+    }
+    // Entry: Main() { f0(<zeros>); }
+    let nparams = p.funcs[0].blocks.first().map(|b| b.params.len()).unwrap_or(0);
+    let mut entry = ClrMethod {
+        name: String::from("Main"),
+        params: Vec::new(),
+        ret: String::from("void"),
+        max_stack: 8,
+        locals: Vec::new(),
+        code: Vec::new(),
+        entry: true,
+    };
+    for _ in 0..nparams {
+        entry.code.push(CilOp::LdcI8(0));
+    }
+    entry.code.push(CilOp::Call(format!(
+        "int64 {0}::f0({1})",
+        ASSEMBLY,
+        repeat_i64(nparams)
+    )));
+    entry.code.push(CilOp::Pop);
+    entry.code.push(CilOp::Ret);
+    methods.push(entry);
+
+    Ok(ClrAssembly {
+        name: String::from(ASSEMBLY),
+        methods,
+    })
+}
+
+fn repeat_i64(n: usize) -> String {
+    let mut v = Vec::new();
+    for _ in 0..n {
+        v.push("int64");
+    }
+    v.join(", ")
+}
+
+fn lower_func(f: &Func, fi: usize) -> Result<ClrMethod, String> {
+    let nparams = f.blocks.first().map(|b| b.params.len()).unwrap_or(0);
+    let mut params_vec = Vec::new();
+    for _ in 0..nparams {
+        params_vec.push(String::from("int64"));
+    }
+    // Locals: one per IR register.
+    let locals: Vec<(String, String)> = (0..f.types.len())
+        .map(|r| (local_name(r as Reg), String::from("int64")))
+        .collect();
+
+    let mut code = Vec::new();
+    for (bi, b) in f.blocks.iter().enumerate() {
+        code.push(CilOp::Label(block_label(bi)));
+        // Note: block params are registers; if a block param register is not otherwise written at
+        // entry, the incoming edge (Jmp/Br) stored into it, so no prologue copy is needed for
+        // non-entry blocks. The entry block's params alias the method arguments.
+        if bi == 0 {
+            // Entry: copy incoming args (arg.0 .. arg.n-1) into the block-0 param locals.
+            for (k, pref) in b.params.iter().enumerate() {
+                code.push(CilOp::Ldarg(k as u16));
+                code.push(CilOp::Stloc(local_name(*pref)));
+            }
+        }
+        for ins in &b.insts {
+            lower_inst(&mut code, ins)?;
+        }
+        match &b.term {
+            Term::Ret(r) => {
+                code.push(CilOp::Ldloc(local_name(*r)));
+                code.push(CilOp::Ret);
+            }
+            Term::Halt => {
+                code.push(CilOp::LdcI8(0));
+                code.push(CilOp::Ret);
+            }
+            Term::Jmp(target, args) => {
+                copy_args(&mut code, args, &f.blocks[*target as usize].params);
+                code.push(CilOp::Br(block_label(*target as usize)));
+            }
+            Term::Br(cond, t_blk, t_args, f_blk, f_args) => {
+                let l_else = format!("br_else_{}", bi);
+                code.push(CilOp::Ldloc(local_name(*cond)));
+                code.push(CilOp::LdcI8(0));
+                code.push(CilOp::Ceq);
+                code.push(CilOp::Brtrue(l_else.clone()));
+                copy_args(&mut code, t_args, &f.blocks[*t_blk as usize].params);
+                code.push(CilOp::Br(block_label(*t_blk as usize)));
+                code.push(CilOp::Label(l_else));
+                copy_args(&mut code, f_args, &f.blocks[*f_blk as usize].params);
+                code.push(CilOp::Br(block_label(*f_blk as usize)));
+            }
+        }
+    }
+
+    Ok(ClrMethod {
+        name: format!("f{}", fi),
+        params: params_vec,
+        ret: String::from("int64"),
+        max_stack: 16,
+        locals,
+        code,
+        entry: false,
+    })
+}
+
+fn copy_args(code: &mut Vec<CilOp>, args: &[Reg], params: &[Reg]) {
+    for (a, p) in args.iter().zip(params) {
+        code.push(CilOp::Ldloc(local_name(*a)));
+        code.push(CilOp::Stloc(local_name(*p)));
+    }
+}
+
+fn block_label(bi: usize) -> String {
+    format!("b{}", bi)
+}
+
+fn lower_inst(code: &mut Vec<CilOp>, ins: &Inst) -> Result<(), String> {
+    match ins {
+        Inst::I64(r, v) => {
+            code.push(CilOp::LdcI8(*v));
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::Bool(r, v) => {
+            code.push(CilOp::LdcI8(if *v { 1 } else { 0 }));
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::Copy(r, a) => {
+            code.push(CilOp::Ldloc(local_name(*a)));
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::Neg(r, a) => {
+            code.push(CilOp::Ldloc(local_name(*a)));
+            code.push(CilOp::Neg);
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::Not(r, a) => {
+            // (a == 0) ? 1 : 0  -> ceq with 0 yields int32 1/0, then conv.i8
+            code.push(CilOp::Ldloc(local_name(*a)));
+            code.push(CilOp::LdcI8(0));
+            code.push(CilOp::Ceq);
+            code.push(CilOp::ConvI8);
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::Bin(r, op, a, b) => match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::BitAnd
+            | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
+                code.push(CilOp::Ldloc(local_name(*a)));
+                code.push(CilOp::Ldloc(local_name(*b)));
+                code.push(match op {
+                    BinOp::Add => CilOp::Add,
+                    BinOp::Sub => CilOp::Sub,
+                    BinOp::Mul => CilOp::Mul,
+                    BinOp::Div => CilOp::Div,
+                    BinOp::Mod => CilOp::Rem,
+                    BinOp::BitAnd => CilOp::And,
+                    BinOp::BitOr => CilOp::Or,
+                    BinOp::BitXor => CilOp::Xor,
+                    BinOp::Shl => CilOp::Shl,
+                    BinOp::Shr => CilOp::Shr,
+                    _ => unreachable!(),
+                });
+                code.push(CilOp::Stloc(local_name(*r)));
+            }
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                code.push(CilOp::Ldloc(local_name(*a)));
+                code.push(CilOp::Ldloc(local_name(*b)));
+                match op {
+                    BinOp::Eq => code.push(CilOp::Ceq),
+                    BinOp::Ne => {
+                        // (a == b) ? 0 : 1
+                        code.push(CilOp::Ceq);
+                        code.push(CilOp::LdcI4(0));
+                        code.push(CilOp::Ceq);
+                    }
+                    BinOp::Lt => code.push(CilOp::Clt),
+                    BinOp::Gt => code.push(CilOp::Cgt),
+                    BinOp::Le => {
+                        // a <= b  == !(a > b)
+                        code.push(CilOp::Cgt);
+                        code.push(CilOp::LdcI4(0));
+                        code.push(CilOp::Ceq);
+                    }
+                    BinOp::Ge => {
+                        // a >= b  == !(a < b)
+                        code.push(CilOp::Clt);
+                        code.push(CilOp::LdcI4(0));
+                        code.push(CilOp::Ceq);
+                    }
+                    _ => unreachable!(),
+                }
+                code.push(CilOp::ConvI8);
+                code.push(CilOp::Stloc(local_name(*r)));
+            }
+            other => return Err(format!("ssa-clr: BinOp {:?} unsupported", other)),
+        },
+        Inst::Select(r, c, a, b) => {
+            let l_else = format!("sel_else_{}", r);
+            let l_done = format!("sel_done_{}", r);
+            code.push(CilOp::Ldloc(local_name(*c)));
+            code.push(CilOp::LdcI8(0));
+            code.push(CilOp::Ceq);
+            code.push(CilOp::Brtrue(l_else.clone()));
+            code.push(CilOp::Ldloc(local_name(*a)));
+            code.push(CilOp::Br(l_done.clone()));
+            code.push(CilOp::Label(l_else));
+            code.push(CilOp::Ldloc(local_name(*b)));
+            code.push(CilOp::Label(l_done));
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::Call(r, target, args) => {
+            for a in args {
+                code.push(CilOp::Ldloc(local_name(*a)));
+            }
+            let mut ps = Vec::new();
+            for _ in args {
+                ps.push("int64");
+            }
+            code.push(CilOp::Call(format!(
+                "int64 {0}::f{1}({2})",
+                ASSEMBLY,
+                target,
+                ps.join(", ")
+            )));
+            code.push(CilOp::Stloc(local_name(*r)));
+        }
+        Inst::Print(reg) => {
+            code.push(CilOp::Ldloc(local_name(*reg)));
+            code.push(CilOp::Call(String::from(WRITELINE)));
+        }
+        other => return Err(format!("ssa-clr: instruction {:?} unsupported", other)),
+    }
+    Ok(())
+}

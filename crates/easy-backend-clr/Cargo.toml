@@ -1,0 +1,16 @@
+[package]
+name = "easy-backend-clr"
+version = "0.1.0"
+edition = "2021"
+description = "clr backend for the easy-lang SSA IR"
+license = "MIT"
+repository = "https://github.com/easydev-org/easy-lang-compiler"
+
+[lib]
+name = "easy_backend_clr"
+path = "src/lib.rs"
+
+[dependencies]
+easy-lang-ir = { version = "0.1.0", path = "../easy-lang-ir" }
+easy-lang-backend-core = { version = "0.1.0", path = "../easy-lang-backend-core" }
+easy-lang-clr-ir = { version = "0.1.0", path = "../easy-lang-clr-ir" }

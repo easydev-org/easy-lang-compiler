@@ -1,0 +1,187 @@
+//! **CLR-target IR** — a small CIL (Common Intermediate Language) assembly model that the
+//! canonical `easy_lang_ir::Program` is lowered into once, then serialised to `.il` text and
+//! assembled by `ilasm` into a real PE/CIL assembly. We never emit C# source and never write PE
+//! bytes ourselves.
+//!
+//! ```text
+//!   easy-lang-ir --lower_to_clr--> easy-lang-clr-ir (ClrAssembly/ClrMethod/CilOp)
+//!                --to_il()-------> .il text --ilasm--> .exe / .dll (real CIL)
+//! ```
+#![no_std]
+#![allow(dead_code)]
+
+extern crate alloc;
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+/// One CIL stack-machine instruction (the i64 subset the canonical IR needs).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CilOp {
+    /// `ldc.i8 <v>` — push an int64 constant.
+    LdcI8(i64),
+    /// `ldc.i4 <v>` — push an int32 constant (used to re-invert a comparison result).
+    LdcI4(i32),
+    /// `ldarg <n>` — push the n-th method argument as int64.
+    Ldarg(u16),
+    /// `ldloc <n>` / `stloc <n>` (the backend uses the `.n` short forms via names).
+    Ldloc(String),
+    Stloc(String),
+    /// `pop`
+    Pop,
+    /// Binary int64 arithmetic.
+    Add, Sub, Mul, Div, Rem, And, Or, Xor, Shl, Shr,
+    /// `neg`
+    Neg,
+    /// Compare two int64s -> int32 (-1/0/1): `clt` pairs are used instead in practice; here we use
+    /// `ceq`/`cgt`/`clt` directly for boolean results.
+    Ceq, Cgt, Clt,
+    /// Branch on the int32 on the stack.
+    Brtrue(String),
+    Brfalse(String),
+    /// Unconditional branch.
+    Br(String),
+    /// Label definition.
+    Label(String),
+    /// Call a static method: `call <ret> Class::Name(<args>)`.
+    Call(String),
+    /// `ldstr` + `call void [mscorlib]System.Console::WriteLine(int64)` handled by the emitter.
+    /// Push a string literal (used only if we widen beyond ints).
+    Ldstr(String),
+    /// Return void / return a value.
+    Ret,
+    /// Convert int64 -> int32 (for CompareTo-free comparisons) — kept for completeness.
+    ConvI4,
+    /// `conv.i8` from int32.
+    ConvI8,
+}
+
+#[derive(Clone, Debug)]
+pub struct ClrMethod {
+    pub name: String,
+    /// Parameter type list, all `int64`.
+    pub params: Vec<String>,
+    /// Return type (`int64` or `void`).
+    pub ret: String,
+    pub max_stack: u16,
+    /// Named locals: (name, type).
+    pub locals: Vec<(String, String)>,
+    pub code: Vec<CilOp>,
+    pub entry: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ClrAssembly {
+    pub name: String,
+    pub methods: Vec<ClrMethod>,
+}
+
+impl ClrAssembly {
+    /// Serialise to CIL `.il` assembly text (assembled by `ilasm`).
+    pub fn to_il(&self) -> String {
+        let mut out = String::new();
+        out.push_str(".assembly extern mscorlib {}\n");
+        out.push_str(&format!(".assembly {} {{}}\n", self.name));
+        out.push_str(&format!(
+            ".class public auto ansi {} extends [mscorlib]System.Object {{\n",
+            self.name
+        ));
+        for m in &self.methods {
+            let params = m.params.join(", ");
+            out.push_str(&format!(
+                "  .method public static {} {}({}) cil managed {{\n",
+                m.ret, m.name, params
+            ));
+            if m.entry {
+                out.push_str("    .entrypoint\n");
+            }
+            out.push_str(&format!("    .maxstack {}\n", m.max_stack));
+            if !m.locals.is_empty() {
+                out.push_str("    .locals init (\n");
+                let decls: Vec<String> = m
+                    .locals
+                    .iter()
+                    .map(|(n, t)| format!("{} {}", t, n))
+                    .collect();
+                out.push_str(&format!("      {}\n", decls.join(",\n      ")));
+                out.push_str("    )\n");
+            }
+            for op in &m.code {
+                out.push_str("    ");
+                out.push_str(&cil_op(op));
+                out.push('\n');
+            }
+            out.push_str("  }\n");
+        }
+        out.push_str("}\n");
+        out
+    }
+}
+
+fn cil_op(op: &CilOp) -> String {
+    match op {
+        CilOp::LdcI8(v) => format!("ldc.i8 {v}"),
+        CilOp::LdcI4(v) => format!("ldc.i4 {v}"),
+        CilOp::Ldarg(n) => format!("ldarg {n}"),
+        CilOp::Ldloc(n) => format!("ldloc {n}"),
+        CilOp::Stloc(n) => format!("stloc {n}"),
+        CilOp::Pop => "pop".to_string(),
+        CilOp::Add => "add".to_string(),
+        CilOp::Sub => "sub".to_string(),
+        CilOp::Mul => "mul".to_string(),
+        CilOp::Div => "div".to_string(),
+        CilOp::Rem => "rem".to_string(),
+        CilOp::And => "and".to_string(),
+        CilOp::Or => "or".to_string(),
+        CilOp::Xor => "xor".to_string(),
+        CilOp::Shl => "shl".to_string(),
+        CilOp::Shr => "shr".to_string(),
+        CilOp::Neg => "neg".to_string(),
+        CilOp::Ceq => "ceq".to_string(),
+        CilOp::Cgt => "cgt".to_string(),
+        CilOp::Clt => "clt".to_string(),
+        CilOp::Brtrue(l) => format!("brtrue {l}"),
+        CilOp::Brfalse(l) => format!("brfalse {l}"),
+        CilOp::Br(l) => format!("br {l}"),
+        CilOp::Label(l) => format!("{l}:"),
+        CilOp::Call(sig) => format!("call {sig}"),
+        CilOp::Ldstr(s) => {
+            let esc = s.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("ldstr \"{esc}\"")
+        }
+        CilOp::Ret => "ret".to_string(),
+        CilOp::ConvI4 => "conv.i4".to_string(),
+        CilOp::ConvI8 => "conv.i8".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emits_hello_il() {
+        let a = ClrAssembly {
+            name: "P".into(),
+            methods: alloc::vec![ClrMethod {
+                name: "Main".into(),
+                params: alloc::vec![],
+                ret: "void".into(),
+                max_stack: 2,
+                locals: alloc::vec![],
+                code: alloc::vec![
+                    CilOp::LdcI8(42),
+                    CilOp::Call("[mscorlib]System.Console::WriteLine(int64)".into()),
+                    CilOp::Ret,
+                ],
+                entry: true,
+            }],
+        };
+        let il = a.to_il();
+        assert!(il.contains(".assembly P {}"));
+        assert!(il.contains(".entrypoint"));
+        assert!(il.contains("ldc.i8 42"));
+        assert!(il.contains("System.Console::WriteLine(int64)"));
+    }
+}

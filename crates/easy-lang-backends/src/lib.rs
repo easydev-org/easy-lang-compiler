@@ -84,6 +84,8 @@ pub fn default_set() -> Backends {
     s.register(Box::new(WasmSsaBackend));
     s.register(Box::new(easy_backend_js::JsBackend));
     s.register(Box::new(easy_backend_jvm::JvmBackend));
+    s.register(Box::new(easy_backend_clr::ClrBackend));
+    s.register(Box::new(easy_backend_beam::BeamBackend));
     s
 }
 

@@ -41,6 +41,11 @@ pub enum Output {
     /// JVM `.class` bytecode. The backend emits Jasmin `.j` assembly; `jasmin` produces the
     /// `.class` file. (Appended at the END for tag stability.)
     Jvm,
+    /// CLR CIL. The backend emits `.il` text; `ilasm` produces a real PE/CIL assembly.
+    Clr,
+    /// BEAM bytecode. The backend emits Erlang abstract-format terms; `compile:forms/2` produces
+    /// `.beam`.
+    Beam,
 }
 
 /// How a backend executes / is deployed.

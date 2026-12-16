@@ -1,0 +1,13 @@
+[package]
+name = "easy-lang-beam-ir"
+version = "0.1.0"
+edition = "2021"
+description = "beam target IR for the easy-lang SSA IR"
+license = "MIT"
+repository = "https://github.com/easydev-org/easy-lang-compiler"
+
+[lib]
+name = "easy_lang_beam_ir"
+path = "src/lib.rs"
+
+[dependencies]

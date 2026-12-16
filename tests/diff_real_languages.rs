@@ -498,6 +498,19 @@ fn diff_pascal() {
         let ra: Vec<String> = String::from_utf8_lossy(&oa.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         assert_eq!(mine_arr, ra, "pamo / array: our output != fpc output");
     }
+
+    // variant record: `record tag: integer; case integer of 0: (w: integer); ... end`
+    let ours_vr = "program vr;\ntype\n  TShape = record\n    tag: integer;\n    case integer of\n      0: (w: integer);\n      1: (h: integer);\n  end;\nvar s: TShape;\nbegin\n  s.tag := 0;\n  s.w := 5;\n  writeln(s.tag, s.w)\nend.";
+    let mine_vr = plugin.lower_ssa(ours_vr).map(|p| easy_lang_frontends::ssa::Interp::run_program(&p)).unwrap().unwrap();
+    std::fs::write("/tmp/vr.pas", "program vr;\ntype\n  TShape = record\n    tag: integer;\n    case integer of\n      0: (w: integer);\n      1: (h: integer);\n  end;\nvar s: TShape;\nbegin\n  s.tag := 0;\n  s.w := 5;\n  writeln(s.tag, s.w)\nend.\n").unwrap();
+    let cv = std::process::Command::new("fpc").args(["-v0","-FE/tmp","/tmp/vr.pas"]).output().unwrap();
+    if cv.status.success() {
+        let ov = std::process::Command::new("/tmp/vr").output().unwrap();
+        // fpc prints tag and w with no separator: "05"; split into chars
+        let raw = String::from_utf8_lossy(&ov.stdout).trim().to_string();
+        let rv: Vec<String> = raw.chars().map(|c| c.to_string()).collect();
+        assert_eq!(mine_vr, rv, "pamo / variant-record: our output != fpc output");
+    }
 }
 
 #[test]

@@ -772,6 +772,18 @@ fn diff_java() {
         let real16: Vec<String> = String::from_utf8_lossy(&o16.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         assert_eq!(mine16, real16, "jamo / mutable-object: our output != java output");
     }
+
+    // generic collection API: ArrayList<Integer> add/get/size + index loop => 8
+    let ours17 = "int main(){ ArrayList<Integer> xs = new ArrayList<>(); xs.add(3); xs.add(1); xs.add(4); int s = 0; for (int i = 0; i < xs.size(); i = i + 1) { s = s + xs.get(i); } print(s); return 0; }";
+    let pj17 = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
+    let mine17 = easy_lang_frontends::ssa::Interp::run_program(&pj17.lower_ssa(ours17).unwrap()).unwrap();
+    std::fs::write("/tmp/Main17.java", "import java.util.ArrayList;\npublic class Main17 { public static void main(String[] a){ ArrayList<Integer> xs = new ArrayList<>(); xs.add(3); xs.add(1); xs.add(4); int s=0; for (int i=0;i<xs.size();i=i+1){ s=s+xs.get(i);} System.out.println(s); } }\n").unwrap();
+    let c17 = std::process::Command::new("javac").arg("-d").arg("/tmp").arg("/tmp/Main17.java").output().unwrap();
+    if c17.status.success() {
+        let o17 = std::process::Command::new("java").arg("-cp").arg("/tmp").arg("Main17").output().unwrap();
+        let real17: Vec<String> = String::from_utf8_lossy(&o17.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        assert_eq!(mine17, real17, "jamo / generic-collection: our output != java output");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

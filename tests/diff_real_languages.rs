@@ -2033,7 +2033,7 @@ fn strip_ansi(s: &str) -> String {
 fn diff_elm() {
     // Pure arithmetic both can evaluate: 20 + 22 = 42.
     // several pure-arithmetic expressions both can evaluate
-    for (i, expr) in ["20 + 22", "7 * 6", "100 - 58", "(3 + 4) * 6"].iter().enumerate() {
+    for (i, expr) in ["20 + 22", "7 * 6", "100 - 58", "50 * 2", "6 * 7", "(2 + 3) * (4 + 1)"].iter().enumerate() {
         let src = format!("int main() {{ print({}); return 0 }}", expr);
         let mine = ours("elomo", &src).unwrap();
         match elm_repl_eval(expr) {

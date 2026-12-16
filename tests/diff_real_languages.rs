@@ -1249,6 +1249,18 @@ fn diff_scala() {
         None => eprintln!("skip scala"),
         Some(real) => assert_eq!(mine5, real, "scamo / value-if recursion: our output != scala output"),
     }
+    // early-return classifier cls(5)+cls(15)+cls(-3) = 1+2+0 = 3
+    let m2 = ours("scamo", "def cls(n: Int): Int = { if (n > 10) { return 2 } if (n > 0) { return 1 } return 0 }\ndef main() { println(cls(5) + cls(15) + cls(-3)) }").unwrap();
+    match scala_ref("object SC { def cls(n: Int): Int = { if (n > 10) { return 2 }; if (n > 0) { return 1 }; return 0 }; def main(a: Array[String]): Unit = { println(cls(5) + cls(15) + cls(-3)) } }\n", "SC", "sc") {
+        None => eprintln!("skip scala"),
+        Some(real) => assert_eq!(m2, real, "scamo / early: our output != scala output"),
+    }
+    // string concat => abcd
+    let m3 = ours("scamo", "def main() { val a = \"ab\"; val b = \"cd\"; println(a + b) }").unwrap();
+    match scala_ref("object SS { def main(a: Array[String]): Unit = { val x = \"ab\"; val y = \"cd\"; println(x + y) } }\n", "SS", "sstr") {
+        None => eprintln!("skip scala"),
+        Some(real) => assert_eq!(m3, real, "scamo / string: our output != scala output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1351,6 +1363,12 @@ fn diff_groovy() {
     match groovy_ref("def sq(x) { x * x }\ndef apply(f, x) { f(x) }\nprintln apply(this.&sq, 7)\n", "g-ho") {
         None => eprintln!("skip groovy"),
         Some(real) => assert_eq!(mine_ho, real, "gromo / higher-order: our output != groovy output"),
+    }
+    // nested if-in-loop => 123
+    let mg = ours("gromo", "def main() { def r = 0; def i = 0; while (i < 6) { if (i < 3) { r = r + i } else { r = r + i * 10 }; i = i + 1 }; println r }").unwrap();
+    match groovy_ref("def r = 0; def i = 0\nwhile (i < 6) { if (i < 3) { r = r + i } else { r = r + i * 10 }; i = i + 1 }\nprintln r\n", "g-nested") {
+        None => eprintln!("skip groovy"),
+        Some(real) => assert_eq!(mg, real, "gromo / nested: our output != groovy output"),
     }
 }
 
@@ -1675,6 +1693,12 @@ fn diff_dart() {
         "void main() { print(\"hi\"); }",
         "void main() { print(\"hi\"); }\n",
         "dart", &[], "da", "d5");
+    // string concat => abcd
+    let md = ours("damo", "void main() { var a = \"ab\"; var b = \"cd\"; print(a + b); }").unwrap();
+    match dart_ref("void main() { var a = \"ab\"; var b = \"cd\"; print(a + b); }\n", "d-str") {
+        None => eprintln!("skip dart"),
+        Some(real) => assert_eq!(md, real, "damo / string: our output != dart output"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1725,6 +1749,12 @@ fn diff_julia() {
     match julia_ref("println(\"hi\")\n", "j-str") {
         None => eprintln!("skip julia"),
         Some(real) => assert_eq!(ms, real, "jumo / string: our output != julia output"),
+    }
+    // nested if-in-loop => 123
+    let mj = ours("jumo", "function main()\n  r = 0\n  i = 0\n  while i < 6\n    if i < 3\n      r = r + i\n    else\n      r = r + i * 10\n    end\n    i = i + 1\n  end\n  println(r)\nend\n").unwrap();
+    match julia_ref("r = 0\ni = 0\nwhile i < 6\n  global r = (i < 3) ? r + i : r + i * 10\n  global i = i + 1\nend\nprintln(r)\n", "j-nested2") {
+        None => eprintln!("skip julia"),
+        Some(real) => assert_eq!(mj, real, "jumo / nested2: our output != julia output"),
     }
 }
 

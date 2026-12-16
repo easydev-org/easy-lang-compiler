@@ -578,6 +578,11 @@ fn diff_php() {
         "function check($n) { if ($n < 0) { return 0; } return $n * 2; }\nfunction main() { echo check(-5); echo check(7); }",
         "<?php function check($n) { if ($n < 0) { return 0; } return $n * 2; } echo check(-5), \"\\n\"; echo check(7), \"\\n\";\n",
         "php", &[], "php", "early");
+    // string output => hi
+    check("phamo",
+        "function main() { echo \"hi\"; }",
+        "<?php echo \"hi\", \"\\n\";\n",
+        "php", &[], "php", "string");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1217,6 +1222,12 @@ fn diff_kotlin() {
     match kotlin_ref("fun main() { val xs = mutableListOf(3, 1, 4); var s = 0; for (x in xs) { s = s + x }; println(s); println(xs.size) }\n", "k15") {
         None => eprintln!("skip kotlin"),
         Some(real) => assert_eq!(mine15, real, "komo / collection-builder: our output != kotlin output"),
+    }
+    // ArrayList<Int>() in EXPRESSION position + add/get/size => 8
+    let mine16 = ours("komo", "fun main() { val xs = ArrayList<Int>(); xs.add(3); xs.add(1); xs.add(4); var s = 0; var i = 0; while (i < xs.size) { s = s + xs.get(i); i = i + 1 }; println(s) }").unwrap();
+    match kotlin_ref("fun main() { val xs = ArrayList<Int>(); xs.add(3); xs.add(1); xs.add(4); var s = 0; var i = 0; while (i < xs.size) { s = s + xs.get(i); i = i + 1 }; println(s) }\n", "k16") {
+        None => eprintln!("skip kotlin"),
+        Some(real) => assert_eq!(mine16, real, "komo / ArrayList-expr: our output != kotlin output"),
     }
 }
 

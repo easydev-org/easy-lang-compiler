@@ -160,9 +160,12 @@ pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
     }
 
     let arities: Vec<usize> = p.funcs.iter().map(|f| f.blocks.first().map(|b| b.params.len()).unwrap_or(0)).collect();
+    let fn_rets: Vec<Ty> = p.funcs.iter().map(|f| match f.blocks.first().map(|b| &b.term) {
+        Some(Term::Ret(r)) => f.types.get(*r as usize).copied().unwrap_or(Ty::I64), _ => Ty::I64,
+    }).collect();
     let mut methods = Vec::new();
     for (fi, f) in p.funcs.iter().enumerate() {
-        methods.push(lower_func(f, fi, &field_index, &arities)?);
+        methods.push(lower_func(f, fi, &field_index, &arities, &fn_rets)?);
     }
     // Entry: Main() { f0(<zeros>); }
     let nparams = p.funcs[0].blocks.first().map(|b| b.params.len()).unwrap_or(0);
@@ -205,15 +208,25 @@ fn repeat_i64(n: usize) -> String {
     v.join(", ")
 }
 
-fn lower_func(f: &Func, fi: usize, field_index: &alloc::collections::BTreeMap<String, u32>, arities: &[usize]) -> Result<ClrMethod, String> {
+fn lower_func(f: &Func, fi: usize, field_index: &alloc::collections::BTreeMap<String, u32>, arities: &[usize], fn_rets: &[Ty]) -> Result<ClrMethod, String> {
     let entry_params: Vec<Reg> = f.blocks.first().map(|b| b.params.clone()).unwrap_or_default();
     let params_vec: Vec<String> = entry_params
         .iter()
         .map(|p| String::from(clr_ty(f.types[*p as usize])))
         .collect();
     // Locals: one per IR register, typed from the register's static type (int64 or string).
+    // Registers that receive a reference-returning call result must be declared `object`, even
+    // if the frontend typed them as an i64 handle (user-class return values).
+    let mut reg_ty: Vec<Ty> = f.types.clone();
+    for b in &f.blocks { for ins in &b.insts {
+        if let Inst::Call(dst, target, _) = ins {
+            if matches!(fn_rets.get(*target as usize), Some(Ty::Unit) | Some(Ty::Str)) {
+                reg_ty[*dst as usize] = Ty::Unit;
+            }
+        }
+    } }
     let mut locals: Vec<(String, String)> = (0..f.types.len())
-        .map(|r| (local_name(r as Reg), String::from(clr_ty(f.types[r]))))
+        .map(|r| (local_name(r as Reg), String::from(clr_ty(reg_ty[r]))))
         .collect();
     // Scratch locals for ArrOp::Sum (int64 accumulators/indices).
     for r in 0..f.types.len() {
@@ -235,7 +248,7 @@ fn lower_func(f: &Func, fi: usize, field_index: &alloc::collections::BTreeMap<St
             }
         }
         for ins in &b.insts {
-            lower_inst(&mut code, &f.types, ins, field_index, arities)?;
+            lower_inst(&mut code, &f.types, ins, field_index, arities, fn_rets)?;
         }
         match &b.term {
             Term::Ret(r) => {
@@ -268,7 +281,7 @@ fn lower_func(f: &Func, fi: usize, field_index: &alloc::collections::BTreeMap<St
     Ok(ClrMethod {
         name: format!("f{}", fi),
         params: params_vec,
-        ret: String::from("int64"),
+        ret: String::from(clr_ty(fn_rets.get(fi).copied().unwrap_or(Ty::I64))),
         max_stack: 16,
         locals,
         code,
@@ -287,7 +300,7 @@ fn block_label(bi: usize) -> String {
     format!("b{}", bi)
 }
 
-fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &alloc::collections::BTreeMap<String, u32>, arities: &[usize]) -> Result<(), String> {
+fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &alloc::collections::BTreeMap<String, u32>, arities: &[usize], fn_rets: &[Ty]) -> Result<(), String> {
     let is_ref = |r: Reg| matches!(types.get(r as usize), Some(Ty::Str) | Some(Ty::Unit));
     match ins {
         Inst::I64(r, v) => {
@@ -462,7 +475,7 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
                 .iter()
                 .map(|a| clr_ty(types.get(*a as usize).copied().unwrap_or(Ty::I64)))
                 .collect();
-            let ret = clr_ty(types.get(*r as usize).copied().unwrap_or(Ty::I64));
+            let ret = clr_ty(fn_rets.get(*target as usize).copied().unwrap_or(Ty::I64));
             code.push(CilOp::Call(format!(
                 "{0} {1}::f{2}({3})",
                 ret,

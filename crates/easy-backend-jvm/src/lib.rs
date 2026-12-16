@@ -147,9 +147,15 @@ pub fn lower_to_jvm(p0: &Program) -> Result<JvmClass, String> {
 
     // Function arities (for closure dispatch): index -> param count.
     let arities: Vec<usize> = p.funcs.iter().map(|f| f.blocks.first().map(|b| b.params.len()).unwrap_or(0)).collect();
+    // Each function's actual IR return type (from its entry-block Ret register), so Call descriptors
+    // agree with the callee definition regardless of frontend annotations.
+    let fn_rets: Vec<Ty> = p.funcs.iter().map(|f| match f.blocks.first().map(|b| &b.term) {
+        Some(Term::Ret(r)) => f.types.get(*r as usize).copied().unwrap_or(Ty::I64),
+        _ => Ty::I64,
+    }).collect();
     let mut methods = Vec::new();
     for (fi, f) in p.funcs.iter().enumerate() {
-        methods.push(lower_func(f, fi, &field_index, &arities)?);
+        methods.push(lower_func(f, fi, &field_index, &arities, &fn_rets)?);
     }
     // Entry stub: main(String[]) { f0(); return; }
     let mut entry = JvmMethod {
@@ -217,7 +223,7 @@ fn func_desc(f: &Func) -> String {
 ///
 /// Slot assignment: the first `nparams` long slots are the parameters; every IR register gets a
 /// dedicated long slot after that (so `Reg r` → slot `param_base + 2*r`, since a long is 2 slots).
-fn lower_func(f: &Func, fi: usize, field_index: &alloc::collections::BTreeMap<String, u32>, arities: &[usize]) -> Result<JvmMethod, String> {
+fn lower_func(f: &Func, fi: usize, field_index: &alloc::collections::BTreeMap<String, u32>, arities: &[usize], fn_rets: &[Ty]) -> Result<JvmMethod, String> {
     // JVM slot layout depends on type width: a `long` is 2 slots, a reference (Str or an
     // aggregate/object, which we type as Unit) is 1 slot.
     let is_ref_ty = |t: Ty| matches!(t, Ty::Str | Ty::Unit);
@@ -282,7 +288,7 @@ fn lower_func(f: &Func, fi: usize, field_index: &alloc::collections::BTreeMap<St
     for (bi, b) in f.blocks.iter().enumerate() {
         code.push(JOp::Label(block_label(bi)));
         for ins in &b.insts {
-            lower_inst(&mut code, ins, &slot, &is_str, &is_actually_str, &is_bool, &is_i32, &is_f64, field_index, arities)?;
+            lower_inst(&mut code, ins, &slot, &is_str, &is_actually_str, &is_bool, &is_i32, &is_f64, field_index, arities, fn_rets)?;
         }
         // Terminator.
         match &b.term {
@@ -508,6 +514,7 @@ fn lower_inst(
     is_f64: &impl Fn(Reg) -> bool,
     field_index: &alloc::collections::BTreeMap<String, u32>,
     arities: &[usize],
+    fn_rets: &[Ty],
 ) -> Result<(), String> {
     match ins {
         Inst::I64(r, v) => {
@@ -720,13 +727,16 @@ fn lower_inst(
                 desc.push_str(if is_str(*a) { "Ljava/lang/String;" } else if is_ref(*a) { "Ljava/lang/Object;" } else { "J" });
             }
             desc.push(')');
-            desc.push_str(if is_str(*r) { "Ljava/lang/String;" } else { "J" });
+            // Use the callee's actual IR return type so caller/callee descriptors always agree.
+            let rt = fn_rets.get(*target as usize).copied().unwrap_or(Ty::I64);
+            let rt_ref = matches!(rt, Ty::Unit | Ty::Str);
+            desc.push_str(if rt == Ty::Str { "Ljava/lang/String;" } else if rt == Ty::Unit { "Ljava/lang/Object;" } else { "J" });
             code.push(JOp::InvokeStatic(
                 String::from(CLASS_NAME),
                 format!("f{}", target),
                 desc,
             ));
-            if is_ref(*r) {
+            if rt_ref {
                 code.push(JOp::AStore(slot(*r)));
             } else {
                 code.push(JOp::Store(slot(*r)));

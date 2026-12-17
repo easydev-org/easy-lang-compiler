@@ -48,6 +48,9 @@ const GOROUTINE_STUB: &[u8] = &[
 
 /// Data-segment offset of the single-slot mailbox [found][val][tag] (words at 0/8/16).
 const MAILBOX_BASE: u64 = 2 * 1024 * 1024;
+/// Data-segment offset of the string-heap bump cursor and the first heap byte.
+const STR_CURSOR: u64 = 3 * 1024 * 1024;
+const STR_HEAP: u64 = 3 * 1024 * 1024 + 16;
 
 /// Fiber context switch: `ctx_switch(&save, next_sp)`. Same bytes as the SSA-native stub.
 const CTX_SWITCH_STUB: &[u8] = &[
@@ -710,6 +713,74 @@ fn lower_rt_call(
             emit_print_f64(fb, v, sys);
             Ok(None)
         }
+        Rt::StrConcat => {
+            let a = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let b = args.get(1).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let la = emit_cstrlen(fb, a);
+            let lb = emit_cstrlen(fb, b);
+            let cur = fb.ins().iconst(types::I64, (data_va + STR_CURSOR) as i64);
+            let base = fb.ins().load(types::I64, MemFlags::new(), cur, 0);
+            let zero = fb.ins().iconst(types::I64, 0);
+            let fresh = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, base, 0);
+            let heap = fb.ins().iconst(types::I64, (data_va + STR_HEAP) as i64);
+            let out = fb.ins().select(fresh, heap, base);
+            // copy a and b byte-by-byte, then NUL
+            emit_memcpy(fb, out, a, la);
+            let outb = fb.ins().iadd(out, la);
+            emit_memcpy(fb, outb, b, lb);
+            let nul_at = fb.ins().iadd(outb, lb);
+            let z8 = fb.ins().iconst(types::I8, 0);
+            fb.ins().store(MemFlags::new(), z8, nul_at, 0);
+            let end = fb.ins().iadd_imm(nul_at, 1);
+            fb.ins().store(MemFlags::new(), end, cur, 0);
+            Ok(Some(out))
+        }
+        Rt::StrEq => {
+            let a = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let b = args.get(1).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            Ok(Some(emit_str_eq(fb, a, b)))
+        }
+        Rt::StrSlice => {
+            let s = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let st = args.get(1).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let en = args.get(2).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let cur = fb.ins().iconst(types::I64, (data_va + STR_CURSOR) as i64);
+            let base = fb.ins().load(types::I64, MemFlags::new(), cur, 0);
+            let zero = fb.ins().iconst(types::I64, 0);
+            let fresh = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, base, 0);
+            let heap = fb.ins().iconst(types::I64, (data_va + STR_HEAP) as i64);
+            let out = fb.ins().select(fresh, heap, base);
+            let n = emit_cstrlen(fb, s);
+            let st_c = emit_clamp(fb, st, zero, n);
+            let en_c = emit_clamp(fb, en, st_c, n);
+            let len = fb.ins().isub(en_c, st_c);
+            let src = fb.ins().iadd(s, st_c);
+            emit_memcpy(fb, out, src, len);
+            let nul_at = fb.ins().iadd(out, len);
+            let z8 = fb.ins().iconst(types::I8, 0);
+            fb.ins().store(MemFlags::new(), z8, nul_at, 0);
+            let end = fb.ins().iadd_imm(nul_at, 1);
+            fb.ins().store(MemFlags::new(), end, cur, 0);
+            Ok(Some(out))
+        }
+        Rt::IntToStr => {
+            let v = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let cur = fb.ins().iconst(types::I64, (data_va + STR_CURSOR) as i64);
+            let base = fb.ins().load(types::I64, MemFlags::new(), cur, 0);
+            let zero = fb.ins().iconst(types::I64, 0);
+            let fresh = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, base, 0);
+            let heap = fb.ins().iconst(types::I64, (data_va + STR_HEAP) as i64);
+            let out = fb.ins().select(fresh, heap, base);
+            let len = emit_format_i64(fb, v, out);
+            let end = fb.ins().iadd(out, len);
+            let end1 = fb.ins().iadd_imm(end, 1);
+            fb.ins().store(MemFlags::new(), end1, cur, 0);
+            Ok(Some(out))
+        }
+        Rt::StrToInt => {
+            let s = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            Ok(Some(emit_parse_i64(fb, s)))
+        }
         Rt::PrintStr => {
             let ptr = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
             let len = emit_cstrlen(fb, ptr);
@@ -1019,4 +1090,141 @@ fn emit_print_i64_nonl(fb: &mut FunctionBuilder, v: ir::Value, sys: ir::FuncRef)
     let z = fb.ins().iconst(types::I64, 0);
     let c = fb.ins().call(sys, &[nr, one, start, len, z, z, z]);
     let _ = fb.inst_results(c);
+}
+
+/// clamp x into [lo, hi]
+fn emit_clamp(fb: &mut FunctionBuilder, x: ir::Value, lo: ir::Value, hi: ir::Value) -> ir::Value {
+    let lt = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, x, lo);
+    let a = fb.ins().select(lt, lo, x);
+    let gt = fb.ins().icmp(ir::condcodes::IntCC::SignedGreaterThan, a, hi);
+    fb.ins().select(gt, hi, a)
+}
+
+/// copy n bytes from src to dst (byte loop)
+fn emit_memcpy(fb: &mut FunctionBuilder, dst: ir::Value, src: ir::Value, n: ir::Value) {
+    let zero = fb.ins().iconst(types::I64, 0);
+    let head = fb.create_block();
+    let done = fb.create_block();
+    fb.append_block_param(head, types::I64);
+    fb.ins().jump(head, &[zero]);
+    fb.switch_to_block(head);
+    let i = fb.block_params(head)[0];
+    let c = fb.ins().icmp(ir::condcodes::IntCC::UnsignedLessThan, i, n);
+    let body = fb.create_block();
+    fb.ins().brif(c, body, &[], done, &[]);
+    fb.switch_to_block(body);
+    let s = fb.ins().iadd(src, i);
+    let d = fb.ins().iadd(dst, i);
+    let b = fb.ins().load(types::I8, MemFlags::new(), s, 0);
+    fb.ins().store(MemFlags::new(), b, d, 0);
+    let i1 = fb.ins().iadd_imm(i, 1);
+    fb.ins().jump(head, &[i1]);
+    fb.switch_to_block(done);
+}
+
+/// 1 if the two NUL-terminated strings are equal, else 0.
+fn emit_str_eq(fb: &mut FunctionBuilder, a: ir::Value, b: ir::Value) -> ir::Value {
+    let la = emit_cstrlen(fb, a);
+    let lb = emit_cstrlen(fb, b);
+    let eq_len = fb.ins().icmp(ir::condcodes::IntCC::Equal, la, lb);
+    let zero = fb.ins().iconst(types::I64, 0);
+    let head = fb.create_block();
+    let body = fb.create_block();
+    let done = fb.create_block();
+    fb.append_block_param(head, types::I64);
+    fb.append_block_param(done, types::I64);
+    // if lengths differ -> 0 immediately
+    let len_ok = fb.create_block();
+    fb.ins().brif(eq_len, len_ok, &[], done, &[zero]);
+    fb.switch_to_block(len_ok);
+    fb.ins().jump(head, &[zero]);
+    fb.switch_to_block(head);
+    let i = fb.block_params(head)[0];
+    let in_rng = fb.ins().icmp(ir::condcodes::IntCC::UnsignedLessThan, i, la);
+    let cmpblk = fb.create_block();
+    let one = fb.ins().iconst(types::I64, 1);
+    fb.ins().brif(in_rng, cmpblk, &[], done, &[one]);
+    fb.switch_to_block(cmpblk);
+    let ca = fb.ins().iadd(a, i);
+    let cb = fb.ins().iadd(b, i);
+    let xa = fb.ins().load(types::I8, MemFlags::new(), ca, 0);
+    let xb = fb.ins().load(types::I8, MemFlags::new(), cb, 0);
+    let same = fb.ins().icmp(ir::condcodes::IntCC::Equal, xa, xb);
+    let i1 = fb.ins().iadd_imm(i, 1);
+    let next = fb.create_block();
+    fb.ins().brif(same, next, &[], done, &[zero]);
+    fb.switch_to_block(next);
+    fb.ins().jump(head, &[i1]);
+    fb.switch_to_block(done);
+    fb.block_params(done)[0]
+}
+
+/// format i64 decimal into `out` (NUL-terminated); returns length.
+fn emit_format_i64(fb: &mut FunctionBuilder, v: ir::Value, out: ir::Value) -> ir::Value {
+    let zero = fb.ins().iconst(types::I64, 0);
+    let neg = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, v, zero);
+    let negv = fb.ins().ineg(v);
+    let absv = fb.ins().select(neg, negv, v);
+    let slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 32, 3));
+    let buf = fb.ins().stack_addr(types::I64, slot, 0);
+    let end = fb.ins().iadd_imm(buf, 32);
+    let ten = fb.ins().iconst(types::I64, 10);
+    let mut cur = end;
+    let mut rem = absv;
+    for _ in 0..20 {
+        let d = fb.ins().urem(rem, ten);
+        let q = fb.ins().udiv(rem, ten);
+        let remnz = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, rem, 0);
+        let cur1 = fb.ins().iadd_imm(cur, -1);
+        let ch64 = fb.ins().iadd_imm(d, 48);
+        let ch = fb.ins().ireduce(types::I8, ch64);
+        fb.ins().store(MemFlags::new(), ch, cur1, 0);
+        cur = fb.ins().select(remnz, cur1, cur);
+        rem = q;
+    }
+    let was_zero = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, absv, 0);
+    let cur0 = fb.ins().iadd_imm(cur, -1);
+    let zc = fb.ins().iconst(types::I8, 48);
+    fb.ins().store(MemFlags::new(), zc, cur0, 0);
+    cur = fb.ins().select(was_zero, cur0, cur);
+    let cm = fb.ins().iadd_imm(cur, -1);
+    let minus = fb.ins().iconst(types::I8, 45);
+    fb.ins().store(MemFlags::new(), minus, cm, 0);
+    let start = fb.ins().select(neg, cm, cur);
+    let len = fb.ins().isub(end, start);
+    emit_memcpy(fb, out, start, len);
+    let nul_at = fb.ins().iadd(out, len);
+    let z8 = fb.ins().iconst(types::I8, 0);
+    fb.ins().store(MemFlags::new(), z8, nul_at, 0);
+    len
+}
+
+/// parse an i64 decimal from a NUL-terminated string (0 on invalid/empty).
+fn emit_parse_i64(fb: &mut FunctionBuilder, s: ir::Value) -> ir::Value {
+    let zero = fb.ins().iconst(types::I64, 0);
+    let ten = fb.ins().iconst(types::I64, 10);
+    let head = fb.create_block();
+    let done = fb.create_block();
+    fb.append_block_param(head, types::I64);
+    fb.append_block_param(head, types::I64);
+    fb.append_block_param(done, types::I64);
+    fb.ins().jump(head, &[s, zero]);
+    fb.switch_to_block(head);
+    let p = fb.block_params(head)[0];
+    let acc = fb.block_params(head)[1];
+    let ch = fb.ins().load(types::I8, MemFlags::new(), p, 0);
+    let ch64 = fb.ins().uextend(types::I64, ch);
+    let is_digit = fb.ins().icmp_imm(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, ch64, 48);
+    let is_digit2 = fb.ins().icmp_imm(ir::condcodes::IntCC::UnsignedLessThanOrEqual, ch64, 57);
+    let ok = fb.ins().band(is_digit, is_digit2);
+    let body = fb.create_block();
+    fb.ins().brif(ok, body, &[], done, &[acc]);
+    fb.switch_to_block(body);
+    let d = fb.ins().iadd_imm(ch64, -48);
+    let nacc = fb.ins().imul(acc, ten);
+    let nacc2 = fb.ins().iadd(nacc, d);
+    let p1 = fb.ins().iadd_imm(p, 1);
+    fb.ins().jump(head, &[p1, nacc2]);
+    fb.switch_to_block(done);
+    fb.block_params(done)[0]
 }

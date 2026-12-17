@@ -27,6 +27,7 @@ use easy_lang_ir::Program;
 pub mod backend_common;
 pub mod ssa_native;
 pub mod mir_native;
+pub mod mir_wasm;
 pub mod ssa_wasm;
 
 /// Native backend: SSA → cranelift → x86-64 machine code, framed as an ELF.
@@ -95,6 +96,16 @@ impl Backend for WasmSsaBackend {
         else { Some(alloc::format!("ssa-wasm32: program uses instructions outside the wasm subset")) }
     }
     fn compile(&self, program: &Program) -> Result<Vec<u8>, String> {
+        // MIR pipeline first; fall back to the legacy SSA->wasm lowering for constructs the MIR
+        // layer does not yet cover.
+        if let Ok(m) = easy_lang_mir::lower_program(program) {
+            if easy_lang_mir::verify_program(&m).is_ok() {
+                let m = easy_lang_mir::optimize(m);
+                if let Ok(w) = crate::mir_wasm::compile_wasm(&m) {
+                    return Ok(w);
+                }
+            }
+        }
         crate::ssa_wasm::SsaWasmBackend.compile_ssa(program)
     }
 }

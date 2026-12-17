@@ -1,0 +1,705 @@
+//! A small **runtime library written in MIR** (rtlib).
+//!
+//! Rather than each target backend hand-implementing every collection operation, the lowering
+//! links these MIR functions into the program when a program uses a runtime op that can be
+//! expressed with the base MIR subset (`Alloc`, `Load`, `Store`, `Gep`, `Bin`, `Cmp`, `Br`, `Call`).
+//! Every backend that supports the base subset automatically gets lists and dicts — the runtime
+//! is target-independent by construction.
+//!
+//! Layouts (all i64 words, little-endian, zero-initialised by `Rt::Alloc`):
+//!   * list: 24-byte header `[len @0][cap @8][data_ptr @16]`; `data` is `cap` i64 words.
+//!   * dict: 16-byte header `[count @0][entries_ptr @8]`; entries are `count` pairs `[k, v]`
+//!     stored linearly (linear scan; small maps).
+
+use crate::ir::*;
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+pub const LIST_NEW: &str = "__rt_list_new";
+pub const LIST_PUSH: &str = "__rt_list_push";
+pub const LIST_GET: &str = "__rt_list_get";
+pub const LIST_SET: &str = "__rt_list_set";
+pub const LIST_LEN: &str = "__rt_list_len";
+pub const LIST_CONCAT: &str = "__rt_list_concat";
+pub const DICT_NEW: &str = "__rt_dict_new";
+pub const DICT_SET: &str = "__rt_dict_set";
+pub const DICT_GET: &str = "__rt_dict_get";
+pub const DICT_GET_OR: &str = "__rt_dict_get_or";
+pub const DICT_REMOVE: &str = "__rt_dict_remove";
+pub const DICT_LEN: &str = "__rt_dict_len";
+
+/// Build the rtlib functions the program needs, append them to `p.funcs`, and rewrite
+/// `Call(Runtime(List*/Dict*))` to `Call(Direct(fid))`.
+pub fn link_rtlib(p: &mut MProgram) {
+    let mut used = BTreeMap::new();
+    for f in &p.funcs {
+        for b in &f.blocks {
+            for i in &b.insts {
+                if let MInst::Call { callee: Callee::Runtime(rt), .. } = i {
+                    if let Some(name) = rt_name(*rt) {
+                        used.insert(name, *rt);
+                    }
+                }
+            }
+        }
+    }
+    if used.is_empty() {
+        return;
+    }
+    let need_list = used.keys().any(|n| n.starts_with("__rt_list"));
+    let need_dict = used.keys().any(|n| n.starts_with("__rt_dict"));
+
+    let mut names: BTreeMap<&'static str, FuncId> = BTreeMap::new();
+    let base = p.funcs.len() as FuncId;
+    if need_list {
+        let fs = [list_new(), list_push(), list_get(), list_set(), list_len(), list_concat()];
+        let ns = [LIST_NEW, LIST_PUSH, LIST_GET, LIST_SET, LIST_LEN, LIST_CONCAT];
+        for (f, n) in fs.into_iter().zip(ns) {
+            names.insert(n, p.funcs.len() as FuncId);
+            p.funcs.push(f);
+        }
+    }
+    if need_dict {
+        let fs = [dict_new(), dict_set(), dict_get(), dict_get_or(), dict_remove(), dict_len()];
+        let ns = [DICT_NEW, DICT_SET, DICT_GET, DICT_GET_OR, DICT_REMOVE, DICT_LEN];
+        for (f, n) in fs.into_iter().zip(ns) {
+            names.insert(n, p.funcs.len() as FuncId);
+            p.funcs.push(f);
+        }
+    }
+    // rtlib emits calls between its own functions using ids relative to the rtlib base; fix them up.
+    let rtlib_count = p.funcs.len() as FuncId - base;
+    for fi in base as usize..p.funcs.len() {
+        for b in &mut p.funcs[fi].blocks {
+            for i in &mut b.insts {
+                if let MInst::Call { callee: Callee::Direct(t), .. } = i {
+                    if *t < rtlib_count {
+                        *t += base;
+                    }
+                }
+            }
+        }
+    }
+    let n = p.funcs.len();
+    for fi in 0..n {
+        for b in &mut p.funcs[fi].blocks {
+            for i in &mut b.insts {
+                if let MInst::Call { callee, .. } = i {
+                    if let Callee::Runtime(rt) = callee {
+                        if let Some(name) = rt_name(*rt) {
+                            if let Some(&fid) = names.get(name) {
+                                *callee = Callee::Direct(fid);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn rt_name(rt: Rt) -> Option<&'static str> {
+    Some(match rt {
+        Rt::ListNew => LIST_NEW,
+        Rt::ListPush => LIST_PUSH,
+        Rt::ListGet => LIST_GET,
+        Rt::ListSet => LIST_SET,
+        Rt::ListLen => LIST_LEN,
+        Rt::ListConcat => LIST_CONCAT,
+        Rt::DictNew => DICT_NEW,
+        Rt::DictSet => DICT_SET,
+        Rt::DictGet => DICT_GET,
+        Rt::DictGetOr => DICT_GET_OR,
+        Rt::DictRemove => DICT_REMOVE,
+        Rt::DictLen => DICT_LEN,
+        _ => return None,
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// builder
+// ---------------------------------------------------------------------------------------------
+
+struct B {
+    f: MFunc,
+    cur: BlockId,
+}
+
+impl B {
+    fn new(name: &str, params: &[MTy], ret: MTy) -> Self {
+        let mut f = MFunc {
+            name: String::from(name),
+            param_tys: params.to_vec(),
+            ret_ty: ret,
+            regs: Vec::new(),
+            blocks: Vec::new(),
+        };
+        let mut pregs = Vec::new();
+        for t in params {
+            pregs.push(f.new_reg(*t));
+        }
+        f.blocks.push(MBlock { params: pregs, insts: Vec::new(), term: MTerm::Unreachable });
+        B { f, cur: 0 }
+    }
+    fn r(&self, i: VReg) -> VReg {
+        i
+    }
+    fn reg(&mut self, t: MTy) -> VReg {
+        self.f.new_reg(t)
+    }
+    fn c64(&mut self, v: i64) -> VReg {
+        let r = self.reg(MTy::I64);
+        self.emit(MInst::Const { dst: r, ty: MTy::I64, val: v });
+        r
+    }
+    fn emit(&mut self, ins: MInst) {
+        let i = self.cur as usize;
+        self.f.blocks[i].insts.push(ins);
+    }
+    fn block(&mut self, param_tys: &[MTy]) -> (BlockId, Vec<VReg>) {
+        let b = self.f.blocks.len() as BlockId;
+        let mut ps = Vec::new();
+        for t in param_tys {
+            ps.push(self.f.new_reg(*t));
+        }
+        self.f.blocks.push(MBlock { params: ps.clone(), insts: Vec::new(), term: MTerm::Unreachable });
+        (b, ps)
+    }
+    fn switch(&mut self, b: BlockId) {
+        self.cur = b;
+    }
+    fn jmp(&mut self, t: BlockId) {
+        let i = self.cur as usize;
+        self.f.blocks[i].term = MTerm::Jmp { target: t, args: Vec::new() };
+    }
+    fn jmp_arg(&mut self, t: BlockId, args: Vec<VReg>) {
+        let i = self.cur as usize;
+        self.f.blocks[i].term = MTerm::Jmp { target: t, args };
+    }
+    fn br(&mut self, cond: VReg, t: BlockId, f: BlockId) {
+        let i = self.cur as usize;
+        self.f.blocks[i].term = MTerm::Br { cond, t, targs: Vec::new(), f, fargs: Vec::new() };
+    }
+    fn br_arg(&mut self, cond: VReg, t: BlockId, targs: Vec<VReg>, f: BlockId, fargs: Vec<VReg>) {
+        let i = self.cur as usize;
+        self.f.blocks[i].term = MTerm::Br { cond, t, targs, f, fargs };
+    }
+    fn ret(&mut self, v: VReg) {
+        let i = self.cur as usize;
+        self.f.blocks[i].term = MTerm::Ret { val: v };
+    }
+    fn cmp(&mut self, pred: MCmp, a: VReg, b: VReg) -> VReg {
+        let d = self.reg(MTy::I8);
+        self.emit(MInst::Cmp { dst: d, pred, ty: MTy::I64, a, b });
+        d
+    }
+    fn cmp8(&mut self, pred: MCmp, a: VReg, b: VReg) -> VReg {
+        let d = self.reg(MTy::I8);
+        self.emit(MInst::Cmp { dst: d, pred, ty: MTy::I8, a, b });
+        d
+    }
+    fn bin(&mut self, op: MBin, a: VReg, b: VReg) -> VReg {
+        let d = self.reg(MTy::I64);
+        self.emit(MInst::Bin { dst: d, op, ty: MTy::I64, a, b });
+        d
+    }
+    fn bin8(&mut self, op: MBin, a: VReg, b: VReg) -> VReg {
+        let d = self.reg(MTy::I8);
+        self.emit(MInst::Bin { dst: d, op, ty: MTy::I8, a, b });
+        d
+    }
+    fn c8(&mut self, v: i64) -> VReg {
+        let r = self.reg(MTy::I8);
+        self.emit(MInst::Const { dst: r, ty: MTy::I8, val: v });
+        r
+    }
+    fn select64(&mut self, c: VReg, a: VReg, b: VReg) -> VReg {
+        let d = self.reg(MTy::I64);
+        self.emit(MInst::Select { dst: d, ty: MTy::I64, cond: c, a, b });
+        d
+    }
+    fn load(&mut self, base: VReg, off: i64) -> VReg {
+        let p = self.reg(MTy::Ptr);
+        self.emit(MInst::Cast { dst: p, from: MTy::I64, to: MTy::Ptr, src: base });
+        let o = self.c64(off);
+        let a = self.reg(MTy::Ptr);
+        self.emit(MInst::Gep { dst: a, base: p, idx: o, scale: 8 });
+        let v = self.reg(MTy::I64);
+        self.emit(MInst::Load { dst: v, ty: MTy::I64, addr: a });
+        v
+    }
+    fn store(&mut self, base: VReg, off: i64, val: VReg) {
+        let p = self.reg(MTy::Ptr);
+        self.emit(MInst::Cast { dst: p, from: MTy::I64, to: MTy::Ptr, src: base });
+        let o = self.c64(off);
+        let a = self.reg(MTy::Ptr);
+        self.emit(MInst::Gep { dst: a, base: p, idx: o, scale: 8 });
+        self.emit(MInst::Store { ty: MTy::I64, addr: a, val });
+    }
+    fn load_idx(&mut self, base: VReg, idx: VReg) -> VReg {
+        let p = self.reg(MTy::Ptr);
+        self.emit(MInst::Cast { dst: p, from: MTy::I64, to: MTy::Ptr, src: base });
+        let a = self.reg(MTy::Ptr);
+        self.emit(MInst::Gep { dst: a, base: p, idx, scale: 8 });
+        let v = self.reg(MTy::I64);
+        self.emit(MInst::Load { dst: v, ty: MTy::I64, addr: a });
+        v
+    }
+    fn store_idx(&mut self, base: VReg, idx: VReg, val: VReg) {
+        let p = self.reg(MTy::Ptr);
+        self.emit(MInst::Cast { dst: p, from: MTy::I64, to: MTy::Ptr, src: base });
+        let a = self.reg(MTy::Ptr);
+        self.emit(MInst::Gep { dst: a, base: p, idx, scale: 8 });
+        self.emit(MInst::Store { ty: MTy::I64, addr: a, val });
+    }
+    fn call_rt(&mut self, rt: Rt, args: Vec<VReg>) -> VReg {
+        let (_, ret) = rt.sig();
+        let d = self.reg(ret.unwrap_or(MTy::Unit));
+        self.emit(MInst::Call { dst: Some(d), callee: Callee::Runtime(rt), args });
+        d
+    }
+    fn finish(self) -> MFunc {
+        self.f
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// list helpers
+// ---------------------------------------------------------------------------------------------
+
+fn list_new() -> MFunc {
+    let mut b = B::new(LIST_NEW, &[], MTy::I64);
+    let sz = b.c64(24);
+    let h = b.call_rt(Rt::Alloc, vec![sz]);
+    b.ret(h);
+    b.finish()
+}
+
+fn list_push() -> MFunc {
+    // (list, v) -> list
+    let mut b = B::new(LIST_PUSH, &[MTy::I64, MTy::I64], MTy::I64);
+    let (list, v) = (0, 1);
+    let len = b.load(list, 0);
+    let cap = b.load(list, 1);
+    let has_room = b.cmp(MCmp::LtS, len, cap);
+    let have = b.block(&[]).0;
+    let (grow, _) = b.block(&[]);
+    b.br(has_room, have, grow);
+
+    // grow: newcap = cap==0 ? 8 : cap*2; ndata = Alloc(newcap*8); copy len words
+    b.switch(grow);
+    let zero = b.c64(0);
+    let cap0 = b.cmp(MCmp::Eq, cap, zero);
+    let eight = b.c64(8);
+    let two = b.c64(2);
+    let dbl = b.bin(MBin::Mul, cap, two);
+    let ncap = b.select64(cap0, eight, dbl);
+    let nbytes = b.bin(MBin::Mul, ncap, eight);
+    let ndata = b.call_rt(Rt::Alloc, vec![nbytes]);
+    let old = b.load(list, 2);
+    // copy loop: i = 0; while i < len { ndata[i] = old[i]; i++ }
+    let i0 = b.c64(0);
+    let cl_ps = b.block(&[MTy::I64]); let ci = cl_ps.1[0]; let cl = cl_ps.0;
+    let cd = b.block(&[]).0;
+    b.jmp_arg(cl, vec![i0]);
+    b.switch(cl);
+    let cond2 = b.cmp(MCmp::LtS, ci, len);
+    let body = b.block(&[]).0;
+    b.br_arg(cond2, body, vec![], cd, vec![]);
+    b.switch(body);
+    let ov = b.load_idx(old, ci);
+    b.store_idx(ndata, ci, ov);
+    let one = b.c64(1);
+    let ci1 = b.bin(MBin::Add, ci, one);
+    b.jmp_arg(cl, vec![ci1]);
+    b.switch(cd);
+    b.store(list, 2, ndata);
+    b.store(list, 1, ncap);
+    b.jmp(have);
+
+    b.switch(have);
+    let len2 = b.load(list, 0);
+    let cap2 = b.load(list, 1);
+    let ok2 = b.cmp(MCmp::LtS, len2, cap2);
+    let push = b.block(&[]).0;
+    let done = b.block(&[]).0;
+    b.br(ok2, push, done);
+    b.switch(push);
+    let data = b.load(list, 2);
+    let len3 = b.load(list, 0);
+    b.store_idx(data, len3, v);
+    let one3 = b.c64(1);
+    let nlen = b.bin(MBin::Add, len3, one3);
+    b.store(list, 0, nlen);
+    b.ret(list);
+    b.switch(done);
+    b.ret(list);
+    b.finish()
+}
+
+fn list_get() -> MFunc {
+    // (list, idx0) -> i64 (0 if out of range)
+    let mut b = B::new(LIST_GET, &[MTy::I64, MTy::I64], MTy::I64);
+    let (list, idx) = (0, 1);
+    let len = b.load(list, 0);
+    let zero = b.c64(0);
+    let neg = b.cmp(MCmp::LtS, idx, zero);
+    let ge = b.cmp(MCmp::GeS, idx, len);
+    let oob = b.bin8(MBin::Or, neg, ge);
+    let bad = b.block(&[]).0;
+    let good = b.block(&[]).0;
+    b.br(oob, bad, good);
+    b.switch(bad);
+    b.ret(zero);
+    b.switch(good);
+    let data = b.load(list, 2);
+    let v = b.load_idx(data, idx);
+    b.ret(v);
+    b.finish()
+}
+
+fn list_set() -> MFunc {
+    // (list, idx0, v) -> list
+    let mut b = B::new(LIST_SET, &[MTy::I64, MTy::I64, MTy::I64], MTy::I64);
+    let (list, idx, v) = (0, 1, 2);
+    let len = b.load(list, 0);
+    let ge = b.cmp(MCmp::GeS, idx, len);
+    let inr = b.block(&[]).0;
+    let ext = b.block(&[]).0;
+    b.br(ge, ext, inr);
+    b.switch(inr);
+    let data = b.load(list, 2);
+    b.store_idx(data, idx, v);
+    b.ret(list);
+
+    // ext: while len <= idx: push 0 into list (grow capacity as needed). Use push loop counter.
+    b.switch(ext);
+    let el_ps = b.block(&[MTy::I64]); let k = el_ps.1[0]; let el = el_ps.0;
+    let ed = b.block(&[]).0;
+    b.jmp_arg(el, vec![len]);
+    b.switch(el);
+    let cond = b.cmp(MCmp::LeS, k, idx);
+    let eb = b.block(&[]).0;
+    b.br_arg(cond, eb, vec![], ed, vec![]);
+    b.switch(eb);
+    // push 0 at index k via direct capacity handling: if k >= cap grow
+    let cap = b.load(list, 1);
+    let need_grow = b.cmp(MCmp::GeS, k, cap);
+    let grow = b.block(&[]).0;
+    let after = b.block(&[]).0;
+    b.br(need_grow, grow, after);
+    b.switch(grow);
+    let zero = b.c64(0);
+    let is0 = b.cmp(MCmp::Eq, cap, zero);
+    let eight = b.c64(8);
+    let two = b.c64(2);
+    let dbl = b.bin(MBin::Mul, cap, two);
+    let ncap = b.select64(is0, eight, dbl);
+    let nbytes = b.bin(MBin::Mul, ncap, eight);
+    let ndata = b.call_rt(Rt::Alloc, vec![nbytes]);
+    let old = b.load(list, 2);
+    let i0 = b.c64(0);
+    let cl_ps = b.block(&[MTy::I64]); let ci = cl_ps.1[0]; let cl = cl_ps.0;
+    let cd = b.block(&[]).0;
+    b.jmp_arg(cl, vec![i0]);
+    b.switch(cl);
+    let c = b.cmp(MCmp::LtS, ci, k);
+    let cb = b.block(&[]).0;
+    b.br_arg(c, cb, vec![], cd, vec![]);
+    b.switch(cb);
+    let ov = b.load_idx(old, ci);
+    b.store_idx(ndata, ci, ov);
+    let one = b.c64(1);
+    let ci1 = b.bin(MBin::Add, ci, one);
+    b.jmp_arg(cl, vec![ci1]);
+    b.switch(cd);
+    b.store(list, 2, ndata);
+    b.store(list, 1, ncap);
+    b.jmp(after);
+    b.switch(after);
+    let data2 = b.load(list, 2);
+    let zero2 = b.c64(0);
+    b.store_idx(data2, k, zero2);
+    let one2 = b.c64(1);
+    let k1 = b.bin(MBin::Add, k, one2);
+    b.jmp_arg(el, vec![k1]);
+    b.switch(ed);
+    // after extension: len = idx+1 (the loop wrote through idx)
+    let idx1 = { let __t = b.c64(1); b.bin(MBin::Add, idx, __t) };
+    b.store(list, 0, idx1);
+    let data3 = b.load(list, 2);
+    b.store_idx(data3, idx, v);
+    b.ret(list);
+    b.finish()
+}
+
+fn list_len() -> MFunc {
+    let mut b = B::new(LIST_LEN, &[MTy::I64], MTy::I64);
+    let list = 0;
+    let zero = b.c64(0);
+    let isz = b.cmp(MCmp::Eq, list, zero);
+    let z = b.block(&[]).0;
+    let nz = b.block(&[]).0;
+    b.br(isz, z, nz);
+    b.switch(z);
+    b.ret(zero);
+    b.switch(nz);
+    let len = b.load(list, 0);
+    b.ret(len);
+    b.finish()
+}
+
+/// Emit a loop that appends every element of list `src` to list handle `dst`, returning the
+/// final list handle (it may change when push grows capacity). Thread `dst` and `i` through the
+/// loop block's params.
+fn push_all(b: &mut B, dst: VReg, src: VReg, push_fid: FuncId) -> VReg {
+    let n = b.load(src, 0);
+    let i0 = b.c64(0);
+    let loop_entry = b.block(&[]).0;
+    b.jmp(loop_entry);
+    b.switch(loop_entry);
+    let hl_ps = b.block(&[MTy::I64, MTy::I64]); let cur = hl_ps.1[0]; let i = hl_ps.1[1]; let hl = hl_ps.0;
+    let done_ps = b.block(&[MTy::I64]); let out = done_ps.1[0]; let done = done_ps.0;
+    b.jmp_arg(hl, vec![dst, i0]);
+    b.switch(hl);
+    let c = b.cmp(MCmp::LtS, i, n);
+    let body = b.block(&[]).0;
+    b.br_arg(c, body, vec![], done, vec![cur]);
+    b.switch(body);
+    let data = b.load(src, 2);
+    let v = b.load_idx(data, i);
+    let d = b.reg(MTy::I64);
+    b.emit(MInst::Call { dst: Some(d), callee: Callee::Direct(push_fid), args: vec![cur, v] });
+    let one = b.c64(1);
+    let i1 = b.bin(MBin::Add, i, one);
+    b.jmp_arg(hl, vec![d, i1]);
+    b.switch(done);
+    out
+}
+
+fn list_concat() -> MFunc {
+    // (a, b) -> new list
+    let mut b = B::new(LIST_CONCAT, &[MTy::I64, MTy::I64], MTy::I64);
+    let (a, bb) = (0, 1);
+    let sz = b.c64(24);
+    let out0 = b.call_rt(Rt::Alloc, vec![sz]);
+    let out1 = push_all(&mut b, out0, a, 1); // fid 1 = list_push (index within rtlib funcs)
+    let out2 = push_all(&mut b, out1, bb, 1);
+    b.ret(out2);
+    b.finish()
+}
+
+// ---------------------------------------------------------------------------------------------
+// dict helpers
+// ---------------------------------------------------------------------------------------------
+
+fn dict_new() -> MFunc {
+    let mut b = B::new(DICT_NEW, &[], MTy::I64);
+    let sz = b.c64(16);
+    let h = b.call_rt(Rt::Alloc, vec![sz]);
+    b.ret(h);
+    b.finish()
+}
+
+fn dict_set() -> MFunc {
+    let mut b = B::new(DICT_SET, &[MTy::I64, MTy::I64, MTy::I64], MTy::I64);
+    let (d, k, v) = (0, 1, 2);
+    let n = b.load(d, 0);
+    let entries = b.load(d, 1);
+    let i0 = b.c64(0);
+    let hl_ps = b.block(&[MTy::I64]); let i = hl_ps.1[0]; let hl = hl_ps.0;
+    let found_ps = b.block(&[MTy::I64]); let fi = found_ps.1[0]; let found = found_ps.0;
+    let miss = b.block(&[]).0;
+    b.jmp_arg(hl, vec![i0]);
+    b.switch(hl);
+    let c = b.cmp(MCmp::LtS, i, n);
+    let body = b.block(&[]).0;
+    b.br_arg(c, body, vec![], miss, vec![]);
+    b.switch(body);
+    let two = b.c64(2);
+    let idx2 = b.bin(MBin::Mul, i, two);
+    let key = b.load_idx(entries, idx2);
+    let eq = b.cmp(MCmp::Eq, key, k);
+    let one = b.c64(1);
+    let i1 = b.bin(MBin::Add, i, one);
+    b.br_arg(eq, found, vec![i], hl, vec![i1]);
+    // found: entries[fi*2+1] = v
+    b.switch(found);
+    let f2 = b.bin(MBin::Mul, fi, two);
+    let fv = b.bin(MBin::Add, f2, one);
+    let e2 = b.load(d, 1);
+    b.store_idx(e2, fv, v);
+    b.ret(d);
+    // miss: append pair at entries[n*2], entries[n*2+1]; need capacity — allocate new entries
+    // array of (n+1)*2 words each time (simple, correct).
+    b.switch(miss);
+    let n2 = b.load(d, 0);
+    let one2 = b.c64(1);
+    let n3 = b.bin(MBin::Add, n2, one2);
+    let two2 = b.c64(2);
+    let words = b.bin(MBin::Mul, n3, two2);
+    let bytes = { let __t = b.c64(8); b.bin(MBin::Mul, words, __t) };
+    let nent = b.call_rt(Rt::Alloc, vec![bytes]);
+    let old = b.load(d, 1);
+    // copy old 2*n words
+    let oldn = b.bin(MBin::Mul, n2, two2);
+    let j0 = b.c64(0);
+    let cl_ps = b.block(&[MTy::I64]); let j = cl_ps.1[0]; let cl = cl_ps.0;
+    let cd = b.block(&[]).0;
+    b.jmp_arg(cl, vec![j0]);
+    b.switch(cl);
+    let cc = b.cmp(MCmp::LtS, j, oldn);
+    let cb = b.block(&[]).0;
+    b.br_arg(cc, cb, vec![], cd, vec![]);
+    b.switch(cb);
+    let ov = b.load_idx(old, j);
+    b.store_idx(nent, j, ov);
+    let j1 = { let __t = b.c64(1); b.bin(MBin::Add, j, __t) };
+    b.jmp_arg(cl, vec![j1]);
+    b.switch(cd);
+    let kpos = b.bin(MBin::Mul, n2, two2);
+    b.store_idx(nent, kpos, k);
+    let vpos = { let __t = b.c64(1); b.bin(MBin::Add, kpos, __t) };
+    b.store_idx(nent, vpos, v);
+    b.store(d, 1, nent);
+    b.store(d, 0, n3);
+    b.ret(d);
+    b.finish()
+}
+
+fn dict_get() -> MFunc {
+    let mut b = B::new(DICT_GET, &[MTy::I64, MTy::I64], MTy::I64);
+    let (d, k) = (0, 1);
+    let z = b.c64(0);
+    let n = b.load(d, 0);
+    let entries = b.load(d, 1);
+    let i0 = b.c64(0);
+    let hl_ps = b.block(&[MTy::I64]); let i = hl_ps.1[0]; let hl = hl_ps.0;
+    let found_ps = b.block(&[MTy::I64]); let fv = found_ps.1[0]; let found = found_ps.0;
+    let miss = b.block(&[]).0;
+    b.jmp_arg(hl, vec![i0]);
+    b.switch(hl);
+    let c = b.cmp(MCmp::LtS, i, n);
+    let body = b.block(&[]).0;
+    b.br_arg(c, body, vec![], miss, vec![]);
+    b.switch(body);
+    let two = b.c64(2);
+    let idx2 = b.bin(MBin::Mul, i, two);
+    let key = b.load_idx(entries, idx2);
+    let eq = b.cmp(MCmp::Eq, key, k);
+    let one = b.c64(1);
+    let i1 = b.bin(MBin::Add, i, one);
+    let vpos = b.bin(MBin::Add, idx2, one);
+    let val = b.load_idx(entries, vpos);
+    b.br_arg(eq, found, vec![val], hl, vec![i1]);
+    b.switch(found);
+    b.ret(fv);
+    b.switch(miss);
+    b.ret(z);
+    b.finish()
+}
+
+fn dict_get_or() -> MFunc {
+    let mut b = B::new(DICT_GET_OR, &[MTy::I64, MTy::I64, MTy::I64], MTy::I64);
+    let (d, k, dflt) = (0, 1, 2);
+    let n = b.load(d, 0);
+    let entries = b.load(d, 1);
+    let i0 = b.c64(0);
+    let hl_ps = b.block(&[MTy::I64]); let i = hl_ps.1[0]; let hl = hl_ps.0;
+    let found_ps = b.block(&[MTy::I64]); let fv = found_ps.1[0]; let found = found_ps.0;
+    let miss = b.block(&[]).0;
+    b.jmp_arg(hl, vec![i0]);
+    b.switch(hl);
+    let c = b.cmp(MCmp::LtS, i, n);
+    let body = b.block(&[]).0;
+    b.br_arg(c, body, vec![], miss, vec![]);
+    b.switch(body);
+    let two = b.c64(2);
+    let idx2 = b.bin(MBin::Mul, i, two);
+    let key = b.load_idx(entries, idx2);
+    let eq = b.cmp(MCmp::Eq, key, k);
+    let one = b.c64(1);
+    let i1 = b.bin(MBin::Add, i, one);
+    let vpos = b.bin(MBin::Add, idx2, one);
+    let val = b.load_idx(entries, vpos);
+    b.br_arg(eq, found, vec![val], hl, vec![i1]);
+    b.switch(found);
+    b.ret(fv);
+    b.switch(miss);
+    b.ret(dflt);
+    b.finish()
+}
+
+fn dict_remove() -> MFunc {
+    // (d, k) -> d: on hit, shift pairs after it left by one pair, n--
+    let mut b = B::new(DICT_REMOVE, &[MTy::I64, MTy::I64], MTy::I64);
+    let (d, k) = (0, 1);
+    let n = b.load(d, 0);
+    let entries = b.load(d, 1);
+    let i0 = b.c64(0);
+    let hl_ps = b.block(&[MTy::I64]); let i = hl_ps.1[0]; let hl = hl_ps.0;
+    let found_ps = b.block(&[MTy::I64]); let fi = found_ps.1[0]; let found = found_ps.0;
+    let miss = b.block(&[]).0;
+    b.jmp_arg(hl, vec![i0]);
+    b.switch(hl);
+    let c = b.cmp(MCmp::LtS, i, n);
+    let body = b.block(&[]).0;
+    b.br_arg(c, body, vec![], miss, vec![]);
+    b.switch(body);
+    let two = b.c64(2);
+    let idx2 = b.bin(MBin::Mul, i, two);
+    let key = b.load_idx(entries, idx2);
+    let eq = b.cmp(MCmp::Eq, key, k);
+    let one = b.c64(1);
+    let i1 = b.bin(MBin::Add, i, one);
+    b.br_arg(eq, found, vec![i], hl, vec![i1]);
+    b.switch(miss);
+    b.ret(d);
+    // found: shift j from fi while j < n-1: entries[j*2..+2] = entries[(j+1)*2..+2]
+    b.switch(found);
+    let n2 = b.load(d, 0);
+    let one2 = b.c64(1);
+    let nm1 = b.bin(MBin::Sub, n2, one2);
+    let sl_ps = b.block(&[MTy::I64]); let j = sl_ps.1[0]; let sl = sl_ps.0;
+    let sd = b.block(&[]).0;
+    b.jmp_arg(sl, vec![fi]);
+    b.switch(sl);
+    let sc = b.cmp(MCmp::LtS, j, nm1);
+    let sb = b.block(&[]).0;
+    b.br_arg(sc, sb, vec![], sd, vec![]);
+    b.switch(sb);
+    let j2 = b.bin(MBin::Mul, j, two);
+    let jp = b.bin(MBin::Add, j, one2);
+    let jp2 = b.bin(MBin::Mul, jp, two);
+    let eind = b.load(d, 1);
+    let kk = b.load_idx(eind, jp2);
+    let jp2_1 = b.bin(MBin::Add, jp2, one2);
+    let vv = b.load_idx(eind, jp2_1);
+    b.store_idx(eind, j2, kk);
+    let j2_1 = b.bin(MBin::Add, j2, one2);
+    b.store_idx(eind, j2_1, vv);
+    let jj = b.bin(MBin::Add, j, one2);
+    b.jmp_arg(sl, vec![jj]);
+    b.switch(sd);
+    b.store(d, 0, nm1);
+    b.ret(d);
+    b.finish()
+}
+
+fn dict_len() -> MFunc {
+    let mut b = B::new(DICT_LEN, &[MTy::I64], MTy::I64);
+    let d = 0;
+    let zero = b.c64(0);
+    let isz = b.cmp(MCmp::Eq, d, zero);
+    let z = b.block(&[]).0;
+    let nz = b.block(&[]).0;
+    b.br(isz, z, nz);
+    b.switch(z);
+    b.ret(zero);
+    b.switch(nz);
+    let n = b.load(d, 0);
+    b.ret(n);
+    b.finish()
+}

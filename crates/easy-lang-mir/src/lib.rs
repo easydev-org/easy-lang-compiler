@@ -20,6 +20,7 @@ pub mod ir;
 pub mod lower;
 pub mod interp;
 pub mod opt;
+pub mod rtlib;
 pub mod verify;
 
 pub use ir::*;

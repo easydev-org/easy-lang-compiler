@@ -41,10 +41,14 @@ fn lower_program(p: &MProgram) -> Result<BeamModule, String> {
         state0.push(Form::Integer(0));
     }
     let entry_call = Form::CallLocal(format!("f{}__b0", p.entry), alloc::vec![Form::List(state0)]);
+    let init_arena = Form::CallRemote(String::from("erlang"), String::from("put"),
+        alloc::vec![Form::Atom(String::from("'arena'")), Form::EmptyMap]);
+    let init_top = Form::CallRemote(String::from("erlang"), String::from("put"),
+        alloc::vec![Form::Atom(String::from("'arenaTop'")), Form::Integer(1024)]);
     funcs.push(BeamFun {
         name: String::from("main"),
         arity: 0,
-        clauses: alloc::vec![Clause { params: Vec::new(), guards: Vec::new(), body: alloc::vec![entry_call] }],
+        clauses: alloc::vec![Clause { params: Vec::new(), guards: Vec::new(), body: alloc::vec![init_arena, init_top, entry_call] }],
     });
     Ok(BeamModule {
         name: String::from("easyprog"),
@@ -270,7 +274,7 @@ fn lower_inst(
                     alloc::vec![Form::Atom(String::from("'arenaTop'"))]);
                 let topn = Form::Case(Box::new(top), alloc::vec![
                     (Form::Atom(String::from("undefined")), alloc::vec![Form::Integer(1024)]),
-                    (Form::Var(String::from("T")), alloc::vec![Form::Var(String::from("T"))]),
+                    (Form::Var(format!("T_{}", dst.unwrap_or(0))), alloc::vec![Form::Var(format!("T_{}", dst.unwrap_or(0)))]),
                 ]);
                 let name = format!("__alloc_{}", dst.unwrap_or(0));
                 body.push(Form::Match(Box::new(Form::Var(name.clone())), Box::new(topn)));
@@ -317,10 +321,6 @@ fn lower_inst(
             let word = Form::BinOp(String::from("div"), Box::new(a), Box::new(Form::Integer(4)));
             let map = Form::CallRemote(String::from("erlang"), String::from("get"),
                 alloc::vec![Form::Atom(String::from("'arena'"))]);
-            let map = Form::Case(Box::new(map), alloc::vec![
-                (Form::Atom(String::from("undefined")), alloc::vec![Form::EmptyMap]),
-                (Form::Var(String::from("M")), alloc::vec![Form::Var(String::from("M"))]),
-            ]);
             let nm = Form::CallRemote(String::from("maps"), String::from("put"),
                 alloc::vec![word, vv, map]);
             body.push(Form::CallRemote(String::from("erlang"), String::from("put"),

@@ -149,54 +149,65 @@ fn fold_consts(f: &mut MFunc) -> bool {
 
 /// Replace occurrences of a `Copy` destination by its source (single-assignment SSA).
 fn propagate_copies(f: &mut MFunc) -> bool {
-    let mut copy: BTreeMap<VReg, VReg> = BTreeMap::new();
-    for b in &f.blocks {
-        for ins in &b.insts {
-            if let MInst::Copy { dst, src } = ins {
-                copy.insert(*dst, *src);
-            }
-        }
-    }
-    if copy.is_empty() { return false; }
-    // resolve chains
-    let resolve = |mut r: VReg, m: &BTreeMap<VReg, VReg>| -> VReg {
-        let mut guard = 0;
-        while let Some(&n) = m.get(&r) {
-            if n == r || guard > 64 { break; }
-            r = n; guard += 1;
-        }
-        r
-    };
+    // Copy substitution only when the source is defined *strictly earlier* than the copy in the
+    // same block (SSA order is per-block here), and never rewrite a block's own definition of a
+    // param that other blocks use. This avoids creating use-before-def cycles.
     let mut changed = false;
     for b in &mut f.blocks {
-        for ins in &mut b.insts {
-            // rewrite uses
-            let mut rw = |r: &mut VReg| { let n = resolve(*r, &copy); if n != *r { *r = n; changed = true; } };
-            match ins {
-                MInst::Copy { .. } | MInst::Const { .. } | MInst::AddrOf { .. } | MInst::FuncAddr { .. } | MInst::Safepoint { .. } => {}
-                MInst::Bin { a, b, .. } | MInst::Cmp { a, b, .. } => { rw(a); rw(b); }
-                MInst::UnOp { a, .. } => rw(a),
-                MInst::Cast { src, .. } => rw(src),
-                MInst::Select { cond, a, b, .. } => { rw(cond); rw(a); rw(b); }
-                MInst::Gep { base, idx, .. } => { rw(base); rw(idx); }
-                MInst::Load { addr, .. } => rw(addr),
-                MInst::Store { addr, val, .. } => { rw(addr); rw(val); }
-                MInst::Call { callee, args, .. } => {
-                    for a in args.iter_mut() { rw(a); }
-                    if let Callee::Indirect(fp) = callee { rw(fp); }
+        let mut local_copy: BTreeMap<VReg, VReg> = BTreeMap::new();
+        for idx in 0..b.insts.len() {
+            // rewrite uses in this instruction with copies known so far
+            {
+                let ins = &mut b.insts[idx];
+                let mut rw = |r: &mut VReg| {
+                    let mut cur = *r;
+                    let mut guard = 0;
+                    while let Some(&n) = local_copy.get(&cur) {
+                        if n == cur || guard > 64 { break; }
+                        cur = n; guard += 1;
+                    }
+                    if cur != *r { *r = cur; changed = true; }
+                };
+                match ins {
+                    MInst::Copy { .. } | MInst::Const { .. } | MInst::AddrOf { .. } | MInst::FuncAddr { .. } | MInst::Safepoint { .. } => {}
+                    MInst::Bin { a, b, .. } | MInst::Cmp { a, b, .. } => { rw(a); rw(b); }
+                    MInst::UnOp { a, .. } => rw(a),
+                    MInst::Cast { src, .. } => rw(src),
+                    MInst::Select { cond, a, b, .. } => { rw(cond); rw(a); rw(b); }
+                    MInst::Gep { base, idx, .. } => { rw(base); rw(idx); }
+                    MInst::Load { addr, .. } => rw(addr),
+                    MInst::Store { addr, val, .. } => { rw(addr); rw(val); }
+                    MInst::Call { callee, args, .. } => {
+                        for a in args.iter_mut() { rw(a); }
+                        if let Callee::Indirect(fp) = callee { rw(fp); }
+                    }
+                }
+            }
+            // record a copy defined here (after rewriting its source)
+            if let MInst::Copy { dst, src } = b.insts[idx] {
+                if dst != src {
+                    local_copy.insert(dst, src);
                 }
             }
         }
-        let mut trw = |r: &mut VReg| { let n = resolve(*r, &copy); if n != *r { *r = n; changed = true; } };
+        // terminator uses: copies in this block are valid for the terminator
+        let mut rw = |r: &mut VReg| {
+            let mut cur = *r;
+            let mut guard = 0;
+            while let Some(&n) = local_copy.get(&cur) {
+                if n == cur || guard > 64 { break; }
+                cur = n; guard += 1;
+            }
+            if cur != *r { *r = cur; changed = true; }
+        };
         match &mut b.term {
-            MTerm::Jmp { args, .. } => args.iter_mut().for_each(|r| trw(r)),
-            MTerm::Br { cond, targs, fargs, .. } => { trw(cond); targs.iter_mut().for_each(|r| trw(r)); fargs.iter_mut().for_each(|r| trw(r)); }
-            MTerm::Ret { val } => trw(val),
+            MTerm::Jmp { args, .. } => args.iter_mut().for_each(|r| rw(r)),
+            MTerm::Br { cond, targs, fargs, .. } => { rw(cond); targs.iter_mut().for_each(|r| rw(r)); fargs.iter_mut().for_each(|r| rw(r)); }
+            MTerm::Ret { val } => rw(val),
             MTerm::Unreachable => {}
         }
     }
-    // drop the now-unused Copy instructions (their dst is no longer referenced unless it was itself
-    // still used in a non-copy position; only drop if dst unused globally).
+    // drop Copy instructions whose dst is now unused
     let mut used: BTreeSet<VReg> = BTreeSet::new();
     for b in &f.blocks {
         for ins in &b.insts { for u in ins.uses() { used.insert(u); } }

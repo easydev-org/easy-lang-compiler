@@ -58,7 +58,11 @@ pub fn lower_program(p: &hir::Program) -> Result<MProgram, String> {
         funcs.push(mf);
     }
     let entry = p.funcs.iter().position(|f| f.name == "main").unwrap_or(0) as FuncId;
-    Ok(MProgram { globals, funcs, entry })
+    let mut prog = MProgram { globals, funcs, entry };
+    // Link the MIR-written runtime library (lists/dicts) into the program when used, rewriting
+    // Call(Runtime(List*/Dict*)) to direct calls.
+    crate::rtlib::link_rtlib(&mut prog);
+    Ok(prog)
 }
 
 fn push_field(v: &mut alloc::vec::Vec<String>, name: &str) {

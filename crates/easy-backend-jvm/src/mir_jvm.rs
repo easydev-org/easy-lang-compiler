@@ -76,10 +76,13 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
     let mut cc: Vec<JOp> = Vec::new();
     if uses_mem {
         static_fields.push((String::from("arena"), String::from("[I")));
+        static_fields.push((String::from("arena8"), String::from("[J")));
         static_fields.push((String::from("arenaTop"), String::from("J")));
         cc.push(JOp::Const(16 * 1024 * 1024)); cc.push(JOp::L2I); cc.push(JOp::NewArrayInt);
         cc.push(JOp::PutStatic(String::from(CLASS), String::from("arena"), String::from("[I")));
-        cc.push(JOp::Const(0));
+        cc.push(JOp::Const(4 * 1024 * 1024)); cc.push(JOp::L2I); cc.push(JOp::NewArrayLong);
+        cc.push(JOp::PutStatic(String::from(CLASS), String::from("arena8"), String::from("[J")));
+        cc.push(JOp::Const(16));
         cc.push(JOp::PutStatic(String::from(CLASS), String::from("arenaTop"), String::from("J")));
     }
     if uses_str {
@@ -574,31 +577,47 @@ fn lower_inst(
             code.push(JOp::Store(sl(*dst)));
         }
         MInst::Load { dst, ty, addr } => {
-            // Load from the int[] arena at byte offset `addr` (arena index = addr >> 2).
-            if !matches!(cty(*ty), MTy::I32 | MTy::I8 | MTy::I16) {
-                return Err(String::from("mir-jvm: Load only supports 32-bit elements (fallback)"));
-            }
-            code.push(JOp::GetStatic(String::from(CLASS), String::from("arena"), String::from("[I")));
-            code.push(JOp::Load(sl(*addr)));
-            code.push(JOp::Const(2)); code.push(JOp::L2I); code.push(JOp::LShr); code.push(JOp::L2I);
-            code.push(JOp::IALoad);
-            match rty[*dst as usize] {
-                MTy::I32 | MTy::I8 | MTy::I16 => code.push(JOp::IStore(sl(*dst))),
-                _ => { code.push(JOp::I2L); code.push(JOp::Store(sl(*dst))); }
+            if matches!(cty(*ty), MTy::I32 | MTy::I8 | MTy::I16) {
+                code.push(JOp::GetStatic(String::from(CLASS), String::from("arena"), String::from("[I")));
+                code.push(JOp::Load(sl(*addr)));
+                code.push(JOp::Const(2)); code.push(JOp::L2I); code.push(JOp::LShr); code.push(JOp::L2I);
+                code.push(JOp::IALoad);
+                match rty[*dst as usize] {
+                    MTy::I32 | MTy::I8 | MTy::I16 => code.push(JOp::IStore(sl(*dst))),
+                    _ => { code.push(JOp::I2L); code.push(JOp::Store(sl(*dst))); }
+                }
+            } else {
+                // 64-bit elements: arena8 at byte offset >> 3 (long[]).
+                code.push(JOp::GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")));
+                code.push(JOp::Load(sl(*addr)));
+                code.push(JOp::Const(3)); code.push(JOp::L2I); code.push(JOp::LShr); code.push(JOp::L2I);
+                code.push(JOp::Laload);
+                match rty[*dst as usize] {
+                    MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::L2I); code.push(JOp::IStore(sl(*dst))); }
+                    _ => code.push(JOp::Store(sl(*dst))),
+                }
             }
         }
         MInst::Store { ty, addr, val } => {
-            if !matches!(cty(*ty), MTy::I32 | MTy::I8 | MTy::I16) {
-                return Err(String::from("mir-jvm: Store only supports 32-bit elements (fallback)"));
+            if matches!(cty(*ty), MTy::I32 | MTy::I8 | MTy::I16) {
+                code.push(JOp::GetStatic(String::from(CLASS), String::from("arena"), String::from("[I")));
+                code.push(JOp::Load(sl(*addr)));
+                code.push(JOp::Const(2)); code.push(JOp::L2I); code.push(JOp::LShr); code.push(JOp::L2I);
+                match rty[*val as usize] {
+                    MTy::I32 | MTy::I8 | MTy::I16 => code.push(JOp::ILoad(sl(*val))),
+                    _ => { code.push(JOp::Load(sl(*val))); code.push(JOp::L2I); }
+                }
+                code.push(JOp::IAStore);
+            } else {
+                code.push(JOp::GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")));
+                code.push(JOp::Load(sl(*addr)));
+                code.push(JOp::Const(3)); code.push(JOp::L2I); code.push(JOp::LShr); code.push(JOp::L2I);
+                match rty[*val as usize] {
+                    MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::ILoad(sl(*val))); code.push(JOp::I2L); }
+                    _ => code.push(JOp::Load(sl(*val))),
+                }
+                code.push(JOp::Lastore);
             }
-            code.push(JOp::GetStatic(String::from(CLASS), String::from("arena"), String::from("[I")));
-            code.push(JOp::Load(sl(*addr)));
-            code.push(JOp::Const(2)); code.push(JOp::L2I); code.push(JOp::LShr); code.push(JOp::L2I);
-            match rty[*val as usize] {
-                MTy::I32 | MTy::I8 | MTy::I16 => code.push(JOp::ILoad(sl(*val))),
-                _ => { code.push(JOp::Load(sl(*val))); code.push(JOp::L2I); }
-            }
-            code.push(JOp::IAStore);
         }
         MInst::AddrOf { dst, global } => {
             // string handle = the global's slot index in strtab

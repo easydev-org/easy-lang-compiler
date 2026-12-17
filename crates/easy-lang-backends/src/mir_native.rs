@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 
 use cranelift_codegen::ir::{self, AbiParam, InstBuilder, MemFlags, Signature, UserFuncName, types};
 use cranelift_codegen::isa::CallConv;
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 
 use easy_lang_mir::ir::*;
 
@@ -218,44 +218,46 @@ fn compile_one(
     }
     fb.append_block_params_for_function_params(blocks[0]);
 
-    // reg -> cranelift value
-    let mut regval: BTreeMap<u32, ir::Value> = BTreeMap::new();
+    // Every MIR register is a cranelift `Variable`; cranelift builds SSA (one def per block in
+    // MIR, block ordering is arbitrary). `new_var` for each register with its type.
+    let vars: Vec<Variable> = (0..f.regs.len())
+        .map(|r| {
+            let t = cty(f.regs[r]);
+            fb.declare_var(make_var(r as u32), t);
+            make_var(r as u32)
+        })
+        .collect();
+    let _ = vars;
 
+    // Helper closures: def/unuse are inlined per site.
     for (bi, b) in f.blocks.iter().enumerate() {
         let cb = blocks[bi];
         fb.switch_to_block(cb);
-        if bi == 0 {
-            let cbp = fb.block_params(cb).to_vec();
-            for (pr, v) in b.params.iter().zip(cbp.iter()) {
-                regval.insert(*pr, *v);
-            }
-        } else {
-            let cbp = fb.block_params(cb).to_vec();
-            for (pr, v) in b.params.iter().zip(cbp.iter()) {
-                regval.insert(*pr, *v);
-            }
+        let cbp = fb.block_params(cb).to_vec();
+        for (pr, v) in b.params.iter().zip(cbp.iter()) {
+            fb.def_var(make_var(*pr as u32), *v);
         }
         for ins in &b.insts {
-            lower_inst(&mut fb, ins, f, p, &funcrefs, sys, gaddr, data_va, &mut regval)?;
+            lower_inst(&mut fb, ins, f, p, &funcrefs, sys, gaddr, data_va)?;
         }
         // terminator
         match &b.term {
             MTerm::Jmp { target, args } => {
-                let a = lower_args(&regval, args);
+                let a = lower_args(&mut fb, args);
                 fb.ins().jump(blocks[*target as usize], &a);
             }
             MTerm::Br { cond, t, targs, f: fb_, fargs } => {
-                let c = get(&regval, *cond)?;
+                let c = fb.use_var(make_var(*cond as u32));
                 let c8 = if fb.func.dfg.value_type(c) == types::I8 { c } else { fb.ins().ireduce(types::I8, c) };
-                let ta = lower_args(&regval, targs);
-                let fa = lower_args(&regval, fargs);
+                let ta = lower_args(&mut fb, targs);
+                let fa = lower_args(&mut fb, fargs);
                 fb.ins().brif(c8, blocks[*t as usize], &ta, blocks[*fb_ as usize], &fa);
             }
             MTerm::Ret { val } => {
                 if f.ret_ty == MTy::Unit {
                     fb.ins().return_(&[]);
                 } else {
-                    let v = get(&regval, *val)?;
+                    let v = fb.use_var(make_var(*val as u32));
                     let v = coerce_cranelift(&mut fb, v, f.ret_ty);
                     fb.ins().return_(&[v]);
                 }
@@ -298,12 +300,16 @@ fn compile_one(
     Ok(CompiledFn { bytes, call_fixups, abs_fixups })
 }
 
-fn get(regval: &BTreeMap<u32, ir::Value>, r: VReg) -> Result<ir::Value, String> {
-    regval.get(&r).copied().ok_or_else(|| format!("mir-native: reg {} not yet defined", r))
+fn make_var(r: u32) -> Variable {
+    Variable::from_u32(r)
 }
 
-fn lower_args(regval: &BTreeMap<u32, ir::Value>, args: &[VReg]) -> Vec<ir::Value> {
-    args.iter().filter_map(|a| regval.get(a).copied()).collect()
+fn get(fb: &mut FunctionBuilder, r: VReg) -> Result<ir::Value, String> {
+    Ok(fb.use_var(make_var(r as u32)))
+}
+
+fn lower_args(fb: &mut FunctionBuilder, args: &[VReg]) -> Vec<ir::Value> {
+    args.iter().map(|&a| fb.use_var(make_var(a as u32))).collect()
 }
 
 fn coerce_cranelift(fb: &mut FunctionBuilder, v: ir::Value, t: MTy) -> ir::Value {
@@ -319,6 +325,10 @@ fn coerce_cranelift(fb: &mut FunctionBuilder, v: ir::Value, t: MTy) -> ir::Value
     }
 }
 
+fn def(fb: &mut FunctionBuilder, r: VReg, v: ir::Value) {
+    fb.def_var(make_var(r as u32), v);
+}
+
 fn lower_inst(
     fb: &mut FunctionBuilder,
     ins: &MInst,
@@ -328,9 +338,7 @@ fn lower_inst(
     sys: ir::FuncRef,
     gaddr: &BTreeMap<u32, u64>,
     data_va: u64,
-    out: &mut BTreeMap<u32, ir::Value>,
 ) -> Result<(), String> {
-    let regval: &BTreeMap<u32, ir::Value> = out;
     match ins {
         MInst::Const { dst, ty, val } => {
             let v = match ty {
@@ -342,14 +350,14 @@ fn lower_inst(
                     if w == types::I64 { x } else { fb.ins().ireduce(w, x) }
                 }
             };
-            out.insert(*dst, v);
+            def(fb, *dst, v);
         }
         MInst::Copy { dst, src } => {
-            let v = get(regval, *src)?;
-            out.insert(*dst, v);
+            let v = get(fb, *src)?;
+            def(fb, *dst, v);
         }
         MInst::UnOp { dst, op, ty, a } => {
-            let av = get(regval, *a)?;
+            let av = get(fb, *a)?;
             let v = match op {
                 MUn::Neg => if ty.is_float() { fb.ins().fneg(av) } else { fb.ins().ineg(av) },
                 MUn::Not => {
@@ -358,11 +366,11 @@ fn lower_inst(
                     fb.ins().uextend(cty(*ty), eq)
                 }
             };
-            out.insert(*dst, v);
+            def(fb, *dst, v);
         }
         MInst::Bin { dst, op, ty, a, b } => {
-            let av = get(regval, *a)?;
-            let bv = get(regval, *b)?;
+            let av = get(fb, *a)?;
+            let bv = get(fb, *b)?;
             let v = if ty.is_float() {
                 match op {
                     MBin::Add => fb.ins().fadd(av, bv),
@@ -388,11 +396,11 @@ fn lower_inst(
                     MBin::ShrU => fb.ins().ushr(av, bv),
                 }
             };
-            out.insert(*dst, v);
+            def(fb, *dst, v);
         }
         MInst::Cmp { dst, pred, ty, a, b } => {
-            let av = get(regval, *a)?;
-            let bv = get(regval, *b)?;
+            let av = get(fb, *a)?;
+            let bv = get(fb, *b)?;
             let cc = match pred {
                 MCmp::Eq => ir::condcodes::IntCC::Equal,
                 MCmp::Ne => ir::condcodes::IntCC::NotEqual,
@@ -418,10 +426,10 @@ fn lower_inst(
             } else {
                 fb.ins().icmp(cc, av, bv)
             };
-            out.insert(*dst, c);
+            def(fb, *dst, c);
         }
         MInst::Cast { dst, from, to, src } => {
-            let sv = get(regval, *src)?;
+            let sv = get(fb, *src)?;
             let w = cty(*to);
             let v = if from.is_float() && to.is_int() {
                 fb.ins().fcvt_to_sint_sat(w, sv)
@@ -439,55 +447,55 @@ fn lower_inst(
                     fb.ins().sextend(w, sv)
                 }
             };
-            out.insert(*dst, v);
+            def(fb, *dst, v);
         }
         MInst::Select { dst, ty, cond, a, b } => {
-            let cv = get(regval, *cond)?;
+            let cv = get(fb, *cond)?;
             let c = if fb.func.dfg.value_type(cv) == types::I8 { cv } else { fb.ins().ireduce(types::I8, cv) };
-            let av = get(regval, *a)?;
-            let bv = get(regval, *b)?;
+            let av = get(fb, *a)?;
+            let bv = get(fb, *b)?;
             let _ = ty;
             let v = fb.ins().select(c, av, bv);
-            out.insert(*dst, v);
+            def(fb, *dst, v);
         }
         MInst::Gep { dst, base, idx, scale } => {
-            let b = get(regval, *base)?;
-            let i = get(regval, *idx)?;
+            let b = get(fb, *base)?;
+            let i = get(fb, *idx)?;
             let off = if *scale == 1 { i } else { fb.ins().imul_imm(i, *scale as i64) };
             let v = fb.ins().iadd(b, off);
-            out.insert(*dst, v);
+            def(fb, *dst, v);
         }
         MInst::Load { dst, ty, addr } => {
-            let a = get(regval, *addr)?;
+            let a = get(fb, *addr)?;
             let v = fb.ins().load(cty(*ty), MemFlags::new(), a, 0);
-            out.insert(*dst, v);
+            def(fb, *dst, v);
         }
         MInst::Store { ty, addr, val } => {
-            let a = get(regval, *addr)?;
-            let v = get(regval, *val)?;
+            let a = get(fb, *addr)?;
+            let v = get(fb, *val)?;
             fb.ins().store(MemFlags::new(), v, a, 0);
             let _ = ty;
         }
         MInst::AddrOf { dst, global } => {
             let va = *gaddr.get(global).ok_or_else(|| format!("addr_of global {} missing", global))?;
             let v = fb.ins().iconst(types::I64, va as i64);
-            out.insert(*dst, v);
+            def(fb, *dst, v);
         }
         MInst::FuncAddr { dst, func } => {
             // sentinel patched later: 0xAA00_0000_0000_0000 | index -> replaced by abs_fixup is more
             // work; use a cranelift `func_addr` via symbolic import instead.
             let fr = funcrefs[*func as usize];
             let v = fb.ins().func_addr(types::I64, fr);
-            out.insert(*dst, v);
+            def(fb, *dst, v);
         }
         MInst::Call { dst, callee, args } => {
-            let av: Vec<ir::Value> = args.iter().map(|&a| get(regval, a)).collect::<Result<_, _>>()?;
+            let av: Vec<ir::Value> = args.iter().map(|&a| get(fb, a)).collect::<Result<_, _>>()?;
             match callee {
                 Callee::Direct(fi) => {
                     let fr = funcrefs[*fi as usize];
                     let c = fb.ins().call(fr, &av);
                     if let Some(d) = dst {
-                        out.insert(*d, fb.inst_results(c)[0]);
+                        def(fb, *d, fb.inst_results(c)[0]);
                     }
                 }
                 Callee::Runtime(rt) => {
@@ -500,11 +508,11 @@ fn lower_inst(
                                 fb.ins().iconst(cty(r), 0)
                             }
                         };
-                        out.insert(*d, v);
+                        def(fb, *d, v);
                     }
                 }
                 Callee::Indirect(fp) => {
-                    let fptr = get(regval, *fp)?;
+                    let fptr = get(fb, *fp)?;
                     let gsig = {
                         let mut s = Signature::new(CallConv::SystemV);
                         for a in &av {
@@ -517,7 +525,7 @@ fn lower_inst(
                     };
                     let c = fb.ins().call_indirect(gsig, fptr, &av);
                     if let Some(d) = dst {
-                        out.insert(*d, fb.inst_results(c)[0]);
+                        def(fb, *d, fb.inst_results(c)[0]);
                     }
                 }
             }

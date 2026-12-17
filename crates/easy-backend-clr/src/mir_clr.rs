@@ -76,12 +76,16 @@ fn lower_program(p: &MProgram) -> Result<ClrAssembly, String> {
     let mut cc: Vec<CilOp> = Vec::new();
     if uses_mem {
         static_fields.push((String::from("arena"), String::from("int32[]")));
-        static_fields.push((String::from("arenaTop"), String::from("int32")));
-        // arena = new int32[8M]  (32 MiB) ; arenaTop = 1024
+        static_fields.push((String::from("arena8"), String::from("int64[]")));
+        static_fields.push((String::from("arenaTop"), String::from("int64")));
+        // arena = new int32[8M] ; arena8 = new int64[2M] ; arenaTop = 1024 (bytes, int64 so it can
+        // address beyond 2G)
         cc.push(CilOp::LdcI8(8 * 1024 * 1024)); cc.push(CilOp::ConvI4); cc.push(CilOp::NewarrI4);
         cc.push(CilOp::Stsfld(String::from("int32[] EasyProgram::arena")));
-        cc.push(CilOp::LdcI8(1024)); cc.push(CilOp::ConvI4);
-        cc.push(CilOp::Stsfld(String::from("int32 EasyProgram::arenaTop")));
+        cc.push(CilOp::LdcI8(2 * 1024 * 1024)); cc.push(CilOp::ConvI4); cc.push(CilOp::NewarrI8);
+        cc.push(CilOp::Stsfld(String::from("int64[] EasyProgram::arena8")));
+        cc.push(CilOp::LdcI8(1024));
+        cc.push(CilOp::Stsfld(String::from("int64 EasyProgram::arenaTop")));
     }
     if uses_str {
         // string handle = int64 index into a static string[] table (strtab).
@@ -391,33 +395,48 @@ fn lower_inst(
             code.push(CilOp::Stloc(lname(*dst)));
         }
         MInst::Load { dst, ty, addr } => {
-            // byte offset -> arena index = addr >> 2
-            if !matches!(w_of(*ty), W::I32) {
-                return Err(String::from("mir-clr: Load only supports 32-bit elements (fallback)"));
-            }
-            code.push(CilOp::Ldsfld(String::from("int32[] EasyProgram::arena")));
-            code.push(CilOp::Ldloc(lname(*addr)));
-            code.push(CilOp::LdcI4(2)); code.push(CilOp::Shr);
-            code.push(CilOp::ConvI4);
-            code.push(CilOp::LdelemI4);
-            if w(*dst) == W::I32 {
-                code.push(CilOp::Stloc(lname(*dst)));
+            if w_of(*ty) == W::I32 {
+                // byte offset -> arena index = addr >> 2 (addr is int64; shift count int32)
+                code.push(CilOp::Ldsfld(String::from("int32[] EasyProgram::arena")));
+                code.push(CilOp::Ldloc(lname(*addr)));
+                code.push(CilOp::LdcI4(2)); code.push(CilOp::Shr);
+                code.push(CilOp::ConvI4);
+                code.push(CilOp::LdelemI4);
+                if w(*dst) == W::I32 {
+                    code.push(CilOp::Stloc(lname(*dst)));
+                } else {
+                    code.push(CilOp::ConvI8);
+                    code.push(CilOp::Stloc(lname(*dst)));
+                }
             } else {
-                code.push(CilOp::ConvI8);
+                // 64-bit elements: arena8[addr >> 3]
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::arena8")));
+                code.push(CilOp::Ldloc(lname(*addr)));
+                code.push(CilOp::LdcI4(3)); code.push(CilOp::Shr);
+                code.push(CilOp::ConvI4);
+                code.push(CilOp::LdelemI8);
+                if w(*dst) == W::I32 { code.push(CilOp::ConvI4); }
                 code.push(CilOp::Stloc(lname(*dst)));
             }
         }
         MInst::Store { ty, addr, val } => {
-            if !matches!(w_of(*ty), W::I32) {
-                return Err(String::from("mir-clr: Store only supports 32-bit elements (fallback)"));
+            if w_of(*ty) == W::I32 {
+                code.push(CilOp::Ldsfld(String::from("int32[] EasyProgram::arena")));
+                code.push(CilOp::Ldloc(lname(*addr)));
+                code.push(CilOp::LdcI4(2)); code.push(CilOp::Shr);
+                code.push(CilOp::ConvI4);
+                code.push(CilOp::Ldloc(lname(*val)));
+                if w(*val) == W::I64 { code.push(CilOp::ConvI4); }
+                code.push(CilOp::StelemI4);
+            } else {
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::arena8")));
+                code.push(CilOp::Ldloc(lname(*addr)));
+                code.push(CilOp::LdcI4(3)); code.push(CilOp::Shr);
+                code.push(CilOp::ConvI4);
+                code.push(CilOp::Ldloc(lname(*val)));
+                if w(*val) == W::I32 { code.push(CilOp::ConvI8); }
+                code.push(CilOp::StelemI8);
             }
-            code.push(CilOp::Ldsfld(String::from("int32[] EasyProgram::arena")));
-            code.push(CilOp::Ldloc(lname(*addr)));
-            code.push(CilOp::LdcI4(2)); code.push(CilOp::Shr);
-            code.push(CilOp::ConvI4);
-            code.push(CilOp::Ldloc(lname(*val)));
-            if w(*val) == W::I64 { code.push(CilOp::ConvI4); }
-            code.push(CilOp::StelemI4);
         }
         MInst::AddrOf { dst, global } => {
             // string handle = global's slot index in strtab
@@ -467,19 +486,18 @@ fn lower_inst(
                 }
             }
             Callee::Runtime(Rt::Alloc) => {
-                // top = (arenaTop + 3) & ~3 ; arenaTop = top + size ; result = top
-                code.push(CilOp::Ldsfld(String::from("int32 EasyProgram::arenaTop")));
-                code.push(CilOp::LdcI4(3)); code.push(CilOp::Add);
-                code.push(CilOp::LdcI4(-4)); code.push(CilOp::And);
-                // duplicate top: store in a local scratch? we can recompute after updating.
-                // arenaTop = top + (int)args[0]
+                // top = (arenaTop + 7) & ~7 ; arenaTop = top + size ; result = top
+                // Stack: push top, dup (copies int64), add size, store arenaTop, keep top as result.
+                code.push(CilOp::Ldsfld(String::from("int64 EasyProgram::arenaTop")));
+                code.push(CilOp::LdcI8(7)); code.push(CilOp::Add);
+                code.push(CilOp::LdcI8(-8)); code.push(CilOp::And);
                 code.push(CilOp::Dup);
                 code.push(CilOp::Ldloc(lname(args[0])));
-                if w(args[0]) == W::I64 { code.push(CilOp::ConvI4); }
+                if w(args[0]) == W::I32 { code.push(CilOp::ConvI8); }
                 code.push(CilOp::Add);
-                code.push(CilOp::Stsfld(String::from("int32 EasyProgram::arenaTop")));
+                code.push(CilOp::Stsfld(String::from("int64 EasyProgram::arenaTop")));
                 if let Some(d) = dst {
-                    if w(*d) == W::I64 { code.push(CilOp::ConvI8); }
+                    if w(*d) == W::I32 { code.push(CilOp::ConvI4); }
                     code.push(CilOp::Stloc(lname(*d)));
                 } else {
                     code.push(CilOp::Pop);

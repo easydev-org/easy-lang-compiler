@@ -33,7 +33,7 @@ fn lower_program(p: &MProgram) -> Result<String, String> {
         })
     });
     if uses_mem {
-        out.push_str("const __arena = new Int32Array(16 * 1024 * 1024);\nlet __arenaTop = 0;\n");
+        out.push_str("const __arena = new Int32Array(16 * 1024 * 1024);\nlet __arenaTop = 16;\n");
     }
     // string globals: handle i (>= 0x40000000) -> JS string; literal globals are interned at id
     // 0x40000000+gid, runtime-created strings get increasing handles.

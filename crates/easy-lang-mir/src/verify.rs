@@ -53,9 +53,11 @@ pub fn verify_func(f: &MFunc, fi: usize, p: &MProgram) -> Result<(), String> {
         check_term(f, &b.term).map_err(|e| format!("block {} terminator: {}", bi, e))?;
     }
 
-    // Every successfully-typed register has a definition somewhere (common to all blocks; block
-    // params count as definitions and are defined at the entry of their block).
+    // Every register that is USED must have a definition somewhere (block params count as
+    // definitions). Registers that are never used need not be defined (HIR leaves dead scratch
+    // registers behind).
     let mut defined = alloc::vec![false; f.regs.len()];
+    let mut used = alloc::vec![false; f.regs.len()];
     for b in &f.blocks {
         for &pr in &b.params {
             defined[pr as usize] = true;
@@ -64,11 +66,17 @@ pub fn verify_func(f: &MFunc, fi: usize, p: &MProgram) -> Result<(), String> {
             if let Some(d) = ins.dst() {
                 defined[d as usize] = true;
             }
+            for u in ins.uses() {
+                if (u as usize) < used.len() { used[u as usize] = true; }
+            }
+        }
+        for u in b.term.uses() {
+            if (u as usize) < used.len() { used[u as usize] = true; }
         }
     }
-    for (r, is_def) in defined.iter().enumerate() {
-        if !is_def {
-            return Err(format!("register {} is never defined", r));
+    for (r, (&is_used, &is_def)) in used.iter().zip(defined.iter()).enumerate() {
+        if is_used && !is_def {
+            return Err(format!("register {} is used but never defined", r));
         }
     }
     Ok(())

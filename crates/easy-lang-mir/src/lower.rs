@@ -227,8 +227,9 @@ fn lower_inst(
         I::Copy(r, a) => {
             let src = *a as VReg;
             let ts = func.ty_of(src).ok_or_else(|| format!("copy src {} untyped", a))?;
-            let dst = dst_reg(func, *r, ts);
-            out.push(MInst::Copy { dst, src });
+            // Store into the HIR destination slot *r* (its declared MIR type), casting if the
+            // source width differs (e.g. a Copy that narrows i64 -> i32).
+            store_into(func, out, *r, src, ts);
         }
         I::Bin(r, op, a, b) => {
             let _ = f;
@@ -350,12 +351,15 @@ fn lower_inst(
                 let want = ptys.get(k).copied().unwrap_or(MTy::I64);
                 av.push(coerce(func, out, a as VReg, want));
             }
-            let dst = if ret == MTy::Unit {
-                None
+            // Call result goes into a typed temp, then into the HIR register slot (casting if the
+            // callee's declared return width differs from the HIR register's mapped type).
+            if ret == MTy::Unit {
+                out.push(MInst::Call { dst: None, callee: Callee::Direct(*fi as FuncId), args: av });
             } else {
-                Some(dst_reg(func, *r, ret))
-            };
-            out.push(MInst::Call { dst, callee: Callee::Direct(*fi as FuncId), args: av });
+                let tmp = func.new_reg(ret);
+                out.push(MInst::Call { dst: Some(tmp), callee: Callee::Direct(*fi as FuncId), args: av });
+                store_into(func, out, *r, tmp, ret);
+            }
         }
         I::CallExtern(r, name, args) => {
             let _ = (r, name, args);

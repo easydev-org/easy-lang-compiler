@@ -290,6 +290,23 @@ pub enum Rt {
     /// `found` is 0 when the cursor is past the end. Returns a 2-word tuple packed as `[found][val]`
     /// in a heap block (`I64` handle). Targets: implement with ListGet/ListLen.
     GenStep,
+    // ---- builtins expressed as MIR-written runtime helpers (rtlib) ----
+    /// `(list) -> I64` — sum of elements.
+    ListSum,
+    /// `(list) -> I64` — reversed copy.
+    ListReversed,
+    /// `(list) -> I64` — sorted copy (ascending, signed).
+    ListSorted,
+    /// `(list, v) -> I64` — 1 if present else 0.
+    ListContains,
+    /// `(list, v) -> I64` — first index or -1.
+    ListIndexOf,
+    /// `(start, end, step) -> I64` — list of integers from start while < end (step 1 or -1).
+    ListRange,
+    /// `(list) -> I64` — list of [i, v] pairs (i from 0).
+    ListEnumerate,
+    /// `(base, exp) -> I64` — integer power.
+    Pow,
 }
 
 impl Rt {
@@ -343,6 +360,10 @@ impl Rt {
             Rt::AggSet => (&[I64, I64, I64], Some(I64)),
             Rt::GenNew => (&[I64, I64, I64, I64, I64, I64, I64, I64], Some(I64)),
             Rt::GenStep => (&[I64, I64], Some(I64)),
+            Rt::ListSum | Rt::ListReversed | Rt::ListSorted | Rt::ListEnumerate => (&[I64], Some(I64)),
+            Rt::ListContains | Rt::ListIndexOf => (&[I64, I64], Some(I64)),
+            Rt::ListRange => (&[I64, I64, I64], Some(I64)),
+            Rt::Pow => (&[I64, I64], Some(I64)),
         }
     }
 }

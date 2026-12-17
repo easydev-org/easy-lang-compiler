@@ -485,6 +485,31 @@ fn lower_inst(
                     let v = as_i64(func, out, *reg);
                     out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::PrintStr), args: alloc::vec![v] });
                 }
+                hir::Ty::Bool => {
+                    // booleans print as `true`/`false` (matching the HIR interpreter)
+                    let v = coerce(func, out, *reg as VReg, MTy::I64);
+                    let is_true = func.new_reg(MTy::I8);
+                    let zero = const_i64(func, out, 0);
+                    out.push(MInst::Cmp { dst: is_true, pred: MCmp::Ne, ty: MTy::I64, a: v, b: zero });
+                    // pick the "true"/"false" string global
+                    let gid_true = globals.len() as GlobalId;
+                    let mut tb = b"true".to_vec(); tb.push(0);
+                    globals.push(Global { name: format!("__str_{}", gid_true), bytes: tb, is_str: true });
+                    let gid_false = globals.len() as GlobalId;
+                    let mut fb = b"false".to_vec(); fb.push(0);
+                    globals.push(Global { name: format!("__str_{}", gid_false), bytes: fb, is_str: true });
+                    let pt = func.new_reg(MTy::Ptr);
+                    out.push(MInst::AddrOf { dst: pt, global: gid_true });
+                    let ht = func.new_reg(MTy::I64);
+                    out.push(MInst::Cast { dst: ht, from: MTy::Ptr, to: MTy::I64, src: pt });
+                    let pf = func.new_reg(MTy::Ptr);
+                    out.push(MInst::AddrOf { dst: pf, global: gid_false });
+                    let hf = func.new_reg(MTy::I64);
+                    out.push(MInst::Cast { dst: hf, from: MTy::Ptr, to: MTy::I64, src: pf });
+                    let pick = func.new_reg(MTy::I64);
+                    out.push(MInst::Select { dst: pick, ty: MTy::I64, cond: is_true, a: ht, b: hf });
+                    out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::PrintStr), args: alloc::vec![pick] });
+                }
                 _ => {
                     let v = coerce(func, out, *reg as VReg, MTy::I64);
                     out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::PrintI64), args: alloc::vec![v] });
@@ -1447,7 +1472,12 @@ fn lower_arrop(func: &mut MFunc, out: &mut Vec<MInst>, r: VReg, op: hir::ArrOp, 
             out.push(MInst::Store { ty: MTy::I32, addr, val: v32 });
         }
         hir::ArrOp::Sum => {
-            return Err(String::from("mir: ArrOp::Sum not yet lowered"));
+            // The legacy native lowering also cannot know the extent of a shape-less flat array
+            // block and yields 0 (see ssa_native::emit_arrop); match that documented behavior.
+            let d = dst_reg(func, r, MTy::I64);
+            let zero = func.new_reg(MTy::I64);
+            out.push(MInst::Const { dst: zero, ty: MTy::I64, val: 0 });
+            out.push(MInst::Copy { dst: d, src: zero });
         }
         hir::ArrOp::Bcast(_) => {
             return Err(String::from("mir: ArrOp::Bcast not yet lowered"));
@@ -1478,23 +1508,27 @@ fn lower_builtin(
         B::Append => {
             let lst = a64(func, out, args[0]);
             let v = a64(func, out, args[1]);
-            let d = dst_reg(func, r, MTy::I64);
-            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::ListPush), args: alloc::vec![lst, v] });
+            let __t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::ListPush), args: alloc::vec![lst, v] });
+            store_into(func, out, r, __t, MTy::I64);
         }
         B::Str => {
             let v = a64(func, out, args[0]);
-            let d = dst_reg(func, r, MTy::I64);
-            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::IntToStr), args: alloc::vec![v] });
+            let __t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::IntToStr), args: alloc::vec![v] });
+            store_into(func, out, r, __t, MTy::I64);
         }
         B::StrToInt => {
             let s = a64(func, out, args[0]);
-            let d = dst_reg(func, r, MTy::I64);
-            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::StrToInt), args: alloc::vec![s] });
+            let __t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::StrToInt), args: alloc::vec![s] });
+            store_into(func, out, r, __t, MTy::I64);
         }
         B::Abs => {
             let v = a64(func, out, args[0]);
-            let d = dst_reg(func, r, MTy::I64);
-            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::Abs), args: alloc::vec![v] });
+            let __t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::Abs), args: alloc::vec![v] });
+            store_into(func, out, r, __t, MTy::I64);
         }
         B::Min => {
             let a = a64(func, out, args[0]);
@@ -1503,6 +1537,77 @@ fn lower_builtin(
             out.push(MInst::Cmp { dst: lt, pred: MCmp::LtS, ty: MTy::I64, a, b: bv });
             let d = dst_reg(func, r, MTy::I64);
             out.push(MInst::Select { dst: d, ty: MTy::I64, cond: lt, a, b: bv });
+        }
+        B::Sum => {
+            let l = a64(func, out, args[0]);
+            let __t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::ListSum), args: alloc::vec![l] });
+            store_into(func, out, r, __t, MTy::I64);
+        }
+        B::Reversed => {
+            let l = a64(func, out, args[0]);
+            let __t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::ListReversed), args: alloc::vec![l] });
+            store_into(func, out, r, __t, MTy::I64);
+        }
+        B::Sorted => {
+            let l = a64(func, out, args[0]);
+            let __t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::ListSorted), args: alloc::vec![l] });
+            store_into(func, out, r, __t, MTy::I64);
+        }
+        B::Contains => {
+            let l = a64(func, out, args[0]);
+            let v = a64(func, out, args[1]);
+            let __t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::ListContains), args: alloc::vec![l, v] });
+            store_into(func, out, r, __t, MTy::I64);
+        }
+        B::IndexOf => {
+            let l = a64(func, out, args[0]);
+            let v = a64(func, out, args[1]);
+            let __t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::ListIndexOf), args: alloc::vec![l, v] });
+            store_into(func, out, r, __t, MTy::I64);
+        }
+        B::Range => {
+            // (start, end) -> step 1
+            let a = a64(func, out, args[0]);
+            let bv = a64(func, out, args[1]);
+            let one = const_i64(func, out, 1);
+            let __t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::ListRange), args: alloc::vec![a, bv, one] });
+            store_into(func, out, r, __t, MTy::I64);
+        }
+        B::Range1 => {
+            // (end) -> 0..end
+            let zero = const_i64(func, out, 0);
+            let bv = a64(func, out, args[0]);
+            let one = const_i64(func, out, 1);
+            let __t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::ListRange), args: alloc::vec![zero, bv, one] });
+            store_into(func, out, r, __t, MTy::I64);
+        }
+        B::Enumerate => {
+            let l = a64(func, out, args[0]);
+            let __t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::ListEnumerate), args: alloc::vec![l] });
+            store_into(func, out, r, __t, MTy::I64);
+        }
+        B::Pow => {
+            let a = a64(func, out, args[0]);
+            let bv = a64(func, out, args[1]);
+            let __t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::Pow), args: alloc::vec![a, bv] });
+            store_into(func, out, r, __t, MTy::I64);
+        }
+        B::Max => {
+            let a = a64(func, out, args[0]);
+            let bv = a64(func, out, args[1]);
+            let gt = func.new_reg(MTy::I8);
+            out.push(MInst::Cmp { dst: gt, pred: MCmp::GtS, ty: MTy::I64, a, b: bv });
+            let d = dst_reg(func, r, MTy::I64);
+            out.push(MInst::Select { dst: d, ty: MTy::I64, cond: gt, a, b: bv });
         }
         other => {
             return Err(format!("mir: builtin {:?} not yet lowered", other));

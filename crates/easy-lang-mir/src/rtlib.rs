@@ -31,6 +31,14 @@ pub const DICT_GET_OR: &str = "__rt_dict_get_or";
 pub const DICT_REMOVE: &str = "__rt_dict_remove";
 pub const DICT_LEN: &str = "__rt_dict_len";
 pub const AGG_SET: &str = "__rt_agg_set";
+pub const LIST_SUM: &str = "__rt_list_sum";
+pub const LIST_REVERSED: &str = "__rt_list_reversed";
+pub const LIST_SORTED: &str = "__rt_list_sorted";
+pub const LIST_CONTAINS: &str = "__rt_list_contains";
+pub const LIST_INDEXOF: &str = "__rt_list_indexof";
+pub const LIST_RANGE: &str = "__rt_list_range";
+pub const LIST_ENUMERATE: &str = "__rt_list_enumerate";
+pub const POW: &str = "__rt_pow";
 
 /// Build the rtlib functions the program needs, append them to `p.funcs`, and rewrite
 /// `Call(Runtime(List*/Dict*))` to `Call(Direct(fid))`.
@@ -53,7 +61,14 @@ pub fn link_rtlib(p: &mut MProgram) {
     let need_list = used.keys().any(|n| n.starts_with("__rt_list"));
     let need_dict = used.keys().any(|n| n.starts_with("__rt_dict"));
     let need_agg = used.keys().any(|n| n.starts_with("__rt_agg"));
+    let need_pow = used.keys().any(|n| n.starts_with("__rt_pow"));
 
+    // Helper bodies call each other by fixed relative ids (see the `Direct(1)` etc. in the list
+    // builders): 0=new,1=push,2=get,3=set,4=len,5=concat. So these must be appended contiguously
+    // (as the first block of rtlib) whenever any of them is needed.
+    let any_extra_list = used.keys().any(|n| matches!(*n,
+        LIST_SUM | LIST_REVERSED | LIST_SORTED | LIST_CONTAINS | LIST_INDEXOF | LIST_RANGE | LIST_ENUMERATE));
+    let need_list = need_list || any_extra_list;
     let mut names: BTreeMap<&'static str, FuncId> = BTreeMap::new();
     let base = p.funcs.len() as FuncId;
     if need_list {
@@ -63,6 +78,8 @@ pub fn link_rtlib(p: &mut MProgram) {
             names.insert(n, p.funcs.len() as FuncId);
             p.funcs.push(f);
         }
+        // helper bodies use relative ids 0..5 -> appended functions that call the fixed list ops
+        // by relative index; the reloc fixup below adds `base`.
     }
     if need_dict {
         let fs = [dict_new(), dict_set(), dict_get(), dict_get_or(), dict_remove(), dict_len()];
@@ -75,6 +92,22 @@ pub fn link_rtlib(p: &mut MProgram) {
     if need_agg {
         names.insert(AGG_SET, p.funcs.len() as FuncId);
         p.funcs.push(agg_set());
+    }
+    let extra: &[(&str, fn() -> MFunc)] = &[
+        (LIST_SUM, list_sum), (LIST_REVERSED, list_reversed), (LIST_SORTED, list_sorted),
+        (LIST_CONTAINS, list_contains), (LIST_INDEXOF, list_indexof), (LIST_RANGE, list_range),
+        (LIST_ENUMERATE, list_enumerate),
+    ];
+    for (name, ctor) in extra {
+        if used.contains_key(name) {
+            let f = ctor();
+            names.insert(name, p.funcs.len() as FuncId);
+            p.funcs.push(f);
+        }
+    }
+    if need_pow {
+        names.insert(POW, p.funcs.len() as FuncId);
+        p.funcs.push(pow_fn());
     }
     // rtlib emits calls between its own functions using ids relative to the rtlib base; fix them up.
     let rtlib_count = p.funcs.len() as FuncId - base;
@@ -122,6 +155,14 @@ fn rt_name(rt: Rt) -> Option<&'static str> {
         Rt::DictRemove => DICT_REMOVE,
         Rt::DictLen => DICT_LEN,
         Rt::AggSet => AGG_SET,
+        Rt::ListSum => LIST_SUM,
+        Rt::ListReversed => LIST_REVERSED,
+        Rt::ListSorted => LIST_SORTED,
+        Rt::ListContains => LIST_CONTAINS,
+        Rt::ListIndexOf => LIST_INDEXOF,
+        Rt::ListRange => LIST_RANGE,
+        Rt::ListEnumerate => LIST_ENUMERATE,
+        Rt::Pow => POW,
         _ => return None,
     })
 }
@@ -889,4 +930,315 @@ pub fn link_task_wrappers(p: &mut MProgram) {
     // entry block param 0 = argbuf (the function's one parameter)
     d.blocks[0].params = alloc::vec![0];
     p.funcs.push(d);
+}
+
+// ---------------------------------------------------------------------------------------------
+// list builtins (helper bodies call list ops by relative ids: 0=new,1=push,2=get,3=set,4=len,5=concat)
+// ---------------------------------------------------------------------------------------------
+
+fn list_sum() -> MFunc {
+    // (list) -> sum of elements
+    let mut b = B::new(LIST_SUM, &[MTy::I64], MTy::I64);
+    let list = 0;
+    let n = b.load(list, 0);
+    let i0 = b.c64(0);
+    let acc0 = b.c64(0);
+    let __bp_hl = b.block(&[MTy::I64, MTy::I64]); let hl = __bp_hl.0; let i = __bp_hl.1[0]; let acc = __bp_hl.1[1];
+    let __bp_cd = b.block(&[MTy::I64]); let cd = __bp_cd.0; let s = __bp_cd.1[0];
+    b.jmp_arg(hl, vec![i0, acc0]);
+    b.switch(hl);
+    let cond = b.cmp(MCmp::LtS, i, n);
+    let __bp_body = b.block(&[]); let body = __bp_body.0;
+    b.br_arg(cond, body, vec![], cd, vec![acc]);
+    b.switch(body);
+    let data = b.load(list, 2);
+    let v = b.load_idx(data, i);
+    let na = b.bin(MBin::Add, acc, v);
+    let one = b.c64(1);
+    let i1 = b.bin(MBin::Add, i, one);
+    b.jmp_arg(hl, vec![i1, na]);
+    b.switch(cd);
+    b.ret(s);
+    b.finish()
+}
+
+fn list_reversed() -> MFunc {
+    // (list) -> new list with elements in reverse order
+    let mut b = B::new(LIST_REVERSED, &[MTy::I64], MTy::I64);
+    let list = 0;
+    let n = b.load(list, 0);
+    // use list_new via direct id 0
+    let out = b.reg(MTy::I64);
+    b.emit(MInst::Call { dst: Some(out), callee: Callee::Direct(0), args: alloc::vec![] });
+    let i0 = b.c64(0);
+    let __bp_hl = b.block(&[MTy::I64]); let hl = __bp_hl.0; let i = __bp_hl.1[0];
+    let __bp_cd = b.block(&[]); let cd = __bp_cd.0;
+    b.jmp_arg(hl, vec![i0]);
+    b.switch(hl);
+    let cond = b.cmp(MCmp::LtS, i, n);
+    let __bp_body = b.block(&[]); let body = __bp_body.0;
+    b.br_arg(cond, body, vec![], cd, vec![]);
+    b.switch(body);
+    let one = b.c64(1);
+    let n1 = b.bin(MBin::Sub, n, one);
+    let idx = b.bin(MBin::Sub, n1, i);
+    let data = b.load(list, 2);
+    let v = b.load_idx(data, idx);
+    let r = b.reg(MTy::I64);
+    b.emit(MInst::Call { dst: Some(r), callee: Callee::Direct(1), args: alloc::vec![out, v] });
+    let i1 = b.bin(MBin::Add, i, one);
+    b.jmp_arg(hl, vec![i1]);
+    b.switch(cd);
+    b.ret(out);
+    b.finish()
+}
+
+fn list_sorted() -> MFunc {
+    // (list) -> sorted copy (simple insertion sort into a new list)
+    let mut b = B::new(LIST_SORTED, &[MTy::I64], MTy::I64);
+    let list = 0;
+    let n = b.load(list, 0);
+    let src = b.load(list, 2);
+    // out = copy of data array (n words)
+    let eight = b.c64(8);
+    let bytes = b.bin(MBin::Mul, n, eight);
+    let arr = b.call_rt(Rt::Alloc, vec![bytes]);
+    let i0 = b.c64(0);
+    let __bp_cl = b.block(&[MTy::I64]); let cl = __bp_cl.0; let ci = __bp_cl.1[0];
+    let __bp_cd = b.block(&[]); let cd = __bp_cd.0;
+    b.jmp_arg(cl, vec![i0]);
+    b.switch(cl);
+    let cond = b.cmp(MCmp::LtS, ci, n);
+    let __bp_cb = b.block(&[]); let cb = __bp_cb.0;
+    b.br_arg(cond, cb, vec![], cd, vec![]);
+    b.switch(cb);
+    let v = b.load_idx(src, ci);
+    b.store_idx(arr, ci, v);
+    let one = b.c64(1);
+    let ci1 = b.bin(MBin::Add, ci, one);
+    b.jmp_arg(cl, vec![ci1]);
+    b.switch(cd);
+    // insertion sort: for i in 1..n { key = arr[i]; j = i-1; while j>=0 && arr[j]>key { arr[j+1]=arr[j]; j-- } arr[j+1]=key }
+    let one0 = b.c64(1);
+    let __bp_ol = b.block(&[MTy::I64]); let ol = __bp_ol.0; let oi = __bp_ol.1[0];
+    let __bp_od = b.block(&[]); let od = __bp_od.0;
+    b.jmp_arg(ol, vec![one0]);
+    b.switch(ol);
+    let ocond = b.cmp(MCmp::LtS, oi, n);
+    let __bp_ob = b.block(&[]); let ob = __bp_ob.0;
+    b.br_arg(ocond, ob, vec![], od, vec![]);
+    b.switch(ob);
+    let key = b.load_idx(arr, oi);
+    let one1 = b.c64(1);
+    let j0 = b.bin(MBin::Sub, oi, one1);
+    // inner loop: j passed via block param
+    let __bp_il = b.block(&[MTy::I64]); let il = __bp_il.0; let j = __bp_il.1[0];
+    let __bp_idone = b.block(&[]); let idone = __bp_idone.0;
+    b.jmp_arg(il, vec![j0]);
+    b.switch(il);
+    let zero = b.c64(0);
+    let jge = b.cmp(MCmp::GeS, j, zero);
+    let __bp_ichk = b.block(&[]); let ichk = __bp_ichk.0;
+    let __bp_jneg = b.block(&[]); let jneg = __bp_jneg.0;
+    b.br_arg(jge, ichk, vec![], jneg, vec![]);
+    b.switch(ichk);
+    let je = b.load_idx(arr, j);
+    let gt = b.cmp(MCmp::GtS, je, key);
+    let __bp_ishift = b.block(&[]); let ishift = __bp_ishift.0;
+    b.br_arg(gt, ishift, vec![], idone, vec![]);
+    b.switch(ishift);
+    let one2 = b.c64(1);
+    let jp1 = b.bin(MBin::Add, j, one2);
+    b.store_idx(arr, jp1, je);
+    let one3 = b.c64(1);
+    let jm1 = b.bin(MBin::Sub, j, one3);
+    b.jmp_arg(il, vec![jm1]);
+    b.switch(jneg);
+    b.jmp(idone);
+    b.switch(idone);
+    let one4 = b.c64(1);
+    let pos = b.bin(MBin::Add, j, one4);
+    b.store_idx(arr, pos, key);
+    let one5 = b.c64(1);
+    let oi1 = b.bin(MBin::Add, oi, one5);
+    b.jmp_arg(ol, vec![oi1]);
+    b.switch(od);
+    // build output list from arr
+    let out = b.reg(MTy::I64);
+    b.emit(MInst::Call { dst: Some(out), callee: Callee::Direct(0), args: alloc::vec![] });
+    let i0b = b.c64(0);
+    let __bp_pl = b.block(&[MTy::I64]); let pl = __bp_pl.0; let pi = __bp_pl.1[0];
+    let __bp_pd = b.block(&[]); let pd = __bp_pd.0;
+    b.jmp_arg(pl, vec![i0b]);
+    b.switch(pl);
+    let pcond = b.cmp(MCmp::LtS, pi, n);
+    let __bp_pb = b.block(&[]); let pb = __bp_pb.0;
+    b.br_arg(pcond, pb, vec![], pd, vec![]);
+    b.switch(pb);
+    let pv = b.load_idx(arr, pi);
+    let pr = b.reg(MTy::I64);
+    b.emit(MInst::Call { dst: Some(pr), callee: Callee::Direct(1), args: alloc::vec![out, pv] });
+    let one6 = b.c64(1);
+    let pi1 = b.bin(MBin::Add, pi, one6);
+    b.jmp_arg(pl, vec![pi1]);
+    b.switch(pd);
+    b.ret(out);
+    b.finish()
+}
+
+fn list_contains() -> MFunc {
+    // (list, v) -> 1/0
+    let mut b = B::new(LIST_CONTAINS, &[MTy::I64, MTy::I64], MTy::I64);
+    let (list, v) = (0, 1);
+    let n = b.load(list, 0);
+    let data = b.load(list, 2);
+    let i0 = b.c64(0);
+    let __bp_hl = b.block(&[MTy::I64]); let hl = __bp_hl.0; let i = __bp_hl.1[0];
+    let __bp_yes = b.block(&[]); let yes = __bp_yes.0;
+    let __bp_no = b.block(&[]); let no = __bp_no.0;
+    b.jmp_arg(hl, vec![i0]);
+    b.switch(hl);
+    let cond = b.cmp(MCmp::LtS, i, n);
+    let __bp_body = b.block(&[]); let body = __bp_body.0;
+    b.br_arg(cond, body, vec![], no, vec![]);
+    b.switch(body);
+    let x = b.load_idx(data, i);
+    let eq = b.cmp(MCmp::Eq, x, v);
+    let one = b.c64(1);
+    let i1 = b.bin(MBin::Add, i, one);
+    b.br_arg(eq, yes, vec![], hl, vec![i1]);
+    b.switch(yes);
+    let o1 = b.c64(1);
+    b.ret(o1);
+    b.switch(no);
+    let z = b.c64(0);
+    b.ret(z);
+    b.finish()
+}
+
+fn list_indexof() -> MFunc {
+    let mut b = B::new(LIST_INDEXOF, &[MTy::I64, MTy::I64], MTy::I64);
+    let (list, v) = (0, 1);
+    let n = b.load(list, 0);
+    let data = b.load(list, 2);
+    let i0 = b.c64(0);
+    let __bp_hl = b.block(&[MTy::I64]); let hl = __bp_hl.0; let i = __bp_hl.1[0];
+    let __bp_yes = b.block(&[]); let yes = __bp_yes.0;
+    let __bp_no = b.block(&[]); let no = __bp_no.0;
+    b.jmp_arg(hl, vec![i0]);
+    b.switch(hl);
+    let cond = b.cmp(MCmp::LtS, i, n);
+    let __bp_body = b.block(&[]); let body = __bp_body.0;
+    b.br_arg(cond, body, vec![], no, vec![]);
+    b.switch(body);
+    let x = b.load_idx(data, i);
+    let eq = b.cmp(MCmp::Eq, x, v);
+    let one = b.c64(1);
+    let i1 = b.bin(MBin::Add, i, one);
+    b.br_arg(eq, yes, vec![], hl, vec![i1]);
+    b.switch(yes);
+    b.ret(i);
+    b.switch(no);
+    let m1 = b.c64(-1);
+    b.ret(m1);
+    b.finish()
+}
+
+fn list_range() -> MFunc {
+    // (start, end, step) -> list
+    let mut b = B::new(LIST_RANGE, &[MTy::I64, MTy::I64, MTy::I64], MTy::I64);
+    let (st, en, step) = (0, 1, 2);
+    let out = b.reg(MTy::I64);
+    b.emit(MInst::Call { dst: Some(out), callee: Callee::Direct(0), args: alloc::vec![] });
+    let zero = b.c64(0);
+    let pos = b.cmp(MCmp::GtS, step, zero);
+    let __bp_pl = b.block(&[MTy::I64]); let pl = __bp_pl.0; let i = __bp_pl.1[0];
+    let __bp_pbody = b.block(&[]); let pbody = __bp_pbody.0;
+    let __bp_pd = b.block(&[]); let pd = __bp_pd.0;
+    let __bp_nl = b.block(&[MTy::I64]); let nl = __bp_nl.0; let j = __bp_nl.1[0];
+    let __bp_nbody = b.block(&[]); let nbody = __bp_nbody.0;
+    let __bp_nd = b.block(&[]); let nd = __bp_nd.0;
+    let __bp_done = b.block(&[]); let done = __bp_done.0;
+    b.br_arg(pos, pl, vec![st], nl, vec![st]);
+    b.switch(pl);
+    let c = b.cmp(MCmp::LtS, i, en);
+    b.br_arg(c, pbody, vec![], pd, vec![]);
+    b.switch(pbody);
+    let r = b.reg(MTy::I64);
+    b.emit(MInst::Call { dst: Some(r), callee: Callee::Direct(1), args: alloc::vec![out, i] });
+    let i1 = b.bin(MBin::Add, i, step);
+    b.jmp_arg(pl, vec![i1]);
+    b.switch(pd);
+    b.jmp(done);
+    b.switch(nl);
+    let c2 = b.cmp(MCmp::GtS, j, en);
+    b.br_arg(c2, nbody, vec![], nd, vec![]);
+    b.switch(nbody);
+    let r2 = b.reg(MTy::I64);
+    b.emit(MInst::Call { dst: Some(r2), callee: Callee::Direct(1), args: alloc::vec![out, j] });
+    let j1 = b.bin(MBin::Add, j, step);
+    b.jmp_arg(nl, vec![j1]);
+    b.switch(nd);
+    b.jmp(done);
+    b.switch(done);
+    b.ret(out);
+    b.finish()
+}
+
+fn list_enumerate() -> MFunc {
+    // (list) -> list of pairs flattened [i0, v0, i1, v1, ...]
+    let mut b = B::new(LIST_ENUMERATE, &[MTy::I64], MTy::I64);
+    let list = 0;
+    let n = b.load(list, 0);
+    let data = b.load(list, 2);
+    let out = b.reg(MTy::I64);
+    b.emit(MInst::Call { dst: Some(out), callee: Callee::Direct(0), args: alloc::vec![] });
+    let i0 = b.c64(0);
+    let __bp_hl = b.block(&[MTy::I64]); let hl = __bp_hl.0; let i = __bp_hl.1[0];
+    let __bp_cd = b.block(&[]); let cd = __bp_cd.0;
+    b.jmp_arg(hl, vec![i0]);
+    b.switch(hl);
+    let cond = b.cmp(MCmp::LtS, i, n);
+    let __bp_body = b.block(&[]); let body = __bp_body.0;
+    b.br_arg(cond, body, vec![], cd, vec![]);
+    b.switch(body);
+    let v = b.load_idx(data, i);
+    let r1 = b.reg(MTy::I64);
+    b.emit(MInst::Call { dst: Some(r1), callee: Callee::Direct(1), args: alloc::vec![out, i] });
+    let r2 = b.reg(MTy::I64);
+    b.emit(MInst::Call { dst: Some(r2), callee: Callee::Direct(1), args: alloc::vec![out, v] });
+    let one = b.c64(1);
+    let i1 = b.bin(MBin::Add, i, one);
+    b.jmp_arg(hl, vec![i1]);
+    b.switch(cd);
+    b.ret(out);
+    b.finish()
+}
+
+fn pow_fn() -> MFunc {
+    // (base, exp) -> base**exp (integer, exp >= 0). Loop block carries (e, acc, cur).
+    let mut b = B::new(POW, &[MTy::I64, MTy::I64], MTy::I64);
+    let (base, exp) = (0, 1);
+    let one = b.c64(1);
+    let zero = b.c64(0);
+    let __bp_hl = b.block(&[MTy::I64, MTy::I64, MTy::I64]); let hl = __bp_hl.0; let e = __bp_hl.1[0]; let acc = __bp_hl.1[1]; let cur = __bp_hl.1[2];
+    let __bp_cd = b.block(&[MTy::I64]); let cd = __bp_cd.0; let r = __bp_cd.1[0];
+    b.jmp_arg(hl, vec![exp, one, base]);
+    b.switch(hl);
+    let c = b.cmp(MCmp::GtS, e, zero);
+    let __bp_body = b.block(&[]); let body = __bp_body.0;
+    b.br_arg(c, body, vec![], cd, vec![acc]);
+    b.switch(body);
+    // acc' = (e&1) != 0 ? acc*cur : acc ; cur' = cur*cur ; e' = e >> 1
+    let eand = b.bin(MBin::And, e, one);
+    let odd = b.cmp(MCmp::Ne, eand, zero);
+    let mul = b.bin(MBin::Mul, acc, cur);
+    let acc2 = b.select64(odd, mul, acc);
+    let cur2 = b.bin(MBin::Mul, cur, cur);
+    let e2 = b.bin(MBin::ShrS, e, one);
+    b.jmp_arg(hl, vec![e2, acc2, cur2]);
+    b.switch(cd);
+    let _ = r;
+    b.ret(r);
+    b.finish()
 }

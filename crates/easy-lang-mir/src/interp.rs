@@ -371,6 +371,48 @@ impl Interp {
             Rt::AggSet => Err(String::from("interp: rt AggSet should be linked as direct call")),
             Rt::GenNew => Err(String::from("interp: rt GenNew should be lowered away")),
             Rt::GenStep => Err(String::from("interp: rt GenStep should be lowered away")),
+            Rt::ListSum => {
+                let l = self.lists.get(&ai(0)).cloned().unwrap_or_default();
+                Ok(Val::Int(l.iter().fold(0i64, |a, b| a.wrapping_add(*b))))
+            }
+            Rt::ListReversed => {
+                let mut l = self.lists.get(&ai(0)).cloned().unwrap_or_default();
+                l.reverse();
+                let h = self.new_handle(); self.lists.insert(h, l); Ok(Val::Int(h))
+            }
+            Rt::ListSorted => {
+                let mut l = self.lists.get(&ai(0)).cloned().unwrap_or_default();
+                l.sort();
+                let h = self.new_handle(); self.lists.insert(h, l); Ok(Val::Int(h))
+            }
+            Rt::ListContains => {
+                let l = self.lists.get(&ai(0)).cloned().unwrap_or_default();
+                Ok(Val::Int(l.contains(&ai(1)) as i64))
+            }
+            Rt::ListIndexOf => {
+                let l = self.lists.get(&ai(0)).cloned().unwrap_or_default();
+                Ok(Val::Int(l.iter().position(|x| *x == ai(1)).map(|i| i as i64).unwrap_or(-1)))
+            }
+            Rt::ListRange => {
+                let (st, en, step) = (ai(0), ai(1), ai(2));
+                let mut l = Vec::new();
+                let mut i = st;
+                if step > 0 { while i < en { l.push(i); i += step; } }
+                else if step < 0 { while i > en { l.push(i); i += step; } }
+                let h = self.new_handle(); self.lists.insert(h, l); Ok(Val::Int(h))
+            }
+            Rt::ListEnumerate => {
+                let l = self.lists.get(&ai(0)).cloned().unwrap_or_default();
+                let mut out = Vec::new();
+                for (i, v) in l.iter().enumerate() { out.push(i as i64); out.push(*v); }
+                let h = self.new_handle(); self.lists.insert(h, out); Ok(Val::Int(h))
+            }
+            Rt::Pow => {
+                let (mut b, mut e) = (ai(0), ai(1));
+                let mut r = 1i64;
+                while e > 0 { if e & 1 == 1 { r = r.wrapping_mul(b); } b = b.wrapping_mul(b); e >>= 1; }
+                Ok(Val::Int(r))
+            }
             Rt::GcCompact => Ok(Val::Int(0)),
             Rt::MsgSend => { self.mailbox.push((ai(1), ai(0))); Ok(Val::Int(0)) }
             Rt::MsgSendTo => { self.mailbox.push((ai(1), ai(0))); Ok(Val::Int(0)) }

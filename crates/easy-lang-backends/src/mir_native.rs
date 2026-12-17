@@ -67,11 +67,13 @@ pub fn compile_program_elf(p: &MProgram) -> Result<Vec<u8>, String> {
     let has_data = !p.globals.is_empty() || p.funcs.iter().any(|f| uses_alloc(f));
     let base = easy_elf::Target::Linux.base() + if has_data { HDR_WITH_DATA } else { HDR_PLAIN } + STUB as u64;
     let data_va = easy_elf::Target::Linux.base() + easy_elf::DATA_OFFSET;
-    let (body, blob) = compile_program_at(p, base, data_va)?;
+    let (body, blob, entry_off) = compile_program_at(p, base, data_va)?;
     let mut code = Vec::with_capacity(STUB + body.len());
-    // _start: call main; mov rdi, rax; mov rax, 60; syscall
+    // _start: call <entry>; mov rdi, rax; mov rax, 60; syscall   (regardless of which function is
+    // the entry). The call is at offsets 0..5; target VA = STUB + entry_off.
+    let rel = (STUB as i64 + entry_off as i64) - 5;
     code.push(0xe8);
-    code.extend_from_slice(&((STUB as i64 - 5) as i32).to_le_bytes());
+    code.extend_from_slice(&(rel as i32).to_le_bytes());
     code.extend_from_slice(&[0x48, 0x89, 0xc7]);
     code.extend_from_slice(&[0xb8, 0x3c, 0x00, 0x00, 0x00]);
     code.extend_from_slice(&[0x0f, 0x05]);
@@ -97,7 +99,7 @@ struct CompiledFn {
     abs_fixups: Vec<(usize, u16)>,
 }
 
-fn compile_program_at(p: &MProgram, base: u64, data_va: u64) -> Result<(Vec<u8>, Vec<u8>), String> {
+fn compile_program_at(p: &MProgram, base: u64, data_va: u64) -> Result<(Vec<u8>, Vec<u8>, usize), String> {
     let isa = make_isa()?;
     // globals blob: offsets are absolute addresses `data_va + off`; record each global's address.
     let mut blob: Vec<u8> = Vec::new();
@@ -143,7 +145,8 @@ fn compile_program_at(p: &MProgram, base: u64, data_va: u64) -> Result<(Vec<u8>,
         }
     }
     let _ = sys_idx;
-    Ok((body, blob))
+    let entry_off = starts.get(p.entry as usize).copied().unwrap_or(0);
+    Ok((body, blob, entry_off))
 }
 
 fn compile_one(
@@ -555,13 +558,10 @@ fn lower_rt_call(
             emit_print_i64(fb, v, sys, data_va);
             Ok(None)
         }
-        Rt::PrintStr => {
-            // string handle is a data-segment byte address; write until NUL? For the MIR proof we
-            // print the raw literal length prefix is not modeled; treat handle as ptr+len packed.
-            Ok(None)
-        }
-        Rt::Free | Rt::Retain | Rt::Release | Rt::GcRoot | Rt::GcUnroot | Rt::GcWriteBarrier => Ok(None),
-        other => Err(format!("mir-native: runtime {:?} not implemented in the minimal native runtime", other)),
+        other => Err(format!(
+            "mir-native: runtime {:?} not implemented in the minimal native runtime (fall back)",
+            other
+        )),
     }
 }
 

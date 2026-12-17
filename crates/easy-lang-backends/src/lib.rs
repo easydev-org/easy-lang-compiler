@@ -42,9 +42,20 @@ impl Backend for NativeSsaBackend {
         Tier::Aot
     }
     fn compile(&self, program: &Program) -> Result<Vec<u8>, String> {
-        // Emit a LINUX-runnable ELF (with the `_start` stub) rather than the bare easyos image.
-        // The easyos image has no `_start`, so executing it on Linux faults the moment `main`
-        // returns. `--emit native` and `compile_to(Native)` must produce a runnable program.
+        // MIR pipeline first: HIR -> MIR -> verify -> optimize -> MIR->native. The MIR layer is the
+        // low-level, width/address-explicit representation; the MIR->native emitter is a thin
+        // instruction selector. For programs that use IR the MIR layer (or its minimal native
+        // runtime) does not yet cover, fall back to the legacy direct SSA lowering so no language
+        // regresses during the migration.
+        if let Ok(m) = easy_lang_mir::lower_program(program) {
+            if easy_lang_mir::verify_program(&m).is_ok() {
+                let m = easy_lang_mir::optimize(m);
+                if let Ok(elf) = crate::mir_native::compile_program_elf(&m) {
+                    return Ok(elf);
+                }
+            }
+        }
+        // Legacy path: emit a LINUX-runnable ELF (with the `_start` stub).
         crate::ssa_native::compile_program_elf_for(program, easy_elf::Target::Linux)
     }
     /// Native (cranelift) supports every IR feature except exceptions: it has no cross-frame

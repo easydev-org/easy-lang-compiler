@@ -25,6 +25,8 @@ const OP_BR_TABLE: u8 = 0x0e;
 const OP_RETURN: u8 = 0x0f;
 const OP_CALL: u8 = 0x10;
 const OP_DROP: u8 = 0x1a;
+const OP_GLOBAL_GET: u8 = 0x23;
+const OP_GLOBAL_SET: u8 = 0x24;
 const OP_LOCAL_GET: u8 = 0x20;
 const OP_LOCAL_SET: u8 = 0x21;
 const OP_I32_CONST: u8 = 0x41;
@@ -189,6 +191,24 @@ pub fn compile_wasm(p: &MProgram) -> Result<Vec<u8>, String> {
     uleb(&mut mem, 1);
     mem.push(0x00);
     uleb(&mut mem, 16);
+    // global 0: mutable i32 arenaTop = 0x1000 (bump allocator for Rt::Alloc)
+    let uses_alloc = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
+        i, MInst::Call { callee: Callee::Runtime(Rt::Alloc), .. }))));
+    let mut glob = Vec::new();
+    if uses_alloc {
+        // global 0 = arenaTop (i32, mutable, 0x1000); global 1 = alloc scratch (i32, mutable, 0)
+        uleb(&mut glob, 2);
+        glob.push(T_I32);
+        glob.push(0x01);
+        glob.push(OP_I32_CONST);
+        sleb(&mut glob, 0x1000);
+        glob.push(OP_END);
+        glob.push(T_I32);
+        glob.push(0x01);
+        glob.push(OP_I32_CONST);
+        sleb(&mut glob, 0);
+        glob.push(OP_END);
+    }
 
     let mut out = Vec::new();
     out.extend_from_slice(&[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
@@ -196,6 +216,9 @@ pub fn compile_wasm(p: &MProgram) -> Result<Vec<u8>, String> {
     section(&mut out, 2, &imports);
     section(&mut out, 3, &funct);
     section(&mut out, 5, &mem);
+    if uses_alloc {
+        section(&mut out, 6, &glob);
+    }
     section(&mut out, 7, &exports);
     section(&mut out, 10, &code);
     Ok(out)
@@ -540,6 +563,23 @@ fn emit_inst(o: &mut Vec<u8>, ins: &MInst, ctx: &Ctx) -> Result<(), String> {
                 uleb(o, 0);
                 if let Some(d) = dst {
                     if ctx.lt(*d) == T_I32 { i32c(o, 0); } else { i64c(o, 0); }
+                    lset(o, ctx.l(*d));
+                }
+            }
+            Callee::Runtime(Rt::Alloc) => {
+                // top = arenaTop (i32); scratch = top; arenaTop = top + (int)size; result = scratch
+                o.push(OP_GLOBAL_GET); uleb(o, 0);        // [top]
+                o.push(OP_GLOBAL_SET); uleb(o, 1);        // scratch = top
+                o.push(OP_GLOBAL_GET); uleb(o, 1);        // [top]
+                // size = (int)args[0] (i64)
+                ctx.push_as(o, args[0], T_I64);
+                o.push(OP_I32_WRAP_I64);
+                o.push(OP_I32_ADD);
+                o.push(OP_GLOBAL_SET); uleb(o, 0);        // arenaTop = top + size
+                // result = scratch (as i64 if dst is i64, else i32)
+                if let Some(d) = dst {
+                    o.push(OP_GLOBAL_GET); uleb(o, 1);    // [top i32]
+                    if ctx.lt(*d) == T_I64 { o.push(OP_I64_EXTEND_I32_S); }
                     lset(o, ctx.l(*d));
                 }
             }

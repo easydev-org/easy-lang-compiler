@@ -136,6 +136,10 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
         MInst::Const { dst, ty, val } => {
             let v = match ty {
                 MTy::F64 | MTy::F32 => format!("{}", f64::from_bits(*val as u64)),
+                // i32/i16/i8 constants wrap to that width (e.g. 2147483648 -> -2147483648).
+                MTy::I32 => format!("{}", *val as i32),
+                MTy::I16 => format!("{}", *val as i16),
+                MTy::I8 => format!("{}", *val as i8),
                 _ => format!("{}", val),
             };
             out.push_str(&format!("      r{} = {};\n", dst, v));
@@ -150,7 +154,11 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
         MInst::Bin { dst, op, ty, a, b } => {
             let opstr = i32op(*op);
             let t32 = is32(*dst);
-            if t32 {
+            if t32 && matches!(op, MBin::Mul) {
+                // int32 multiply needs Math.imul: the plain JS product can exceed f64's 53-bit
+                // exact range and lose low bits (wrong for large i32 operands).
+                out.push_str(&format!("      r{} = Math.imul(r{}, r{});\n", dst, a, b));
+            } else if t32 {
                 out.push_str(&format!("      r{} = ((r{} {} r{}) | 0);\n", dst, a, opstr, b));
             } else {
                 out.push_str(&format!("      r{} = r{} {} r{};\n", dst, a, opstr, b));

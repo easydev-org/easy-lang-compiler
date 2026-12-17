@@ -261,12 +261,73 @@ fn lower_inst(
                     val.insert(*d, Form::Integer(0));
                 }
             }
+            Callee::Runtime(Rt::Alloc) => {
+                // ARENA bump allocator in the process dictionary: 'arenaTop' (word index) and
+                // 'arena' (map word-index -> value). Result is a byte offset (word index << 2),
+                // matching the Gep scale (4) convention: addr >> 2 indexes a word.
+                let size = get(val, args[0]);
+                let top = Form::CallRemote(String::from("erlang"), String::from("get"),
+                    alloc::vec![Form::Atom(String::from("'arenaTop'"))]);
+                let topn = Form::Case(Box::new(top), alloc::vec![
+                    (Form::Atom(String::from("undefined")), alloc::vec![Form::Integer(1024)]),
+                    (Form::Var(String::from("T")), alloc::vec![Form::Var(String::from("T"))]),
+                ]);
+                let name = format!("__alloc_{}", dst.unwrap_or(0));
+                body.push(Form::Match(Box::new(Form::Var(name.clone())), Box::new(topn)));
+                // arenaTop = top + (size >> 2)
+                let words = Form::BinOp(String::from("div"), Box::new(size), Box::new(Form::Integer(4)));
+                let ntop = Form::BinOp(String::from("+"), Box::new(Form::Var(name.clone())), Box::new(words));
+                body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
+                    alloc::vec![Form::Atom(String::from("'arenaTop'")), ntop]));
+                if let Some(d) = dst {
+                    // return byte offset = word index * 4
+                    let off = Form::BinOp(String::from("*"), Box::new(Form::Var(name)), Box::new(Form::Integer(4)));
+                    val.insert(*d, off);
+                }
+            }
             other => {
                 return Err(format!("mir-beam: call {:?} not implemented (fallback)", other));
             }
         },
-        MInst::Gep { .. } | MInst::Load { .. } | MInst::Store { .. } | MInst::AddrOf { .. } | MInst::FuncAddr { .. } => {
-            return Err(String::from("mir-beam: memory/address ops not yet implemented (fallback)"));
+        MInst::Gep { dst, base, idx, scale } => {
+            let b = get(val, *base);
+            let i = get(val, *idx);
+            let r = if *scale == 1 {
+                Form::BinOp(String::from("+"), Box::new(b), Box::new(i))
+            } else {
+                let m = Form::BinOp(String::from("*"), Box::new(i), Box::new(Form::Integer(*scale as i64)));
+                Form::BinOp(String::from("+"), Box::new(b), Box::new(m))
+            };
+            val.insert(*dst, r);
+        }
+        MInst::Load { dst, ty, addr } => {
+            // word index = addr >> 2; arena map get(word, 0)
+            let a = get(val, *addr);
+            let word = Form::BinOp(String::from("div"), Box::new(a), Box::new(Form::Integer(4)));
+            let map = Form::CallRemote(String::from("erlang"), String::from("get"),
+                alloc::vec![Form::Atom(String::from("'arena'"))]);
+            let v = Form::CallRemote(String::from("maps"), String::from("get"),
+                alloc::vec![word, map, Form::Integer(0)]);
+            let v = if matches!(ty, MTy::I32 | MTy::I8 | MTy::I16) { i32wrap(v) } else { v };
+            val.insert(*dst, v);
+        }
+        MInst::Store { ty: _, addr, val: v } => {
+            let a = get(val, *addr);
+            let vv = get(val, *v);
+            let word = Form::BinOp(String::from("div"), Box::new(a), Box::new(Form::Integer(4)));
+            let map = Form::CallRemote(String::from("erlang"), String::from("get"),
+                alloc::vec![Form::Atom(String::from("'arena'"))]);
+            let map = Form::Case(Box::new(map), alloc::vec![
+                (Form::Atom(String::from("undefined")), alloc::vec![Form::EmptyMap]),
+                (Form::Var(String::from("M")), alloc::vec![Form::Var(String::from("M"))]),
+            ]);
+            let nm = Form::CallRemote(String::from("maps"), String::from("put"),
+                alloc::vec![word, vv, map]);
+            body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
+                alloc::vec![Form::Atom(String::from("'arena'")), nm]));
+        }
+        MInst::AddrOf { .. } | MInst::FuncAddr { .. } => {
+            return Err(String::from("mir-beam: AddrOf/FuncAddr not yet implemented (fallback)"));
         }
         MInst::Safepoint { .. } => {}
     }

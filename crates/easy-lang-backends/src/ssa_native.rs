@@ -4360,8 +4360,8 @@ fn emit_collop(
                     emit_dict_insert(fb, dict, key, val);
                     reg_val.insert(*r, dict);
                 }
-                CollOp::DictSet => {
-                    // list index-set: list[idx] = v at base+16+8*idx
+                CollOp::DictSet | CollOp::ListSet => {
+                    // list index-set: list[idx] = v at base+16+8*idx (O(1); never a dict scan).
                     let base = get(reg_val, args[0])?;
                     let idx = get(reg_val, args[1])?;
                     let v = get(reg_val, args[2])?;
@@ -4415,9 +4415,12 @@ fn emit_collop(
                 }
                 CollOp::NewList => {
                     let n = args.len() as i64;
-                    // allocate a FIXED capacity (CAP elements) so Append has room, laid out as
-                    // [len @0][cap @8][elements from 16]. mmap (CAP+2)*8 bytes.
-                    const CAP: i64 = 4096;
+                    // Allocate a FIXED capacity so Append has room, laid out as
+                    // [len @0][cap @8][elements from 16]. mmap is lazy (virtual), so reserving a
+                    // large capacity costs no physical memory until touched — this makes realistic
+                    // `new int[N]`-style workloads (millions of elements) work without a per-list
+                    // grow/repoint (which is unsafe across SSA phi edges). 4M elements = 32 MiB VA.
+                    const CAP: i64 = 4 * 1024 * 1024;
                     let nf = funcrefs.len();
                     let fr = funcrefs[nf - 3];
                     let nr = fb.ins().iconst(types::I64, 9);

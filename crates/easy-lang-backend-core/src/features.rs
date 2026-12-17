@@ -182,7 +182,7 @@ fn classify(ins: &Inst, f: &mut BTreeSet<Feature>) {
         Inst::CollOp(_, op, _) => {
             use easy_lang_ir::CollOp::*;
             match op {
-                NewList | Concat | ListGet | Slice => { f.insert(Feature::Lists); }
+                NewList | Concat | ListGet | Slice | ListSet => { f.insert(Feature::Lists); }
                 NewDict | DictGet | DictSet | DictRemove | DictGetOr => { f.insert(Feature::Dicts); }
                 // `Len` works on strings, lists and dicts; it only needs the string/list primitive,
                 // so it does not force Dicts.

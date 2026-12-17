@@ -1103,7 +1103,7 @@ fn lower_inst(
                     code.push(JOp::Store(slot(*r)));
                 }
             }
-            easy_lang_ir::CollOp::DictSet => {
+            easy_lang_ir::CollOp::DictSet | easy_lang_ir::CollOp::ListSet => {
                 // list.set((int) idx, boxed val) — used as index assignment.
                 code.push(JOp::ALoad(slot(args[0])));
                 code.push(JOp::Load(slot(args[1])));
@@ -1494,16 +1494,28 @@ fn lower_inst(
                 code.push(JOp::Laload);
                 code.push(JOp::Store(slot(*r)));
             }
-            easy_lang_ir::ArrOp::Set | easy_lang_ir::ArrOp::SetBounded => {
+            easy_lang_ir::ArrOp::Set => {
                 code.push(JOp::ALoad(slot(args[0])));
                 code.push(JOp::Checkcast(String::from("[J")));
                 code.push(JOp::Load(slot(args[1])));
-                code.push(JOp::Const(1));
-                code.push(JOp::LSub);
-                code.push(JOp::L2I);
+                code.push(JOp::Const(1)); code.push(JOp::LSub); code.push(JOp::L2I);
                 code.push(JOp::Load(slot(args[2])));
                 code.push(JOp::Lastore);
-                // ArrOp::Set has no result register.
+            }
+            easy_lang_ir::ArrOp::SetBounded => {
+                // args = [arr, idx(1-based), len, val]: store only when 1 <= idx <= len.
+                let skip = format!("jbs_skip_{}", code.len());
+                code.push(JOp::Load(slot(args[1])));
+                code.push(JOp::Const(1)); code.push(JOp::LCmp); code.push(JOp::IfLt(skip.clone()));
+                code.push(JOp::Load(slot(args[1])));
+                code.push(JOp::Load(slot(args[2]))); code.push(JOp::LCmp); code.push(JOp::IfGt(skip.clone()));
+                code.push(JOp::ALoad(slot(args[0])));
+                code.push(JOp::Checkcast(String::from("[J")));
+                code.push(JOp::Load(slot(args[1])));
+                code.push(JOp::Const(1)); code.push(JOp::LSub); code.push(JOp::L2I);
+                code.push(JOp::Load(slot(args[3])));
+                code.push(JOp::Lastore);
+                code.push(JOp::Label(skip));
             }
             easy_lang_ir::ArrOp::Bcast(_) => {
                 // Broadcast arithmetic is complex; not needed by the demos — reject clearly.

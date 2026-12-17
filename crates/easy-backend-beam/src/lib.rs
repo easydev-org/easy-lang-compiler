@@ -797,7 +797,7 @@ fn lower_inst_into(
                     val.insert(*r, Form::CallRemote(String::from("lists"), String::from("nth"),
                         alloc::vec![idx1, lst]));
                 }
-                easy_lang_ir::CollOp::DictSet => {
+                easy_lang_ir::CollOp::DictSet | easy_lang_ir::CollOp::ListSet => {
                     // list[idx] = val, Erlang is immutable: rebuild. Use a small helper via
                     // list replacement: set_nth(L, I+1, V). Emitted as erlang:setelement? No — use
                     // lists:sublist concatenation through a runtime helper `set_nth`.
@@ -1048,26 +1048,46 @@ fn lower_inst_into(
         },
         Inst::ArrOp(r, op, args) => match op {
             easy_lang_ir::ArrOp::Zeros => {
-                // A flat zero list of length dims[0].
-                if let Some(d0) = args.first() {
-                    let n = rd(val, *d0)?;
-                    val.insert(*r, Form::CallRemote(String::from("lists"), String::from("duplicate"),
-                        alloc::vec![n, Form::Integer(0)]));
-                } else { val.insert(*r, Form::Nil); }
+                // An array is a fresh unique id holding an empty map in the process dictionary,
+                // exactly like the object model. The VALUE is a plain integer id, so it flows
+                // through SSA phi params without aliasing/lazy-inline problems, and reads/writes
+                // are O(1) `maps` ops (correct sequencing: the pdict is mutable global state).
+                let id = Form::CallRemote(String::from("erlang"), String::from("unique_integer"),
+                    alloc::vec![Form::List(alloc::vec![Form::Atom(String::from("positive"))])]);
+                let v = format!("__arr_{}", r);
+                body.push(Form::Match(alloc::boxed::Box::new(Form::Var(v.clone())), alloc::boxed::Box::new(id)));
+                let key = Form::Tuple(alloc::vec![Form::Atom(String::from("arr")), Form::Var(v.clone())]);
+                body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
+                    alloc::vec![key, Form::EmptyMap]));
+                val.insert(*r, Form::Var(v));
             }
             easy_lang_ir::ArrOp::Sum => {
                 let a = rd(val, args[0])?;
-                val.insert(*r, Form::CallRemote(String::from("lists"), String::from("sum"), alloc::vec![a]));
+                // sum the values of the array's map
+                let key = Form::Tuple(alloc::vec![Form::Atom(String::from("arr")), a]);
+                let m = Form::CallRemote(String::from("erlang"), String::from("get"), alloc::vec![key]);
+                let vals = Form::CallRemote(String::from("maps"), String::from("values"), alloc::vec![m]);
+                val.insert(*r, Form::CallRemote(String::from("lists"), String::from("sum"), alloc::vec![vals]));
             }
             easy_lang_ir::ArrOp::Index | easy_lang_ir::ArrOp::IndexBounded => {
+                // arr[idx] -> maps:get(idx, pdict(array), 0). Out-of-range just yields 0 (absent).
                 let a = rd(val, args[0])?; let i = rd(val, args[1])?;
-                let i1 = Form::BinOp(String::from("+"), alloc::boxed::Box::new(i), alloc::boxed::Box::new(Form::Integer(1)));
-                val.insert(*r, Form::CallRemote(String::from("lists"), String::from("nth"), alloc::vec![i1, a]));
+                let key = Form::Tuple(alloc::vec![Form::Atom(String::from("arr")), a]);
+                let m = Form::CallRemote(String::from("erlang"), String::from("get"), alloc::vec![key]);
+                val.insert(*r, Form::CallRemote(String::from("maps"), String::from("get"),
+                    alloc::vec![i, m, Form::Integer(0)]));
             }
             easy_lang_ir::ArrOp::Set | easy_lang_ir::ArrOp::SetBounded => {
-                // Arrays are immutably represented; Set produces no threaded value (demos use zeros
-                // + index, or Push for growth). Emit 0.
-                val.insert(*r, Form::Integer(0));
+                let (arr_reg, idx_reg, val_reg) = if matches!(op, easy_lang_ir::ArrOp::SetBounded) {
+                    (args[0], args[1], args[3])
+                } else { (args[0], args[1], args[2]) };
+                let a = rd(val, arr_reg)?; let i = rd(val, idx_reg)?; let v = rd(val, val_reg)?;
+                let key = Form::Tuple(alloc::vec![Form::Atom(String::from("arr")), a.clone()]);
+                let m = Form::CallRemote(String::from("erlang"), String::from("get"), alloc::vec![key.clone()]);
+                let m2 = Form::CallRemote(String::from("maps"), String::from("put"), alloc::vec![i, v, m]);
+                body.push(Form::CallRemote(String::from("erlang"), String::from("put"), alloc::vec![key, m2]));
+                // result register holds the array id (unchanged)
+                val.insert(*r, a);
             }
             easy_lang_ir::ArrOp::Bcast(_) => return Err("ssa-beam: ArrOp::Bcast unsupported".into()),
         },

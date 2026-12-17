@@ -1661,7 +1661,7 @@ fn emit_collop(out: &mut Vec<u8>, l: &Layout, r: &u32, op: &easy_lang_ir::CollOp
                     out.push(OP_END);
                     lget(out, lreg(l, dict)); lset(out, lreg(l, *r));
                 }
-                CollOp::DictSet => {
+                CollOp::DictSet | CollOp::ListSet => {
                     // list index-set: list[idx]=v
                     lget(out, lreg(l, args[0])); out.push(OP_I32_WRAP_I64);
                     lget(out, lreg(l, args[1])); i64c(out, 8); out.push(OP_I64_MUL); i64c(out, 16); out.push(OP_I64_ADD); out.push(OP_I32_WRAP_I64); out.push(OP_I32_ADD);

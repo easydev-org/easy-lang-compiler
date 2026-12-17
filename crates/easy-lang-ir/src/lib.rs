@@ -389,6 +389,10 @@ pub enum CollOp {
     Slice,
     /// dict_get_or(dict, key, default) -> value or default
     DictGetOr,
+    /// list_set(list, idx, val) -> list with list[idx]=val (0-based, in place, always a list —
+    /// never a dict key-set). This is the array-element store: constant time, and it does NOT
+    /// classify the target as a dict (appended at the END for tag stability).
+    ListSet,
 }
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ArrOp {
@@ -421,6 +425,8 @@ impl Inst {
             Inst::MakeThunk(r, _, _) | Inst::Force(r, _) => Some(*r),
             Inst::RefNew(r, _) | Inst::RefGet(r, _) => Some(*r),
             Inst::RefSet(_, _) => None,
+            // ArrOp writes (Set/SetBounded) do not produce a usable register (dst is a sentinel).
+            Inst::ArrOp(_, ArrOp::Set | ArrOp::SetBounded, _) => None,
             Inst::ArrOp(r, _, _) => Some(*r),
             Inst::NewObj(r, _) | Inst::ObjGet(r, _, _) => Some(*r),
             Inst::ObjSet(_, _, _) => None,
@@ -532,9 +538,12 @@ impl Inst {
             | Inst::Copy(..) | Inst::Neg(..) | Inst::Not(..) | Inst::Bin(..) | Inst::Select(..)
             | Inst::TruncI32(..) | Inst::TyOf(..) | Inst::StrLenBytes(..) | Inst::StrCharCount(..)
             | Inst::ObjGet(..) | Inst::FieldGet(..) | Inst::AggGet(..) | Inst::CollOp(..)
-            | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::MemLoad(..)
+            | Inst::VecOp(..) | Inst::MapOp(..) | Inst::MemLoad(..)
             | Inst::MemLoadN(..) | Inst::LocalGet(..) | Inst::HandleGet(..) | Inst::RefGet(..)
             | Inst::GenStep(..) | Inst::Await(..) => false,
+            // Array element WRITES mutate in place (dst is a sentinel, never used) — keep them.
+            Inst::ArrOp(_, ArrOp::Set | ArrOp::SetBounded, _) => true,
+            Inst::ArrOp(..) => false,
             // Everything else may observe or mutate state.
             _ => true,
         }
@@ -1082,7 +1091,7 @@ impl FnBuilder {
         let ty = match op {
             // These produce/replace a collection (a reference value).
             CollOp::NewList | CollOp::NewDict | CollOp::Concat | CollOp::Slice
-            | CollOp::DictSet | CollOp::DictRemove => Ty::Unit,
+            | CollOp::DictSet | CollOp::DictRemove | CollOp::ListSet => Ty::Unit,
             // Scalar reads.
             _ => Ty::I64,
         };

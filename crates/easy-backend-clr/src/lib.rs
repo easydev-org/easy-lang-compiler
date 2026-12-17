@@ -814,7 +814,7 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
                 }
                 code.push(CilOp::Stloc(local_name(*r)));
             }
-            easy_lang_ir::CollOp::DictSet => {
+            easy_lang_ir::CollOp::DictSet | easy_lang_ir::CollOp::ListSet => {
                 // list[idx] = val -> set_Item(idx, box(val))
                 code.push(CilOp::Ldloc(local_name(args[0])));
                 code.push(CilOp::Castclass(String::from(LIST_REF)));
@@ -1137,7 +1137,7 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
                 code.push(CilOp::LdelemI8);
                 code.push(CilOp::Stloc(local_name(*r)));
             }
-            easy_lang_ir::ArrOp::Set | easy_lang_ir::ArrOp::SetBounded => {
+            easy_lang_ir::ArrOp::Set => {
                 code.push(CilOp::Ldloc(local_name(args[0])));
                 code.push(CilOp::Castclass(String::from("int64[]")));
                 code.push(CilOp::Ldloc(local_name(args[1])));
@@ -1145,6 +1145,24 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
                 code.push(CilOp::ConvI4);
                 code.push(CilOp::Ldloc(local_name(args[2])));
                 code.push(CilOp::StelemI8);
+            }
+            easy_lang_ir::ArrOp::SetBounded => {
+                // args = [arr, idx(1-based), len, val]: store only when 1 <= idx <= len.
+                let skip = format!("sbs_skip_{}", code.len()); // unique per emission (r is the sentinel 0xFFFFFFFF for all writes)
+                code.push(CilOp::Ldloc(local_name(args[1])));
+                code.push(CilOp::LdcI8(1)); code.push(CilOp::Clt);
+                code.push(CilOp::Ldloc(local_name(args[1])));
+                code.push(CilOp::Ldloc(local_name(args[2]))); code.push(CilOp::Cgt);
+                code.push(CilOp::Or);
+                code.push(CilOp::Brtrue(skip.clone()));
+                code.push(CilOp::Ldloc(local_name(args[0])));
+                code.push(CilOp::Castclass(String::from("int64[]")));
+                code.push(CilOp::Ldloc(local_name(args[1])));
+                code.push(CilOp::LdcI8(1)); code.push(CilOp::Sub);
+                code.push(CilOp::ConvI4);
+                code.push(CilOp::Ldloc(local_name(args[3])));
+                code.push(CilOp::StelemI8);
+                code.push(CilOp::Label(skip));
             }
             easy_lang_ir::ArrOp::Bcast(_) => return Err("ssa-clr: ArrOp::Bcast unsupported".into()),
         },

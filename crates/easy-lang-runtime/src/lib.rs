@@ -1445,7 +1445,7 @@ impl Interp {
                             _ => SVal::Unit,
                         }
                     }
-                    DictSet => {
+                    DictSet | ListSet => {
                         let cv = self.get(regs, args[0])?.clone();
                         let k = self.get(regs, args[1])?.clone();
                         let v = self.get(regs, args[2])?.clone();

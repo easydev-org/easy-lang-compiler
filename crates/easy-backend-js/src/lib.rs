@@ -384,7 +384,7 @@ fn coll_expr(f: &Func, op: easy_lang_ir::CollOp, args: &[easy_lang_ir::Reg]) -> 
         }
         ListGet => format!("({}[{}])", r(0), r(1)),
         DictGet => format!("({}.get({}))", r(0), r(1)),
-        DictSet => format!("(({}.set({}, {})), {})", r(0), r(1), r(2), r(0)),
+        DictSet | ListSet => format!("((r{}[r{}] = r{}), r{})", r(0), r(1), r(2), r(0)),
         DictRemove => format!("(({}.delete({})), {})", r(0), r(1), r(0)),
         DictGetOr => format!("(({}.has({})) ? {}.get({}) : {})", r(0), r(1), r(0), r(1), r(2)),
         Len => {

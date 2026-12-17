@@ -510,6 +510,14 @@ fn lower_inst(
                     out.push(MInst::Select { dst: pick, ty: MTy::I64, cond: is_true, a: ht, b: hf });
                     out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::PrintStr), args: alloc::vec![pick] });
                 }
+                hir::Ty::Unit => {
+                    // A Unit-typed value is dynamic: it can be a scalar loaded from a ref cell
+                    // (prints as an integer) or a structural aggregate handle (list/record/object).
+                    // The low-level ABI has no structural printer, so fall back to the integer
+                    // form — documented limitation; structural printing stays on the legacy path.
+                    let v = coerce(func, out, *reg as VReg, MTy::I64);
+                    out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::PrintI64), args: alloc::vec![v] });
+                }
                 _ => {
                     let v = coerce(func, out, *reg as VReg, MTy::I64);
                     out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::PrintI64), args: alloc::vec![v] });

@@ -576,8 +576,16 @@ fn emit_inst(o: &mut Vec<u8>, ins: &MInst, ctx: &Ctx) -> Result<(), String> {
             }
             lset(o, ctx.l(*dst));
         }
-        MInst::FuncAddr { .. } => {
-            return Err(String::from("mir-wasm: FuncAddr unsupported"));
+        MInst::FuncAddr { dst, func } => {
+            // function index as an i64 code word (used by the closure dispatcher)
+            if ctx.lt(*dst) == T_I32 { i32c(o, *func as i32); } else { i64c(o, *func as i64); }
+            lset(o, ctx.l(*dst));
+        }
+        MInst::CallClosure { dst, clo, args } => {
+            // closure block in linear memory: [code @0][ncaps @8][cap_i @16+8i] (byte addresses);
+            // build the flattened args in a scratch buffer and call the static dispatcher __clo_call.
+            let _ = (dst, clo, args);
+            return Err(String::from("mir-wasm: CallClosure unsupported"));
         }
         MInst::Call { dst, callee, args } => match callee {
             Callee::Direct(fi) => {

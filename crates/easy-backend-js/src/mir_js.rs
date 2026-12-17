@@ -39,12 +39,13 @@ fn lower_program(p: &MProgram) -> Result<String, String> {
         MInst::Call { callee: Callee::Runtime(Rt::Await), .. })));
     let any_async = p.funcs.iter().any(&fn_is_async);
     let any_spawn = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
-        MInst::Call { callee: Callee::Runtime(Rt::Spawn | Rt::SpawnArgs), .. }))));
+        MInst::Call { callee: Callee::Runtime(Rt::Spawn | Rt::SpawnArgs), .. } | MInst::CallClosure { .. }))));
     if any_spawn || any_async {
         // dynamic dispatch table: function index -> JS function (async functions return Promises)
         out.push_str("const __fns = [];\n");
         out.push_str("function __spawn(fidx, a0, a1, a2, a3, a4, a5) { const f = __fns[fidx]; return (f ? f(a0, a1, a2, a3, a4, a5) : Promise.resolve(0)); }\n");
         out.push_str("function __await(h) { return Promise.resolve(h); }\n");
+        out.push_str("function __callclo(code, caps, args) { const f = __fns[code]; return f ? f(...caps, ...args) : 0; }\n");
     }
     // string globals: handle i (>= 0x40000000) -> JS string; literal globals are interned at id
     // 0x40000000+gid, runtime-created strings get increasing handles.
@@ -244,8 +245,20 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
                 global, text, dst, global
             ));
         }
-        MInst::FuncAddr { dst, .. } => {
-            out.push_str(&format!("      r{} = 0;\n", dst));
+        MInst::FuncAddr { dst, func } => {
+            out.push_str(&format!("      r{} = {};\n", dst, func));
+        }
+        MInst::CallClosure { dst, clo, args } => {
+            // closure block in __arena: [code][ncaps][cam0]... (byte addresses, >>2 word index)
+            let code = format!("__arena[r{} >> 2]", clo);
+            let ncaps = format!("__arena[(r{} + 8) >> 2]", clo);
+            let caps = format!("Array.from({{length: {ncaps}}}, (_, i) => __arena[(r{} + 16 + i * 8) >> 2])", clo);
+            let av: Vec<String> = args.iter().map(|a| format!("r{}", a)).collect();
+            let call = format!("__callclo({code}, {caps}, [{}])", av.join(", "));
+            match dst {
+                Some(d) => out.push_str(&format!("      r{} = {};\n", d, call)),
+                None => out.push_str(&format!("      {};\n", call)),
+            }
         }
         MInst::Call { dst, callee, args } => match callee {
             Callee::Direct(fi) => {

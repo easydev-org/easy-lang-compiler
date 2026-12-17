@@ -90,27 +90,47 @@ fn cty(t: MTy) -> ir::Type {
 
 /// Compile a MIR program to a Linux x86-64 ELF executable.
 pub fn compile_program_elf(p: &MProgram) -> Result<Vec<u8>, String> {
-    let isa = make_isa()?;
+    compile_program_elf_for(p, easy_elf::Target::Linux)
+}
+
+/// Compile a MIR program to a native ELF for `target` (Linux or Easyos).
+///
+/// The code layout differs only in the ELF header size (one PT_LOAD vs. a second writable data
+/// segment) and the entry convention: Linux prepends a 15-byte `_start` stub (`call main; exit`),
+/// while Easyos enters at the first byte of the image.
+pub fn compile_program_elf_for(p: &MProgram, target: easy_elf::Target) -> Result<Vec<u8>, String> {
     let has_data = !p.globals.is_empty() || p.funcs.iter().any(|f| uses_alloc(f));
-    let base = easy_elf::Target::Linux.base() + if has_data { HDR_WITH_DATA } else { HDR_PLAIN } + STUB as u64;
-    let data_va = easy_elf::Target::Linux.base() + easy_elf::DATA_OFFSET;
+    let hdr = if has_data { HDR_WITH_DATA } else { HDR_PLAIN };
+    let prefix = if target == easy_elf::Target::Linux { STUB as u64 } else { 0 };
+    let base = target.base() + hdr + prefix;
+    let data_va = target.base() + easy_elf::DATA_OFFSET;
     let (body, blob, entry_off) = compile_program_at(p, base, data_va)?;
-    let mut code = Vec::with_capacity(STUB + body.len());
-    // _start: call <entry>; mov rdi, rax; mov rax, 60; syscall   (regardless of which function is
-    // the entry). The call is at offsets 0..5; target VA = STUB + entry_off.
-    let rel = (STUB as i64 + entry_off as i64) - 5;
-    code.push(0xe8);
-    code.extend_from_slice(&(rel as i32).to_le_bytes());
-    code.extend_from_slice(&[0x48, 0x89, 0xc7]);
-    code.extend_from_slice(&[0xb8, 0x3c, 0x00, 0x00, 0x00]);
-    code.extend_from_slice(&[0x0f, 0x05]);
-    debug_assert_eq!(code.len(), STUB);
-    code.extend_from_slice(&body);
-    if has_data {
-        let data_len = (blob.len() as u64 + 32 * 1024 * 1024).max(1024);
-        Ok(easy_elf::build_for_data_bytes_at(easy_elf::Target::Linux, &code, 0, &blob, data_len, data_va))
+    if target == easy_elf::Target::Linux {
+        let mut code = Vec::with_capacity(STUB + body.len());
+        // _start: call <entry>; mov rdi, rax; mov rax, 60; syscall   (regardless of which function
+        // is the entry). The call is at offsets 0..5; target VA = STUB + entry_off.
+        let rel = (STUB as i64 + entry_off as i64) - 5;
+        code.push(0xe8);
+        code.extend_from_slice(&(rel as i32).to_le_bytes());
+        code.extend_from_slice(&[0x48, 0x89, 0xc7]);
+        code.extend_from_slice(&[0xb8, 0x3c, 0x00, 0x00, 0x00]);
+        code.extend_from_slice(&[0x0f, 0x05]);
+        debug_assert_eq!(code.len(), STUB);
+        code.extend_from_slice(&body);
+        if has_data {
+            let data_len = (blob.len() as u64 + 32 * 1024 * 1024).max(1024);
+            Ok(easy_elf::build_for_data_bytes_at(target, &code, 0, &blob, data_len, data_va))
+        } else {
+            Ok(easy_elf::build_for(target, &code, 0))
+        }
     } else {
-        Ok(easy_elf::build_for(easy_elf::Target::Linux, &code, 0))
+        // Easyos: entry_off within the flat image (body at offset 0 of the code blob).
+        if has_data {
+            let data_len = (blob.len() as u64 + 32 * 1024 * 1024).max(1024);
+            Ok(easy_elf::build_for_data_bytes_at(target, &body, entry_off as u64, &blob, data_len, data_va))
+        } else {
+            Ok(easy_elf::build_for(target, &body, entry_off as u64))
+        }
     }
 }
 
@@ -612,6 +632,63 @@ fn lower_inst(
             }
             let _ = p;
         }
+        MInst::CallClosure { dst, clo, args } => {
+            // Closure block layout: [code @0][ncaps @8][cap0 @16]...
+            // Dispatch on ncaps (0..=16) because the indirect-call signature is fixed per arity.
+            let ch = get(fb, *clo)?;
+            let code = fb.ins().load(types::I64, MemFlags::new(), ch, 0);
+            let ncaps = fb.ins().load(types::I64, MemFlags::new(), ch, 8);
+            let av: Vec<ir::Value> = args.iter().map(|&a| get(fb, a)).collect::<Result<_, _>>()?;
+            let merge = fb.create_block();
+            let res_ty = dst.map(|d| cty(f.ty_of(d).unwrap_or(MTy::I64))).unwrap_or(types::I64);
+            let res_slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+            let res_a = fb.ins().stack_addr(types::I64, res_slot, 0);
+            for k in 0..=16usize {
+                let is_k = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, ncaps, k as i64);
+                let kblk = fb.create_block();
+                let nxt = fb.create_block();
+                fb.ins().brif(is_k, kblk, &[], nxt, &[]);
+                fb.switch_to_block(kblk);
+                let mut csig = Signature::new(CallConv::SystemV);
+                for _ in 0..(k + av.len()) { csig.params.push(AbiParam::new(types::I64)); }
+                csig.returns.push(AbiParam::new(types::I64));
+                let sr = fb.import_signature(csig);
+                let mut cargs: Vec<ir::Value> = Vec::with_capacity(k + av.len());
+                for i in 0..k {
+                    let v = fb.ins().load(types::I64, MemFlags::new(), ch, 16 + 8 * i as i32);
+                    cargs.push(v);
+                }
+                cargs.extend_from_slice(&av);
+                let c = fb.ins().call_indirect(sr, code, &cargs);
+                let v = fb.inst_results(c)[0];
+                fb.ins().store(MemFlags::new(), v, res_a, 0);
+                fb.ins().jump(merge, &[]);
+                fb.switch_to_block(nxt);
+            }
+            // >16 captures: clamp to the 16-capture signature (not reachable for compiled programs).
+            {
+                let mut csig = Signature::new(CallConv::SystemV);
+                for _ in 0..(16 + av.len()) { csig.params.push(AbiParam::new(types::I64)); }
+                csig.returns.push(AbiParam::new(types::I64));
+                let sr = fb.import_signature(csig);
+                let mut cargs: Vec<ir::Value> = Vec::with_capacity(16 + av.len());
+                for i in 0..16 {
+                    let v = fb.ins().load(types::I64, MemFlags::new(), ch, 16 + 8 * i as i32);
+                    cargs.push(v);
+                }
+                cargs.extend_from_slice(&av);
+                let c = fb.ins().call_indirect(sr, code, &cargs);
+                let v = fb.inst_results(c)[0];
+                fb.ins().store(MemFlags::new(), v, res_a, 0);
+                fb.ins().jump(merge, &[]);
+            }
+            fb.switch_to_block(merge);
+            if let Some(d) = dst {
+                let v = fb.ins().load(types::I64, MemFlags::new(), res_a, 0);
+                let v = if res_ty == types::I64 { v } else { fb.ins().ireduce(res_ty, v) };
+                def(fb, *d, v);
+            }
+        }
         MInst::Safepoint { .. } => {}
     }
     Ok(())
@@ -921,6 +998,52 @@ fn lower_rt_call(
             // runtime is a byte string).
             let ptr = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
             Ok(Some(emit_cstrlen(fb, ptr)))
+        }
+        Rt::Retain | Rt::Release | Rt::GcRoot | Rt::GcUnroot | Rt::GcWriteBarrier | Rt::Free => {
+            // The MIR native arena has no reference counting / moving collector; these are no-ops.
+            Ok(None)
+        }
+        Rt::Abs => {
+            let v = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let zero = fb.ins().iconst(types::I64, 0);
+            let neg = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, v, zero);
+            let nv = fb.ins().ineg(v);
+            Ok(Some(fb.ins().select(neg, nv, v)))
+        }
+        Rt::Memset => {
+            // (dst, byte, n)
+            let d = args.first().copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let b8 = args.get(1).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let b = fb.ins().ireduce(types::I8, b8);
+            let n = args.get(2).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            // byte loop
+            let hdr = fb.create_block();
+            let body_b = fb.create_block();
+            let done = fb.create_block();
+            fb.declare_var(Variable::from_u32(900_001), types::I64);
+            let idx = Variable::from_u32(900_001);
+            let curv = fb.ins().iconst(types::I64, 0);
+            fb.def_var(idx, curv);
+            fb.ins().jump(hdr, &[]);
+            fb.switch_to_block(hdr);
+            let iv = fb.use_var(idx);
+            let c = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, iv, n);
+            fb.ins().brif(c, body_b, &[], done, &[]);
+            fb.switch_to_block(body_b);
+            let addr = fb.ins().iadd(d, iv);
+            fb.ins().store(MemFlags::new(), b, addr, 0);
+            let iv1 = fb.ins().iadd_imm(iv, 1);
+            fb.def_var(idx, iv1);
+            fb.ins().jump(hdr, &[]);
+            fb.switch_to_block(done);
+            Ok(None)
+        }
+        Rt::Memcpy => {
+            let d = args.first().copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let s = args.get(1).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let n = args.get(2).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            emit_memcpy(fb, d, s, n);
+            Ok(None)
         }
         other => Err(format!(
             "mir-native: runtime {:?} not implemented in the minimal native runtime (fall back)",

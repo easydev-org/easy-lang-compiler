@@ -170,6 +170,7 @@ fn propagate_copies(f: &mut MFunc) -> bool {
                 };
                 match ins {
                     MInst::Copy { .. } | MInst::Const { .. } | MInst::AddrOf { .. } | MInst::FuncAddr { .. } | MInst::Safepoint { .. } => {}
+                    MInst::CallClosure { .. } => {}
                     MInst::Bin { a, b, .. } | MInst::Cmp { a, b, .. } => { rw(a); rw(b); }
                     MInst::UnOp { a, .. } => rw(a),
                     MInst::Cast { src, .. } => rw(src),
@@ -442,6 +443,11 @@ fn rename_inst(ins: &mut MInst, map: &alloc::collections::BTreeMap<VReg, VReg>) 
             if let Callee::Indirect(fp) = callee { rn(fp); }
         }
         MInst::Safepoint { roots } => roots.iter_mut().for_each(&rn),
+        MInst::CallClosure { dst, clo, args } => {
+            rn(clo);
+            args.iter_mut().for_each(&rn);
+            if let Some(d) = dst { rn(d); }
+        }
         _ => {}
     }
 }
@@ -452,7 +458,7 @@ fn set_dst(ins: &mut MInst, d: VReg) {
         | MInst::Bin { dst, .. } | MInst::Cmp { dst, .. } | MInst::Cast { dst, .. }
         | MInst::Select { dst, .. } | MInst::Gep { dst, .. } | MInst::Load { dst, .. }
         | MInst::AddrOf { dst, .. } | MInst::FuncAddr { dst, .. } => *dst = d,
-        MInst::Call { dst, .. } => *dst = Some(d),
+        MInst::Call { dst, .. } | MInst::CallClosure { dst, .. } => *dst = Some(d),
         _ => {}
     }
 }

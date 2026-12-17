@@ -221,6 +221,15 @@ fn check_inst(f: &MFunc, ins: &MInst, fi: usize, p: &MProgram) -> Result<(), Str
             }
             let _ = fi;
         }
+        MInst::CallClosure { dst, clo, args } => {
+            expect_ty(f, *clo, MTy::I64, "closure handle")?;
+            for (k, &a) in args.iter().enumerate() {
+                expect_ty(f, a, MTy::I64, &format!("closure arg {}", k))?;
+            }
+            if let Some(d) = dst {
+                expect_def_ty(f, *d, MTy::I64, "closure call dst")?;
+            }
+        }
         MInst::Safepoint { roots } => {
             for &r in roots {
                 if !matches!(f.ty_of(r), Some(MTy::Ptr) | Some(MTy::I64)) {

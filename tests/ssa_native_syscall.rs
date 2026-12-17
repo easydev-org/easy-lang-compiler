@@ -1,21 +1,17 @@
-use easy_lang_frontends::{lang0000_ssa, ssa_native};
-fn run_native(src: &str) -> i64 {
-    let p = lang0000_ssa::lower_ssa(src).unwrap();
-    let code = ssa_native::compile_program(&p).unwrap();
-    let len = code.len();
-    let ret: isize;
-    unsafe {
-        core::arch::asm!("syscall", in("rax") 9usize, in("rdi") 0usize, in("rsi") len,
-            in("rdx") 7usize, in("r10") 0x22usize, in("r8") (-1i64), in("r9") 0usize, lateout("rax") ret);
-        let ptr = ret as usize; assert!(ptr!=0,"mmap");
-        core::ptr::copy_nonoverlapping(code.as_ptr(), ptr as *mut u8, len);
-        let f: extern "C" fn() -> i64 = core::mem::transmute(ptr);
-        f()
-    }
-}
+use easy_lang_frontends::lang0000_ssa;
+
 #[test]
 fn native_real_syscall() {
     // syscall.fl: mmap RW then munmap -> 0 (requires the real syscall trampoline)
     let src = std::fs::read_to_string("examples/syscall.fl").unwrap();
-    assert_eq!(run_native(&src), 0, "real mmap+munmap via ssa_native syscall stub");
+    let p = lang0000_ssa::lower_ssa(&src).unwrap();
+    let elf = easy_lang_frontends::ssa_native::compile_program_elf(&p).unwrap();
+    let dir = "/tmp/ssa_native_syscall";
+    let _ = std::fs::create_dir_all(dir);
+    let path = format!("{}/prog_{}.elf", dir, std::process::id());
+    std::fs::write(&path, &elf).unwrap();
+    std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
+    let o = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(o.status.code(), Some(0), "mmap+munmap syscall returns 0");
 }

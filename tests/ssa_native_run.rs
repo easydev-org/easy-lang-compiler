@@ -12,25 +12,23 @@ fn sum_loop() -> Program {
             Ok(())
         },
     ).unwrap();
-    let s = f.load("s").unwrap(); f.ret(s);
+    let s = f.load("s").unwrap(); f.print(s);
     let mut pb = ProgramBuilder::new(); pb.add(f.finish()); pb.build().unwrap()
 }
 
 #[test]
 fn native_ssa_runs_loop_and_returns_55() {
+    // Print 55 (the classic interpreter/HIR-native cross-check). Run the ELF executable.
     let p = sum_loop();
-    // compile the function (no print wiring yet) and confirm the RETURN value is 55.
-    let code = easy_lang_frontends::ssa_native::compile_program(&p).expect("native");
-    let len = code.len();
-    let ret: isize;
-    unsafe {
-        core::arch::asm!("syscall", in("rax") 9usize, in("rdi") 0usize, in("rsi") len,
-            in("rdx") 7usize, in("r10") 0x22usize, in("r8") (-1i64), in("r9") 0usize, lateout("rax") ret);
-        let ptr = ret as usize;
-        assert!(ptr != 0, "mmap failed");
-        core::ptr::copy_nonoverlapping(code.as_ptr(), ptr as *mut u8, len);
-        let f: extern "C" fn() -> i64 = core::mem::transmute(ptr);
-        let r = f();
-        assert_eq!(r, 55, "native SSA loop must compute 1+..+10 = 55, got {}", r);
-    }
+    let elf = easy_lang_frontends::ssa_native::compile_program(&p).expect("native");
+    let dir = format!("/tmp/ssa_native_run_{}", std::process::id());
+    let _ = std::fs::create_dir_all(&dir);
+    let path = format!("{dir}/sum.elf");
+    std::fs::write(&path, &elf).unwrap();
+    std::process::Command::new("chmod").arg("+x").arg(&path).status().unwrap();
+    let o = std::process::Command::new("timeout").arg("5").arg(&path).output().unwrap();
+    let _ = std::fs::remove_file(&path);
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(out.trim(), "55", "native SSA loop must compute 1+..+10 = 55");
+    assert_eq!(o.status.code(), Some(0));
 }

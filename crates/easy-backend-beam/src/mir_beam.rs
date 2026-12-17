@@ -61,6 +61,13 @@ fn lower_program(p: &MProgram) -> Result<BeamModule, String> {
     if uses_tasks {
         funcs.push(beam_task_dispatcher(p));
     }
+    // Dynamic closure dispatcher (for MInst::CallClosure): closure_call(Code, Args) where Args is
+    // the flattened [caps..., args...] list; dispatches on Code (function index) to fN__b0.
+    let uses_closures = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, MInst::CallClosure { .. }))));
+    if uses_closures {
+        funcs.push(beam_closure_dispatcher(p));
+        funcs.push(beam_closure_caps_helper());
+    }
     Ok(BeamModule {
         name: String::from("easyprog"),
         exports: alloc::vec![(String::from("main"), 0)],
@@ -570,8 +577,31 @@ fn lower_inst(
             if text.ends_with('\0') { text.pop(); }
             val.insert(*dst, Form::Str(text));
         }
-        MInst::FuncAddr { .. } => {
-            return Err(String::from("mir-beam: FuncAddr not yet implemented (fallback)"));
+        MInst::FuncAddr { dst, func } => {
+            val.insert(*dst, Form::Integer(*func as i64));
+        }
+        MInst::CallClosure { dst, clo, args } => {
+            // closure block in the arena: byte offset `clo`; word index w0 = clo/4:
+            //   maps:get(W0, Arena) = code (function index)
+            //   maps:get(W0+2, Arena) = ncaps
+            //   caps live at words W0+4, W0+6, ... (8-byte words = 2 arena indices)
+            let ch = get(val, *clo);
+            let w0 = Form::BinOp(String::from("div"), Box::new(ch.clone()), Box::new(Form::Integer(4)));
+            let arena = Form::CallRemote(String::from("erlang"), String::from("get"),
+                alloc::vec![Form::Atom(String::from("'arena'"))]);
+            let code = Form::CallRemote(String::from("maps"), String::from("get"),
+                alloc::vec![w0.clone(), arena.clone(), Form::Integer(0)]);
+            let ncaps = Form::CallRemote(String::from("maps"), String::from("get"),
+                alloc::vec![Form::BinOp(String::from("+"), Box::new(w0.clone()), Box::new(Form::Integer(2))), arena.clone(), Form::Integer(0)]);
+            let caps = Form::CallLocal(String::from("closure_caps"),
+                alloc::vec![Form::Integer(0), ncaps, w0.clone(), arena.clone()]);
+            let mut elems: Vec<Form> = Vec::new();
+            for &a in args { elems.push(get(val, a)); }
+            let all_args = Form::BinOp(String::from("++"), Box::new(caps), Box::new(Form::List(elems)));
+            let call = Form::CallLocal(String::from("closure_call"), alloc::vec![code, all_args]);
+            let name = format!("__clo_{}", dst.unwrap_or(0));
+            body.push(Form::Match(Box::new(Form::Var(name.clone())), Box::new(call)));
+            if let Some(d) = dst { val.insert(*d, Form::Var(name)); }
         }
         MInst::Safepoint { .. } => {}
     }
@@ -621,4 +651,69 @@ fn beam_task_dispatcher(p: &MProgram) -> BeamFun {
         body: alloc::vec![Form::Integer(0)],
     });
     BeamFun { name: String::from("task_dispatch"), arity: 7, clauses }
+}
+
+/// Dispatcher for dynamic closure calls: `closure_call(Code, Args)` where `Code` is the target
+/// function index and `Args` is the flattened `[captures..., explicit args...]` list.
+fn beam_closure_dispatcher(p: &MProgram) -> BeamFun {
+    let mut clauses: Vec<Clause> = Vec::new();
+    for (fi, g) in p.funcs.iter().enumerate() {
+        let nregs = g.regs.len();
+        let b0_params: Vec<VReg> = g.blocks.first().map(|b| b.params.clone()).unwrap_or_default();
+        // bind Args to a local via a match-free approach: use an auxiliary helper that binds the
+        // list to a variable. Simpler: build the state using an inner function call with the args.
+        // We emit: fN__b0(State) where State[i] = nth(k+1, Args) for param regs k, else 0.
+        let mut elems: Vec<Form> = Vec::with_capacity(nregs);
+        for r in 0..nregs {
+            if let Some(k) = b0_params.iter().position(|&pr| pr as usize == r) {
+                elems.push(Form::CallRemote(String::from("lists"), String::from("nth"),
+                    alloc::vec![Form::Integer(k as i64 + 1), Form::Var(String::from("Args"))]));
+            } else {
+                elems.push(Form::Integer(0));
+            }
+        }
+        let call = Form::CallLocal(format!("f{}__b0", fi), alloc::vec![Form::List(elems)]);
+        clauses.push(Clause {
+            params: alloc::vec![String::from("Code"), String::from("Args")],
+            guards: alloc::vec![Form::BinOp(
+                String::from("=="),
+                Box::new(Form::Var(String::from("Code"))),
+                Box::new(Form::Integer(fi as i64)),
+            )],
+            body: alloc::vec![call],
+        });
+    }
+    clauses.push(Clause {
+        params: alloc::vec![String::from("_C"), String::from("_A")],
+        guards: Vec::new(),
+        body: alloc::vec![Form::Integer(0)],
+    });
+    BeamFun { name: String::from("closure_call"), arity: 2, clauses }
+}
+
+/// Collect a closure's captured words from the arena map: `closure_caps(I, N, W0, Arena)` returns
+/// `[map[W0 + (I+2)*2] for I in 0..N]` (each word is 8 bytes = 2 arena indices).
+fn beam_closure_caps_helper() -> BeamFun {
+    let end_clause = Clause {
+        params: alloc::vec![String::from("I"), String::from("N"), String::from("_W0"), String::from("_Arena")],
+        guards: alloc::vec![Form::BinOp(String::from("=="), Box::new(Form::Var(String::from("I"))), Box::new(Form::Var(String::from("N"))))],
+        body: alloc::vec![Form::List(Vec::new())],
+    };
+    let idx = Form::BinOp(String::from("+"),
+        Box::new(Form::Var(String::from("W0"))),
+        Box::new(Form::BinOp(String::from("*"),
+            Box::new(Form::BinOp(String::from("+"), Box::new(Form::Var(String::from("I"))), Box::new(Form::Integer(2)))),
+            Box::new(Form::Integer(2)))));
+    let v = Form::CallRemote(String::from("maps"), String::from("get"),
+        alloc::vec![idx, Form::Var(String::from("Arena")), Form::Integer(0)]);
+    let rest = Form::CallLocal(String::from("closure_caps"), alloc::vec![
+        Form::BinOp(String::from("+"), Box::new(Form::Var(String::from("I"))), Box::new(Form::Integer(1))),
+        Form::Var(String::from("N")), Form::Var(String::from("W0")), Form::Var(String::from("Arena")),
+    ]);
+    let rec_clause = Clause {
+        params: alloc::vec![String::from("I"), String::from("N"), String::from("W0"), String::from("Arena")],
+        guards: Vec::new(),
+        body: alloc::vec![Form::BinOp(String::from("++"), Box::new(Form::List(alloc::vec![v])), Box::new(rest))],
+    };
+    BeamFun { name: String::from("closure_caps"), arity: 4, clauses: alloc::vec![end_clause, rec_clause] }
 }

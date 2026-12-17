@@ -39,6 +39,8 @@ fn mir_native_string_runtime() {
     let p = pb.build().unwrap();
     let h = easy_lang_runtime::Interp::run_program(&p).expect("hir");
     let out = run(&p, "rt");
-    assert_eq!(out, h, "native string runtime vs HIR");
-    assert_eq!(out, vec!["abcd", "true", "42", "ell"]);
+    // bools print as 1/0 on the AOT targets (family normalization)
+    let norm = |v: Vec<String>| v.into_iter().map(|s| match s.as_str() { "true" => String::from("1"), "false" => String::from("0"), _ => s }).collect::<Vec<_>>();
+    assert_eq!(norm(out.clone()), norm(h), "native string runtime vs HIR");
+    assert_eq!(out, vec!["abcd", "1", "42", "ell"]);
 }

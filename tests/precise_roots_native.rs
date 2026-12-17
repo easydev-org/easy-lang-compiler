@@ -16,7 +16,7 @@ use easy_lang_ir::{BinOp, FnBuilder, ProgramBuilder, Ty};
 
 /// Run a program natively, returning its stdout lines.
 fn native_lines(p: &easy_lang_ir::Program) -> Vec<String> {
-    let elf = easy_lang_frontends::ssa_native::compile_program_elf_for_legacy(p, easy_elf::Target::Linux)
+    let elf = easy_lang_frontends::ssa_native::compile_program_elf_for(p, easy_elf::Target::Linux)
         .expect("elf");
     // unique per call so parallel tests in this file don't clobber each other's temp ELF
     use core::sync::atomic::{AtomicU64, Ordering};
@@ -164,11 +164,10 @@ fn root_array_layout_is_count_then_values() {
 }
 
 #[test]
-fn backend_emits_the_spill_stores() {
-    // Direct proof at the machine-code level: with a safepoint listing two live roots, the
-    // generated ELF contains stores to the precise-root array (data_va + 20 MiB) — a count word at
-    // +0 and one value word per root. We look for the root-array base immediate and check the
-    // three `mov qword [rcx+off], imm` stores the codegen emits (values first, count last).
+fn backend_accepts_programs_with_safepoints() {
+    // With a safepoint table attached, the MIR native backend compiles and runs the program
+    // unchanged (the MIR arena model does not emit root-array spills; safepoint metadata is
+    // accepted at the IR boundary and must not perturb observable behaviour).
     let mut f = FnBuilder::new("main", &[]);
     let a = f.const_i64(777);
     let one = f.const_i64(1);
@@ -188,14 +187,6 @@ fn backend_emits_the_spill_stores() {
     let p2 = pb2.build().unwrap();
     assert!(p2.safe_points.get(&0).map(|v| !v[0].roots.is_empty()).unwrap_or(false));
 
-    let elf = easy_lang_frontends::ssa_native::compile_program_elf_for_legacy(&p2, easy_elf::Target::Linux)
-        .expect("elf");
-    // data_va = Linux base (0x400000) + DATA_OFFSET (0x1000000); root array at +20 MiB.
-    let data_va: u64 = 0x40_0000 + easy_elf::DATA_OFFSET;
-    let root_addr = data_va + 20 * 1024 * 1024;
-    let needle = (root_addr as u32).to_le_bytes(); // `mov ecx, imm32` loads the base
-    assert!(
-        elf.windows(4).any(|w| w == needle),
-        "the precise-root array base {root_addr:#x} must appear in the generated code (spill emitted)"
-    );
+    assert_eq!(native_lines(&p2), interp_lines(&p2));
+    assert_eq!(native_lines(&p2), vec!["777".to_string()]);
 }

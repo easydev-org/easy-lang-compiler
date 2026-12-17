@@ -411,6 +411,11 @@ pub enum MInst {
     Call { dst: Option<VReg>, callee: Callee, args: Vec<VReg> },
     /// A GC safepoint: the listed pointer registers are the exact live roots here.
     Safepoint { roots: Vec<VReg> },
+    /// `dst = clo(args...)` — call a closure value: `clo` is a handle to a block
+    /// `[code @0][ncaps @8][cap0 @16]...` (`code` is a target-defined callable reference, e.g. the
+    /// native code address or a VM function index). The trailing `ncaps` captured words are
+    /// prepended to `args` when invoking `code`. Result (when `dst` is `Some`) is an I64 word.
+    CallClosure { dst: Option<VReg>, clo: VReg, args: Vec<VReg> },
 }
 
 impl MInst {
@@ -428,7 +433,7 @@ impl MInst {
             | MInst::AddrOf { dst, .. }
             | MInst::FuncAddr { dst, .. }
             | MInst::UnOp { dst, .. } => Some(*dst),
-            MInst::Call { dst, .. } => *dst,
+            MInst::Call { dst, .. } | MInst::CallClosure { dst, .. } => *dst,
             MInst::Store { .. } | MInst::Safepoint { .. } => None,
         }
     }
@@ -437,6 +442,11 @@ impl MInst {
     pub fn uses(&self) -> Vec<VReg> {
         match self {
             MInst::Const { .. } | MInst::AddrOf { .. } | MInst::FuncAddr { .. } | MInst::Safepoint { .. } => Vec::new(),
+            MInst::CallClosure { clo, args, .. } => {
+                let mut v = args.clone();
+                v.push(*clo);
+                v
+            }
             MInst::Copy { src, .. } => alloc::vec![*src],
             MInst::UnOp { a, .. } => alloc::vec![*a],
             MInst::Bin { a, b, .. } | MInst::Cmp { a, b, .. } => alloc::vec![*a, *b],
@@ -458,7 +468,7 @@ impl MInst {
     /// True when the instruction can observe or mutate state beyond producing its destination.
     pub fn has_side_effect(&self) -> bool {
         match self {
-            MInst::Store { .. } | MInst::Safepoint { .. } => true,
+            MInst::Store { .. } | MInst::Safepoint { .. } | MInst::CallClosure { .. } => true,
             MInst::Load { addr, .. } => {
                 let _ = addr;
                 false // a load can be dropped only if unused; pure for DCE purposes (no visible effect)

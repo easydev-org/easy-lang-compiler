@@ -2,7 +2,8 @@
 use easy_lang_ir::*;
 
 fn check(label: &str, p: &Program) -> Vec<String> {
-    let h = easy_lang_runtime::Interp::run_program(p).expect("hir");
+    let norm = |v: Vec<String>| v.into_iter().map(|s| match s.as_str() { "true" => String::from("1"), "false" => String::from("0"), _ => s }).collect::<Vec<_>>();
+    let h = norm(easy_lang_runtime::Interp::run_program(p).expect("hir"));
     assert!(!h.is_empty());
     let m = easy_lang_mir::lower_program(p).expect("lower");
     easy_lang_mir::verify_program(&m).expect("verify");
@@ -40,5 +41,5 @@ fn mir_builtins_list_ops() {
     pb.add(f.finish());
     let p = pb.build().unwrap();
     let out = check("list_ops", &p);
-    assert_eq!(out, vec!["6", "1024", "true", "2"]);
+    assert_eq!(out, vec!["6", "1024", "1", "2"]);
 }

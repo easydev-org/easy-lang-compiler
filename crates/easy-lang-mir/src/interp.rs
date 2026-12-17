@@ -212,6 +212,17 @@ impl Interp {
                 let rv = self.do_call(p, callee, &av)?;
                 if let Some(d) = dst { set(regs, *d, rv); }
             }
+            MInst::CallClosure { dst, clo, args } => {
+                let Val::Int(h) = self.r(regs, *clo) else { return Err("closure call: handle".into()); };
+                let code = self.load(MTy::I64, h)?;
+                let ncaps = self.load(MTy::I64, h + 8)?;
+                let (Val::Int(fidx), Val::Int(n)) = (code, ncaps) else { return Err("closure call: header".into()); };
+                let mut av: Vec<Val> = Vec::new();
+                for i in 0..n { av.push(self.load(MTy::I64, h + 16 + 8 * i)?); }
+                for &a in args { av.push(self.r(regs, a)); }
+                let rv = self.call(p, fidx as usize, av)?;
+                if let Some(d) = dst { set(regs, *d, rv); }
+            }
             MInst::Safepoint { .. } => {}
         }
         Ok(())

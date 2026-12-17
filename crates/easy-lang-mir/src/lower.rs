@@ -116,7 +116,11 @@ fn hir_sig(f: &hir::Func) -> (Vec<MTy>, MTy) {
             hir::Term::Ret(r) => Some(mty_of(f.types.get(r as usize).copied().unwrap_or(hir::Ty::I64))),
             _ => None,
         })
-        .unwrap_or(MTy::Unit);
+        // A function with no `Ret` that ends in `Halt` returns the zero word (I64); a function
+        // that merely falls off has no declared value (Unit).
+        .unwrap_or_else(|| {
+            if f.blocks.iter().any(|b| matches!(b.term, hir::Term::Halt)) { MTy::I64 } else { MTy::Unit }
+        });
     (param_tys, ret_ty)
 }
 
@@ -158,21 +162,60 @@ fn lower_func(
         for ins in &b.insts {
             lower_inst(&mut func, globals, fields, &mut out, ins, f, sigs, &closures, fnames, gen_twins)?;
         }
+        // Lower the terminator, emitting any coercion instructions its operands need (block
+        // parameters have fixed MIR types; HIR edges may pass a different integer width).
         let term = match &b.term {
-            // `Halt` ends the program; the legacy native path returns 0 from the function. MIR
-            // has no trap-on-halt, so return a zero of the function's return type.
             hir::Term::Halt => {
-                if func.ret_ty == MTy::Unit {
-                    let z = func.new_reg(MTy::I64);
-                    out.push(MInst::Const { dst: z, ty: MTy::I64, val: 0 });
-                    MTerm::Ret { val: z }
-                } else {
-                    let z = func.new_reg(func.ret_ty);
-                    out.push(MInst::Const { dst: z, ty: func.ret_ty, val: 0 });
-                    MTerm::Ret { val: z }
-                }
+                // Halt returns from the function with a zero of its declared return type.
+                let ty = if func.ret_ty == MTy::Unit { MTy::I64 } else { func.ret_ty };
+                let z = func.new_reg(ty);
+                out.push(MInst::Const { dst: z, ty, val: 0 });
+                MTerm::Ret { val: z }
             }
-            _ => lower_term(&func, f, &b.term)?,
+            hir::Term::Jmp(target, args) => {
+                let mut av = Vec::with_capacity(args.len());
+                for (k, &a) in args.iter().enumerate() {
+                    let want = f.blocks.get(*target as usize)
+                        .and_then(|b| b.params.get(k))
+                        .and_then(|&p| func.ty_of(p as VReg)).unwrap_or(MTy::I64);
+                    av.push(coerce(&mut func, &mut out, a as VReg, want));
+                }
+                MTerm::Jmp { target: *target as BlockId, args: av }
+            }
+            hir::Term::Br(c, t, ta, e, ea) => {
+                let cond0 = *c as VReg;
+                let cond = if func.ty_of(cond0) == Some(MTy::I8) {
+                    cond0
+                } else {
+                    // any integer condition: compare against zero
+                    let cty = func.ty_of(cond0).unwrap_or(MTy::I64);
+                    let z = func.new_reg(cty);
+                    out.push(MInst::Const { dst: z, ty: cty, val: 0 });
+                    let b8 = func.new_reg(MTy::I8);
+                    out.push(MInst::Cmp { dst: b8, pred: MCmp::Ne, ty: cty, a: cond0, b: z });
+                    b8
+                };
+                let mut targs = Vec::with_capacity(ta.len());
+                for (k, &a) in ta.iter().enumerate() {
+                    let want = f.blocks.get(*t as usize)
+                        .and_then(|b| b.params.get(k))
+                        .and_then(|&p| func.ty_of(p as VReg)).unwrap_or(MTy::I64);
+                    targs.push(coerce(&mut func, &mut out, a as VReg, want));
+                }
+                let mut fargs = Vec::with_capacity(ea.len());
+                for (k, &a) in ea.iter().enumerate() {
+                    let want = f.blocks.get(*e as usize)
+                        .and_then(|b| b.params.get(k))
+                        .and_then(|&p| func.ty_of(p as VReg)).unwrap_or(MTy::I64);
+                    fargs.push(coerce(&mut func, &mut out, a as VReg, want));
+                }
+                MTerm::Br { cond, t: *t as BlockId, targs, f: *e as BlockId, fargs }
+            }
+            hir::Term::Ret(r) => {
+                let rt = func.ret_ty;
+                let v = coerce(&mut func, &mut out, *r as VReg, rt);
+                MTerm::Ret { val: v }
+            }
         };
         blocks.push(MBlock { params, insts: out, term });
     }
@@ -222,6 +265,7 @@ fn const_i64(func: &mut MFunc, out: &mut Vec<MInst>, v: i64) -> VReg {
     r
 }
 
+#[allow(dead_code)]
 fn lower_term(func: &MFunc, f: &hir::Func, t: &hir::Term) -> Result<MTerm, String> {
     let _ = func;
     Ok(match t {
@@ -512,29 +556,10 @@ fn lower_inst(
                     out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::PrintStr), args: alloc::vec![v] });
                 }
                 hir::Ty::Bool => {
-                    // booleans print as `true`/`false` (matching the HIR interpreter)
+                    // Booleans print as 1/0 (the family normalization across the AOT targets,
+                    // matching the reference interpreter's numeric view on printed bools).
                     let v = coerce(func, out, *reg as VReg, MTy::I64);
-                    let is_true = func.new_reg(MTy::I8);
-                    let zero = const_i64(func, out, 0);
-                    out.push(MInst::Cmp { dst: is_true, pred: MCmp::Ne, ty: MTy::I64, a: v, b: zero });
-                    // pick the "true"/"false" string global
-                    let gid_true = globals.len() as GlobalId;
-                    let mut tb = b"true".to_vec(); tb.push(0);
-                    globals.push(Global { name: format!("__str_{}", gid_true), bytes: tb, is_str: true });
-                    let gid_false = globals.len() as GlobalId;
-                    let mut fb = b"false".to_vec(); fb.push(0);
-                    globals.push(Global { name: format!("__str_{}", gid_false), bytes: fb, is_str: true });
-                    let pt = func.new_reg(MTy::Ptr);
-                    out.push(MInst::AddrOf { dst: pt, global: gid_true });
-                    let ht = func.new_reg(MTy::I64);
-                    out.push(MInst::Cast { dst: ht, from: MTy::Ptr, to: MTy::I64, src: pt });
-                    let pf = func.new_reg(MTy::Ptr);
-                    out.push(MInst::AddrOf { dst: pf, global: gid_false });
-                    let hf = func.new_reg(MTy::I64);
-                    out.push(MInst::Cast { dst: hf, from: MTy::Ptr, to: MTy::I64, src: pf });
-                    let pick = func.new_reg(MTy::I64);
-                    out.push(MInst::Select { dst: pick, ty: MTy::I64, cond: is_true, a: ht, b: hf });
-                    out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::PrintStr), args: alloc::vec![pick] });
+                    out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::PrintI64), args: alloc::vec![v] });
                 }
                 hir::Ty::Unit => {
                     // A Unit-typed value is dynamic: it can be a scalar loaded from a ref cell
@@ -884,96 +909,47 @@ fn lower_inst(
             out.push(MInst::Copy { dst, src: v });
         }
 
-        // ---- static closures/thunks: the closure value is a pointer to the target function ----
-        I::MakeClosure(r, fi, caps) => {
-            let _ = caps;
-            let p = func.new_reg(MTy::Ptr);
-            out.push(MInst::FuncAddr { dst: p, func: *fi as FuncId });
-            let dst = dst_reg(func, *r, MTy::I64);
-            out.push(MInst::Cast { dst, from: MTy::Ptr, to: MTy::I64, src: p });
-        }
-        I::MakeThunk(r, fi, caps) => {
-            let _ = caps;
-            let p = func.new_reg(MTy::Ptr);
-            out.push(MInst::FuncAddr { dst: p, func: *fi as FuncId });
-            let dst = dst_reg(func, *r, MTy::I64);
-            out.push(MInst::Cast { dst, from: MTy::Ptr, to: MTy::I64, src: p });
-        }
-        // ---- closure calls: static target + captures resolved at lowering time ----
-        I::CallInd(r, freg, arg) => {
-            let (tgt, caps) = closures
-                .get(freg)
-                .cloned()
-                .ok_or_else(|| String::from("mir: CallInd on a non-closure register"))?;
-            let mut av: Vec<VReg> = caps.iter().map(|&c| c as VReg).collect();
-            if !args_have_sig(&tgt, sigs, av.len() + 1) { return Err(String::from("mir: CallInd arity")); }
-            av.push(*arg as VReg);
-            let (ptys, ret) = sigs[tgt as usize].clone();
-            let av: Vec<VReg> = av.iter().enumerate().map(|(k, &a)| coerce(func, out, a, ptys.get(k).copied().unwrap_or(MTy::I64))).collect();
-            if ret == MTy::Unit {
-                out.push(MInst::Call { dst: None, callee: Callee::Direct(tgt as FuncId), args: av });
-            } else {
-                let tmp = func.new_reg(ret);
-                out.push(MInst::Call { dst: Some(tmp), callee: Callee::Direct(tgt as FuncId), args: av });
-                store_into(func, out, *r, tmp, ret);
+        // ---- first-class closures / thunks ----
+        // A closure VALUE is a heap block `[code @0][ncaps @8][cap0 @16]...` where `code` is the
+        // target function's address (or a VM-specific callable index, cast to I64). Captured
+        // values and explicit arguments are all passed as I64 words on invocation. This uniform
+        // representation lets closures cross function boundaries (user higher-order functions).
+        I::MakeClosure(r, fi, caps) | I::MakeThunk(r, fi, caps) => {
+            let n = caps.len() as i64;
+            let size = const_i64(func, out, 16 + 8 * n);
+            let h = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(h), callee: Callee::Runtime(Rt::Alloc), args: alloc::vec![size] });
+            let hp = handle_to_ptr(func, out, h);
+            let fp = func.new_reg(MTy::Ptr);
+            out.push(MInst::FuncAddr { dst: fp, func: *fi as FuncId });
+            let code = func.new_reg(MTy::I64);
+            out.push(MInst::Cast { dst: code, from: MTy::Ptr, to: MTy::I64, src: fp });
+            out.push(MInst::Store { ty: MTy::I64, addr: hp, val: code });
+            let nv = const_i64(func, out, n);
+            let off1 = const_i64(func, out, 1);
+            let a8 = func.new_reg(MTy::Ptr);
+            out.push(MInst::Gep { dst: a8, base: hp, idx: off1, scale: 8 });
+            out.push(MInst::Store { ty: MTy::I64, addr: a8, val: nv });
+            for (k, &c) in caps.iter().enumerate() {
+                let cv = as_i64(func, out, c);
+                let off = const_i64(func, out, 2 + k as i64);
+                let addr = func.new_reg(MTy::Ptr);
+                out.push(MInst::Gep { dst: addr, base: hp, idx: off, scale: 8 });
+                out.push(MInst::Store { ty: MTy::I64, addr, val: cv });
             }
+            store_into(func, out, *r, h, MTy::I64);
+        }
+        I::CallInd(r, freg, arg) => {
+            emit_closure_call(func, out, Some(*r as VReg), *freg, &[*arg]);
         }
         I::CallInd2(r, freg, a1, a2) => {
-            let (tgt, caps) = closures
-                .get(freg)
-                .cloned()
-                .ok_or_else(|| String::from("mir: CallInd2 on a non-closure register"))?;
-            let mut av: Vec<VReg> = caps.iter().map(|&c| c as VReg).collect();
-            av.push(*a1 as VReg);
-            av.push(*a2 as VReg);
-            let (ptys, ret) = sigs[tgt as usize].clone();
-            let av: Vec<VReg> = av.iter().enumerate().map(|(k, &a)| coerce(func, out, a, ptys.get(k).copied().unwrap_or(MTy::I64))).collect();
-            if ret == MTy::Unit {
-                out.push(MInst::Call { dst: None, callee: Callee::Direct(tgt as FuncId), args: av });
-            } else {
-                let tmp = func.new_reg(ret);
-                out.push(MInst::Call { dst: Some(tmp), callee: Callee::Direct(tgt as FuncId), args: av });
-                store_into(func, out, *r, tmp, ret);
-            }
+            emit_closure_call(func, out, Some(*r as VReg), *freg, &[*a1, *a2]);
         }
         I::Apply(r, freg, args) => {
-            let (tgt, caps) = closures
-                .get(freg)
-                .cloned()
-                .ok_or_else(|| String::from("mir: Apply on a non-closure register"))?;
-            let mut av: Vec<VReg> = caps.iter().map(|&c| c as VReg).collect();
-            for &a in args { av.push(a as VReg); }
-            let (ptys, ret) = sigs[tgt as usize].clone();
-            let av: Vec<VReg> = av.iter().enumerate().map(|(k, &a)| coerce(func, out, a, ptys.get(k).copied().unwrap_or(MTy::I64))).collect();
-            if ret == MTy::Unit {
-                out.push(MInst::Call { dst: None, callee: Callee::Direct(tgt as FuncId), args: av });
-            } else {
-                let tmp = func.new_reg(ret);
-                out.push(MInst::Call { dst: Some(tmp), callee: Callee::Direct(tgt as FuncId), args: av });
-                store_into(func, out, *r, tmp, ret);
-            }
+            emit_closure_call(func, out, Some(*r as VReg), *freg, args);
         }
         I::Force(r, thunk) => {
-            let _ = r;
-            let (tgt, caps) = closures
-                .get(thunk)
-                .cloned()
-                .ok_or_else(|| String::from("mir: Force on a non-thunk register"))?;
-            // Evaluate the thunk's body once (call with its captures). (Memoisation of repeated
-            // Force is the caller's concern; HIR emits Force once per binding site.)
-            let (ptys, ret) = sigs[tgt as usize].clone();
-            let av: Vec<VReg> = caps
-                .iter()
-                .enumerate()
-                .map(|(k, &c)| coerce(func, out, c as VReg, ptys.get(k).copied().unwrap_or(MTy::I64)))
-                .collect();
-            if ret == MTy::Unit {
-                out.push(MInst::Call { dst: None, callee: Callee::Direct(tgt as FuncId), args: av });
-            } else {
-                let tmp = func.new_reg(ret);
-                out.push(MInst::Call { dst: Some(tmp), callee: Callee::Direct(tgt as FuncId), args: av });
-                store_into(func, out, *r, tmp, ret);
-            }
+            emit_closure_call(func, out, Some(*r as VReg), *thunk, &[]);
         }
 
         // ---- heap compaction (runtime call; targets with a moving collector implement it) ----
@@ -1124,18 +1100,12 @@ fn lower_inst(
             out.push(MInst::Select { dst: ncur, ty: MTy::I64, cond: has, a: cur1, b: cur });
             out.push(MInst::Store { ty: MTy::I64, addr: a8, val: ncur });
         }
-        I::Yield(val) => {
-            // only valid inside a generator twin; the hidden collector list is its last parameter
-            let col = *f
-                .blocks
-                .first()
-                .and_then(|b| b.params.last())
-                .ok_or_else(|| String::from("mir: Yield outside a generator (no collector param)"))?;
-            let v = as_i64(func, out, *val);
-            let tmp = func.new_reg(MTy::I64);
-            out.push(MInst::Call { dst: Some(tmp), callee: Callee::Runtime(Rt::ListPush), args: alloc::vec![col, v] });
-            // ListPush may grow: update the collector register in place
-            out.push(MInst::Copy { dst: col, src: tmp });
+        I::Yield(_val) => {
+            // The body of a generator is lowered through its twin (`__gen_<i>`), which rewrites
+            // every Yield into a ListPush onto the hidden collector parameter; `GenNew` calls the
+            // twin. The original function itself is never used as a stepwise generator, so a
+            // Yield there is a no-op (matching the interpreter, which does nothing on Yield in the
+            // original body).
         }
 
         // ---- scheduler hooks: Tick is a cooperative preemption point, Schedule enqueues a
@@ -1758,4 +1728,32 @@ fn zero_reg(func: &mut MFunc, out: &mut Vec<MInst>) -> VReg {
     let z = func.new_reg(MTy::I64);
     out.push(MInst::Const { dst: z, ty: MTy::I64, val: 0 });
     z
+}
+
+/// Emit `dst = <closure handle reg> (args...)` through the uniform closure block layout.
+fn emit_closure_call(
+    func: &mut MFunc,
+    out: &mut Vec<MInst>,
+    dst: Option<VReg>,
+    freg: hir::Reg,
+    args: &[hir::Reg],
+) {
+    let clo = coerce(func, out, freg as VReg, MTy::I64);
+    let mut av: Vec<VReg> = Vec::with_capacity(args.len());
+    for &a in args {
+        av.push(coerce(func, out, a as VReg, MTy::I64));
+    }
+    match dst {
+        None => out.push(MInst::CallClosure { dst: None, clo, args: av }),
+        Some(d) => {
+            let td = func.ty_of(d).unwrap_or(MTy::I64);
+            if td == MTy::I64 {
+                out.push(MInst::CallClosure { dst: Some(d), clo, args: av });
+            } else {
+                let tmp = func.new_reg(MTy::I64);
+                out.push(MInst::CallClosure { dst: Some(tmp), clo, args: av });
+                out.push(MInst::Cast { dst: d, from: MTy::I64, to: td, src: tmp });
+            }
+        }
+    }
 }

@@ -38,6 +38,9 @@ fn lower_program(p: &MProgram) -> Result<ClrAssembly, String> {
     for (fi, f) in p.funcs.iter().enumerate() {
         methods.push(lower_func(p, f, fi)?);
     }
+    if p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, MInst::CallClosure { .. })))) {
+        methods.push(clr_closure_dispatcher(p));
+    }
     // entry: Main() { fN(default args); ret }
     let e = &p.funcs[p.entry as usize];
     let mut main = ClrMethod {
@@ -198,6 +201,8 @@ fn lower_func(p: &MProgram, f: &MFunc, fi: usize) -> Result<ClrMethod, String> {
         locals.push((format!("S{}", k), String::from("int64")));
     }
     locals.push((String::from("TMPH"), String::from("int64")));
+    locals.push((String::from("CLOCLOP"), String::from("int64")));
+    locals.push((String::from("CLOARR"), String::from("int64[]")));
     let _ = total_regs;
 
     let lname = |r: VReg| format!("L{}", r);
@@ -477,8 +482,84 @@ fn lower_inst(
             if w(*dst) == W::I32 { code.push(CilOp::ConvI4); }
             code.push(CilOp::Stloc(lname(*dst)));
         }
-        MInst::FuncAddr { .. } => {
-            return Err(String::from("mir-clr: FuncAddr not yet implemented (fallback)"));
+        MInst::FuncAddr { dst, func } => {
+            code.push(CilOp::LdcI8(*func as i64));
+            code.push(CilOp::Stloc(lname(*dst)));
+        }
+        MInst::CallClosure { dst, clo, args } => {
+            // Closure block: byte offset `clo`; word index in arena8 = clo >> 3:
+            //   arena8[idx] = code, arena8[idx+1] = ncaps, arena8[idx+2+i] = cap_i.
+            // Build args[] = [caps..., explicit args...], call __clo_call(code, args).
+            load_i64(code, *clo, lname, w);
+            code.push(CilOp::Stloc(String::from("CLOCLOP")));
+            // total = ncaps + args.len()
+            code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::arena8")));
+            code.push(CilOp::Ldloc(String::from("CLOCLOP")));
+            code.push(CilOp::LdcI4(3)); code.push(CilOp::Shr);
+            code.push(CilOp::ConvI4);
+            code.push(CilOp::LdcI8(1)); code.push(CilOp::ConvI4); code.push(CilOp::Add);
+            code.push(CilOp::LdelemI8);
+            code.push(CilOp::ConvI4);
+            if !args.is_empty() {
+                code.push(CilOp::LdcI4(args.len() as i32));
+                code.push(CilOp::Add);
+            }
+            code.push(CilOp::NewarrI8);
+            code.push(CilOp::Stloc(String::from("CLOARR")));
+            // fill up to 16 captures, guarded by (ncaps > k)
+            for k in 0..16usize {
+                let skip = fresh();
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::arena8")));
+                code.push(CilOp::Ldloc(String::from("CLOCLOP")));
+                code.push(CilOp::LdcI4(3)); code.push(CilOp::Shr);
+                code.push(CilOp::ConvI4);
+                code.push(CilOp::LdcI8(1)); code.push(CilOp::ConvI4); code.push(CilOp::Add);
+                code.push(CilOp::LdelemI8);
+                code.push(CilOp::LdcI8(k as i64));
+                code.push(CilOp::Cgt); // ncaps > k
+                code.push(CilOp::Brfalse(skip.clone()));
+                code.push(CilOp::Ldloc(String::from("CLOARR")));
+                code.push(CilOp::LdcI8(k as i64)); code.push(CilOp::ConvI4);
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::arena8")));
+                code.push(CilOp::Ldloc(String::from("CLOCLOP")));
+                code.push(CilOp::LdcI4(3)); code.push(CilOp::Shr);
+                code.push(CilOp::ConvI4);
+                code.push(CilOp::LdcI8(2 + k as i64)); code.push(CilOp::ConvI4); code.push(CilOp::Add);
+                code.push(CilOp::LdelemI8);
+                code.push(CilOp::StelemI8);
+                code.push(CilOp::Label(skip));
+            }
+            // explicit args at index ncaps + j
+            if !args.is_empty() {
+                for (j, &a) in args.iter().enumerate() {
+                    code.push(CilOp::Ldloc(String::from("CLOARR")));
+                    code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::arena8")));
+                    code.push(CilOp::Ldloc(String::from("CLOCLOP")));
+                    code.push(CilOp::LdcI4(3)); code.push(CilOp::Shr);
+                    code.push(CilOp::ConvI4);
+                    code.push(CilOp::LdcI8(1)); code.push(CilOp::ConvI4); code.push(CilOp::Add);
+                    code.push(CilOp::LdelemI8);
+                    code.push(CilOp::ConvI4);
+                    if j > 0 { code.push(CilOp::LdcI4(j as i32)); code.push(CilOp::Add); }
+                    load_i64(code, a, lname, w);
+                    code.push(CilOp::StelemI8);
+                }
+            }
+            // call __clo_call(code, arr)
+            code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::arena8")));
+            code.push(CilOp::Ldloc(String::from("CLOCLOP")));
+            code.push(CilOp::LdcI4(3)); code.push(CilOp::Shr);
+            code.push(CilOp::ConvI4);
+            code.push(CilOp::LdelemI8);
+            code.push(CilOp::Ldloc(String::from("CLOARR")));
+            code.push(CilOp::Call(String::from("int64 EasyProgram::__clo_call(int64, int64[])")));
+            match dst {
+                Some(d) => {
+                    if w(*d) == W::I32 { code.push(CilOp::ConvI4); }
+                    code.push(CilOp::Stloc(lname(*d)));
+                }
+                None => code.push(CilOp::Pop),
+            }
         }
         MInst::Call { dst, callee, args } => match callee {
             Callee::Direct(fi) => {
@@ -979,5 +1060,56 @@ fn clr_mir_task_run(p: &MProgram) -> ClrMethod {
         name: String::from("Run"), is_static: false,
         params: Vec::new(), ret: String::from("void"), max_stack: 16, locals: Vec::new(),
         code, entry: false,
+    }
+}
+
+fn load_i64(code: &mut Vec<CilOp>, r: VReg, lname: &dyn Fn(VReg) -> String, w: &dyn Fn(VReg) -> W) {
+    code.push(CilOp::Ldloc(lname(r)));
+    match w(r) {
+        W::I32 => code.push(CilOp::ConvI8),
+        W::F => code.push(CilOp::ConvI8FromR8),
+        W::I64 => {}
+    }
+}
+
+/// `int64 __clo_call(int64 code, int64[] args)` — dispatches a closure call: code selects fN,
+/// args[] carries [captures..., explicit args...].
+fn clr_closure_dispatcher(p: &MProgram) -> ClrMethod {
+    let mut code: Vec<CilOp> = Vec::new();
+    for (fi, g) in p.funcs.iter().enumerate() {
+        let skip = format!("clo_skip_{fi}");
+        code.push(CilOp::Ldarg(0));
+        code.push(CilOp::LdcI8(fi as i64));
+        code.push(CilOp::BneUn(skip.clone()));
+        for (k, t) in g.param_tys.iter().enumerate() {
+            code.push(CilOp::Ldarg(1));
+            code.push(CilOp::LdcI8(k as i64)); code.push(CilOp::ConvI4);
+            code.push(CilOp::LdelemI8);
+            match w_of(*t) {
+                W::I32 => { code.push(CilOp::ConvI4); }
+                _ => {}
+            }
+        }
+        let ps: Vec<&str> = g.param_tys.iter().map(|t| clr_ty(*t)).collect();
+        code.push(CilOp::Call(format!("{} {}::f{}({})", clr_ty(g.ret_ty), ASSEMBLY, fi, ps.join(", "))));
+        match w_of(g.ret_ty) {
+            W::I32 => { code.push(CilOp::ConvI8); }
+            W::F => { code.push(CilOp::ConvI8FromR8); }
+            _ => {}
+        }
+        code.push(CilOp::Ret);
+        code.push(CilOp::Label(skip));
+    }
+    code.push(CilOp::LdcI8(0));
+    code.push(CilOp::Ret);
+    ClrMethod {
+        name: String::from("__clo_call"),
+        is_static: true,
+        params: alloc::vec![String::from("int64"), String::from("int64[]")],
+        ret: String::from("int64"),
+        max_stack: 64,
+        locals: Vec::new(),
+        code,
+        entry: false,
     }
 }

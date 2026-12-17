@@ -144,6 +144,10 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
             code: cc,
         });
     }
+    let uses_clo = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, MInst::CallClosure { .. }))));
+    if uses_clo {
+        methods.push(jvm_closure_dispatcher(p));
+    }
     let uses_task = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
         MInst::Call { callee: Callee::Runtime(Rt::Spawn | Rt::SpawnArgs | Rt::Await), .. }))));
     let mut interfaces: Vec<String> = Vec::new();
@@ -699,7 +703,10 @@ fn lower_inst(
             if rty[*dst as usize] == MTy::I32 { code.push(JOp::L2I); code.push(JOp::IStore(sl(*dst))); }
             else { code.push(JOp::Store(sl(*dst))); }
         }
-        MInst::FuncAddr { .. } => return Err(String::from("mir-jvm: FuncAddr not yet implemented (fallback)")),
+        MInst::FuncAddr { dst, func } => {
+            code.push(JOp::Const(*func as i64));
+            code.push(JOp::Store(sl(*dst)));
+        }
         MInst::Call { dst, callee, args } => {
             match callee {
                 Callee::Direct(fi) => {
@@ -737,6 +744,88 @@ fn lower_inst(
                 }
                 Callee::Indirect(_) => return Err(String::from("mir-jvm: indirect call (fallback)")),
             }
+        }
+        MInst::CallClosure { dst, clo, args } => {
+            // Closure block in the arena (word index = byte addr >> 3 in arena8):
+            //   arena8[clo>>3] = code (function index), arena8[(clo>>3)+1] = ncaps,
+            //   caps at arena8[(clo>>3)+2+i]. Build long[] args = [caps..., explicit args...]
+            //   and call the static dispatcher `__clo_call(J[J)J`.
+            let cp = tmp_long; // holds clo handle
+            load_as_long(code, *clo, rty, sl);
+            code.push(JOp::Store(cp));
+            // ncaps -> tmp_ref slot (use as int)
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")));
+            code.push(JOp::Load(cp));
+            code.push(JOp::Const(3)); code.push(JOp::L2I); code.push(JOp::LShr); code.push(JOp::L2I);
+            code.push(JOp::Const(1)); code.push(JOp::L2I); code.push(JOp::LAdd);
+            code.push(JOp::Laload);
+            code.push(JOp::L2I);
+            // + explicit nargs -> total
+            let total = 1 + args.len() as i64;
+            code.push(JOp::Const(total)); code.push(JOp::L2I); code.push(JOp::IAdd);
+            // allocate long[total] -> stored in a fresh ref local
+            let arr = fresh();
+            // We need a JVM local slot to hold the reference; use tmp_ref via int[]? For simplicity
+            // we allocate a static scratch: reuse tmp_ref (reference slot) which is a single slot.
+            code.push(JOp::NewArrayLong);
+            code.push(JOp::AStore(tmp_ref));
+            // fill caps: for i in 0..ncaps (runtime loop) and explicit args (static)
+            // caps loop: index i in tmp_int slot; use a stack-local approach with labels.
+            let lp = fresh(); let ldone = fresh();
+            // i (int) stored to a scratch int slot: we don't have a dedicated int slot; use int[]
+            // trick: keep i on the stack is awkward across instructions; instead store i in the
+            // low bits of another long slot — allocate a dedicated local by using JOp IStore on a
+            // reserved slot. We reserve 2 extra int locals by using slot numbers `sl_max + 0/1`.
+            // Simpler: unroll up to 16 captures with runtime guards.
+            let _ = (lp, ldone);
+            // unrolled fills for caps 0..16:
+            for k in 0..16usize {
+                // if (ncaps > k) arr[3+k] = arena8[(clo>>3)+2+k]
+                let skip = fresh();
+                code.push(JOp::GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")));
+                code.push(JOp::Load(cp));
+                code.push(JOp::Const(3)); code.push(JOp::L2I); code.push(JOp::LShr); code.push(JOp::L2I);
+                code.push(JOp::Const(1)); code.push(JOp::L2I); code.push(JOp::LAdd);
+                code.push(JOp::Laload);
+                code.push(JOp::Const(k as i64)); code.push(JOp::L2I); code.push(JOp::LCmp);
+                code.push(JOp::IfLe(skip.clone())); // ncaps <= k -> skip
+                code.push(JOp::ALoad(tmp_ref));
+                code.push(JOp::Const(k as i64)); code.push(JOp::L2I);
+                code.push(JOp::GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")));
+                code.push(JOp::Load(cp));
+                code.push(JOp::Const(3)); code.push(JOp::L2I); code.push(JOp::LShr); code.push(JOp::L2I);
+                code.push(JOp::Const(2 + k as i64)); code.push(JOp::L2I); code.push(JOp::LAdd);
+                code.push(JOp::Laload);
+                code.push(JOp::Lastore);
+                code.push(JOp::Label(skip));
+            }
+            // explicit args after ncaps: arr[ncaps + j] = args[j]
+            for (j, &a) in args.iter().enumerate() {
+                code.push(JOp::ALoad(tmp_ref));
+                code.push(JOp::GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")));
+                code.push(JOp::Load(cp));
+                code.push(JOp::Const(3)); code.push(JOp::L2I); code.push(JOp::LShr); code.push(JOp::L2I);
+                code.push(JOp::Const(1)); code.push(JOp::L2I); code.push(JOp::LAdd);
+                code.push(JOp::Laload);
+                code.push(JOp::L2I);
+                if j > 0 { code.push(JOp::Const(j as i64)); code.push(JOp::L2I); code.push(JOp::IAdd); }
+                load_as_long(code, a, rty, sl);
+                code.push(JOp::Lastore);
+            }
+            // call __clo_call(code, arr)
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")));
+            code.push(JOp::Load(cp));
+            code.push(JOp::Const(3)); code.push(JOp::L2I); code.push(JOp::LShr); code.push(JOp::L2I);
+            code.push(JOp::Laload);
+            code.push(JOp::ALoad(tmp_ref));
+            code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__clo_call"), String::from("(J[J)J")));
+            if let Some(d) = dst {
+                let dt = rty[*d as usize];
+                match dt {
+                    MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::L2I); code.push(JOp::IStore(sl(*d))); }
+                    _ => code.push(JOp::Store(sl(*d))),
+                }
+            } else { code.push(JOp::Pop); }
         }
         MInst::Safepoint { .. } => {}
     }
@@ -1161,6 +1250,52 @@ fn jvm_task_run(p: &MProgram) -> JvmMethod {
         is_static: false,
         max_locals: 2,
         max_stack: 16,
+        code,
+    }
+}
+
+/// Static dispatcher for dynamic closure calls: `__clo_call(J code, J[] args)J`. For each function
+/// `fN` with arity A, if code == N: build the argument list from args[0..A] and invoke fN.
+fn jvm_closure_dispatcher(p: &MProgram) -> JvmMethod {
+    let mut code: Vec<JOp> = Vec::new();
+    for (fi, g) in p.funcs.iter().enumerate() {
+        let skip = format!("clo_skip_{fi}");
+        code.push(JOp::Load(0));
+        code.push(JOp::Const(fi as i64));
+        code.push(JOp::LCmp);
+        code.push(JOp::IfNe(skip.clone()));
+        let mut d = String::from("(");
+        for t in &g.param_tys { d.push_str(desc_of(cty(*t))); }
+        d.push(')');
+        d.push_str(desc_of(cty(g.ret_ty)));
+        for (k, t) in g.param_tys.iter().enumerate() {
+            code.push(JOp::ALoad(2));
+            code.push(JOp::Const(k as i64)); code.push(JOp::L2I);
+            code.push(JOp::Laload);
+            match cty(*t) {
+                MTy::I32 | MTy::I8 | MTy::I16 => code.push(JOp::L2I),
+                MTy::F64 | MTy::F32 => code.push(JOp::L2D),
+                _ => {}
+            }
+        }
+        code.push(JOp::InvokeStatic(String::from(CLASS), format!("f{fi}"), d));
+        match cty(g.ret_ty) {
+            MTy::I32 | MTy::I8 | MTy::I16 => code.push(JOp::I2L),
+            MTy::F64 | MTy::F32 => code.push(JOp::D2L),
+            MTy::Unit => code.push(JOp::Const(0)),
+            _ => {}
+        }
+        code.push(JOp::LReturn);
+        code.push(JOp::Label(skip));
+    }
+    code.push(JOp::Const(0));
+    code.push(JOp::LReturn);
+    JvmMethod {
+        name: String::from("__clo_call"),
+        desc: String::from("(J[J)J"),
+        is_static: true,
+        max_locals: 4,
+        max_stack: 64,
         code,
     }
 }

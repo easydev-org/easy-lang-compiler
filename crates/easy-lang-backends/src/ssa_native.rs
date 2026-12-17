@@ -160,6 +160,10 @@ fn make_isa() -> Result<alloc::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>,
     use cranelift_codegen::settings::{self, Configurable};
     let mut b = settings::builder();
     b.set("is_pic", "false").map_err(|e| alloc::format!("{}", e))?;
+    // Enable cranelift's optimizer. The default is `none`, which leaves every function at the
+    // naive, un-optimized lowering — roughly C -O0 speed. `speed` runs the full cranelift
+    // optimization pipeline (regalloc, GVN, licm, etc.) on every function.
+    b.set("opt_level", "speed").map_err(|e| alloc::format!("{}", e))?;
     let flags = settings::Flags::new(b);
     use core::str::FromStr;
     let triple = target_lexicon::Triple::from_str("x86_64-unknown-none").map_err(|e| alloc::format!("{}", e))?;

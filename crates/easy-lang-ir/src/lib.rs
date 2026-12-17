@@ -12,6 +12,7 @@ use alloc::format;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 
+pub mod optimize;
 pub mod liveness;
 pub mod gc_collector;
 
@@ -519,6 +520,25 @@ impl Inst {
             Inst::TruncI32(_, a) => alloc::vec![*a],
         }
     }
+
+    /// True when the instruction can have an observable effect beyond producing its destination —
+    /// printing, stores, calls, control/messaging, allocation-with-identity, exceptions. Dead-code
+    /// elimination keeps any instruction for which this is true regardless of whether its result is
+    /// used.
+    pub fn has_side_effect(&self) -> bool {
+        match self {
+            // Pure value producers (safe to drop when their destination is unused).
+            Inst::I64(..) | Inst::F64(..) | Inst::Bool(..) | Inst::Str(..) | Inst::Null(..)
+            | Inst::Copy(..) | Inst::Neg(..) | Inst::Not(..) | Inst::Bin(..) | Inst::Select(..)
+            | Inst::TruncI32(..) | Inst::TyOf(..) | Inst::StrLenBytes(..) | Inst::StrCharCount(..)
+            | Inst::ObjGet(..) | Inst::FieldGet(..) | Inst::AggGet(..) | Inst::CollOp(..)
+            | Inst::VecOp(..) | Inst::MapOp(..) | Inst::ArrOp(..) | Inst::MemLoad(..)
+            | Inst::MemLoadN(..) | Inst::LocalGet(..) | Inst::HandleGet(..) | Inst::RefGet(..)
+            | Inst::GenStep(..) | Inst::Await(..) => false,
+            // Everything else may observe or mutate state.
+            _ => true,
+        }
+    }
 }
 
 /// Block terminator (control flow).
@@ -724,6 +744,26 @@ impl FnBuilder {
     pub fn const_i64(&mut self, v: i64) -> Reg {
         let r = self.fresh(Ty::I64);
         self.push(Inst::I64(r, v));
+        r
+    }
+    /// A constant whose *register type is I32*, so arithmetic on it stays 32-bit at the backend
+    /// (no separate `TruncI32` needed — the type carries the width).
+    pub fn const_i32(&mut self, v: i32) -> Reg {
+        let r = self.fresh(Ty::I32);
+        self.push(Inst::I64(r, v as i64));
+        r
+    }
+    /// Coerce an existing value to a 32-bit int *by type*: emit `dst = Copy src` with `dst: I32`.
+    /// Backends that honor register width (native narrow path, interpreter) then wrap to 32 bits at
+    /// every use; backends that only track 64-bit words still get correct results because the
+    /// producer is responsible for keeping the value in range. This replaces a `TruncI32` at
+    /// assignment boundaries with zero extra instructions when the source is already I32.
+    pub fn as_i32(&mut self, src: Reg) -> Reg {
+        if matches!(self.types.get(src as usize), Some(Ty::I32)) {
+            return src;
+        }
+        let r = self.fresh(Ty::I32);
+        self.push(Inst::Copy(r, src));
         r
     }
     /// A float64 constant, stored as its IEEE-754 bit pattern (register typed `F64`).

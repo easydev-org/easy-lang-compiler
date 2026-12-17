@@ -605,6 +605,22 @@ fn state_elem(state: &str, r: Reg) -> Form {
 }
 
 /// Lower one instruction: push any side-effecting call onto `body` and bind `dst` in `val`.
+/// Wrap an integer expression to signed 32-bit range (BEAM has bignums; the IR's `I32`/`TruncI32`
+/// semantics require two's-complement wrap at 32 bits).
+fn wrap_i32(e: Form) -> Form {
+    let masked = Form::BinOp(String::from("band"), alloc::boxed::Box::new(e), alloc::boxed::Box::new(Form::Integer(0xFFFF_FFFF)));
+    let masked2 = masked.clone();
+    Form::Case(alloc::boxed::Box::new(Form::BinOp(
+        String::from(">="),
+        alloc::boxed::Box::new(masked.clone()),
+        alloc::boxed::Box::new(Form::Integer(0x8000_0000)),
+    )), alloc::vec![
+        (Form::Atom(String::from("true")), alloc::vec![Form::BinOp(String::from("-"),
+            alloc::boxed::Box::new(masked), alloc::boxed::Box::new(Form::Integer(0x1_0000_0000)))]),
+        (Form::Var(String::from("_")), alloc::vec![masked2]),
+    ])
+}
+
 fn lower_inst_into(
     body: &mut Vec<Form>,
     val: &mut BTreeMap<Reg, Form>,
@@ -689,6 +705,10 @@ fn lower_inst_into(
                     alloc::boxed::Box::new(eb),
                 )
             };
+            // 32-bit `int` arithmetic wraps at 32 bits: type-driven, no TruncI32 needed.
+            let form = if matches!(types.get(*r as usize), Some(easy_lang_ir::Ty::I32)) {
+                wrap_i32(form)
+            } else { form };
             val.insert(*r, form);
         }
         Inst::Call(r, target, args) => {
@@ -917,19 +937,7 @@ fn lower_inst_into(
         }
         Inst::TruncI32(r, a) => {
             let e = rd(val, *a)?;
-            let masked = Form::BinOp(String::from("band"), alloc::boxed::Box::new(e), alloc::boxed::Box::new(Form::Integer(0xFFFF_FFFF)));
-            let masked2 = masked.clone();
-            // If the sign bit (bit 31) is set, subtract 2^32 to get the signed value.
-            let adjusted = Form::Case(alloc::boxed::Box::new(Form::BinOp(
-                String::from(">="),
-                alloc::boxed::Box::new(masked.clone()),
-                alloc::boxed::Box::new(Form::Integer(0x8000_0000)),
-            )), alloc::vec![
-                (Form::Atom(String::from("true")), alloc::vec![Form::BinOp(String::from("-"),
-                    alloc::boxed::Box::new(masked), alloc::boxed::Box::new(Form::Integer(0x1_0000_0000)))]),
-                (Form::Var(String::from("_")), alloc::vec![masked2]),
-            ]);
-            val.insert(*r, adjusted);
+            val.insert(*r, wrap_i32(e));
         }
         Inst::Raise(v, tag) => {
             let _ = v;

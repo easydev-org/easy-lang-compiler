@@ -104,6 +104,11 @@ pub fn default_set() -> Backends {
 /// If no registered backend supports the program, the error names the *features* the program uses
 /// that no backend for this output provides (see `easy_lang_backend_core::program_features`).
 pub fn compile_to(p: &Program, out: Output) -> Result<Vec<u8>, String> {
+    // Optimize once on the shared IR: every backend benefits. Gate on the OPTIMIZED program too,
+    // so `select`/`missing_features` and the actual `compile` agree exactly (optimization can
+    // remove the very instructions that made a target infeasible, and cannot ADD features).
+    let optimized = easy_lang_ir::optimize::optimize(p.clone());
+    let p = &optimized;
     let set = default_set();
     match set.select(out, p) {
         Some(be) => be.compile(p),

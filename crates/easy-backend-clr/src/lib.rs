@@ -601,6 +601,10 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
             | BinOp::And | BinOp::Or => {
                 code.push(CilOp::Ldloc(local_name(*a)));
                 code.push(CilOp::Ldloc(local_name(*b)));
+                // IL `shl`/`shr` take (int64 value, int32 shift count): narrow the count to int32.
+                if matches!(op, BinOp::Shl | BinOp::Shr) {
+                    code.push(CilOp::ConvI4);
+                }
                 code.push(match op {
                     BinOp::Add => CilOp::Add,
                     BinOp::Sub => CilOp::Sub,
@@ -614,6 +618,14 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
                     BinOp::Shr => CilOp::Shr,
                     _ => unreachable!(),
                 });
+                // 32-bit `int` wraps: if the destination is I32/I16/I8, truncate+extend the int64
+                // result so overflow wraps at that width (matches JVM/interpreter/native).
+                match types.get(*r as usize).copied().unwrap_or(Ty::I64) {
+                    Ty::I32 => { code.push(CilOp::ConvI4); code.push(CilOp::ConvI8); }
+                    Ty::I8 => { code.push(CilOp::ConvI4); code.push(CilOp::ConvI8); }
+                    Ty::I16 => { code.push(CilOp::ConvI4); code.push(CilOp::ConvI8); }
+                    _ => {}
+                }
                 code.push(CilOp::Stloc(local_name(*r)));
             }
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {

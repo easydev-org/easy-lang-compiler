@@ -25,6 +25,10 @@ fn prog(build: impl Fn(&mut FnBuilder)) -> Program {
 }
 
 fn check(set: &Backends, label: &str, p: &Program) {
+    // `compile_to` optimizes the program first (constant folding/DCE), which can remove the very
+    // instructions that made a target infeasible — but cannot add features. So selection must be
+    // evaluated on the SAME optimized program for a fair, exact comparison.
+    let p = &easy_lang_ir::optimize::optimize(p.clone());
     for out in ALL_OUTPUTS {
         let selected = set.select(out, p).is_some();
         let compiled = easy_lang_backends::compile_to(p, out).is_ok();

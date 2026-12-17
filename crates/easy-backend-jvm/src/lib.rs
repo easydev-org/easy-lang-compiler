@@ -893,8 +893,15 @@ fn lower_inst(
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::BitAnd
                 | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr
                 | BinOp::And | BinOp::Or => {
+                    // JVM `lshl`/`lshr` take (long value, **int** shift count): load the value as a
+                    // long and the shift count narrowed to int; all other ops are long/long.
                     code.push(JOp::Load(slot(*a)));
-                    code.push(JOp::Load(slot(*b)));
+                    if matches!(op, BinOp::Shl | BinOp::Shr) {
+                        code.push(JOp::Load(slot(*b)));
+                        code.push(JOp::L2I);
+                    } else {
+                        code.push(JOp::Load(slot(*b)));
+                    }
                     code.push(match op {
                         BinOp::Add => JOp::LAdd,
                         BinOp::Sub => JOp::LSub,

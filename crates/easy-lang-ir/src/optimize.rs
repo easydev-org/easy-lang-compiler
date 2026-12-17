@@ -510,8 +510,13 @@ fn coalesce_phis(f: &mut Func) -> bool {
             // through p itself, which would form a rename cycle).
             let mut def_in_q: alloc::collections::BTreeSet<Reg> = alloc::collections::BTreeSet::new();
             for ins in &f.blocks[q].insts { if let Some(d) = ins.dst() { def_in_q.insert(d); } }
+            // A predecessor's own block PARAMS are also valid rename targets (they dominate q, hence
+            // p) as long as they are not themselves one of the params we are about to remove.
+            let q_params: alloc::collections::BTreeSet<Reg> = f.blocks[q].params.iter().copied().collect();
+            let removing: alloc::collections::BTreeSet<Reg> = pairs.iter().map(|(r,_)| *r).collect();
             for (r, v) in pairs.iter() {
-                if r == v || entry_params.contains(r) || !def_in_q.contains(v) {
+                let v_ok = def_in_q.contains(v) || (q_params.contains(v) && !removing.contains(v));
+                if r == v || entry_params.contains(r) || !v_ok {
                     // keep this param (self-copy, entry, or V not produced in the predecessor)
                     new_params.push(*r);
                     new_args.push(*v);

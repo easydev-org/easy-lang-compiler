@@ -1090,10 +1090,12 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
         },
         Inst::ArrOp(r, op, args) => match op {
             easy_lang_ir::ArrOp::Zeros => {
+                // Arrays hold 4-byte int32 elements (compact; matches C# `int[]`, ~2x less memory
+                // traffic than int64[] and far better cache use for the sieve/matmul workloads).
                 if let Some(d0) = args.first() {
                     code.push(CilOp::Ldloc(local_name(*d0))); code.push(CilOp::ConvI4);
                 } else { code.push(CilOp::LdcI8(0)); code.push(CilOp::ConvI4); }
-                code.push(CilOp::NewarrI8);
+                code.push(CilOp::NewarrI4);
                 code.push(CilOp::Stloc(local_name(*r)));
             }
             easy_lang_ir::ArrOp::Sum => {
@@ -1108,16 +1110,16 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
                 code.push(CilOp::Label(top.clone()));
                 // if i >= len break (both int64)
                 code.push(CilOp::Ldloc(iv.clone()));
-                code.push(CilOp::Ldloc(arr.clone())); code.push(CilOp::Castclass(String::from("int64[]")));
+                code.push(CilOp::Ldloc(arr.clone())); code.push(CilOp::Castclass(String::from("int32[]")));
                 code.push(CilOp::Ldlen);
                 code.push(CilOp::ConvI8);
                 code.push(CilOp::Clt);
                 code.push(CilOp::Brfalse(done.clone()));
                 // sum += arr[i]
                 code.push(CilOp::Ldloc(sumv.clone()));
-                code.push(CilOp::Ldloc(arr.clone())); code.push(CilOp::Castclass(String::from("int64[]")));
+                code.push(CilOp::Ldloc(arr.clone())); code.push(CilOp::Castclass(String::from("int32[]")));
                 code.push(CilOp::Ldloc(iv.clone())); code.push(CilOp::ConvI4);
-                code.push(CilOp::LdelemI8);
+                code.push(CilOp::LdelemI4); code.push(CilOp::ConvI8);
                 code.push(CilOp::Add);
                 code.push(CilOp::Stloc(sumv.clone()));
                 // i++
@@ -1130,21 +1132,22 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
             }
             easy_lang_ir::ArrOp::Index | easy_lang_ir::ArrOp::IndexBounded => {
                 code.push(CilOp::Ldloc(local_name(args[0])));
-                code.push(CilOp::Castclass(String::from("int64[]")));
+                code.push(CilOp::Castclass(String::from("int32[]")));
                 code.push(CilOp::Ldloc(local_name(args[1])));
                 code.push(CilOp::LdcI8(1)); code.push(CilOp::Sub);
                 code.push(CilOp::ConvI4);
-                code.push(CilOp::LdelemI8);
+                code.push(CilOp::LdelemI4);
+                code.push(CilOp::ConvI8);
                 code.push(CilOp::Stloc(local_name(*r)));
             }
             easy_lang_ir::ArrOp::Set => {
                 code.push(CilOp::Ldloc(local_name(args[0])));
-                code.push(CilOp::Castclass(String::from("int64[]")));
+                code.push(CilOp::Castclass(String::from("int32[]")));
                 code.push(CilOp::Ldloc(local_name(args[1])));
                 code.push(CilOp::LdcI8(1)); code.push(CilOp::Sub);
                 code.push(CilOp::ConvI4);
-                code.push(CilOp::Ldloc(local_name(args[2])));
-                code.push(CilOp::StelemI8);
+                code.push(CilOp::Ldloc(local_name(args[2]))); code.push(CilOp::ConvI4);
+                code.push(CilOp::StelemI4);
             }
             easy_lang_ir::ArrOp::SetBounded => {
                 // args = [arr, idx(1-based), len, val]: store only when 1 <= idx <= len.
@@ -1156,12 +1159,12 @@ fn lower_inst(code: &mut Vec<CilOp>, types: &[Ty], ins: &Inst, field_index: &all
                 code.push(CilOp::Or);
                 code.push(CilOp::Brtrue(skip.clone()));
                 code.push(CilOp::Ldloc(local_name(args[0])));
-                code.push(CilOp::Castclass(String::from("int64[]")));
+                code.push(CilOp::Castclass(String::from("int32[]")));
                 code.push(CilOp::Ldloc(local_name(args[1])));
                 code.push(CilOp::LdcI8(1)); code.push(CilOp::Sub);
                 code.push(CilOp::ConvI4);
-                code.push(CilOp::Ldloc(local_name(args[3])));
-                code.push(CilOp::StelemI8);
+                code.push(CilOp::Ldloc(local_name(args[3]))); code.push(CilOp::ConvI4);
+                code.push(CilOp::StelemI4);
                 code.push(CilOp::Label(skip));
             }
             easy_lang_ir::ArrOp::Bcast(_) => return Err("ssa-clr: ArrOp::Bcast unsupported".into()),

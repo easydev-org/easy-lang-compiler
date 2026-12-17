@@ -1473,34 +1473,36 @@ fn lower_inst(
                 } else {
                     code.push(JOp::IConst0);
                 }
-                code.push(JOp::NewArrayLong);
+                code.push(JOp::NewArrayInt); // 4-byte int elements (compact, matches C# int[])
                 code.push(JOp::AStore(slot(*r)));
             }
             easy_lang_ir::ArrOp::Sum => {
                 // Sum a flat long[]: fold via a loop would be long; use java.util.Arrays.stream().sum().
                 code.push(JOp::ALoad(slot(args[0])));
-                code.push(JOp::Checkcast(String::from("[J")));
-                code.push(JOp::InvokeStatic(String::from("java/util/Arrays"), String::from("stream"), String::from("([J)Ljava/util/stream/LongStream;")));
-                code.push(JOp::InvokeInterface(String::from("java/util/stream/LongStream"), String::from("sum"), String::from("()J")));
+                code.push(JOp::Checkcast(String::from("[I")));
+                code.push(JOp::InvokeStatic(String::from("java/util/Arrays"), String::from("stream"), String::from("([I)Ljava/util/stream/IntStream;")));
+                code.push(JOp::InvokeInterface(String::from("java/util/stream/IntStream"), String::from("sum"), String::from("()I")));
+                code.push(JOp::I2L);
                 code.push(JOp::Store(slot(*r)));
             }
             easy_lang_ir::ArrOp::Index | easy_lang_ir::ArrOp::IndexBounded => {
                 code.push(JOp::ALoad(slot(args[0])));
-                code.push(JOp::Checkcast(String::from("[J")));
+                code.push(JOp::Checkcast(String::from("[I")));
                 code.push(JOp::Load(slot(args[1])));
                 code.push(JOp::Const(1));
                 code.push(JOp::LSub);   // 1-based -> 0-based
                 code.push(JOp::L2I);
-                code.push(JOp::Laload);
+                code.push(JOp::IALoad);
+                code.push(JOp::I2L);
                 code.push(JOp::Store(slot(*r)));
             }
             easy_lang_ir::ArrOp::Set => {
                 code.push(JOp::ALoad(slot(args[0])));
-                code.push(JOp::Checkcast(String::from("[J")));
+                code.push(JOp::Checkcast(String::from("[I")));
                 code.push(JOp::Load(slot(args[1])));
                 code.push(JOp::Const(1)); code.push(JOp::LSub); code.push(JOp::L2I);
-                code.push(JOp::Load(slot(args[2])));
-                code.push(JOp::Lastore);
+                code.push(JOp::Load(slot(args[2]))); code.push(JOp::L2I);
+                code.push(JOp::IAStore);
             }
             easy_lang_ir::ArrOp::SetBounded => {
                 // args = [arr, idx(1-based), len, val]: store only when 1 <= idx <= len.
@@ -1510,11 +1512,11 @@ fn lower_inst(
                 code.push(JOp::Load(slot(args[1])));
                 code.push(JOp::Load(slot(args[2]))); code.push(JOp::LCmp); code.push(JOp::IfGt(skip.clone()));
                 code.push(JOp::ALoad(slot(args[0])));
-                code.push(JOp::Checkcast(String::from("[J")));
+                code.push(JOp::Checkcast(String::from("[I")));
                 code.push(JOp::Load(slot(args[1])));
                 code.push(JOp::Const(1)); code.push(JOp::LSub); code.push(JOp::L2I);
-                code.push(JOp::Load(slot(args[3])));
-                code.push(JOp::Lastore);
+                code.push(JOp::Load(slot(args[3]))); code.push(JOp::L2I);
+                code.push(JOp::IAStore);
                 code.push(JOp::Label(skip));
             }
             easy_lang_ir::ArrOp::Bcast(_) => {

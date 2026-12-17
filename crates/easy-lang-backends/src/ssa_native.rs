@@ -5077,10 +5077,11 @@ fn emit_arrop(
                     let fz = funcrefs[nf - 3];
                     let nr = fb.ins().iconst(types::I64, 9);
                     let a0 = fb.ins().iconst(types::I64, 0);
-                    let len = if args.is_empty() { fb.ins().iconst(types::I64, 8) } else {
+                    // 4-byte int32 elements (half the memory traffic of int64; matches C `int[]`).
+                    let len = if args.is_empty() { fb.ins().iconst(types::I64, 4) } else {
                         let n = get(reg_val, args[0])?;
-                        let eight = fb.ins().iconst(types::I64, 8);
-                        fb.ins().imul(n, eight)
+                        let four = fb.ins().iconst(types::I64, 4);
+                        fb.ins().imul(n, four)
                     };
                     let prot = fb.ins().iconst(types::I64, 3);
                     let flags = fb.ins().iconst(types::I64, 34);
@@ -5090,15 +5091,16 @@ fn emit_arrop(
                     reg_val.insert(*r, fb.inst_results(c)[0]);
                 }
                 ArrOp::Index => {
-                    // args[0]=base, args[1]=1-based index -> addr = base + (idx-1)*8
+                    // args[0]=base, args[1]=1-based index -> addr = base + (idx-1)*4 (int32 elem)
                     let base = get(reg_val, args[0])?;
                     let idx = get(reg_val, args[1])?;
                     let one = fb.ins().iconst(types::I64, 1);
                     let i0 = fb.ins().isub(idx, one);
-                    let eight = fb.ins().iconst(types::I64, 8);
-                    let off = fb.ins().imul(i0, eight);
+                    let four = fb.ins().iconst(types::I64, 4);
+                    let off = fb.ins().imul(i0, four);
                     let addr = fb.ins().iadd(base, off);
-                    let v = fb.ins().load(types::I64, ir::MemFlags::new(), addr, 0);
+                    let v32 = fb.ins().load(types::I32, ir::MemFlags::new(), addr, 0);
+                    let v = fb.ins().sextend(types::I64, v32);
                     reg_val.insert(*r, v);
                 }
                 ArrOp::IndexBounded => {
@@ -5120,10 +5122,11 @@ fn emit_arrop(
                     fb.ins().brif(inb, load_b, &[], zero_b, &[]);
                     fb.switch_to_block(load_b);
                     let i0 = fb.ins().isub(idx, one);
-                    let eight = fb.ins().iconst(types::I64, 8);
-                    let off = fb.ins().imul(i0, eight);
+                    let four = fb.ins().iconst(types::I64, 4);
+                    let off = fb.ins().imul(i0, four);
                     let addr = fb.ins().iadd(base, off);
-                    let v = fb.ins().load(types::I64, ir::MemFlags::new(), addr, 0);
+                    let v32 = fb.ins().load(types::I32, ir::MemFlags::new(), addr, 0);
+                    let v = fb.ins().sextend(types::I64, v32);
                     fb.ins().store(ir::MemFlags::new(), v, saddr, 0);
                     fb.ins().jump(done_b, &[]);
                     fb.switch_to_block(zero_b);
@@ -5149,26 +5152,28 @@ fn emit_arrop(
                     fb.ins().brif(inb, store_b, &[], done_b, &[]);
                     fb.switch_to_block(store_b);
                     let i0 = fb.ins().isub(idx, one);
-                    let eight = fb.ins().iconst(types::I64, 8);
-                    let off = fb.ins().imul(i0, eight);
+                    let four = fb.ins().iconst(types::I64, 4);
+                    let off = fb.ins().imul(i0, four);
                     let addr = fb.ins().iadd(base, off);
-                    fb.ins().store(ir::MemFlags::new(), val, addr, 0);
+                    let val32 = fb.ins().ireduce(types::I32, val);
+                    fb.ins().store(ir::MemFlags::new(), val32, addr, 0);
                     fb.ins().jump(done_b, &[]);
                     fb.switch_to_block(done_b);
                     let z0 = fb.ins().iconst(types::I64, 0);
                     reg_val.insert(*r, z0);
                 }
                 ArrOp::Set => {
-                    // args[0]=base, args[1]=1-based idx, args[2]=val
+                    // args[0]=base, args[1]=1-based idx, args[2]=val  (int32 element)
                     let base = get(reg_val, args[0])?;
                     let idx = get(reg_val, args[1])?;
                     let val = get(reg_val, args[2])?;
                     let one = fb.ins().iconst(types::I64, 1);
                     let i0 = fb.ins().isub(idx, one);
-                    let eight = fb.ins().iconst(types::I64, 8);
-                    let off = fb.ins().imul(i0, eight);
+                    let four = fb.ins().iconst(types::I64, 4);
+                    let off = fb.ins().imul(i0, four);
                     let addr = fb.ins().iadd(base, off);
-                    fb.ins().store(ir::MemFlags::new(), val, addr, 0);
+                    let val32 = fb.ins().ireduce(types::I32, val);
+                    fb.ins().store(ir::MemFlags::new(), val32, addr, 0);
                     let z0 = fb.ins().iconst(types::I64, 0);
                     reg_val.insert(*r, z0);
                 }

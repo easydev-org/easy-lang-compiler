@@ -46,6 +46,9 @@ const GOROUTINE_STUB: &[u8] = &[
     0x00, 0x00, 0x0f, 0x05, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0xc3,
 ];
 
+/// Data-segment offset of the single-slot mailbox [found][val][tag] (words at 0/8/16).
+const MAILBOX_BASE: u64 = 2 * 1024 * 1024;
+
 const STUB: usize = 15;
 const HDR_PLAIN: u64 = 64 + 56; // 120 (one PT_LOAD)
 const HDR_WITH_DATA: u64 = 64 + 2 * 56; // 176
@@ -676,6 +679,100 @@ fn lower_rt_call(
             let _ = fb.inst_results(c);
             // trailing newline
             emit_putc(fb, sys, 10);
+            Ok(None)
+        }
+        Rt::MsgSend | Rt::MsgSendTo => {
+            // single-slot mailbox in the data segment: [found][tag][val] at MAILBOX_BASE
+            let base = fb.ins().iconst(types::I64, (data_va + MAILBOX_BASE) as i64);
+            let one = fb.ins().iconst(types::I64, 1);
+            fb.ins().store(MemFlags::new(), one, base, 0);
+            let tag = args.get(0).copied().unwrap_or(one);
+            let val = args.get(1).copied().unwrap_or(one);
+            fb.ins().store(MemFlags::new(), val, base, 8);
+            fb.ins().store(MemFlags::new(), tag, base, 16);
+            Ok(None)
+        }
+        Rt::MsgRecv => {
+            let base = fb.ins().iconst(types::I64, (data_va + MAILBOX_BASE) as i64);
+            let found = fb.ins().load(types::I64, MemFlags::new(), base, 0);
+            let val = fb.ins().load(types::I64, MemFlags::new(), base, 8);
+            let zero = fb.ins().iconst(types::I64, 0);
+            let none = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, found, 0);
+            let v = fb.ins().select(none, zero, val);
+            fb.ins().store(MemFlags::new(), zero, base, 0);
+            Ok(Some(v))
+        }
+        Rt::MsgRecvTag => {
+            let base = fb.ins().iconst(types::I64, (data_va + MAILBOX_BASE) as i64);
+            let found = fb.ins().load(types::I64, MemFlags::new(), base, 0);
+            let val = fb.ins().load(types::I64, MemFlags::new(), base, 8);
+            let tag = fb.ins().load(types::I64, MemFlags::new(), base, 16);
+            let want = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let eq = fb.ins().icmp(ir::condcodes::IntCC::Equal, tag, want);
+            let zero = fb.ins().iconst(types::I64, 0);
+            let hit_nz = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, found, 0);
+            let hit = fb.ins().band(eq, hit_nz);
+            let v = fb.ins().select(hit, val, zero);
+            fb.ins().store(MemFlags::new(), zero, base, 0);
+            Ok(Some(v))
+        }
+        Rt::Syscall => {
+            // args: nr, a0..a5 (lowering passes 7 total: nr + 6 args)
+            let mut cargs: Vec<ir::Value> = Vec::new();
+            for k in 0..7 {
+                cargs.push(args.get(k).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0)));
+            }
+            let c = fb.ins().call(sys, &cargs);
+            Ok(Some(fb.inst_results(c)[0]))
+        }
+        Rt::Atomic => {
+            let op = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let addr = args.get(1).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let val = args.get(2).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let arg2 = args.get(3).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let zero = fb.ins().iconst(types::I64, 0);
+            // op 0=load, 1=store, 2=add, 3=sub, 4=xchg, 5=cas, 6=fence
+            let is0 = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, op, 0);
+            let is1 = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, op, 1);
+            let is2 = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, op, 2);
+            let is3 = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, op, 3);
+            let is4 = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, op, 4);
+            let is5 = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, op, 5);
+            // default: load
+            let old = fb.ins().atomic_load(types::I64, MemFlags::new(), addr);
+            // store / add / sub / xchg: return old, write new
+            let addv = fb.ins().iadd(old, val);
+            let subv = fb.ins().isub(old, val);
+            let s23 = fb.ins().select(is3, subv, val);
+            let s22 = fb.ins().select(is2, addv, s23);
+            let newv = fb.ins().select(is1, val, s22);
+            let b12 = fb.ins().bor(is1, is2);
+            let b34 = fb.ins().bor(is3, is4);
+            let do_write = fb.ins().bor(b12, b34);
+            // CAS: compare old == val (expect), write arg2
+            let cas_ok = fb.ins().icmp(ir::condcodes::IntCC::Equal, old, val);
+            let cas_write = fb.ins().band(is5, cas_ok);
+            let write = fb.ins().bor(do_write, cas_write);
+            let final_new = fb.ins().select(is5, arg2, newv);
+            // conditional store via a small brif
+            let wb = fb.create_block();
+            let ab = fb.create_block();
+            fb.ins().brif(write, wb, &[], ab, &[]);
+            fb.switch_to_block(wb);
+            let _ = fb.ins().atomic_rmw(types::I64, MemFlags::new(), ir::AtomicRmwOp::Xchg, addr, final_new);
+            fb.ins().jump(ab, &[]);
+            fb.switch_to_block(ab);
+            let result = fb.ins().select(is0, old, old);
+            let res2 = fb.ins().select(is1, old, result);
+            let res3 = fb.ins().select(is2, old, res2);
+            let res4 = fb.ins().select(is3, old, res3);
+            let res5 = fb.ins().select(is4, old, res4);
+            let _ = (is5, zero);
+            Ok(Some(res5))
+        }
+        Rt::CtxSwitch => {
+            // raw stack-pointer switch: the minimal MIR native runtime keeps fibers out of scope
+            // (the legacy path has CTX_SWITCH_STUB; here it's a documented no-op).
             Ok(None)
         }
         Rt::GcCompact => {

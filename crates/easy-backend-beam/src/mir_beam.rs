@@ -422,6 +422,101 @@ fn lower_inst(
                 let r = Form::CallRemote(String::from("list_to_integer"), String::from("list_to_integer"), alloc::vec![e]);
                 if let Some(d) = dst { val.insert(*d, r); }
             }
+            Callee::Runtime(Rt::Raise) => {
+                let v = get(val, args[0]);
+                let t = get(val, args[1]);
+                body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
+                    alloc::vec![Form::Atom(String::from("'exc'")), Form::Tuple(alloc::vec![v, t])]));
+            }
+            Callee::Runtime(Rt::ExcPending) => {
+                let cur = Form::CallRemote(String::from("erlang"), String::from("get"),
+                    alloc::vec![Form::Atom(String::from("'exc'"))]);
+                let r = Form::Case(Box::new(cur), alloc::vec![
+                    (Form::Atom(String::from("undefined")), alloc::vec![Form::Integer(0)]),
+                    (Form::Var(String::from("_E")), alloc::vec![Form::Integer(1)]),
+                ]);
+                if let Some(d) = dst { val.insert(*d, r); }
+            }
+            Callee::Runtime(Rt::ExcTakeValue) => {
+                let cur = Form::CallRemote(String::from("erlang"), String::from("get"),
+                    alloc::vec![Form::Atom(String::from("'exc'"))]);
+                let r = Form::Case(Box::new(cur), alloc::vec![
+                    (Form::Tuple(alloc::vec![Form::Var(String::from("V1")), Form::Var(String::from("_T1"))]), alloc::vec![Form::Var(String::from("V1"))]),
+                    (Form::Var(String::from("_")), alloc::vec![Form::Integer(0)]),
+                ]);
+                body.push(Form::CallRemote(String::from("erlang"), String::from("erase"),
+                    alloc::vec![Form::Atom(String::from("'exc'"))]));
+                if let Some(d) = dst { val.insert(*d, r); }
+            }
+            Callee::Runtime(Rt::ExcTakeTag) => {
+                let cur = Form::CallRemote(String::from("erlang"), String::from("get"),
+                    alloc::vec![Form::Atom(String::from("'exc'"))]);
+                let r = Form::Case(Box::new(cur), alloc::vec![
+                    (Form::Tuple(alloc::vec![Form::Var(String::from("_V2")), Form::Var(String::from("T2"))]), alloc::vec![Form::Var(String::from("T2"))]),
+                    (Form::Var(String::from("_")), alloc::vec![Form::Integer(0)]),
+                ]);
+                if let Some(d) = dst { val.insert(*d, r); }
+            }
+            Callee::Runtime(Rt::MsgSend) | Callee::Runtime(Rt::MsgSendTo) => {
+                // mailbox in process dictionary as a list of {tag, val} pairs (newest first)
+                let tag = get(val, args[0]);
+                let v = get(val, args[1]);
+                let cur = Form::CallRemote(String::from("erlang"), String::from("get"),
+                    alloc::vec![Form::Atom(String::from("'mbox'"))]);
+                let uniq = format!("MBOX_{}", dst.unwrap_or(0));
+                let cur = Form::Case(Box::new(cur), alloc::vec![
+                    (Form::Atom(String::from("undefined")), alloc::vec![Form::Nil]),
+                    (Form::Var(uniq.clone()), alloc::vec![Form::Var(uniq)]),
+                ]);
+                let nm = Form::Cons(Box::new(Form::Tuple(alloc::vec![tag, v])), Box::new(cur));
+                body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
+                    alloc::vec![Form::Atom(String::from("'mbox'")), nm]));
+                if let Some(d) = dst { val.insert(*d, Form::Integer(0)); }
+            }
+            Callee::Runtime(Rt::MsgRecv) => {
+                let get_box = |dst: &Option<VReg>| -> Form {
+                    let cur = Form::CallRemote(String::from("erlang"), String::from("get"),
+                        alloc::vec![Form::Atom(String::from("'mbox'"))]);
+                    let uniq = format!("MBX_{}", dst.unwrap_or(0));
+                    Form::Case(Box::new(cur), alloc::vec![
+                        (Form::Atom(String::from("undefined")), alloc::vec![Form::Nil]),
+                        (Form::Var(uniq.clone()), alloc::vec![Form::Var(uniq)]),
+                    ])
+                };
+                let n = format!("__mbn_{}", dst.unwrap_or(0));
+                body.push(Form::Match(Box::new(Form::Var(n.clone())), Box::new(get_box(dst))));
+                let r = Form::Case(Box::new(Form::Var(n.clone())), alloc::vec![
+                    (Form::Cons(Box::new(Form::Tuple(alloc::vec![Form::Var(format!("_T_{}", dst.unwrap_or(0))), Form::Var(format!("__mbv_{}", dst.unwrap_or(0)))])), Box::new(Form::Var(format!("_L_{}", dst.unwrap_or(0))))), alloc::vec![Form::Var(format!("__mbv_{}", dst.unwrap_or(0)))]),
+                    (Form::Var(format!("_E_{}", dst.unwrap_or(0))), alloc::vec![Form::Integer(0)]),
+                ]);
+                let rest = Form::Case(Box::new(Form::Var(n.clone())), alloc::vec![
+                    (Form::Cons(Box::new(Form::Var(format!("_H_{}", dst.unwrap_or(0)))), Box::new(Form::Var(format!("_R_{}", dst.unwrap_or(0))))), alloc::vec![Form::Var(format!("_R_{}", dst.unwrap_or(0)))]),
+                    (Form::Var(format!("_Z_{}", dst.unwrap_or(0))), alloc::vec![Form::Nil]),
+                ]);
+                body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
+                    alloc::vec![Form::Atom(String::from("'mbox'")), rest]));
+                if let Some(d) = dst { val.insert(*d, r); }
+            }
+            Callee::Runtime(Rt::MsgRecvTag) => {
+                let tag = get(val, args[0]);
+                let cur = Form::CallRemote(String::from("erlang"), String::from("get"),
+                    alloc::vec![Form::Atom(String::from("'mbox'"))]);
+                let uniq = format!("MBT_{}", dst.unwrap_or(0));
+                let cur = Form::Case(Box::new(cur), alloc::vec![
+                    (Form::Atom(String::from("undefined")), alloc::vec![Form::Nil]),
+                    (Form::Var(uniq.clone()), alloc::vec![Form::Var(uniq)]),
+                ]);
+                let n = format!("__mbt_{}", dst.unwrap_or(0));
+                body.push(Form::Match(Box::new(Form::Var(n.clone())), Box::new(cur)));
+                let r = Form::Case(Box::new(Form::Var(n.clone())), alloc::vec![
+                    (Form::Cons(Box::new(Form::Tuple(alloc::vec![tag, Form::Var(format!("__mbv2_{}", dst.unwrap_or(0)))])), Box::new(Form::Var(format!("_L2_{}", dst.unwrap_or(0))))), alloc::vec![Form::Var(format!("__mbv2_{}", dst.unwrap_or(0)))]),
+                    (Form::Var(format!("_E2_{}", dst.unwrap_or(0))), alloc::vec![Form::Integer(0)]),
+                ]);
+                if let Some(d) = dst { val.insert(*d, r); }
+            }
+            Callee::Runtime(Rt::Syscall) | Callee::Runtime(Rt::Atomic) => {
+                if let Some(d) = dst { val.insert(*d, Form::Integer(0)); }
+            }
             other => {
                 return Err(format!("mir-beam: call {:?} not implemented (fallback)", other));
             }

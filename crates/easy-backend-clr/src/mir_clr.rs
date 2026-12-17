@@ -113,6 +113,20 @@ fn lower_program(p: &MProgram) -> Result<ClrAssembly, String> {
         methods.push(str_helper_int2str());
         methods.push(str_helper_str2int());
     }
+    let uses_exc = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
+        MInst::Call { callee: Callee::Runtime(Rt::Raise | Rt::ExcPending | Rt::ExcTakeValue | Rt::ExcTakeTag), .. }))));
+    if uses_exc {
+        static_fields.push((String::from("exc"), String::from("int64[]")));
+        cc.push(CilOp::LdcI8(2)); cc.push(CilOp::ConvI4); cc.push(CilOp::NewarrI8);
+        cc.push(CilOp::Stsfld(String::from("int64[] EasyProgram::exc")));
+    }
+    let uses_msg = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
+        MInst::Call { callee: Callee::Runtime(Rt::MsgSend | Rt::MsgRecv | Rt::MsgRecvTag | Rt::MsgSendTo), .. }))));
+    if uses_msg {
+        static_fields.push((String::from("mbox"), String::from("int64[]")));
+        cc.push(CilOp::LdcI8(3)); cc.push(CilOp::ConvI4); cc.push(CilOp::NewarrI8);
+        cc.push(CilOp::Stsfld(String::from("int64[] EasyProgram::mbox")));
+    }
     let uses_task = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
         MInst::Call { callee: Callee::Runtime(Rt::Spawn | Rt::SpawnArgs | Rt::Await), .. }))));
     let mut instance_fields = Vec::new();
@@ -127,7 +141,7 @@ fn lower_program(p: &MProgram) -> Result<ClrAssembly, String> {
         methods.push(clr_mir_task_ctor());
         methods.push(clr_mir_task_run(p));
     }
-    if uses_mem || uses_str || uses_task {
+    if uses_mem || uses_str || uses_task || uses_msg || uses_exc {
         cc.push(CilOp::Ret);
         methods.push(ClrMethod {
             name: String::from(".cctor"),
@@ -660,6 +674,122 @@ fn lower_inst(
                 if let Some(d) = dst {
                     if w(*d) == W::I32 { code.push(CilOp::ConvI4); }
                     code.push(CilOp::Stloc(lname(*d)));
+                } else { code.push(CilOp::Pop); }
+            }
+            Callee::Runtime(Rt::Raise) => {
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::exc")));
+                code.push(CilOp::LdcI8(0)); code.push(CilOp::ConvI4);
+                code.push(CilOp::Ldloc(lname(args[0])));
+                if w(args[0]) == W::I32 { code.push(CilOp::ConvI8); }
+                code.push(CilOp::StelemI8);
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::exc")));
+                code.push(CilOp::LdcI8(1)); code.push(CilOp::ConvI4);
+                code.push(CilOp::Ldloc(lname(args[1])));
+                if w(args[1]) == W::I32 { code.push(CilOp::ConvI8); }
+                code.push(CilOp::StelemI8);
+            }
+            Callee::Runtime(Rt::ExcPending) => {
+                let zn = fresh(); let done = format!("{}_d", zn);
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::exc")));
+                code.push(CilOp::LdcI8(0)); code.push(CilOp::ConvI4); code.push(CilOp::LdelemI8);
+                code.push(CilOp::LdcI8(0)); code.push(CilOp::Ceq); code.push(CilOp::Brtrue(zn.clone()));
+                code.push(CilOp::LdcI8(1)); code.push(CilOp::Stloc(String::from("TMPH")));
+                code.push(CilOp::Br(done.clone()));
+                code.push(CilOp::Label(zn.clone()));
+                code.push(CilOp::LdcI8(0)); code.push(CilOp::Stloc(String::from("TMPH")));
+                code.push(CilOp::Label(done.clone()));
+                code.push(CilOp::Ldloc(String::from("TMPH")));
+                if let Some(d) = dst {
+                    if w(*d) == W::I32 { code.push(CilOp::ConvI4); }
+                    code.push(CilOp::Stloc(lname(*d)));
+                } else { code.push(CilOp::Pop); }
+            }
+            Callee::Runtime(Rt::ExcTakeValue) => {
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::exc")));
+                code.push(CilOp::LdcI8(0)); code.push(CilOp::ConvI4); code.push(CilOp::LdelemI8);
+                code.push(CilOp::Stloc(String::from("TMPH")));
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::exc")));
+                code.push(CilOp::LdcI8(0)); code.push(CilOp::ConvI4); code.push(CilOp::LdcI8(0)); code.push(CilOp::StelemI8);
+                code.push(CilOp::Ldloc(String::from("TMPH")));
+                if let Some(d) = dst {
+                    if w(*d) == W::I32 { code.push(CilOp::ConvI4); }
+                    code.push(CilOp::Stloc(lname(*d)));
+                } else { code.push(CilOp::Pop); }
+            }
+            Callee::Runtime(Rt::ExcTakeTag) => {
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::exc")));
+                code.push(CilOp::LdcI8(1)); code.push(CilOp::ConvI4); code.push(CilOp::LdelemI8);
+                if let Some(d) = dst {
+                    if w(*d) == W::I32 { code.push(CilOp::ConvI4); }
+                    code.push(CilOp::Stloc(lname(*d)));
+                } else { code.push(CilOp::Pop); }
+            }
+            Callee::Runtime(Rt::MsgSend) | Callee::Runtime(Rt::MsgSendTo) => {
+                // mbox[0]=1; mbox[1]=val; mbox[2]=tag
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::mbox")));
+                code.push(CilOp::LdcI8(0)); code.push(CilOp::ConvI4); code.push(CilOp::LdcI8(1)); code.push(CilOp::StelemI8);
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::mbox")));
+                code.push(CilOp::LdcI8(1)); code.push(CilOp::ConvI4);
+                code.push(CilOp::Ldloc(lname(args[1])));
+                if w(args[1]) == W::I32 { code.push(CilOp::ConvI8); }
+                code.push(CilOp::StelemI8);
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::mbox")));
+                code.push(CilOp::LdcI8(2)); code.push(CilOp::ConvI4);
+                code.push(CilOp::Ldloc(lname(args[0])));
+                if w(args[0]) == W::I32 { code.push(CilOp::ConvI8); }
+                code.push(CilOp::StelemI8);
+                if let Some(d) = dst { if w(*d) == W::I32 { code.push(CilOp::ConvI4); } code.push(CilOp::Stloc(lname(*d))); }
+            }
+            Callee::Runtime(Rt::MsgRecv) => {
+                let zn = fresh(); let done = format!("{}_d", zn);
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::mbox")));
+                code.push(CilOp::LdcI8(0)); code.push(CilOp::ConvI4); code.push(CilOp::LdelemI8);
+                code.push(CilOp::LdcI8(0)); code.push(CilOp::Ceq); code.push(CilOp::Brtrue(zn.clone()));
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::mbox")));
+                code.push(CilOp::LdcI8(1)); code.push(CilOp::ConvI4); code.push(CilOp::LdelemI8);
+                code.push(CilOp::Stloc(String::from("TMPH")));
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::mbox")));
+                code.push(CilOp::LdcI8(0)); code.push(CilOp::ConvI4); code.push(CilOp::LdcI8(0)); code.push(CilOp::StelemI8);
+                code.push(CilOp::Br(done.clone()));
+                code.push(CilOp::Label(zn.clone()));
+                code.push(CilOp::LdcI8(0)); code.push(CilOp::Stloc(String::from("TMPH")));
+                code.push(CilOp::Label(done.clone()));
+                code.push(CilOp::Ldloc(String::from("TMPH")));
+                if let Some(d) = dst {
+                    if w(*d) == W::I32 { code.push(CilOp::ConvI4); }
+                    code.push(CilOp::Stloc(lname(*d)));
+                } else { code.push(CilOp::Pop); }
+            }
+            Callee::Runtime(Rt::MsgRecvTag) => {
+                let no = fresh(); let done = format!("{}_d", no);
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::mbox")));
+                code.push(CilOp::LdcI8(0)); code.push(CilOp::ConvI4); code.push(CilOp::LdelemI8);
+                code.push(CilOp::LdcI8(0)); code.push(CilOp::Ceq); code.push(CilOp::Brtrue(no.clone()));
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::mbox")));
+                code.push(CilOp::LdcI8(2)); code.push(CilOp::ConvI4); code.push(CilOp::LdelemI8);
+                code.push(CilOp::Ldloc(lname(args[0])));
+                if w(args[0]) == W::I32 { code.push(CilOp::ConvI8); }
+                code.push(CilOp::Ceq); code.push(CilOp::LdcI8(0)); code.push(CilOp::Ceq);
+                code.push(CilOp::Brfalse(no.clone()));
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::mbox")));
+                code.push(CilOp::LdcI8(1)); code.push(CilOp::ConvI4); code.push(CilOp::LdelemI8);
+                code.push(CilOp::Stloc(String::from("TMPH")));
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::mbox")));
+                code.push(CilOp::LdcI8(0)); code.push(CilOp::ConvI4); code.push(CilOp::LdcI8(0)); code.push(CilOp::StelemI8);
+                code.push(CilOp::Br(done.clone()));
+                code.push(CilOp::Label(no.clone()));
+                code.push(CilOp::LdcI8(0)); code.push(CilOp::Stloc(String::from("TMPH")));
+                code.push(CilOp::Label(done.clone()));
+                code.push(CilOp::Ldloc(String::from("TMPH")));
+                if let Some(d) = dst {
+                    if w(*d) == W::I32 { code.push(CilOp::ConvI4); }
+                    code.push(CilOp::Stloc(lname(*d)));
+                } else { code.push(CilOp::Pop); }
+            }
+            Callee::Runtime(Rt::Syscall) | Callee::Runtime(Rt::Atomic) => {
+                code.push(CilOp::LdcI8(0));
+                if let Some(d) = dst {
+                    if w(*d) == W::I32 { code.push(CilOp::Stloc(lname(*d))); } else { code.push(CilOp::Stloc(lname(*d))); }
                 } else { code.push(CilOp::Pop); }
             }
             other => {

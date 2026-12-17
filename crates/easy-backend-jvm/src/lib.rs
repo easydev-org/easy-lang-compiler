@@ -51,18 +51,11 @@ impl Backend for JvmBackend {
     /// Produces **Jasmin `.j` assembly text** (bytes of UTF-8). The driver runs `jasmin` to get
     /// the `.class` file.
     fn compile(&self, program: &Program) -> Result<Vec<u8>, String> {
-        // MIR pipeline first (HIR -> MIR -> verify -> optimize -> MIR->JVM); fall back to the
-        // legacy direct SSA->JVM lowering for IR the MIR layer does not yet cover.
-        if let Ok(m) = easy_lang_mir::lower_program(program) {
-            if easy_lang_mir::verify_program(&m).is_ok() {
-                let m = easy_lang_mir::optimize(m);
-                if let Ok(j) = mir_jvm::compile_jvm(&m) {
-                    return Ok(j);
-                }
-            }
-        }
-        let class = lower_to_jvm(program)?;
-        Ok(class.to_jasmin().into_bytes())
+        // MIR-only pipeline: HIR -> MIR -> verify -> optimize -> MIR->JVM.
+        let m = easy_lang_mir::lower_program(program)?;
+        easy_lang_mir::verify_program(&m)?;
+        let m = easy_lang_mir::optimize(m);
+        mir_jvm::compile_jvm(&m)
     }
 
 }

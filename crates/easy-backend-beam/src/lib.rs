@@ -35,18 +35,11 @@ impl Backend for BeamBackend {
     }
     /// Returns the **Erlang abstract-format term text**; the driver feeds it to `compile:forms/2`.
     fn compile(&self, program: &Program) -> Result<Vec<u8>, String> {
-        // MIR pipeline first; fall back to the legacy SSA->BEAM lowering for IR/memory the MIR
-        // layer does not yet cover.
-        if let Ok(m) = easy_lang_mir::lower_program(program) {
-            if easy_lang_mir::verify_program(&m).is_ok() {
-                let m = easy_lang_mir::optimize(m);
-                if let Ok(b) = mir_beam::compile_beam(&m) {
-                    return Ok(b);
-                }
-            }
-        }
-        let m = lower_to_beam(program)?;
-        Ok(m.to_abstract_text().into_bytes())
+        // MIR-only pipeline: HIR -> MIR -> verify -> optimize -> MIR->BEAM.
+        let m = easy_lang_mir::lower_program(program)?;
+        easy_lang_mir::verify_program(&m)?;
+        let m = easy_lang_mir::optimize(m);
+        mir_beam::compile_beam(&m)
     }
 
 }

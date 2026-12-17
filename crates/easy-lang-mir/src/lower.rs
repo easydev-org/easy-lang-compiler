@@ -871,6 +871,76 @@ fn lower_inst(
             out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::GcCompact), args: alloc::vec![rv] });
         }
 
+        // ---- actor / Nodule mailboxes (runtime calls; base model is a local mailbox) ----
+        I::SendMsg(tag, val) => {
+            let tv = as_i64(func, out, *tag);
+            let vv = coerce(func, out, *val as VReg, MTy::I64);
+            out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::MsgSend), args: alloc::vec![tv, vv] });
+        }
+        I::SendMsgTo(to, val) => {
+            let tv = coerce(func, out, *to as VReg, MTy::I64);
+            let vv = coerce(func, out, *val as VReg, MTy::I64);
+            out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::MsgSendTo), args: alloc::vec![tv, vv] });
+        }
+        I::RecvMsg(r) => {
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::MsgRecv), args: Vec::new() });
+        }
+        I::RecvAny(r) => {
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::MsgRecv), args: Vec::new() });
+        }
+        I::RecvTag(r, tag) => {
+            let tv = as_i64(func, out, *tag);
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::MsgRecvTag), args: alloc::vec![tv] });
+        }
+
+        // ---- host syscall / atomics (runtime calls) ----
+        I::Syscall(r, args) => {
+            let mut av: Vec<VReg> = Vec::new();
+            for k in 0..7 {
+                match args.get(k) {
+                    Some(&a) => av.push(coerce(func, out, a as VReg, MTy::I64)),
+                    None => av.push(const_i64(func, out, 0)),
+                }
+            }
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::Syscall), args: av });
+        }
+        I::AtomicOp(r, op, args) => {
+            let opcode: i64 = match op {
+                hir::AtomicOp::Load => 0,
+                hir::AtomicOp::Store => 1,
+                hir::AtomicOp::Add => 2,
+                hir::AtomicOp::Sub => 3,
+                hir::AtomicOp::Xchg => 4,
+                hir::AtomicOp::Cas => 5,
+                hir::AtomicOp::Fence => 6,
+            };
+            let opv = const_i64(func, out, opcode);
+            let addr = match args.first() {
+                Some(&a) => coerce(func, out, a as VReg, MTy::I64),
+                None => const_i64(func, out, 0),
+            };
+            let val = match args.get(1) {
+                Some(&a) => coerce(func, out, a as VReg, MTy::I64),
+                None => const_i64(func, out, 0),
+            };
+            let arg2 = match args.get(2) {
+                Some(&a) => coerce(func, out, a as VReg, MTy::I64),
+                None => const_i64(func, out, 0),
+            };
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::Atomic), args: alloc::vec![opv, addr, val, arg2] });
+        }
+
+        I::CtxSwitch(save, sp) => {
+            let sv = coerce(func, out, *save as VReg, MTy::I64);
+            let nv = coerce(func, out, *sp as VReg, MTy::I64);
+            out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::CtxSwitch), args: alloc::vec![sv, nv] });
+        }
+
         // ---- not yet lowered in this MIR iteration ----
         other => {
             return Err(format!("mir: instruction {:?} not yet lowered to MIR", other));

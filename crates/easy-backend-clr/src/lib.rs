@@ -67,18 +67,11 @@ impl Backend for ClrBackend {
     }
     /// Returns **CIL `.il` assembly text**; the driver runs `ilasm` to produce the `.exe`.
     fn compile(&self, program: &Program) -> Result<Vec<u8>, String> {
-        // MIR pipeline first (HIR -> MIR -> verify -> optimize -> MIR->CLR); fall back to the
-        // legacy direct SSA->CLR lowering for IR/memory the MIR layer does not yet cover.
-        if let Ok(m) = easy_lang_mir::lower_program(program) {
-            if easy_lang_mir::verify_program(&m).is_ok() {
-                let m = easy_lang_mir::optimize(m);
-                if let Ok(il) = mir_clr::compile_clr(&m) {
-                    return Ok(il);
-                }
-            }
-        }
-        let asm = lower_to_clr(program)?;
-        Ok(asm.to_il().into_bytes())
+        // MIR-only pipeline: HIR -> MIR -> verify -> optimize -> MIR->CLR.
+        let m = easy_lang_mir::lower_program(program)?;
+        easy_lang_mir::verify_program(&m)?;
+        let m = easy_lang_mir::optimize(m);
+        mir_clr::compile_clr(&m)
     }
 
 }

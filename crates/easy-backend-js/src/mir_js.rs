@@ -49,6 +49,7 @@ fn lower_program(p: &MProgram) -> Result<String, String> {
     // string globals: handle i (>= 0x40000000) -> JS string; literal globals are interned at id
     // 0x40000000+gid, runtime-created strings get increasing handles.
     out.push_str("const __strs = new Map();\nlet __strNext = 0x50000000;\n");
+    out.push_str("let __mbox = [];\nlet __exc = [0, 0];\n");
     out.push_str("function __str(h){ return __strs.get(h) ?? ''; }\n");
     for (fi, f) in p.funcs.iter().enumerate() {
         let aq = if fn_is_async(f) { "async " } else { "" };
@@ -316,6 +317,38 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
             }
             Callee::Runtime(Rt::Await) => {
                 out.push_str(&format!("      r{} = await r{};\n", dst.unwrap_or(0), args[0]));
+            }
+            Callee::Runtime(Rt::Raise) => {
+                out.push_str(&format!("      __exc = [r{}, r{}];\n", args[0], args[1]));
+                if let Some(d) = dst { out.push_str(&format!("      r{} = 0;\n", d)); }
+            }
+            Callee::Runtime(Rt::ExcPending) => {
+                out.push_str(&format!("      r{} = (__exc[0] !== 0) ? 1 : 0;\n", dst.unwrap_or(0)));
+            }
+            Callee::Runtime(Rt::ExcTakeValue) => {
+                out.push_str(&format!("      r{} = __exc[0]; __exc[0] = 0;\n", dst.unwrap_or(0)));
+            }
+            Callee::Runtime(Rt::ExcTakeTag) => {
+                out.push_str(&format!("      r{} = __exc[1];\n", dst.unwrap_or(0)));
+            }
+            Callee::Runtime(Rt::MsgSend) | Callee::Runtime(Rt::MsgSendTo) => {
+                out.push_str(&format!("      __mbox.push([r{}, r{}]);\n", args[0], args[1]));
+                if let Some(d) = dst { out.push_str(&format!("      r{} = 0;\n", d)); }
+            }
+            Callee::Runtime(Rt::MsgRecv) => {
+                out.push_str(&format!("      r{} = __mbox.length ? __mbox.pop()[1] : 0;\n", dst.unwrap_or(0)));
+            }
+            Callee::Runtime(Rt::MsgRecvTag) => {
+                out.push_str(&format!(
+                    "      {{ let __i = __mbox.findIndex(m => m[0] === r{}); r{} = (__i >= 0) ? __mbox.splice(__i, 1)[0][1] : 0; }}\n",
+                    args[0], dst.unwrap_or(0)
+                ));
+            }
+            Callee::Runtime(Rt::Syscall) => {
+                if let Some(d) = dst { out.push_str(&format!("      r{} = 0;\n", d)); }
+            }
+            Callee::Runtime(Rt::Atomic) => {
+                out.push_str(&format!("      r{} = 0;\n", dst.unwrap_or(0)));
             }
             Callee::Runtime(Rt::Alloc) => {
                 let a = args[0];

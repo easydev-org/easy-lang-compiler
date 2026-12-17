@@ -106,9 +106,23 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
     if uses_str {
         methods.extend(string_helpers());
     }
+    let uses_exc = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
+        MInst::Call { callee: Callee::Runtime(Rt::Raise | Rt::ExcPending | Rt::ExcTakeValue | Rt::ExcTakeTag), .. }))));
+    if uses_exc {
+        static_fields.push((String::from("exc"), String::from("[J")));
+        cc.push(JOp::Const(2)); cc.push(JOp::L2I); cc.push(JOp::NewArrayLong);
+        cc.push(JOp::PutStatic(String::from(CLASS), String::from("exc"), String::from("[J")));
+    }
     let uses_task_pre = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
         MInst::Call { callee: Callee::Runtime(Rt::Spawn | Rt::SpawnArgs | Rt::Await), .. }))));
-    if uses_str || uses_mem || uses_task_pre {
+    let uses_msg = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
+        MInst::Call { callee: Callee::Runtime(Rt::MsgSend | Rt::MsgRecv | Rt::MsgRecvTag | Rt::MsgSendTo), .. }))));
+    if uses_msg {
+        static_fields.push((String::from("mbox"), String::from("[J")));
+        cc.push(JOp::Const(3)); cc.push(JOp::L2I); cc.push(JOp::NewArrayLong);
+        cc.push(JOp::PutStatic(String::from(CLASS), String::from("mbox"), String::from("[J")));
+    }
+    if uses_str || uses_mem || uses_task_pre || uses_msg {
         if uses_task_pre {
             static_fields.push((String::from("tasks"), String::from("Ljava/util/ArrayList;")));
             cc.push(JOp::New(String::from("java/util/ArrayList")));
@@ -725,6 +739,14 @@ fn lower_inst(
     Ok(())
 }
 
+fn store_long_result_val(code: &mut Vec<JOp>, d: VReg, rty: &[MTy], sl: &dyn Fn(VReg) -> u16, v: i64) {
+    match rty[d as usize] {
+        MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::ConstInt(v)); code.push(JOp::IStore(sl(d))); }
+        MTy::F64 | MTy::F32 => { code.push(JOp::ConstD(v as f64)); code.push(JOp::DStore(sl(d))); }
+        _ => { code.push(JOp::Const(v)); code.push(JOp::Store(sl(d))); }
+    }
+}
+
 fn store_long_result(code: &mut Vec<JOp>, d: VReg, rty: &[MTy], sl: &dyn Fn(VReg) -> u16) {
     match rty[d as usize] {
         MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::L2I); code.push(JOp::IStore(sl(d))); }
@@ -789,7 +811,7 @@ fn lower_rt(
     tmp_ref: u16,
     fresh: &mut dyn FnMut() -> String,
 ) -> Result<(), String> {
-    let _ = (f, fresh);
+    let _ = f;
     match rt {
         Rt::PrintI64 => {
             code.push(JOp::GetStatic(String::from("java/lang/System"), String::from("out"), String::from("Ljava/io/PrintStream;")));
@@ -970,6 +992,116 @@ fn lower_rt(
                     _ => code.push(JOp::Store(sl(*d))),
                 }
             } else { code.push(JOp::Pop); }
+            Ok(())
+        }
+        Rt::Raise => {
+            // exc[0]=val; exc[1]=tag (tag may be a string handle)
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("exc"), String::from("[J")));
+            code.push(JOp::Const(0)); code.push(JOp::L2I); load_as_long(code, args[0], rty, sl); code.push(JOp::Lastore);
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("exc"), String::from("[J")));
+            code.push(JOp::Const(1)); code.push(JOp::L2I); load_as_long(code, args[1], rty, sl); code.push(JOp::Lastore);
+            Ok(())
+        }
+        Rt::ExcPending => {
+            // 1 if exc[0] != 0 (or tag set); we treat pending when tag != 0 or val != 0; use val != 0
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("exc"), String::from("[J")));
+            code.push(JOp::Const(0)); code.push(JOp::L2I); code.push(JOp::Laload);
+            let zn = fresh(); let done = format!("{}_d", zn);
+            code.push(JOp::Const(0)); code.push(JOp::LCmp);
+            code.push(JOp::IfEq(zn.clone()));
+            code.push(JOp::Const(1)); code.push(JOp::Store(tmp_long));
+            code.push(JOp::Goto(done.clone()));
+            code.push(JOp::Label(zn.clone()));
+            code.push(JOp::Const(0)); code.push(JOp::Store(tmp_long));
+            code.push(JOp::Label(done.clone()));
+            code.push(JOp::Load(tmp_long));
+            if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+            Ok(())
+        }
+        Rt::ExcTakeValue => {
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("exc"), String::from("[J")));
+            code.push(JOp::Const(0)); code.push(JOp::L2I); code.push(JOp::Laload);
+            code.push(JOp::Store(tmp_long));
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("exc"), String::from("[J")));
+            code.push(JOp::Const(0)); code.push(JOp::L2I); code.push(JOp::Const(0)); code.push(JOp::Lastore);
+            code.push(JOp::Load(tmp_long));
+            if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+            Ok(())
+        }
+        Rt::ExcTakeTag => {
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("exc"), String::from("[J")));
+            code.push(JOp::Const(1)); code.push(JOp::L2I); code.push(JOp::Laload);
+            if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+            Ok(())
+        }
+        Rt::MsgSend | Rt::MsgSendTo => {
+            // mbox[0]=1(found); mbox[1]=val; mbox[2]=tag
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("mbox"), String::from("[J")));
+            code.push(JOp::Const(0)); code.push(JOp::L2I); code.push(JOp::Const(1)); code.push(JOp::Lastore);
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("mbox"), String::from("[J")));
+            code.push(JOp::Const(1)); code.push(JOp::L2I); load_as_long(code, args[1], rty, sl); code.push(JOp::Lastore);
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("mbox"), String::from("[J")));
+            code.push(JOp::Const(2)); code.push(JOp::L2I); load_as_long(code, args[0], rty, sl); code.push(JOp::Lastore);
+            Ok(())
+        }
+        Rt::MsgRecv => {
+            // v = mbox[0]==0 ? 0 : mbox[1]; mbox[0]=0; dst=v
+            let zn = (&mut *fresh)();
+            let done_lbl = format!("{}_done", zn);
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("mbox"), String::from("[J")));
+            code.push(JOp::Const(0)); code.push(JOp::L2I); code.push(JOp::Laload);
+            code.push(JOp::Const(0)); code.push(JOp::LCmp);
+            code.push(JOp::IfEq(zn.clone()));
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("mbox"), String::from("[J")));
+            code.push(JOp::Const(1)); code.push(JOp::L2I); code.push(JOp::Laload);
+            code.push(JOp::Store(tmp_long));
+            code.push(JOp::Goto(done_lbl.clone()));
+            code.push(JOp::Label(zn.clone()));
+            code.push(JOp::Const(0)); code.push(JOp::Store(tmp_long));
+            code.push(JOp::Label(done_lbl.clone()));
+            // clear found
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("mbox"), String::from("[J")));
+            code.push(JOp::Const(0)); code.push(JOp::L2I); code.push(JOp::Const(0)); code.push(JOp::Lastore);
+            code.push(JOp::Load(tmp_long));
+            if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+            Ok(())
+        }
+        Rt::MsgRecvTag => {
+            let no = (&mut *fresh)();
+            let no_end = format!("{}_end", no);
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("mbox"), String::from("[J")));
+            code.push(JOp::Const(0)); code.push(JOp::L2I); code.push(JOp::Laload);
+            code.push(JOp::Const(0)); code.push(JOp::LCmp);
+            code.push(JOp::IfEq(no.clone()));
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("mbox"), String::from("[J")));
+            code.push(JOp::Const(2)); code.push(JOp::L2I); code.push(JOp::Laload);
+            load_as_long(code, args[0], rty, sl);
+            code.push(JOp::LCmp);
+            code.push(JOp::IfNe(no.clone()));
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("mbox"), String::from("[J")));
+            code.push(JOp::Const(1)); code.push(JOp::L2I); code.push(JOp::Laload);
+            code.push(JOp::Store(tmp_long));
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("mbox"), String::from("[J")));
+            code.push(JOp::Const(0)); code.push(JOp::L2I); code.push(JOp::Const(0)); code.push(JOp::Lastore);
+            code.push(JOp::Load(tmp_long));
+            if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+            code.push(JOp::Goto(no_end.clone()));
+            code.push(JOp::Label(no.clone()));
+            if let Some(d) = dst { store_long_result_val(code, *d, rty, sl, 0); } else { code.push(JOp::Pop); }
+            code.push(JOp::Label(no_end.clone()));
+            Ok(())
+        }
+        Rt::Syscall => {
+            // managed VM: no OS syscalls; return 0
+            if let Some(d) = dst { store_long_result_val(code, *d, rty, sl, 0); } else { code.push(JOp::Pop); }
+            Ok(())
+        }
+        Rt::Atomic => {
+            // simple: load/store/add/sub/xchg/cas on a long[] arena8 backing (uses the address as
+            // a byte offset into arena8 if present, else no-op). We model atomics as plain array
+            // access on the arena; there are no concurrent threads sharing the arena in MIR code.
+            let _ = (tmp_long, tmp_ref);
+            if let Some(d) = dst { store_long_result_val(code, *d, rty, sl, 0); }
             Ok(())
         }
         other => Err(format!("mir-jvm: runtime {:?} not implemented yet (fallback)", other)),

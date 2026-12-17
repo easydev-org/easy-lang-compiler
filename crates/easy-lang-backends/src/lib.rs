@@ -43,21 +43,13 @@ impl Backend for NativeSsaBackend {
         Tier::Aot
     }
     fn compile(&self, program: &Program) -> Result<Vec<u8>, String> {
-        // MIR pipeline first: HIR -> MIR -> verify -> optimize -> MIR->native. The MIR layer is the
-        // low-level, width/address-explicit representation; the MIR->native emitter is a thin
-        // instruction selector. For programs that use IR the MIR layer (or its minimal native
-        // runtime) does not yet cover, fall back to the legacy direct SSA lowering so no language
-        // regresses during the migration.
-        if let Ok(m) = easy_lang_mir::lower_program(program) {
-            if easy_lang_mir::verify_program(&m).is_ok() {
-                let m = easy_lang_mir::optimize(m);
-                if let Ok(elf) = crate::mir_native::compile_program_elf(&m) {
-                    return Ok(elf);
-                }
-            }
-        }
-        // Legacy path: emit a LINUX-runnable ELF (with the `_start` stub).
-        crate::ssa_native::compile_program_elf_for(program, easy_elf::Target::Linux)
+        // MIR-only pipeline: HIR -> MIR -> verify -> optimize -> MIR->native. The MIR layer is the
+        // low-level, width/address-explicit representation; the emitter is a thin instruction
+        // selector. No legacy SSA direct-lowering fallback.
+        let m = easy_lang_mir::lower_program(program)?;
+        easy_lang_mir::verify_program(&m)?;
+        let m = easy_lang_mir::optimize(m);
+        crate::mir_native::compile_program_elf(&m)
     }
     /// Native (cranelift) supports every IR feature except exceptions: it has no cross-frame
     /// pending-exception unwind, so `Raise/Exc*` programs are rejected rather than miscompiled.
@@ -96,17 +88,11 @@ impl Backend for WasmSsaBackend {
         else { Some(alloc::format!("ssa-wasm32: program uses instructions outside the wasm subset")) }
     }
     fn compile(&self, program: &Program) -> Result<Vec<u8>, String> {
-        // MIR pipeline first; fall back to the legacy SSA->wasm lowering for constructs the MIR
-        // layer does not yet cover.
-        if let Ok(m) = easy_lang_mir::lower_program(program) {
-            if easy_lang_mir::verify_program(&m).is_ok() {
-                let m = easy_lang_mir::optimize(m);
-                if let Ok(w) = crate::mir_wasm::compile_wasm(&m) {
-                    return Ok(w);
-                }
-            }
-        }
-        crate::ssa_wasm::SsaWasmBackend.compile_ssa(program)
+        // MIR-only pipeline: HIR -> MIR -> verify -> optimize -> MIR->wasm.
+        let m = easy_lang_mir::lower_program(program)?;
+        easy_lang_mir::verify_program(&m)?;
+        let m = easy_lang_mir::optimize(m);
+        crate::mir_wasm::compile_wasm(&m)
     }
 }
 

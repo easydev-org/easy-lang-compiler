@@ -130,8 +130,18 @@ fn is32(t: MTy) -> bool {
 /// Compile a MIR program to a wasm binary.
 pub fn compile_wasm(p: &MProgram) -> Result<Vec<u8>, String> {
     let mut compiled: Vec<(Vec<u8>, Vec<u8>)> = Vec::new(); // (locals, body)
+    let mut str_off: alloc::collections::BTreeMap<u32, u64> = alloc::collections::BTreeMap::new();
+    let mut doff: u64 = 0x100;
+    for (gi, g) in p.globals.iter().enumerate() {
+        str_off.insert(gi as u32, doff);
+        let mut bytes = g.bytes.clone();
+        if bytes.last() == Some(&0) { bytes.pop(); }
+        let mut n = 4 + bytes.len();
+        while n % 4 != 0 { n += 1; }
+        doff += n as u64;
+    }
     for (fi, f) in p.funcs.iter().enumerate() {
-        compiled.push(compile_func(p, f, fi)?);
+        compiled.push(compile_func(p, f, fi, &str_off, doff)?);
     }
     // types
     let mut types = Vec::new();
@@ -187,10 +197,23 @@ pub fn compile_wasm(p: &MProgram) -> Result<Vec<u8>, String> {
         code.extend_from_slice(&entry);
     }
 
+    // data segment for string globals: each global at offset 0x100 + cumulative; layout
+    // [u32 byte-length][bytes...]. AddrOf returns the pointer to the length prefix.
+    let mut dataseg: Vec<u8> = Vec::new();
+    {
+        for g in p.globals.iter() {
+            let mut bytes = g.bytes.clone();
+            if bytes.last() == Some(&0) { bytes.pop(); }
+            let len = bytes.len() as u32;
+            dataseg.extend_from_slice(&len.to_le_bytes());
+            dataseg.extend_from_slice(&bytes);
+            while dataseg.len() % 4 != 0 { dataseg.push(0); }
+        }
+    }
     let mut mem = Vec::new();
     uleb(&mut mem, 1);
     mem.push(0x00);
-    uleb(&mut mem, 16);
+    uleb(&mut mem, 32);
     // global 0: mutable i32 arenaTop = 0x1000 (bump allocator for Rt::Alloc)
     let uses_alloc = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
         i, MInst::Call { callee: Callee::Runtime(Rt::Alloc), .. }))));
@@ -201,7 +224,7 @@ pub fn compile_wasm(p: &MProgram) -> Result<Vec<u8>, String> {
         glob.push(T_I32);
         glob.push(0x01);
         glob.push(OP_I32_CONST);
-        sleb(&mut glob, 0x1000);
+        sleb(&mut glob, 0x10000);
         glob.push(OP_END);
         glob.push(T_I32);
         glob.push(0x01);
@@ -221,6 +244,18 @@ pub fn compile_wasm(p: &MProgram) -> Result<Vec<u8>, String> {
     }
     section(&mut out, 7, &exports);
     section(&mut out, 10, &code);
+    if !dataseg.is_empty() {
+        // data section: one active segment (memidx 0) at offset 0x100.
+        let mut data = Vec::new();
+        uleb(&mut data, 1);
+        uleb(&mut data, 0);
+        data.push(OP_I32_CONST);
+        sleb(&mut data, 0x100);
+        data.push(OP_END);
+        uleb(&mut data, dataseg.len() as u64);
+        data.extend_from_slice(&dataseg);
+        section(&mut out, 11, &data);
+    }
     Ok(out)
 }
 
@@ -229,6 +264,8 @@ struct Ctx<'a> {
     f: &'a MFunc,
     loc: BTreeMap<VReg, u32>,
     pc_local: u32,
+    str_off: &'a BTreeMap<u32, u64>,
+    arena_base: u64,
 }
 
 impl<'a> Ctx<'a> {
@@ -252,7 +289,7 @@ impl<'a> Ctx<'a> {
     }
 }
 
-fn compile_func(p: &MProgram, f: &MFunc, _fi: usize) -> Result<(Vec<u8>, Vec<u8>), String> {
+fn compile_func(p: &MProgram, f: &MFunc, _fi: usize, str_off: &BTreeMap<u32, u64>, doff: u64) -> Result<(Vec<u8>, Vec<u8>), String> {
     let nparams = f.param_tys.len() as VReg;
     let entry_params: Vec<VReg> = f.blocks.first().map(|b| b.params.clone()).unwrap_or_default();
     // local layout: entry params 0..nparams; then all other registers; then pc (i32).
@@ -268,7 +305,7 @@ fn compile_func(p: &MProgram, f: &MFunc, _fi: usize) -> Result<(Vec<u8>, Vec<u8>
         }
     }
     let pc_local = next;
-    let ctx = Ctx { p, f, loc, pc_local };
+    let ctx = Ctx { p, f, loc, pc_local, str_off, arena_base: doff.max(0x1000 + 0x1000) };
     // locals declaration: non-param regs grouped by type, then pc i32.
     let mut decl: Vec<(u32, u8)> = Vec::new();
     let push_run = |decl: &mut Vec<(u32, u8)>, t: u8| {
@@ -530,8 +567,17 @@ fn emit_inst(o: &mut Vec<u8>, ins: &MInst, ctx: &Ctx) -> Result<(), String> {
                 _ => { o.push(OP_I64_STORE); uleb(o, 3); uleb(o, 0); }
             }
         }
-        MInst::AddrOf { .. } | MInst::FuncAddr { .. } => {
-            return Err(String::from("mir-wasm: AddrOf/FuncAddr unsupported"));
+        MInst::AddrOf { dst, global } => {
+            let off = *ctx.str_off.get(global).ok_or_else(|| format!("mir-wasm: global {} has no data", global))?;
+            if ctx.lt(*dst) == T_I32 {
+                i32c(o, off as i32);
+            } else {
+                i64c(o, off as i64);
+            }
+            lset(o, ctx.l(*dst));
+        }
+        MInst::FuncAddr { .. } => {
+            return Err(String::from("mir-wasm: FuncAddr unsupported"));
         }
         MInst::Call { dst, callee, args } => match callee {
             Callee::Direct(fi) => {
@@ -582,6 +628,38 @@ fn emit_inst(o: &mut Vec<u8>, ins: &MInst, ctx: &Ctx) -> Result<(), String> {
                     if ctx.lt(*d) == T_I64 { o.push(OP_I64_EXTEND_I32_S); }
                     lset(o, ctx.l(*d));
                 }
+            }
+            Callee::Runtime(Rt::PrintStr) => {
+                // print the string via env.print of its length? env.print takes i64; the wasm
+                // host import prints numbers only. Emit the byte length as a stand-in is wrong;
+                // so wasm string *printing* is outside the subset. Error so the gate falls back.
+                let _ = dst;
+                return Err(String::from("mir-wasm: PrintStr unsupported"));
+            }
+            Callee::Runtime(Rt::StrLenBytes) | Callee::Runtime(Rt::StrCharCount) => {
+                // length prefix: u32 at ptr
+                ctx.push_as(o, args[0], T_I64);
+                o.push(OP_I32_WRAP_I64);
+                o.push(OP_I32_LOAD); uleb(o, 2); uleb(o, 0);
+                // zero-extend i32 -> i64
+                o.push(OP_I64_EXTEND_I32_S);
+                if let Some(d) = dst {
+                    if ctx.lt(*d) == T_I32 { o.push(OP_I32_WRAP_I64); }
+                    lset(o, ctx.l(*d));
+                } else {
+                    o.push(OP_DROP);
+                }
+            }
+            Callee::Runtime(Rt::StrEq) => {
+                // pointer equality is wrong; strings are compiled globals — compare literals by
+                // content would need a loop. Not in the wasm subset → error (gate must agree).
+                return Err(String::from("mir-wasm: StrEq unsupported"));
+            }
+            Callee::Runtime(Rt::StrConcat) => {
+                return Err(String::from("mir-wasm: StrConcat unsupported"));
+            }
+            Callee::Runtime(Rt::StrSlice) | Callee::Runtime(Rt::IntToStr) | Callee::Runtime(Rt::StrToInt) => {
+                return Err(String::from("mir-wasm: runtime string op unsupported"));
             }
             Callee::Runtime(other) => {
                 return Err(format!("mir-wasm: runtime {:?} not implemented (fallback)", other));

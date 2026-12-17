@@ -19,6 +19,7 @@ pub struct Interp {
     pub next_handle: i64,
     pub pending: Option<(i64, i64)>,
     pub uniq: i64,
+    pub mailbox: Vec<(i64, i64)>,
     pub globals: Vec<(i64, i64)>, // (offset in mem, handle)
 }
 
@@ -46,7 +47,7 @@ impl Interp {
             strings.insert(off, bytes);
             globals.push((off, h));
         }
-        Interp { mem, out: Vec::new(), lists: BTreeMap::new(), dicts: BTreeMap::new(), strings, next_handle, pending: None, uniq: 0, globals }
+        Interp { mem, out: Vec::new(), lists: BTreeMap::new(), dicts: BTreeMap::new(), strings, next_handle, pending: None, uniq: 0, mailbox: Vec::new(), globals }
     }
 
     pub fn run(&mut self, p: &MProgram) -> Result<Vec<String>, String> {
@@ -365,7 +366,39 @@ impl Interp {
             Rt::TypeOf => Ok(Val::Int(0)),
             Rt::Abs => Ok(Val::Int(ai(0).wrapping_abs())),
             Rt::UniqueInt => { self.uniq += 1; Ok(Val::Int(self.uniq)) }
-            Rt::Spawn | Rt::Await | Rt::SpawnArgs | Rt::GcCompact => Err(format!("interp: rt {:?} not modeled", rt)),
+            Rt::Spawn | Rt::Await | Rt::SpawnArgs => Err(format!("interp: rt {:?} not modeled", rt)),
+            Rt::CtxSwitch => Ok(Val::Int(0)),
+            Rt::GcCompact => Ok(Val::Int(0)),
+            Rt::MsgSend => { self.mailbox.push((ai(1), ai(0))); Ok(Val::Int(0)) }
+            Rt::MsgSendTo => { self.mailbox.push((ai(1), ai(0))); Ok(Val::Int(0)) }
+            Rt::MsgRecv => Ok(Val::Int(self.mailbox.pop().map(|x| x.0).unwrap_or(0))),
+            Rt::MsgRecvTag => {
+                let tag = ai(1);
+                if let Some(pos) = self.mailbox.iter().position(|(_, t)| *t == tag) {
+                    let (v, _) = self.mailbox.remove(pos);
+                    Ok(Val::Int(v))
+                } else { Ok(Val::Int(0)) }
+            }
+            Rt::Syscall => {
+                // minimal: mmap (nr=9) allocates `len` bytes; everything else returns 0
+                if ai(1) == 9 {
+                    let len = ai(3).max(1) as usize;
+                    Ok(Val::Int(self.alloc(len)))
+                } else { Ok(Val::Int(0)) }
+            }
+            Rt::Atomic => {
+                let op = ai(1); let addr = ai(2); let val = ai(3); let arg2 = ai(4);
+                let old = self.load(MTy::I64, addr).map(|v| Self::ai(&[v], 0)).unwrap_or(0);
+                match op {
+                    1 => { let _ = self.store(MTy::I64, addr, Val::Int(val)); }
+                    2 => { let _ = self.store(MTy::I64, addr, Val::Int(old.wrapping_add(val))); }
+                    3 => { let _ = self.store(MTy::I64, addr, Val::Int(old.wrapping_sub(val))); }
+                    4 => { let _ = self.store(MTy::I64, addr, Val::Int(val)); }
+                    5 => { if old == val { let _ = self.store(MTy::I64, addr, Val::Int(arg2)); } }
+                    _ => {}
+                }
+                Ok(Val::Int(old))
+            }
         }
     }
 }

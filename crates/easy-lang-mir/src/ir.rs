@@ -257,6 +257,26 @@ pub enum Rt {
     /// word block; returns the number of live objects. Targets with their own moving collector
     /// implement this natively; others treat it as a no-op returning 0.
     GcCompact,
+
+    // ---- actor / Nodule mailboxes ----
+    /// `(tag: I64, val: I64) -> ()` — enqueue a tagged message in this domain's mailbox.
+    MsgSend,
+    /// `() -> I64` — pop the newest message value (0 if empty).
+    MsgRecv,
+    /// `(tag: I64) -> I64` — pop the first message with this tag (0 if none).
+    MsgRecvTag,
+    /// `(to: I64, val: I64) -> ()` — deliver a message to domain `to` (base model: local mailbox).
+    MsgSendTo,
+
+    // ---- OS / host interop ----
+    /// `(nr, a0..a5: I64) -> I64` — host syscall (native: raw syscall; managed: no-op 0).
+    Syscall,
+    /// `(op: I64, addr: I64, val: I64) -> I64` — atomic op: op 0=load, 1=store, 2=add, 3=sub,
+    /// 4=xchg, 5=cas(addr, expect=val, new=arg3), 6=fence. Returns the old value (0 for fence).
+    Atomic,
+    /// `(save: I64, next_sp: I64) -> ()` — raw stack-pointer context switch (stackful fibers;
+    /// bare-metal only). Other targets declare `Feature::Fibers` unsupported.
+    CtxSwitch,
 }
 
 impl Rt {
@@ -300,6 +320,13 @@ impl Rt {
             Rt::TypeOf | Rt::Abs => (&[I64], Some(I64)),
             Rt::UniqueInt => (&[], Some(I64)),
             Rt::GcCompact => (&[I64], Some(I64)),
+            Rt::MsgSend => (&[I64, I64], None),
+            Rt::MsgRecv => (&[], Some(I64)),
+            Rt::MsgRecvTag => (&[I64], Some(I64)),
+            Rt::MsgSendTo => (&[I64, I64], None),
+            Rt::Syscall => (&[I64, I64, I64, I64, I64, I64, I64], Some(I64)),
+            Rt::Atomic => (&[I64, I64, I64, I64], Some(I64)),
+            Rt::CtxSwitch => (&[I64, I64], None),
         }
     }
 }

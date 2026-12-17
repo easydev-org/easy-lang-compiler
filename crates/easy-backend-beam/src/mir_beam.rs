@@ -50,6 +50,13 @@ fn lower_program(p: &MProgram) -> Result<BeamModule, String> {
         arity: 0,
         clauses: alloc::vec![Clause { params: Vec::new(), guards: Vec::new(), body: alloc::vec![init_arena, init_top, entry_call] }],
     });
+    // Dynamic task dispatcher (for Rt::SpawnArgs): __task(Fidx, A0..A5) builds the initial state
+    // list for function Fidx (its params from the argument vector, the rest 0) and calls its block 0.
+    let uses_tasks = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
+        MInst::Call { callee: Callee::Runtime(Rt::Spawn | Rt::SpawnArgs | Rt::Await), .. }))));
+    if uses_tasks {
+        funcs.push(beam_task_dispatcher(p));
+    }
     Ok(BeamModule {
         name: String::from("easyprog"),
         exports: alloc::vec![(String::from("main"), 0)],
@@ -176,6 +183,8 @@ fn lower_inst(
         MInst::Const { dst, ty, val: v } => {
             let frm = if matches!(ty, MTy::I32 | MTy::I8 | MTy::I16) {
                 i32wrap(Form::Integer(*v))
+            } else if matches!(ty, MTy::F64 | MTy::F32) {
+                Form::Float(f64::from_bits(*v as u64))
             } else {
                 Form::Integer(*v)
             };
@@ -258,6 +267,16 @@ fn lower_inst(
                     val.insert(*d, Form::Var(name));
                 }
             }
+            Callee::Runtime(Rt::GcCompact) => {
+                if let Some(d) = dst { val.insert(*d, Form::Integer(0)); }
+            }
+            Callee::Runtime(Rt::PrintF64) => {
+                let e = get(val, args[0]);
+                body.push(Form::CallRemote(String::from("erlang"), String::from("display"), alloc::vec![e]));
+                if let Some(d) = dst {
+                    val.insert(*d, Form::Integer(0));
+                }
+            }
             Callee::Runtime(Rt::PrintI64) => {
                 let e = get(val, args[0]);
                 body.push(Form::CallRemote(String::from("erlang"), String::from("display"), alloc::vec![e]));
@@ -288,6 +307,120 @@ fn lower_inst(
                     let off = Form::BinOp(String::from("*"), Box::new(Form::Var(name)), Box::new(Form::Integer(4)));
                     val.insert(*d, off);
                 }
+            }
+            Callee::Runtime(Rt::SpawnArgs) => {
+                // args: [fidx, argc, a0..a5]. erlang:spawn(fun() -> Caller ! {task, self(), __task(Fidx, A0..A5)} end)
+                let fidx = get(val, args[0]);
+                let mut av: Vec<Form> = Vec::new();
+                for k in 0..6usize {
+                    av.push(match args.get(2 + k) { Some(&a) => get(val, a), None => Form::Integer(0) });
+                }
+                let caller = format!("__mcaller_{}", dst.unwrap_or(0));
+                body.push(Form::Match(
+                    Box::new(Form::Var(caller.clone())),
+                    Box::new(Form::CallRemote(String::from("erlang"), String::from("self"), Vec::new())),
+                ));
+                let pid = format!("__mpid_{}", dst.unwrap_or(0));
+                let mut call_args = alloc::vec![fidx];
+                call_args.extend(av);
+                let body_fun = Form::Fun(alloc::vec![Clause {
+                    params: Vec::new(),
+                    guards: Vec::new(),
+                    body: alloc::vec![Form::CallRemote(
+                        String::from("erlang"),
+                        String::from("'!'"),
+                        alloc::vec![
+                            Form::Var(caller.clone()),
+                            Form::Tuple(alloc::vec![
+                                Form::Atom(String::from("task")),
+                                Form::CallRemote(String::from("erlang"), String::from("self"), Vec::new()),
+                                Form::CallLocal(String::from("task_dispatch"), call_args),
+                            ]),
+                        ],
+                    )],
+                }]);
+                body.push(Form::Match(
+                    Box::new(Form::Var(pid.clone())),
+                    Box::new(Form::CallRemote(String::from("erlang"), String::from("spawn"), alloc::vec![body_fun])),
+                ));
+                if let Some(d) = dst {
+                    val.insert(*d, Form::Tuple(alloc::vec![Form::Var(pid), Form::Var(caller)]));
+                }
+            }
+            Callee::Runtime(Rt::Await) => {
+                let e = get(val, args[0]);
+                let pid = format!("__mapid_{}", dst.unwrap_or(0));
+                let ts = format!("__mts_{}", dst.unwrap_or(0));
+                let res = format!("__mres_{}", dst.unwrap_or(0));
+                let ln = format!("__mln_{}", dst.unwrap_or(0));
+                body.push(Form::Match(
+                    Box::new(Form::Tuple(alloc::vec![Form::Var(pid.clone()), Form::Var(ts.clone())])),
+                    Box::new(e),
+                ));
+                body.push(Form::Match(
+                    Box::new(Form::Tuple(alloc::vec![Form::Var(ln.clone()), Form::Var(res.clone())])),
+                    Box::new(Form::Receive(alloc::vec![(
+                        Form::Tuple(alloc::vec![
+                            Form::Atom(String::from("task")),
+                            Form::Var(pid.clone()),
+                            Form::Var(res.clone()),
+                        ]),
+                        alloc::vec![Form::Tuple(alloc::vec![Form::Integer(1), Form::Var(res.clone())])],
+                    )])),
+                ));
+                let _ = (ts, ln);
+                if let Some(d) = dst { val.insert(*d, Form::Var(res)); }
+            }
+            Callee::Runtime(Rt::PrintStr) => {
+                let e = get(val, args[0]);
+                body.push(Form::CallRemote(String::from("erlang"), String::from("display"), alloc::vec![e]));
+                if let Some(d) = dst { val.insert(*d, Form::Integer(0)); }
+            }
+            Callee::Runtime(Rt::StrLenBytes) => {
+                let e = get(val, args[0]);
+                let r = Form::CallRemote(String::from("string"), String::from("length"), alloc::vec![e]);
+                if let Some(d) = dst { val.insert(*d, r); }
+            }
+            Callee::Runtime(Rt::StrCharCount) => {
+                let e = get(val, args[0]);
+                let r = Form::CallRemote(String::from("length"), String::from("length"), alloc::vec![e]);
+                if let Some(d) = dst { val.insert(*d, r); }
+            }
+            Callee::Runtime(Rt::StrConcat) => {
+                let a = get(val, args[0]);
+                let b = get(val, args[1]);
+                let r = Form::BinOp(String::from("++"), Box::new(a), Box::new(b));
+                if let Some(d) = dst { val.insert(*d, r); }
+            }
+            Callee::Runtime(Rt::StrEq) => {
+                let a = get(val, args[0]);
+                let b = get(val, args[1]);
+                let cmp = Form::BinOp(String::from("=="), Box::new(a), Box::new(b));
+                let r = Form::Case(Box::new(cmp), alloc::vec![
+                    (Form::Atom(String::from("true")), alloc::vec![Form::Integer(1)]),
+                    (Form::Var(String::from("_")), alloc::vec![Form::Integer(0)]),
+                ]);
+                if let Some(d) = dst { val.insert(*d, r); }
+            }
+            Callee::Runtime(Rt::StrSlice) => {
+                let e = get(val, args[0]);
+                let st = get(val, args[1]);
+                let len = get(val, args[2]);
+                // lists:sublist(L, Start, Len) — 1-based start
+                let st1 = Form::BinOp(String::from("+"), Box::new(st.clone()), Box::new(Form::Integer(1)));
+                let n = Form::BinOp(String::from("-"), Box::new(len), Box::new(st));
+                let r = Form::CallRemote(String::from("lists"), String::from("sublist"), alloc::vec![e, st1, n]);
+                if let Some(d) = dst { val.insert(*d, r); }
+            }
+            Callee::Runtime(Rt::IntToStr) => {
+                let e = get(val, args[0]);
+                let r = Form::CallRemote(String::from("integer_to_list"), String::from("integer_to_list"), alloc::vec![e]);
+                if let Some(d) = dst { val.insert(*d, r); }
+            }
+            Callee::Runtime(Rt::StrToInt) => {
+                let e = get(val, args[0]);
+                let r = Form::CallRemote(String::from("list_to_integer"), String::from("list_to_integer"), alloc::vec![e]);
+                if let Some(d) = dst { val.insert(*d, r); }
             }
             other => {
                 return Err(format!("mir-beam: call {:?} not implemented (fallback)", other));
@@ -326,11 +459,63 @@ fn lower_inst(
             body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
                 alloc::vec![Form::Atom(String::from("'arena'")), nm]));
         }
-        MInst::AddrOf { .. } | MInst::FuncAddr { .. } => {
-            return Err(String::from("mir-beam: AddrOf/FuncAddr not yet implemented (fallback)"));
+        MInst::AddrOf { dst, global } => {
+            // A string global: use the literal text directly as the value (BEAM strings are
+            // immutable lists of codepoints, so every "handle" is just the string itself).
+            let g = &p.globals[*global as usize];
+            let mut text = String::from_utf8_lossy(&g.bytes).into_owned();
+            if text.ends_with('\0') { text.pop(); }
+            val.insert(*dst, Form::Str(text));
+        }
+        MInst::FuncAddr { .. } => {
+            return Err(String::from("mir-beam: FuncAddr not yet implemented (fallback)"));
         }
         MInst::Safepoint { .. } => {}
     }
     let _ = fi;
     Ok(())
+}
+
+/// `__task(Fidx, A0..A5)` — dynamic task entry: builds the target function's initial state list
+/// (its params from the argument vector, the rest 0) and calls `f{Fidx}__b0(State)`.
+fn beam_task_dispatcher(p: &MProgram) -> BeamFun {
+    let mut clauses: Vec<Clause> = Vec::new();
+    for (fi, g) in p.funcs.iter().enumerate() {
+        let nregs = g.regs.len();
+        let nparams = g.param_tys.len().min(6);
+        // state list: reg 0.. = params get A0..An; everything else 0.
+        let mut elems: Vec<Form> = Vec::with_capacity(nregs);
+        let b0_params: Vec<VReg> = g.blocks.first().map(|b| b.params.clone()).unwrap_or_default();
+        for r in 0..nregs {
+            if let Some(k) = b0_params.iter().position(|&pr| pr as usize == r) {
+                if k < nparams {
+                    elems.push(Form::Var(format!("A{}", k)));
+                    continue;
+                }
+            }
+            elems.push(Form::Integer(0));
+        }
+        let call = Form::CallLocal(format!("f{}__b0", fi), alloc::vec![Form::List(elems)]);
+        clauses.push(Clause {
+            params: alloc::vec![
+                String::from("Fidx"), String::from("A0"), String::from("A1"), String::from("A2"),
+                String::from("A3"), String::from("A4"), String::from("A5"),
+            ],
+            guards: alloc::vec![Form::BinOp(
+                String::from("=="),
+                Box::new(Form::Var(String::from("Fidx"))),
+                Box::new(Form::Integer(fi as i64)),
+            )],
+            body: alloc::vec![call],
+        });
+    }
+    clauses.push(Clause {
+        params: alloc::vec![
+            String::from("_F"), String::from("_A0"), String::from("_A1"), String::from("_A2"),
+            String::from("_A3"), String::from("_A4"), String::from("_A5"),
+        ],
+        guards: Vec::new(),
+        body: alloc::vec![Form::Integer(0)],
+    });
+    BeamFun { name: String::from("task_dispatch"), arity: 7, clauses }
 }

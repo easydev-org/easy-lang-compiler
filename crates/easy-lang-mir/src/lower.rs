@@ -62,6 +62,8 @@ pub fn lower_program(p: &hir::Program) -> Result<MProgram, String> {
     // Link the MIR-written runtime library (lists/dicts) into the program when used, rewriting
     // Call(Runtime(List*/Dict*)) to direct calls.
     crate::rtlib::link_rtlib(&mut prog);
+    // Uniform task-entry wrappers `__task_wrap_{fi}(argbuf) -> i64` for dynamically spawned tasks.
+    crate::rtlib::link_task_wrappers(&mut prog);
     Ok(prog)
 }
 
@@ -656,22 +658,26 @@ fn lower_inst(
 
         // ---- concurrency (structured coroutine primitives -> runtime) ----
         I::SpawnTask(r, fi, args) => {
-            // Spawn a task running function `fi` with its arguments packed through a small heap
-            // block is target-specific; here we encode the common case (0/1 int arg) through the
-            // runtime: `Spawn(fnptr, arg)`.
-            let fptr = func.new_reg(MTy::Ptr);
-            out.push(MInst::FuncAddr { dst: fptr, func: *fi as FuncId });
-            let fword = func.new_reg(MTy::I64);
-            out.push(MInst::Cast { dst: fword, from: MTy::Ptr, to: MTy::I64, src: fptr });
-            if args.len() > 1 {
-                return Err(String::from("mir: SpawnTask supports at most 1 argument"));
+            // Spawn a task running function `fi` with its integer arguments. The runtime ABI
+            // carries the function index + argument count + up to 6 words; each target maps this
+            // onto its own scheduler (virtual thread / OS thread / BEAM process / JS promise /
+            // clone goroutine) and returns a task handle that `Await` joins.
+            if args.len() > 6 {
+                return Err(format!("mir: SpawnTask supports at most 6 arguments (got {})", args.len()));
             }
-            let arg = match args.first() {
-                Some(&a) => coerce(func, out, a as VReg, MTy::I64),
-                None => const_i64(func, out, 0),
-            };
+            let mut call_args: Vec<VReg> = Vec::new();
+            let fidx = const_i64(func, out, *fi as i64);
+            call_args.push(fidx);
+            let argc = const_i64(func, out, args.len() as i64);
+            call_args.push(argc);
+            for i in 0..6 {
+                match args.get(i) {
+                    Some(&a) => call_args.push(coerce(func, out, a as VReg, MTy::I64)),
+                    None => call_args.push(const_i64(func, out, 0)),
+                }
+            }
             let dst = dst_reg(func, *r, MTy::I64);
-            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::Spawn), args: alloc::vec![fword, arg] });
+            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::SpawnArgs), args: call_args });
         }
         I::Await(r, h) => {
             let hv = coerce(func, out, *h as VReg, MTy::I64);
@@ -856,6 +862,13 @@ fn lower_inst(
                 out.push(MInst::Call { dst: Some(tmp), callee: Callee::Direct(tgt as FuncId), args: av });
                 store_into(func, out, *r, tmp, ret);
             }
+        }
+
+        // ---- heap compaction (runtime call; targets with a moving collector implement it) ----
+        I::GcCompact(r, roots) => {
+            let rv = coerce(func, out, *roots as VReg, MTy::I64);
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::GcCompact), args: alloc::vec![rv] });
         }
 
         // ---- not yet lowered in this MIR iteration ----

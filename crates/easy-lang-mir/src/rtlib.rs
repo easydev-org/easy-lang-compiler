@@ -13,6 +13,7 @@
 
 use crate::ir::*;
 use alloc::collections::BTreeMap;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -702,4 +703,146 @@ fn dict_len() -> MFunc {
     let n = b.load(d, 0);
     b.ret(n);
     b.finish()
+}
+
+// ---------------------------------------------------------------------------------------------
+// task wrappers: uniform `(argbuf: Ptr) -> I64` entry for every task target function.
+// ---------------------------------------------------------------------------------------------
+
+/// For every function in `p`, append a wrapper `__task_wrap_{fi}(argbuf: Ptr) -> I64` that loads
+/// its parameters (up to 6 i64 words) from `argbuf` and calls the function, returning the result
+/// as an i64 (0 for Unit). Targets that dispatch async tasks through a function pointer or a
+/// runtime function index use these uniform wrappers.
+pub fn link_task_wrappers(p: &mut MProgram) {
+    let need = p.funcs.iter().any(|f| {
+        f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
+            MInst::Call { callee: Callee::Runtime(Rt::Spawn | Rt::SpawnArgs), .. })))
+    });
+    if !need {
+        return;
+    }
+    let orig = p.funcs.len();
+    let mut wrappers = Vec::new();
+    for fi in 0..orig {
+        let target = &p.funcs[fi];
+        let mut w = MFunc {
+            name: format!("__task_wrap_{}", fi),
+            param_tys: alloc::vec![MTy::Ptr],
+            ret_ty: MTy::I64,
+            regs: alloc::vec![MTy::Ptr],
+            blocks: Vec::new(),
+        };
+        let mut insts: Vec<MInst> = Vec::new();
+        let mut call_args: Vec<VReg> = Vec::new();
+        for (k, pt) in target.param_tys.iter().enumerate().take(6) {
+            let idx = w.new_reg(MTy::I64);
+            insts.push(MInst::Const { dst: idx, ty: MTy::I64, val: 8 + (k as i64) * 8 });
+            let addr = w.new_reg(MTy::Ptr);
+            insts.push(MInst::Gep { dst: addr, base: 0, idx, scale: 1 });
+            let raw = w.new_reg(MTy::I64);
+            insts.push(MInst::Load { dst: raw, ty: MTy::I64, addr });
+            let a = w.new_reg(*pt);
+            if *pt == MTy::I64 {
+                insts.push(MInst::Copy { dst: a, src: raw });
+            } else {
+                insts.push(MInst::Cast { dst: a, from: MTy::I64, to: *pt, src: raw });
+            }
+            call_args.push(a);
+        }
+        let ret = w.new_reg(MTy::I64);
+        if target.ret_ty == MTy::Unit {
+            insts.push(MInst::Call { dst: None, callee: Callee::Direct(fi as FuncId), args: call_args });
+            insts.push(MInst::Const { dst: ret, ty: MTy::I64, val: 0 });
+        } else {
+            let tmp = w.new_reg(target.ret_ty);
+            insts.push(MInst::Call { dst: Some(tmp), callee: Callee::Direct(fi as FuncId), args: call_args });
+            if target.ret_ty == MTy::I64 {
+                insts.push(MInst::Copy { dst: ret, src: tmp });
+            } else {
+                insts.push(MInst::Cast { dst: ret, from: target.ret_ty, to: MTy::I64, src: tmp });
+            }
+        }
+        w.blocks.push(MBlock { params: alloc::vec![0], insts, term: MTerm::Ret { val: ret } });
+        wrappers.push(w);
+    }
+    let mut wrapper_ids = Vec::new();
+    for w in wrappers {
+        wrapper_ids.push(p.funcs.len() as FuncId);
+        p.funcs.push(w);
+    }
+    // __task_call(argbuf: Ptr) -> I64: reads fidx = *(i64*)argbuf and calls the matching wrapper.
+    let mut d = MFunc {
+        name: String::from("__task_call"),
+        param_tys: alloc::vec![MTy::Ptr],
+        ret_ty: MTy::I64,
+        regs: alloc::vec![MTy::Ptr],
+        blocks: Vec::new(),
+    };
+    let fidx = d.new_reg(MTy::I64);
+    let mut first_insts = Vec::new();
+    first_insts.push(MInst::Load { dst: fidx, ty: MTy::I64, addr: 0 });
+    // block 0: dispatch chain; blocks 1..=orig: call wrapper i; final: return 0
+    let check_blocks_start = 1u32;
+    let call_blocks_start = check_blocks_start + orig as u32;
+    let default_block = call_blocks_start + orig as u32;
+    let cmp_regs: Vec<VReg> = (0..orig).map(|_| d.new_reg(MTy::I8)).collect();
+    for i in 0..orig {
+        let ci = d.new_reg(MTy::I64);
+        first_insts.push(MInst::Const { dst: ci, ty: MTy::I64, val: i as i64 });
+        let nxt = if i + 1 < orig { check_blocks_start + i as u32 + 1 } else { default_block };
+        first_insts.push(MInst::Cmp { dst: cmp_regs[i], pred: MCmp::Eq, ty: MTy::I64, a: fidx, b: ci });
+        // build the dispatch block inline below
+        let _ = nxt;
+    }
+    // Simpler: emit one block per comparison as separate blocks.
+    d = MFunc {
+        name: String::from("__task_call"),
+        param_tys: alloc::vec![MTy::Ptr],
+        ret_ty: MTy::I64,
+        regs: alloc::vec![MTy::Ptr],
+        blocks: Vec::new(),
+    };
+    let fidx = d.new_reg(MTy::I64);
+    let load_i = MInst::Load { dst: fidx, ty: MTy::I64, addr: 0 };
+    // blocks: 0 = entry (compare fidx==0 -> block1 else block2), for each i: check block, call block
+    let mut blocks: Vec<MBlock> = Vec::new();
+    // reserve block ids: 0 entry; for i in 0..orig: (2*i+1) = check_i, (2*i+2)=call_i ... simpler:
+    // 0 entry; for i: check block = 1 + 2*i, call block = 2 + 2*i; default = 1 + 2*orig.
+    let n_blocks = 1 + 2 * orig + 1;
+    for _ in 0..n_blocks {
+        blocks.push(MBlock { params: Vec::new(), insts: Vec::new(), term: MTerm::Unreachable });
+    }
+    let default_b = (1 + 2 * orig) as BlockId;
+    // entry
+    let first_check = if orig > 0 { 1 } else { default_b };
+    let c0 = d.new_reg(MTy::I64);
+    blocks[0].insts.push(load_i);
+    blocks[0].insts.push(MInst::Const { dst: c0, ty: MTy::I64, val: 0 });
+    let cnd0 = d.new_reg(MTy::I8);
+    blocks[0].insts.push(MInst::Cmp { dst: cnd0, pred: MCmp::Eq, ty: MTy::I64, a: fidx, b: c0 });
+    blocks[0].term = MTerm::Br { cond: cnd0, t: first_check, targs: Vec::new(), f: if orig > 1 { 3 } else { default_b }, fargs: Vec::new() };
+    for i in 0..orig {
+        let check_b = (1 + 2 * i) as usize;
+        let call_b = (2 + 2 * i) as usize;
+        if i > 0 {
+            let ci = d.new_reg(MTy::I64);
+            blocks[check_b].insts.push(MInst::Const { dst: ci, ty: MTy::I64, val: i as i64 });
+            let cnd = d.new_reg(MTy::I8);
+            blocks[check_b].insts.push(MInst::Cmp { dst: cnd, pred: MCmp::Eq, ty: MTy::I64, a: fidx, b: ci });
+            let next = if i + 1 < orig { (1 + 2 * (i + 1)) as BlockId } else { default_b };
+            blocks[check_b].term = MTerm::Br { cond: cnd, t: call_b as BlockId, targs: Vec::new(), f: next, fargs: Vec::new() };
+        } else {
+            blocks[check_b].term = MTerm::Jmp { target: call_b as BlockId, args: Vec::new() };
+        }
+        let r = d.new_reg(MTy::I64);
+        blocks[call_b].insts.push(MInst::Call { dst: Some(r), callee: Callee::Direct(wrapper_ids[i]), args: alloc::vec![0] });
+        blocks[call_b].term = MTerm::Ret { val: r };
+    }
+    let z = d.new_reg(MTy::I64);
+    blocks[default_b as usize].insts.push(MInst::Const { dst: z, ty: MTy::I64, val: 0 });
+    blocks[default_b as usize].term = MTerm::Ret { val: z };
+    d.blocks = blocks;
+    // entry block param 0 = argbuf (the function's one parameter)
+    d.blocks[0].params = alloc::vec![0];
+    p.funcs.push(d);
 }

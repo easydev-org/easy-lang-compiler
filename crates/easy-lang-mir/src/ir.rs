@@ -236,10 +236,15 @@ pub enum Rt {
     ExcTakeTag,
 
     // ---- concurrency (structured, stackless: coroutines) ----
-    /// `(fn: Ptr, arg: I64) -> I64` — start a task; returns a task handle.
+    /// `(fn: I64, arg: I64) -> I64` — start a task; returns a task handle.
     Spawn,
     /// `(handle: I64) -> I64` — join a task and return its result.
     Await,
+    /// `(fidx: I64, argc: I64, a0..a5: I64) -> I64` — spawn task running function index `fidx`
+    /// with up to 6 integer arguments. Targets that can dispatch on a runtime function index
+    /// (JVM/CLR/BEAM/JS) map this onto their own thread/process/promise primitives; native maps
+    /// it onto a clone() goroutine. Returns a task handle for `Await`.
+    SpawnArgs,
 
     // ---- misc language helpers ----
     /// `(v: I64) -> I64` — runtime type tag of a value (multiple dispatch / `TyOf`).
@@ -248,6 +253,10 @@ pub enum Rt {
     Abs,
     /// `() -> I64` — a fresh unique positive integer (object identities etc.).
     UniqueInt,
+    /// `(roots: I64) -> I64` — compact the object heap: `roots` addresses a `[count][root0..]`
+    /// word block; returns the number of live objects. Targets with their own moving collector
+    /// implement this natively; others treat it as a no-op returning 0.
+    GcCompact,
 }
 
 impl Rt {
@@ -287,8 +296,10 @@ impl Rt {
             Rt::ExcTakeTag => (&[], Some(I64)),
             Rt::Spawn => (&[I64, I64], Some(I64)),
             Rt::Await => (&[I64], Some(I64)),
+            Rt::SpawnArgs => (&[I64, I64, I64, I64, I64, I64, I64, I64], Some(I64)),
             Rt::TypeOf | Rt::Abs => (&[I64], Some(I64)),
             Rt::UniqueInt => (&[], Some(I64)),
+            Rt::GcCompact => (&[I64], Some(I64)),
         }
     }
 }

@@ -106,7 +106,16 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
     if uses_str {
         methods.extend(string_helpers());
     }
-    if uses_str || uses_mem {
+    let uses_task_pre = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
+        MInst::Call { callee: Callee::Runtime(Rt::Spawn | Rt::SpawnArgs | Rt::Await), .. }))));
+    if uses_str || uses_mem || uses_task_pre {
+        if uses_task_pre {
+            static_fields.push((String::from("tasks"), String::from("Ljava/util/ArrayList;")));
+            cc.push(JOp::New(String::from("java/util/ArrayList")));
+            cc.push(JOp::DupRef);
+            cc.push(JOp::InvokeSpecial(String::from("java/util/ArrayList"), String::from("<init>"), String::from("()V")));
+            cc.push(JOp::PutStatic(String::from(CLASS), String::from("tasks"), String::from("Ljava/util/ArrayList;")));
+        }
         cc.push(JOp::Return);
         methods.push(JvmMethod {
             name: String::from("<clinit>"),
@@ -117,12 +126,37 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
             code: cc,
         });
     }
+    let uses_task = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
+        MInst::Call { callee: Callee::Runtime(Rt::Spawn | Rt::SpawnArgs | Rt::Await), .. }))));
+    let mut interfaces: Vec<String> = Vec::new();
+    let mut instance_fields: Vec<(String, String)> = Vec::new();
+    if uses_task {
+        interfaces.push(String::from("java/lang/Runnable"));
+        instance_fields.push((String::from("t_fidx"), String::from("J")));
+        instance_fields.push((String::from("t_args"), String::from("[J")));
+        instance_fields.push((String::from("t_res"), String::from("J")));
+        instance_fields.push((String::from("t_thread"), String::from("Ljava/lang/Thread;")));
+        // default constructor
+        methods.push(JvmMethod {
+            name: String::from("<init>"),
+            desc: String::from("()V"),
+            is_static: false,
+            max_locals: 1,
+            max_stack: 1,
+            code: alloc::vec![
+                JOp::ALoad(0),
+                JOp::InvokeSpecial(String::from("java/lang/Object"), String::from("<init>"), String::from("()V")),
+                JOp::Return,
+            ],
+        });
+        methods.push(jvm_task_run(p));
+    }
     Ok(JvmClass {
         name: String::from(CLASS),
         super_name: String::from("java/lang/Object"),
         static_fields,
-        interfaces: Vec::new(),
-        instance_fields: Vec::new(),
+        interfaces,
+        instance_fields,
         methods,
     })
 }
@@ -268,6 +302,9 @@ fn lower_func(p: &MProgram, f: &MFunc, fi: usize) -> Result<JvmMethod, String> {
         }
     }
     let sl = |r: VReg| slot[r as usize];
+    // Temp locals for runtime helpers that need to hold a value across instructions.
+    let tmp_long = alloc.alloc_long();
+    let tmp_ref = alloc.reserve_ref();
 
     let mut code: Vec<JOp> = Vec::new();
     // entry arg copies: params are in slots 0.. per their widths
@@ -294,7 +331,7 @@ fn lower_func(p: &MProgram, f: &MFunc, fi: usize) -> Result<JvmMethod, String> {
         // non-entry block params arrive as JVM locals pre-assigned at the branch site (see below);
         // nothing to do at the labelled point.
         for ins in &b.insts {
-            lower_inst(&mut code, ins, f, p, &sl, &rty, &mut fresh)?;
+            lower_inst(&mut code, ins, f, p, &sl, &rty, tmp_long, tmp_ref, &mut fresh)?;
         }
         match &b.term {
             MTerm::Jmp { target, args } => {
@@ -442,6 +479,8 @@ fn lower_inst(
     p: &MProgram,
     sl: &dyn Fn(VReg) -> u16,
     rty: &[MTy],
+    tmp_long: u16,
+    tmp_ref: u16,
     fresh: &mut dyn FnMut() -> String,
 ) -> Result<(), String> {
     match ins {
@@ -519,6 +558,22 @@ fn lower_inst(
                     MCmp::GtS => JOp::IfGt(l1.clone()),
                     MCmp::GeS => JOp::IfGe(l1.clone()),
                     MCmp::LtU | MCmp::LeU | MCmp::GtU | MCmp::GeU => JOp::IfLt(l1.clone()),
+                });
+                store_bool(code, *dst, rty, sl, 0);
+                code.push(JOp::Goto(l2.clone()));
+                code.push(JOp::Label(l1)); store_bool(code, *dst, rty, sl, 1);
+                code.push(JOp::Label(l2));
+            } else if t == MTy::F64 || t == MTy::F32 {
+                code.push(JOp::DLoad(sl(*a))); code.push(JOp::DLoad(sl(*b)));
+                code.push(JOp::DCmpG);
+                let l1 = fresh(); let l2 = fresh();
+                code.push(match pred {
+                    MCmp::Eq => JOp::IfEq(l1.clone()),
+                    MCmp::Ne => JOp::IfNe(l1.clone()),
+                    MCmp::LtS | MCmp::LtU => JOp::IfLt(l1.clone()),
+                    MCmp::LeS | MCmp::LeU => JOp::IfLe(l1.clone()),
+                    MCmp::GtS | MCmp::GtU => JOp::IfGt(l1.clone()),
+                    MCmp::GeS | MCmp::GeU => JOp::IfGe(l1.clone()),
                 });
                 store_bool(code, *dst, rty, sl, 0);
                 code.push(JOp::Goto(l2.clone()));
@@ -660,7 +715,7 @@ fn lower_inst(
                     }
                 }
                 Callee::Runtime(rt) => {
-                    lower_rt(code, *rt, dst, args, f, sl, rty, fresh)?;
+                    lower_rt(code, *rt, dst, args, f, sl, rty, tmp_long, tmp_ref, fresh)?;
                 }
                 Callee::Indirect(_) => return Err(String::from("mir-jvm: indirect call (fallback)")),
             }
@@ -730,6 +785,8 @@ fn lower_rt(
     f: &MFunc,
     sl: &dyn Fn(VReg) -> u16,
     rty: &[MTy],
+    tmp_long: u16,
+    tmp_ref: u16,
     fresh: &mut dyn FnMut() -> String,
 ) -> Result<(), String> {
     let _ = (f, fresh);
@@ -739,6 +796,18 @@ fn lower_rt(
             load_as_long(code, args[0], rty, sl);
             code.push(JOp::InvokeStatic(String::from("java/lang/String"), String::from("valueOf"), String::from("(J)Ljava/lang/String;")));
             code.push(JOp::InvokeVirtual(String::from("java/io/PrintStream"), String::from("println"), String::from("(Ljava/lang/String;)V")));
+            Ok(())
+        }
+        Rt::GcCompact => {
+            // no moving object heap in the MIR arena model: no-op returning 0.
+            if let Some(d) = dst { call_push_result_zero(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+            Ok(())
+        }
+        Rt::PrintF64 => {
+            code.push(JOp::GetStatic(String::from("java/lang/System"), String::from("out"), String::from("Ljava/io/PrintStream;")));
+            code.push(JOp::DLoad(sl(args[0])));
+            code.push(JOp::InvokeVirtual(String::from("java/io/PrintStream"), String::from("println"), String::from("(D)V")));
+            if let Some(d) = dst { call_push_result_zero(code, *d, rty, sl); }
             Ok(())
         }
         Rt::PrintStr => {
@@ -831,6 +900,130 @@ fn lower_rt(
             }
             Ok(())
         }
+        Rt::SpawnArgs => {
+            // args: [fidx, argc, a0..a5] (8 i64 words, always 8 in our lowering)
+            // handle = tasks.Count (long) -> store tmp_long
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("tasks"), String::from("Ljava/util/ArrayList;")));
+            code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("size"), String::from("()I")));
+            code.push(JOp::I2L);
+            code.push(JOp::Store(tmp_long));
+            // task = new EasyProgram()
+            code.push(JOp::New(String::from(CLASS)));
+            code.push(JOp::DupRef);
+            code.push(JOp::InvokeSpecial(String::from(CLASS), String::from("<init>"), String::from("()V")));
+            code.push(JOp::AStore(tmp_ref));
+            // task.t_fidx = fidx
+            code.push(JOp::ALoad(tmp_ref));
+            load_as_long(code, args[0], rty, sl);
+            code.push(JOp::PutField(String::from(CLASS), String::from("t_fidx"), String::from("J")));
+            // task.t_args = new long[6]
+            code.push(JOp::ALoad(tmp_ref));
+            code.push(JOp::Const(6)); code.push(JOp::L2I); code.push(JOp::NewArrayLong);
+            code.push(JOp::PutField(String::from(CLASS), String::from("t_args"), String::from("[J")));
+            for k in 0..6usize {
+                code.push(JOp::ALoad(tmp_ref));
+                code.push(JOp::GetField(String::from(CLASS), String::from("t_args"), String::from("[J")));
+                code.push(JOp::Const(k as i64)); code.push(JOp::L2I);
+                if let Some(&a) = args.get(2 + k as usize) { load_as_long(code, a, rty, sl); } else { code.push(JOp::Const(0)); }
+                code.push(JOp::Lastore);
+            }
+            // task.t_thread = Thread.ofVirtual().unstarted(task); start
+            code.push(JOp::ALoad(tmp_ref));
+            code.push(JOp::DupRef);
+            code.push(JOp::InvokeStatic(String::from("java/lang/Thread"), String::from("ofVirtual"), String::from("()Ljava/lang/Thread$Builder$OfVirtual;")));
+            code.push(JOp::Swap);
+            code.push(JOp::InvokeInterface(String::from("java/lang/Thread$Builder$OfVirtual"), String::from("unstarted"), String::from("(Ljava/lang/Runnable;)Ljava/lang/Thread;")));
+            code.push(JOp::DupRef);
+            code.push(JOp::InvokeVirtual(String::from("java/lang/Thread"), String::from("start"), String::from("()V")));
+            code.push(JOp::PutField(String::from(CLASS), String::from("t_thread"), String::from("Ljava/lang/Thread;")));
+            // tasks.add(task)
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("tasks"), String::from("Ljava/util/ArrayList;")));
+            code.push(JOp::ALoad(tmp_ref));
+            code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("add"), String::from("(Ljava/lang/Object;)Z")));
+            code.push(JOp::PopInt);
+            // dst = handle
+            code.push(JOp::Load(tmp_long));
+            if let Some(d) = dst {
+                match rty[*d as usize] {
+                    MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::L2I); code.push(JOp::IStore(sl(*d))); }
+                    _ => code.push(JOp::Store(sl(*d))),
+                }
+            } else { code.push(JOp::Pop); }
+            Ok(())
+        }
+        Rt::Await => {
+            // task = (EasyProgram) tasks.get((int)handle); task.t_thread.join(); dst = task.t_res
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("tasks"), String::from("Ljava/util/ArrayList;")));
+            load_as_long(code, args[0], rty, sl);
+            code.push(JOp::L2I);
+            code.push(JOp::InvokeVirtual(String::from("java/util/ArrayList"), String::from("get"), String::from("(I)Ljava/lang/Object;")));
+            code.push(JOp::Checkcast(String::from(CLASS)));
+            code.push(JOp::AStore(tmp_ref));
+            code.push(JOp::ALoad(tmp_ref));
+            code.push(JOp::GetField(String::from(CLASS), String::from("t_thread"), String::from("Ljava/lang/Thread;")));
+            code.push(JOp::InvokeVirtual(String::from("java/lang/Thread"), String::from("join"), String::from("()V")));
+            code.push(JOp::ALoad(tmp_ref));
+            code.push(JOp::GetField(String::from(CLASS), String::from("t_res"), String::from("J")));
+            if let Some(d) = dst {
+                match rty[*d as usize] {
+                    MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::L2I); code.push(JOp::IStore(sl(*d))); }
+                    _ => code.push(JOp::Store(sl(*d))),
+                }
+            } else { code.push(JOp::Pop); }
+            Ok(())
+        }
         other => Err(format!("mir-jvm: runtime {:?} not implemented yet (fallback)", other)),
+    }
+}
+
+/// `public run()V` — virtual-thread entry: dispatches on `t_fidx` (an int index into the MIR
+/// function table), loads arguments from `t_args`, calls the function and stores `t_res`.
+fn jvm_task_run(p: &MProgram) -> JvmMethod {
+    let mut code: Vec<JOp> = Vec::new();
+    code.push(JOp::ALoad(0));
+    code.push(JOp::GetField(String::from(CLASS), String::from("t_fidx"), String::from("J")));
+    code.push(JOp::L2I);
+    let mut labels: Vec<String> = Vec::new();
+    for fi in 0..p.funcs.len() { labels.push(format!("run_f{fi}")); }
+    code.push(JOp::TableSwitch(0, labels, String::from("run_bad")));
+    for (fi, g) in p.funcs.iter().enumerate() {
+        code.push(JOp::Label(format!("run_f{fi}")));
+        code.push(JOp::ALoad(0));
+        // push each argument from t_args[k]
+        for (k, t) in g.param_tys.iter().enumerate() {
+            if k >= 6 { break; }
+            code.push(JOp::ALoad(0));
+            code.push(JOp::GetField(String::from(CLASS), String::from("t_args"), String::from("[J")));
+            code.push(JOp::Const(k as i64)); code.push(JOp::L2I);
+            code.push(JOp::Laload);
+            match cty(*t) {
+                MTy::I32 | MTy::I8 | MTy::I16 => code.push(JOp::L2I),
+                MTy::F64 | MTy::F32 => code.push(JOp::L2D),
+                _ => {}
+            }
+        }
+        let mut d = String::from("(");
+        for t in g.param_tys.iter().take(6) { d.push_str(desc_of(cty(*t))); }
+        d.push(')');
+        d.push_str(desc_of(cty(g.ret_ty)));
+        code.push(JOp::InvokeStatic(String::from(CLASS), format!("f{fi}"), d));
+        match cty(g.ret_ty) {
+            MTy::I32 | MTy::I8 | MTy::I16 => code.push(JOp::I2L),
+            MTy::F64 | MTy::F32 => code.push(JOp::D2L),
+            MTy::Unit => code.push(JOp::Const(0)),
+            _ => {}
+        }
+        code.push(JOp::PutField(String::from(CLASS), String::from("t_res"), String::from("J")));
+        code.push(JOp::Return);
+    }
+    code.push(JOp::Label(String::from("run_bad")));
+    code.push(JOp::Return);
+    JvmMethod {
+        name: String::from("run"),
+        desc: String::from("()V"),
+        is_static: false,
+        max_locals: 2,
+        max_stack: 16,
+        code,
     }
 }

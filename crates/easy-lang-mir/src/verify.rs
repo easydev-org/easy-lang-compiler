@@ -107,7 +107,7 @@ fn check_inst(f: &MFunc, ins: &MInst, fi: usize, p: &MProgram) -> Result<(), Str
             expect_def_ty(f, *dst, ts, "copy dst")?;
         }
         MInst::Bin { dst, ty, a, b, .. } => {
-            if !ty.is_int() {
+            if !ty.is_int() && !ty.is_float() {
                 return Err(format!("bin over non-integer type {}", ty.name()));
             }
             expect_ty(f, *a, *ty, "bin a")?;
@@ -115,14 +115,14 @@ fn check_inst(f: &MFunc, ins: &MInst, fi: usize, p: &MProgram) -> Result<(), Str
             expect_def_ty(f, *dst, *ty, "bin dst")?;
         }
         MInst::UnOp { dst, ty, a, .. } => {
-            if !ty.is_int() {
+            if !ty.is_int() && !ty.is_float() {
                 return Err(format!("unop over non-integer type {}", ty.name()));
             }
             expect_ty(f, *a, *ty, "unop a")?;
             expect_def_ty(f, *dst, *ty, "unop dst")?;
         }
         MInst::Cmp { dst, ty, a, b, .. } => {
-            if !ty.is_int() {
+            if !ty.is_int() && !ty.is_float() {
                 return Err(format!("cmp over non-integer type {}", ty.name()));
             }
             expect_ty(f, *a, *ty, "cmp a")?;

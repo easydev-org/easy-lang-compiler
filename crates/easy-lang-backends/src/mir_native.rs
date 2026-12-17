@@ -34,6 +34,18 @@ const SYSCALL_STUB: &[u8] = &[
     0xc3,                         // ret
 ];
 
+/// Goroutine trampoline: `clone_task(flags, child_stack_top, fn_ptr, argptr, cell_ptr) -> tid`.
+/// Child: calls `fn_ptr(argptr)`, stores result at `cell_ptr[0]`, sets `cell_ptr[1] = 1` (int),
+/// futex-wakes it, then exits. Parent returns the child's tid.
+const GOROUTINE_STUB: &[u8] = &[
+    0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x49, 0x89, 0xd4, 0x49, 0x89, 0xcd, 0x4d, 0x89, 0xc6,
+    0x31, 0xd2, 0x45, 0x31, 0xd2, 0xb8, 0x38, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x48, 0x85, 0xc0,
+    0x75, 0x2f, 0x4c, 0x89, 0xef, 0x41, 0xff, 0xd4, 0x49, 0x89, 0x06, 0x41, 0xc7, 0x46, 0x08,
+    0x01, 0x00, 0x00, 0x00, 0x49, 0x8d, 0x7e, 0x08, 0xbe, 0x01, 0x00, 0x00, 0x00, 0xba, 0x01,
+    0x00, 0x00, 0x00, 0xb8, 0xca, 0x00, 0x00, 0x00, 0x0f, 0x05, 0x31, 0xff, 0xb8, 0x3c, 0x00,
+    0x00, 0x00, 0x0f, 0x05, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0xc3,
+];
+
 const STUB: usize = 15;
 const HDR_PLAIN: u64 = 64 + 56; // 120 (one PT_LOAD)
 const HDR_WITH_DATA: u64 = 64 + 2 * 56; // 176
@@ -119,7 +131,7 @@ fn compile_program_at(p: &MProgram, base: u64, data_va: u64) -> Result<(Vec<u8>,
     let sys_idx = n as u16;
     let mut compiled: Vec<CompiledFn> = Vec::new();
     for (fi, f) in p.funcs.iter().enumerate() {
-        compiled.push(compile_one(&isa, f, fi as u16, p, &gaddr, data_va)?);
+        compiled.push(compile_one(&isa, f, fi as u16, p, &gaddr, data_va, (n as u16) + 1)?);
     }
     // Append syscall stub; record start offsets.
     let mut body: Vec<u8> = Vec::new();
@@ -130,6 +142,9 @@ fn compile_program_at(p: &MProgram, base: u64, data_va: u64) -> Result<(Vec<u8>,
     }
     starts.push(body.len());
     body.extend_from_slice(SYSCALL_STUB);
+    let gor_stub_idx = starts.len() as u16;
+    starts.push(body.len());
+    body.extend_from_slice(GOROUTINE_STUB);
 
     // Patch relative calls and absolute function addresses.
     for (ci, cf) in compiled.iter().enumerate() {
@@ -156,6 +171,7 @@ fn compile_one(
     p: &MProgram,
     gaddr: &BTreeMap<u32, u64>,
     data_va: u64,
+    gor_idx: u16,
 ) -> Result<CompiledFn, String> {
     let mut sig = Signature::new(CallConv::SystemV);
     for t in &f.param_tys {
@@ -203,6 +219,23 @@ fn compile_one(
             colocated: true,
         });
     }
+    // goroutine stub: 5 i64 args -> i64
+    let gor;
+    {
+        let mut csig = Signature::new(CallConv::SystemV);
+        for _ in 0..5 {
+            csig.params.push(AbiParam::new(types::I64));
+        }
+        csig.returns.push(AbiParam::new(types::I64));
+        let sr = fb.import_signature(csig);
+        let nref = fb.func.declare_imported_user_function(ir::UserExternalName { namespace: 0, index: gor_idx as u32 });
+        gor = fb.import_function(ir::ExtFuncData {
+            name: ir::ExternalName::user(nref),
+            signature: sr,
+            colocated: true,
+        });
+    }
+    let task_call_idx = p.funcs.iter().position(|g| g.name == "__task_call");
 
     // One cranelift block per MIR block; params for blocks 1.. (block 0 params come from signature).
     let mut blocks: Vec<ir::Block> = Vec::with_capacity(f.blocks.len());
@@ -238,7 +271,7 @@ fn compile_one(
             fb.def_var(make_var(*pr as u32), *v);
         }
         for ins in &b.insts {
-            lower_inst(&mut fb, ins, f, p, &funcrefs, sys, gaddr, data_va)?;
+            lower_inst(&mut fb, ins, f, p, &funcrefs, sys, gor, task_call_idx, gaddr, data_va)?;
         }
         // terminator
         match &b.term {
@@ -336,6 +369,8 @@ fn lower_inst(
     p: &MProgram,
     funcrefs: &[ir::FuncRef],
     sys: ir::FuncRef,
+    gor: ir::FuncRef,
+    task_call_idx: Option<usize>,
     gaddr: &BTreeMap<u32, u64>,
     data_va: u64,
 ) -> Result<(), String> {
@@ -499,7 +534,7 @@ fn lower_inst(
                     }
                 }
                 Callee::Runtime(rt) => {
-                    let rv = lower_rt_call(fb, *rt, &av, sys, data_va)?;
+                    let rv = lower_rt_call(fb, *rt, &av, sys, gor, task_call_idx, funcrefs, data_va)?;
                     if let Some(d) = dst {
                         let v = match rv {
                             Some(v) => v,
@@ -547,9 +582,69 @@ fn lower_rt_call(
     rt: Rt,
     args: &[ir::Value],
     sys: ir::FuncRef,
+    gor: ir::FuncRef,
+    task_call_idx: Option<usize>,
+    funcrefs: &[ir::FuncRef],
     data_va: u64,
 ) -> Result<Option<ir::Value>, String> {
     match rt {
+        Rt::SpawnArgs => {
+            // args: [fidx, argc, a0..a5]. ctrl block (128 bytes): [0]=result, [8]=done, [16]=fidx,
+            // [24..72]=a0..a5. argbuf = ctrl + 16. Spawn a clone goroutine running __task_call.
+            let zero = fb.ins().iconst(types::I64, 0);
+            let neg1 = fb.ins().iconst(types::I64, -1);
+            let prot = fb.ins().iconst(types::I64, 3);
+            let mflags = fb.ins().iconst(types::I64, 34);
+            let nr = fb.ins().iconst(types::I64, 9);
+            let ctrl_len = fb.ins().iconst(types::I64, 128);
+            let c = fb.ins().call(sys, &[nr, zero, ctrl_len, prot, mflags, neg1, zero]);
+            let ctrl = fb.inst_results(c)[0];
+            // store fidx at ctrl+16
+            let fidx = args.get(0).copied().unwrap_or(zero);
+            let ctrl16 = fb.ins().iadd_imm(ctrl, 16);
+            fb.ins().store(MemFlags::new(), fidx, ctrl16, 0);
+            for k in 0..6usize {
+                let a = args.get(2 + k).copied().unwrap_or(zero);
+                fb.ins().store(MemFlags::new(), a, ctrl16, 8 + 8 * k as i32);
+            }
+            // stack = mmap(262144); top = (stack+size) & ~15
+            let stk_len = fb.ins().iconst(types::I64, 262144);
+            let cs = fb.ins().call(sys, &[nr, zero, stk_len, prot, mflags, neg1, zero]);
+            let stack = fb.inst_results(cs)[0];
+            let top_raw = fb.ins().iadd(stack, stk_len);
+            let align = fb.ins().iconst(types::I64, -16);
+            let stack_top = fb.ins().band(top_raw, align);
+            // fnaddr = __task_call
+            let tci = task_call_idx.ok_or_else(|| String::from("mir-native: __task_call missing"))?;
+            let fr = funcrefs[tci];
+            let fnaddr = fb.ins().func_addr(types::I64, fr);
+            // flags = CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|SIGCHLD
+            let flags = fb.ins().iconst(types::I64, 0x100 | 0x200 | 0x400 | 0x800 | 0x10000 | 0x40000);
+            let cg = fb.ins().call(gor, &[flags, stack_top, fnaddr, ctrl16, ctrl]);
+            let _tid = fb.inst_results(cg)[0];
+            Ok(Some(ctrl))
+        }
+        Rt::Await => {
+            let ctrl = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let done_addr = fb.ins().iadd_imm(ctrl, 8);
+            let hdr = fb.create_block();
+            let wait_b = fb.create_block();
+            let done_b = fb.create_block();
+            fb.ins().jump(hdr, &[]);
+            fb.switch_to_block(hdr);
+            let d = fb.ins().load(types::I32, MemFlags::new(), ctrl, 8);
+            let is_done = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, d, 0);
+            fb.ins().brif(is_done, done_b, &[], wait_b, &[]);
+            fb.switch_to_block(wait_b);
+            let zero = fb.ins().iconst(types::I64, 0);
+            let s = fb.ins().iconst(types::I64, 202);
+            let cc = fb.ins().call(sys, &[s, done_addr, zero, zero, zero, zero, zero]);
+            let _ = fb.inst_results(cc)[0];
+            fb.ins().jump(hdr, &[]);
+            fb.switch_to_block(done_b);
+            let v = fb.ins().load(types::I64, MemFlags::new(), ctrl, 0);
+            Ok(Some(v))
+        }
         Rt::Alloc => {
             // mmap(NULL, size, RW, PRIVATE|ANON, -1, 0)
             let nr = fb.ins().iconst(types::I64, 9);
@@ -566,6 +661,11 @@ fn lower_rt_call(
             emit_print_i64(fb, v, sys, data_va);
             Ok(None)
         }
+        Rt::PrintF64 => {
+            let v = args.get(0).copied().unwrap_or_else(|| fb.ins().f64const(0.0));
+            emit_print_f64(fb, v, sys);
+            Ok(None)
+        }
         Rt::PrintStr => {
             let ptr = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
             let len = emit_cstrlen(fb, ptr);
@@ -577,6 +677,11 @@ fn lower_rt_call(
             // trailing newline
             emit_putc(fb, sys, 10);
             Ok(None)
+        }
+        Rt::GcCompact => {
+            // The MIR memory model allocates explicit blocks (Rt::Alloc = mmap); there is no
+            // moving object heap in this minimal native runtime, so compaction is a no-op.
+            Ok(Some(fb.ins().iconst(types::I64, 0)))
         }
         Rt::StrLenBytes => {
             let ptr = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
@@ -672,4 +777,105 @@ fn emit_putc(fb: &mut FunctionBuilder, sys: ir::FuncRef, ch: i64) {
     let z = fb.ins().iconst(types::I64, 0);
     let call = fb.ins().call(sys, &[nr, one, p, one, z, z, z]);
     let _ = fb.inst_results(call);
+}
+
+/// Print an f64 followed by a newline. Format: `intpart.frac` (up to 6 fractional digits, trailing
+/// zeros trimmed, whole values as `N.0`). no_std helper: integer + fixed-point math only.
+fn emit_print_f64(fb: &mut FunctionBuilder, f: ir::Value, sys: ir::FuncRef) {
+    let zero_f = fb.ins().f64const(0.0);
+    let neg = fb.ins().fcmp(ir::condcodes::FloatCC::LessThan, f, zero_f);
+    let negf = fb.ins().fneg(f);
+    let absf = fb.ins().select(neg, negf, f);
+    let int_i = fb.ins().fcvt_to_sint_sat(types::I64, absf);
+    let int_f = fb.ins().fcvt_from_sint(types::F64, int_i);
+    let fracf = fb.ins().fsub(absf, int_f);
+    // sign
+    let neg64 = fb.ins().uextend(types::I64, neg);
+    let neg_cond = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, neg64, 0);
+    let write_b = fb.create_block();
+    let after_b = fb.create_block();
+    fb.ins().brif(neg_cond, write_b, &[], after_b, &[]);
+    fb.switch_to_block(write_b);
+    emit_putc(fb, sys, b'-' as i64);
+    fb.ins().jump(after_b, &[]);
+    fb.switch_to_block(after_b);
+    emit_print_i64_nonl(fb, int_i, sys);
+    emit_putc(fb, sys, b'.' as i64);
+    let million = fb.ins().f64const(1_000_000.0);
+    let scaled = fb.ins().fmul(fracf, million);
+    let half = fb.ins().f64const(0.5);
+    let scaled = fb.ins().fadd(scaled, half);
+    let mut frac6 = fb.ins().fcvt_to_sint_sat(types::I64, scaled);
+    let too_big = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThanOrEqual, frac6, 1_000_000);
+    let maxv = fb.ins().iconst(types::I64, 999_999);
+    frac6 = fb.ins().select(too_big, maxv, frac6);
+    let slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let buf = fb.ins().stack_addr(types::I64, slot, 0);
+    let mut rem = frac6;
+    for i in 0..6 {
+        let div = [100000i64, 10000, 1000, 100, 10, 1][i];
+        let dpos = fb.ins().iconst(types::I64, div);
+        let d = fb.ins().sdiv(rem, dpos);
+        rem = fb.ins().srem(rem, dpos);
+        let c64 = fb.ins().iadd_imm(d, 48);
+        let ch = fb.ins().ireduce(types::I8, c64);
+        fb.ins().store(MemFlags::new(), ch, buf, i as i32);
+    }
+    // trim trailing zeros but keep at least one digit: compute end = 6; while end > 1 && buf[end-1]==48 end--
+    let mut end = fb.ins().iconst(types::I64, 6);
+    for i in (1..6).rev() {
+        let ch = fb.ins().load(types::I8, MemFlags::new(), buf, i as i32);
+        let isz = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, ch, 48);
+        // end = (end == i+1 && isz) ? i : end
+        let eq = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, end, (i + 1) as i64);
+        let both = fb.ins().band(eq, isz);
+        let ni = fb.ins().iconst(types::I64, i as i64);
+        end = fb.ins().select(both, ni, end);
+    }
+    let nr = fb.ins().iconst(types::I64, 1);
+    let one = fb.ins().iconst(types::I64, 1);
+    let z = fb.ins().iconst(types::I64, 0);
+    let c = fb.ins().call(sys, &[nr, one, buf, end, z, z, z]);
+    let _ = fb.inst_results(c);
+    emit_putc(fb, sys, 10);
+}
+
+/// Print an i64 in decimal (no trailing newline).
+fn emit_print_i64_nonl(fb: &mut FunctionBuilder, v: ir::Value, sys: ir::FuncRef) {
+    let slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 32, 3));
+    let buf = fb.ins().stack_addr(types::I64, slot, 0);
+    let end = fb.ins().iadd_imm(buf, 32);
+    let zero = fb.ins().iconst(types::I64, 0);
+    let neg = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, v, zero);
+    let negv = fb.ins().ineg(v);
+    let absv = fb.ins().select(neg, negv, v);
+    let ten = fb.ins().iconst(types::I64, 10);
+    let mut cur = end;
+    let mut rem = absv;
+    for _ in 0..20 {
+        let d = fb.ins().urem(rem, ten);
+        let q = fb.ins().udiv(rem, ten);
+        let remnz = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, rem, 0);
+        let cur1 = fb.ins().iadd_imm(cur, -1);
+        let ch64 = fb.ins().iadd_imm(d, 48);
+        let ch = fb.ins().ireduce(types::I8, ch64);
+        fb.ins().store(MemFlags::new(), ch, cur1, 0);
+        cur = fb.ins().select(remnz, cur1, cur);
+        rem = q;
+    }
+    let was_zero = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, absv, 0);
+    let cur0 = fb.ins().iadd_imm(cur, -1);
+    let zc = fb.ins().iconst(types::I8, 48);
+    fb.ins().store(MemFlags::new(), zc, cur0, 0);
+    cur = fb.ins().select(was_zero, cur0, cur);
+    let cm = fb.ins().iadd_imm(cur, -1);
+    let minus = fb.ins().iconst(types::I8, 45);
+    fb.ins().store(MemFlags::new(), minus, cm, 0);
+    let start = fb.ins().select(neg, cm, cur);
+    let len = fb.ins().isub(end, start);
+    let nr = fb.ins().iconst(types::I64, 1);
+    let one = fb.ins().iconst(types::I64, 1);
+    let z = fb.ins().iconst(types::I64, 0);
+    let c = fb.ins().call(sys, &[nr, one, start, len, z, z, z]);
+    let _ = fb.inst_results(c);
 }

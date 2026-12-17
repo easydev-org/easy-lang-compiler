@@ -365,7 +365,7 @@ impl Interp {
             Rt::TypeOf => Ok(Val::Int(0)),
             Rt::Abs => Ok(Val::Int(ai(0).wrapping_abs())),
             Rt::UniqueInt => { self.uniq += 1; Ok(Val::Int(self.uniq)) }
-            Rt::Spawn | Rt::Await => Err(format!("interp: rt {:?} not modeled", rt)),
+            Rt::Spawn | Rt::Await | Rt::SpawnArgs | Rt::GcCompact => Err(format!("interp: rt {:?} not modeled", rt)),
         }
     }
 }

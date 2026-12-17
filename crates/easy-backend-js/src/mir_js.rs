@@ -35,12 +35,24 @@ fn lower_program(p: &MProgram) -> Result<String, String> {
     if uses_mem {
         out.push_str("const __arena = new Int32Array(16 * 1024 * 1024);\nlet __arenaTop = 16;\n");
     }
+    let fn_is_async = |f: &MFunc| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
+        MInst::Call { callee: Callee::Runtime(Rt::Await), .. })));
+    let any_async = p.funcs.iter().any(&fn_is_async);
+    let any_spawn = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
+        MInst::Call { callee: Callee::Runtime(Rt::Spawn | Rt::SpawnArgs), .. }))));
+    if any_spawn || any_async {
+        // dynamic dispatch table: function index -> JS function (async functions return Promises)
+        out.push_str("const __fns = [];\n");
+        out.push_str("function __spawn(fidx, a0, a1, a2, a3, a4, a5) { const f = __fns[fidx]; return (f ? f(a0, a1, a2, a3, a4, a5) : Promise.resolve(0)); }\n");
+        out.push_str("function __await(h) { return Promise.resolve(h); }\n");
+    }
     // string globals: handle i (>= 0x40000000) -> JS string; literal globals are interned at id
     // 0x40000000+gid, runtime-created strings get increasing handles.
     out.push_str("const __strs = new Map();\nlet __strNext = 0x50000000;\n");
     out.push_str("function __str(h){ return __strs.get(h) ?? ''; }\n");
     for (fi, f) in p.funcs.iter().enumerate() {
-        out.push_str(&format!("function f{}({}) {{\n", fi, params_js(f)));
+        let aq = if fn_is_async(f) { "async " } else { "" };
+        out.push_str(&format!("{}function f{}({}) {{\n", aq, fi, params_js(f)));
         // locals
         for r in 0..f.regs.len() {
             out.push_str(&format!("  let r{} = 0;\n", r));
@@ -81,6 +93,9 @@ fn lower_program(p: &MProgram) -> Result<String, String> {
             out.push_str("    }\n");
         }
         out.push_str("    default: return 0;\n  }\n}\n");
+        if any_spawn || any_async {
+            out.push_str(&format!("__fns[{}] = f{};\n", fi, fi));
+        }
     }
     // entry
     let e = &p.funcs[p.entry as usize];
@@ -89,7 +104,11 @@ fn lower_program(p: &MProgram) -> Result<String, String> {
         .iter()
         .map(|t| if matches!(t, MTy::I32 | MTy::I8 | MTy::I16) { "0" } else { "0" })
         .collect();
-    out.push_str(&format!("f{}({});\n", p.entry, defargs.join(", ")));
+    if fn_is_async(&p.funcs[p.entry as usize]) {
+        out.push_str(&format!("f{}({}).catch((e) => {{ console.error(e); process.exitCode = 1; }});\n", p.entry, defargs.join(", ")));
+    } else {
+        out.push_str(&format!("f{}({});\n", p.entry, defargs.join(", ")));
+    }
     Ok(out)
 }
 
@@ -244,6 +263,13 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
                     out.push_str(&format!("      r{} = 0;\n", d));
                 }
             }
+            Callee::Runtime(Rt::GcCompact) => {
+                if let Some(d) = dst { out.push_str(&format!("      r{} = 0;\n", d)); }
+            }
+            Callee::Runtime(Rt::PrintF64) => {
+                out.push_str(&format!("      console.log(r{});\n", args[0]));
+                if let Some(d) = dst { out.push_str(&format!("      r{} = 0;\n", d)); }
+            }
             Callee::Runtime(Rt::PrintStr) => {
                 out.push_str(&format!("      console.log(__str(r{}));\n", args[0]));
                 if let Some(d) = dst { out.push_str(&format!("      r{} = 0;\n", d)); }
@@ -277,6 +303,19 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
                     "      {{ const __h = __strNext++; __strs.set(__h, String(r{} | 0)); r{} = __h; }}\n",
                     args[0], dst.unwrap_or(0)
                 ));
+            }
+            Callee::Runtime(Rt::SpawnArgs) => {
+                // args[0] = fidx, args[1] = argc, args[2..7] = a0..a5
+                let a: Vec<String> = args.iter().skip(2).map(|&r| format!("r{}", r)).collect();
+                let mut padded = a.clone();
+                while padded.len() < 6 { padded.push("0".into()); }
+                out.push_str(&format!(
+                    "      r{} = __spawn(r{}, {});\n",
+                    dst.unwrap_or(0), args[0], padded.join(", ")
+                ));
+            }
+            Callee::Runtime(Rt::Await) => {
+                out.push_str(&format!("      r{} = await r{};\n", dst.unwrap_or(0), args[0]));
             }
             Callee::Runtime(Rt::Alloc) => {
                 let a = args[0];

@@ -39,6 +39,7 @@ pub fn optimize_func(f: &mut Func) {
             c |= fold_constants(f);
             c |= dedup_trunc(f);
             c |= strength_reduce_div(f);
+            c |= coalesce_phis(f);
             c
         };
         let dced = dce(f);
@@ -444,3 +445,151 @@ fn strength_reduce_div(f: &mut Func) -> bool {
     changed
 }
 
+
+// ---------------------------------------------------------------------------------------------
+// Phi / edge coalescing.
+//
+// A block's parameters are SSA phi nodes: every `Jmp(t, args)` / `Br(_, t, args, …)` binds
+// `args[k]` to `blocks[t].params[k]`. Backends without a register allocator (the managed VMs)
+// emit each binding as a real `load src; store param`, so a loop copies its entire live register
+// set every iteration — the dominant cost in their codegen. We eliminate a param when it is safe
+// to rename it to the incoming value's register: the block has a SINGLE predecessor, and the
+// param's slot is not reused/clobbered. Specifically, for a block P with one predecessor Q whose
+// terminator passes value V to param R, if R is not a function-entry param and V is not itself P's
+// own param (no self-copy cycle), rewrite every use of R in P to V, drop R from P.params, and drop
+// the corresponding arg from Q's edge. Recompute to a fixpoint (chains collapse).
+// ---------------------------------------------------------------------------------------------
+
+/// Remove block params that are simple copies of their single predecessor's edge value.
+fn coalesce_phis(f: &mut Func) -> bool {
+    use alloc::collections::BTreeSet;
+    // predecessors[p] = list of (pred_block_index)
+    let n = f.blocks.len();
+    let mut preds: alloc::vec::Vec<alloc::vec::Vec<usize>> = alloc::vec![alloc::vec::Vec::new(); n];
+    for (qi, q) in f.blocks.iter().enumerate() {
+        let mut add = |t: usize| { if !preds[t].contains(&qi) { preds[t].push(qi); } };
+        match &q.term {
+            Term::Jmp(t, _) => add(*t as usize),
+            Term::Br(_, t, _, e, _) => { add(*t as usize); add(*e as usize); }
+            _ => {}
+        }
+    }
+    let entry_params: BTreeSet<Reg> = f.blocks.get(0).map(|b| b.params.iter().copied().collect()).unwrap_or_default();
+    let mut changed_any = false;
+    loop {
+        let mut changed = false;
+        for p in 1..n {
+            if preds[p].len() != 1 { continue; }
+            let q = preds[p][0];
+            // Find the edge arg per param for this specific predecessor.
+            let edge_args: Option<(Term, usize)> = None;
+            let _ = edge_args;
+            // Collect (param, incoming value) pairs for the edge Q->P.
+            let pairs: alloc::vec::Vec<(Reg, Reg)> = {
+                let qb = &f.blocks[q];
+                let pb = &f.blocks[p];
+                let args = match &qb.term {
+                    Term::Jmp(t, a) if *t as usize == p => a.clone(),
+                    Term::Br(_, t, ta, _, _) if *t as usize == p => ta.clone(),
+                    Term::Br(_, _, _, e, ea) if *e as usize == p => ea.clone(),
+                    _ => continue,
+                };
+                pb.params.iter().copied().zip(args.into_iter()).collect()
+            };
+            if pairs.is_empty() { continue; }
+            // Decide which params to coalesce: param R gets value V, R must not be an entry param,
+            // and R is used ONLY in block p (safe to rename globally). We can't easily know "used
+            // only in p" without full liveness — but SSA guarantees R is defined exactly as p's
+            // param, so any use of R is in p or a successor dominated by p; renaming R->V is valid
+            // iff V is not modified after the edge and R is not V. Skip the trivial self-case.
+            let mut new_params: alloc::vec::Vec<Reg> = alloc::vec::Vec::new();
+            let mut new_args: alloc::vec::Vec<Reg> = alloc::vec::Vec::new();
+            let mut rename: alloc::collections::BTreeMap<Reg, Reg> = alloc::collections::BTreeMap::new();
+            // Registers defined (as an instruction dst) in block q — V must be one of these so that
+            // renaming R->V is safe (V's definition dominates p's uses, and V is not loop-carried
+            // through p itself, which would form a rename cycle).
+            let mut def_in_q: alloc::collections::BTreeSet<Reg> = alloc::collections::BTreeSet::new();
+            for ins in &f.blocks[q].insts { if let Some(d) = ins.dst() { def_in_q.insert(d); } }
+            for (r, v) in pairs.iter() {
+                if r == v || entry_params.contains(r) || !def_in_q.contains(v) {
+                    // keep this param (self-copy, entry, or V not produced in the predecessor)
+                    new_params.push(*r);
+                    new_args.push(*v);
+                } else {
+                    // coalesce: rename R -> V, drop the param and its edge arg
+                    rename.insert(*r, *v);
+                }
+            }
+            if rename.is_empty() { continue; }
+            // Apply rename to uses within block p (insts + terminator). Because R is p's param, its
+            // uses live in p (and dominated successors, which reference R directly too) — to stay
+            // correct we rename across the WHOLE function (SSA single def; R only defined as p's
+            // param, so renaming every occurrence of R is safe as long as V dominates all of them).
+            // V is defined before the Q->P edge, so it dominates p and everything p dominates.
+            rename_all(f, &rename);
+            // Rewrite p's params and the Q edge args.
+            f.blocks[p].params = new_params;
+            match &mut f.blocks[q].term {
+                Term::Jmp(t, a) if *t as usize == p => { *a = new_args; }
+                Term::Br(_, t, ta, _, _) if *t as usize == p => { *ta = new_args; }
+                Term::Br(_, _, _, e, ea) if *e as usize == p => { *ea = new_args; }
+                _ => {}
+            }
+            changed = true;
+            changed_any = true;
+        }
+        if !changed { break; }
+    }
+    changed_any
+}
+
+/// Rewrite every register operand (uses and dst) named in `map` to its replacement, across all
+/// instructions and terminators. Used for SSA renaming where the replaced register has a single
+/// definition site that we are removing.
+fn rename_all(f: &mut Func, map: &alloc::collections::BTreeMap<Reg, Reg>) {
+    let rn = |r: &mut Reg| { if let Some(&n) = map.get(r) { *r = n; } };
+    for b in &mut f.blocks {
+        for p in b.params.iter_mut() { rn(p); }
+        for ins in &mut b.insts {
+            rename_inst_regs(ins, map);
+        }
+        match &mut b.term {
+            Term::Jmp(_, a) => for x in a.iter_mut() { rn(x); },
+            Term::Br(c, _, ta, _, fa) => { rn(c); for x in ta.iter_mut() { rn(x); } for x in fa.iter_mut() { rn(x); } }
+            Term::Ret(r) => rn(r),
+            Term::Halt => {}
+        }
+    }
+}
+
+/// Rewrite all register operands of an instruction (dst + uses) through `map`.
+fn rename_inst_regs(ins: &mut Inst, map: &alloc::collections::BTreeMap<Reg, Reg>) {
+    let rn = |r: &mut Reg| { if let Some(&n) = map.get(r) { *r = n; } };
+    // dst
+    if let Some(d) = ins.dst() {
+        let mut dd = d; rn(&mut dd);
+        if dd != d { set_dst(ins, dd); }
+    }
+    // uses — reuse the uses() list positions by mutating through a helper
+    match ins {
+        Inst::Bin(_, _, a, b) => { rn(a); rn(b); }
+        Inst::Neg(_, a) | Inst::Not(_, a) | Inst::Copy(_, a) | Inst::TruncI32(_, a)
+        | Inst::Print(a) => rn(a),
+        Inst::Select(_, c, a, b) => { rn(c); rn(a); rn(b); }
+        Inst::Call(_, _, a) | Inst::Builtin(_, _, a) | Inst::Syscall(_, a) | Inst::GenNew(_, _, a)
+        | Inst::SpawnTask(_, _, a) | Inst::SpawnDyn(_, _, a) | Inst::VecOp(_, _, a)
+        | Inst::MapOp(_, _, a) | Inst::CollOp(_, _, a) | Inst::AtomicOp(_, _, a)
+        | Inst::ArrOp(_, _, a) => for x in a.iter_mut() { rn(x); },
+        _ => {}
+    }
+}
+
+/// Set an instruction's destination register (only the simple `X(Reg, …)` shapes we may rename).
+fn set_dst(ins: &mut Inst, d: Reg) {
+    match ins {
+        Inst::I64(r, _) | Inst::Bool(r, _) | Inst::Str(r, _) | Inst::Null(r) | Inst::Copy(r, _)
+        | Inst::Neg(r, _) | Inst::Not(r, _) | Inst::Bin(r, _, _, _) | Inst::TruncI32(r, _) => *r = d,
+        Inst::Call(r, _, _) | Inst::Builtin(r, _, _) | Inst::CollOp(r, _, _) | Inst::ArrOp(r, _, _) => *r = d,
+        _ => {}
+    }
+}

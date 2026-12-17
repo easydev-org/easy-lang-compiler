@@ -1,0 +1,275 @@
+//! **MIR -> BEAM** backend (Erlang abstract forms → `compile:forms/2`).
+//!
+//! BEAM is immutable/single-assignment and has no loops, so the lowering uses a small state
+//! machine: each block becomes a function `fN__bK/1` receiving a state list (one entry per live MIR
+//! register); `Jmp`/`Br` rebuild that list with the target block's parameter values. Arithmetic is
+//! kept in-range with `band` for `MTy::I32` (BEAM has bignums). Covers the integer/loop subset
+//! (Const/Copy/Bin/Cmp/UnOp/Cast/Select/Call direct/PrintI64); memory ops return an error → fallback.
+
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use easy_lang_beam_ir::{BeamFun, BeamModule, Clause, Form};
+use easy_lang_mir::ir::*;
+
+pub fn compile_beam(p: &MProgram) -> Result<Vec<u8>, String> {
+    let m = lower_program(p)?;
+    Ok(m.to_abstract_text().into_bytes())
+}
+
+fn lower_program(p: &MProgram) -> Result<BeamModule, String> {
+    let mut funcs: Vec<BeamFun> = Vec::new();
+    for (fi, f) in p.funcs.iter().enumerate() {
+        lower_func(p, f, fi, &mut funcs)?;
+    }
+    // entry: main/0 calls f{entry} with default args and prints nothing else
+    let e = &p.funcs[p.entry as usize];
+    let mut meta = 0i64;
+    let mut args = Vec::new();
+    for _ in &e.param_tys {
+        // state tuple for the entry function's block-0 state of size regs
+        args.push(Form::Integer(0));
+        meta += 1;
+    }
+    let _ = meta;
+    // Build the initial state list for the entry function: N zeros where N = entry.regs.len()
+    let nregs = e.regs.len();
+    let mut state0 = Vec::with_capacity(nregs);
+    for _ in 0..nregs {
+        state0.push(Form::Integer(0));
+    }
+    let entry_call = Form::CallLocal(format!("f{}__b0", p.entry), alloc::vec![Form::List(state0)]);
+    funcs.push(BeamFun {
+        name: String::from("main"),
+        arity: 0,
+        clauses: alloc::vec![Clause { params: Vec::new(), guards: Vec::new(), body: alloc::vec![entry_call] }],
+    });
+    Ok(BeamModule {
+        name: String::from("easyprog"),
+        exports: alloc::vec![(String::from("main"), 0)],
+        funcs,
+    })
+}
+
+fn lower_func(p: &MProgram, f: &MFunc, fi: usize, out: &mut Vec<BeamFun>) -> Result<(), String> {
+    let nregs = f.regs.len();
+    let st = String::from("St");
+    // state element: lists:nth(K+1, St)
+    let get = |r: VReg| -> Form {
+        Form::CallRemote(String::from("lists"), String::from("nth"), alloc::vec![Form::Integer(r as i64 + 1), Form::Var(st.clone())])
+    };
+    for (bi, b) in f.blocks.iter().enumerate() {
+        let mut body: Vec<Form> = Vec::new();
+        // local values: reg -> Form (lazy expressions bound into state via let-like match)
+        let mut val: alloc::collections::BTreeMap<VReg, Form> = alloc::collections::BTreeMap::new();
+        // bind params from state
+        for (k, &pr) in b.params.iter().enumerate() {
+            val.insert(pr, get(pr));
+            let _ = k;
+        }
+        for ins in &b.insts {
+            lower_inst(&mut body, &mut val, ins, f, p, fi, &st)?;
+        }
+        // terminator: build the successor state (one entry per reg) and call the target block fn.
+        let build_state = |v: &alloc::collections::BTreeMap<VReg, Form>, args: &[VReg]| -> Form {
+            let mut elems = Vec::with_capacity(nregs);
+            for r in 0..nregs {
+                elems.push(v.get(&(r as VReg)).cloned().unwrap_or_else(|| get(r as VReg)));
+            }
+            let _ = args;
+            Form::List(elems)
+        };
+        match &b.term {
+            MTerm::Jmp { target, args } => {
+                // bind the target params' values into the state at the target's param positions
+                let tb = &f.blocks[*target as usize];
+                let mut elems = Vec::with_capacity(nregs);
+                for r in 0..nregs {
+                    let rr = r as VReg;
+                    if let Some(k) = tb.params.iter().position(|&p| p == rr) {
+                        if k < args.len() {
+                            elems.push(val.get(&args[k]).cloned().unwrap_or_else(|| get(args[k])));
+                            continue;
+                        }
+                    }
+                    elems.push(val.get(&rr).cloned().unwrap_or_else(|| get(rr)));
+                }
+                body.push(Form::CallLocal(format!("f{}__b{}", fi, target), alloc::vec![Form::List(elems)]));
+            }
+            MTerm::Br { cond, t, targs, f: fb, fargs } => {
+                let condf = val.get(cond).cloned().unwrap_or_else(|| get(*cond));
+                let mk = |target: BlockId, args: &[VReg]| -> Form {
+                    let tb = &f.blocks[target as usize];
+                    let mut elems = Vec::with_capacity(nregs);
+                    for r in 0..nregs {
+                        let rr = r as VReg;
+                        if let Some(k) = tb.params.iter().position(|&p| p == rr) {
+                            if k < args.len() {
+                                elems.push(val.get(&args[k]).cloned().unwrap_or_else(|| get(args[k])));
+                                continue;
+                            }
+                        }
+                        elems.push(val.get(&rr).cloned().unwrap_or_else(|| get(rr)));
+                    }
+                    Form::CallLocal(format!("f{}__b{}", fi, target), alloc::vec![Form::List(elems)])
+                };
+                let tcall = mk(*t, targs);
+                let fcall = mk(*fb, fargs);
+                body.push(Form::Case(Box::new(condf), alloc::vec![
+                    (Form::Integer(0), alloc::vec![fcall]),
+                    (Form::Var(String::from("_")), alloc::vec![tcall]),
+                ]));
+            }
+            MTerm::Ret { val: v } => {
+                let e = val.get(v).cloned().unwrap_or_else(|| get(*v));
+                body.push(e);
+            }
+            MTerm::Unreachable => {
+                body.push(Form::Integer(0));
+            }
+        }
+        let _ = &build_state;
+        out.push(BeamFun {
+            name: format!("f{}__b{}", fi, bi),
+            arity: 1,
+            clauses: alloc::vec![Clause {
+                params: alloc::vec![String::from("St")],
+                guards: Vec::new(),
+                body,
+            }],
+        });
+    }
+    Ok(())
+}
+
+fn lower_inst(
+    body: &mut Vec<Form>,
+    val: &mut alloc::collections::BTreeMap<VReg, Form>,
+    ins: &MInst,
+    f: &MFunc,
+    p: &MProgram,
+    fi: usize,
+    st: &str,
+) -> Result<(), String> {
+    let get = |val: &alloc::collections::BTreeMap<VReg, Form>, r: VReg| -> Form {
+        val.get(&r).cloned().unwrap_or_else(|| {
+            Form::CallRemote(String::from("lists"), String::from("nth"), alloc::vec![Form::Integer(r as i64 + 1), Form::Var(String::from(st))])
+        })
+    };
+    let w = |r: VReg| f.regs.get(r as usize).copied().unwrap_or(MTy::I64);
+    let i32wrap = |e: Form| -> Form {
+        // signed 32-bit wrap via band + sign fix
+        let masked = Form::BinOp(String::from("band"), Box::new(e), Box::new(Form::Integer(0xFFFF_FFFF)));
+        let m2 = masked.clone();
+        Form::Case(Box::new(Form::BinOp(String::from(">="), Box::new(masked.clone()), Box::new(Form::Integer(0x8000_0000)))), alloc::vec![
+            (Form::Atom(String::from("true")), alloc::vec![Form::BinOp(String::from("-"), Box::new(masked), Box::new(Form::Integer(0x1_0000_0000)))]),
+            (Form::Var(String::from("_")), alloc::vec![m2]),
+        ])
+    };
+    match ins {
+        MInst::Const { dst, ty, val: v } => {
+            let frm = if matches!(ty, MTy::I32 | MTy::I8 | MTy::I16) {
+                i32wrap(Form::Integer(*v))
+            } else {
+                Form::Integer(*v)
+            };
+            val.insert(*dst, frm);
+        }
+        MInst::Copy { dst, src } => {
+            let e = get(val, *src);
+            val.insert(*dst, e);
+        }
+        MInst::UnOp { dst, op, ty, a } => {
+            let e = get(val, *a);
+            let r = match op {
+                MUn::Neg => Form::UnOp(String::from("-"), Box::new(e)),
+                MUn::Not => Form::Case(Box::new(e), alloc::vec![(Form::Integer(0), alloc::vec![Form::Integer(1)]), (Form::Var(String::from("_")), alloc::vec![Form::Integer(0)])]),
+            };
+            let r = if matches!(ty, MTy::I32) && matches!(op, MUn::Neg) { i32wrap(r) } else { r };
+            val.insert(*dst, r);
+        }
+        MInst::Bin { dst, op, ty, a, b } => {
+            let ea = get(val, *a);
+            let eb = get(val, *b);
+            let o = match op {
+                MBin::Add => "+", MBin::Sub => "-", MBin::Mul => "*",
+                MBin::DivS | MBin::DivU => "div", MBin::RemS | MBin::RemU => "rem",
+                MBin::And => "band", MBin::Or => "bor", MBin::Xor => "bxor",
+                MBin::Shl => "bsl", MBin::ShrS | MBin::ShrU => "bsr",
+            };
+            let r = Form::BinOp(String::from(o), Box::new(ea), Box::new(eb));
+            let r = if matches!(ty, MTy::I32 | MTy::I8 | MTy::I16) { i32wrap(r) } else { r };
+            val.insert(*dst, r);
+        }
+        MInst::Cmp { dst, pred, ty, a, b } => {
+            let ea = get(val, *a);
+            let eb = get(val, *b);
+            let o = match pred {
+                MCmp::Eq => "==", MCmp::Ne => "/=",
+                MCmp::LtS | MCmp::LtU => "<", MCmp::LeS | MCmp::LeU => "=<",
+                MCmp::GtS | MCmp::GtU => ">", MCmp::GeS | MCmp::GeU => ">=",
+            };
+            let _ = ty;
+            let cmp = Form::BinOp(String::from(o), Box::new(ea), Box::new(eb));
+            let r = Form::Case(Box::new(cmp), alloc::vec![
+                (Form::Atom(String::from("true")), alloc::vec![Form::Integer(1)]),
+                (Form::Var(String::from("_")), alloc::vec![Form::Integer(0)]),
+            ]);
+            val.insert(*dst, r);
+        }
+        MInst::Cast { dst, to, src, .. } => {
+            let e = get(val, *src);
+            let r = if matches!(to, MTy::I32 | MTy::I8 | MTy::I16) { i32wrap(e) } else { e };
+            val.insert(*dst, r);
+        }
+        MInst::Select { dst, cond, a, b, .. } => {
+            let c = get(val, *cond);
+            let ea = get(val, *a);
+            let eb = get(val, *b);
+            let r = Form::Case(Box::new(c), alloc::vec![
+                (Form::Integer(0), alloc::vec![eb]),
+                (Form::Var(String::from("_")), alloc::vec![ea]),
+            ]);
+            val.insert(*dst, r);
+        }
+        MInst::Call { dst, callee, args } => match callee {
+            Callee::Direct(fi2) => {
+                let g = &p.funcs[*fi2 as usize];
+                // our functions take the full state list; callee expects fN__b0/1 with a state list.
+                let mut elems = Vec::with_capacity(g.regs.len());
+                for (k, r) in g.regs.iter().enumerate() {
+                    if let Some(&a) = args.get(k) {
+                        elems.push(get(val, a));
+                    } else {
+                        elems.push(Form::Integer(0));
+                    }
+                    let _ = r;
+                }
+                let call = Form::CallLocal(format!("f{}__b0", fi2), alloc::vec![Form::List(elems)]);
+                let name = format!("__call_{}", dst.unwrap_or(0));
+                body.push(Form::Match(Box::new(Form::Var(name.clone())), Box::new(call)));
+                if let Some(d) = dst {
+                    val.insert(*d, Form::Var(name));
+                }
+            }
+            Callee::Runtime(Rt::PrintI64) => {
+                let e = get(val, args[0]);
+                body.push(Form::CallRemote(String::from("erlang"), String::from("display"), alloc::vec![e]));
+                if let Some(d) = dst {
+                    val.insert(*d, Form::Integer(0));
+                }
+            }
+            other => {
+                return Err(format!("mir-beam: call {:?} not implemented (fallback)", other));
+            }
+        },
+        MInst::Gep { .. } | MInst::Load { .. } | MInst::Store { .. } | MInst::AddrOf { .. } | MInst::FuncAddr { .. } => {
+            return Err(String::from("mir-beam: memory/address ops not yet implemented (fallback)"));
+        }
+        MInst::Safepoint { .. } => {}
+    }
+    let _ = fi;
+    Ok(())
+}

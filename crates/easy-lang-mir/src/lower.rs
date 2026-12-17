@@ -52,9 +52,33 @@ pub fn lower_program(p: &hir::Program) -> Result<MProgram, String> {
     }
     let fname_map: alloc::collections::BTreeMap<String, u16> =
         p.funcs.iter().enumerate().map(|(i, f)| (f.name.clone(), i as u16)).collect();
+    // Generator lowering: a function containing `Yield` gets a twin `__gen_<i>` whose last
+    // parameter is the collector list; each Yield pushes onto it. GenNew records the twin's id;
+    // the body runs eagerly and GenStep drains the list by cursor.
+    let mut gen_twins: alloc::collections::BTreeMap<u16, u16> = alloc::collections::BTreeMap::new();
+    let mut extra_funcs: Vec<hir::Func> = Vec::new();
+    for (i, f) in p.funcs.iter().enumerate() {
+        let has_yield = f.blocks.iter().any(|b| b.insts.iter().any(|x| matches!(x, hir::Inst::Yield(_))));
+        if !has_yield { continue; }
+        let twin_idx = (p.funcs.len() + extra_funcs.len()) as u16;
+        gen_twins.insert(i as u16, twin_idx);
+        extra_funcs.push(make_gen_twin(f, twin_idx));
+    }
+    let mut all_sigs = sigs.clone();
+    for ex in &extra_funcs {
+        all_sigs.push(hir_sig(ex));
+    }
+    let mut all_fnames = fname_map.clone();
+    for (k, ex) in extra_funcs.iter().enumerate() {
+        all_fnames.insert(ex.name.clone(), (p.funcs.len() + k) as u16);
+    }
     let mut funcs: Vec<MFunc> = Vec::new();
     for f in &p.funcs {
-        let mf = lower_func(f, &mut globals, &field_index, &sigs, &fname_map)?;
+        let mf = lower_func(f, &mut globals, &field_index, &all_sigs, &all_fnames, &gen_twins)?;
+        funcs.push(mf);
+    }
+    for ex in &extra_funcs {
+        let mf = lower_func(ex, &mut globals, &field_index, &all_sigs, &all_fnames, &gen_twins)?;
         funcs.push(mf);
     }
     let entry = p.funcs.iter().position(|f| f.name == "main").unwrap_or(0) as FuncId;
@@ -96,7 +120,14 @@ fn hir_sig(f: &hir::Func) -> (Vec<MTy>, MTy) {
     (param_tys, ret_ty)
 }
 
-fn lower_func(f: &hir::Func, globals: &mut Vec<Global>, fields: &[String], sigs: &[(Vec<MTy>, MTy)], fnames: &alloc::collections::BTreeMap<String, u16>) -> Result<MFunc, String> {
+fn lower_func(
+    f: &hir::Func,
+    globals: &mut Vec<Global>,
+    fields: &[String],
+    sigs: &[(Vec<MTy>, MTy)],
+    fnames: &alloc::collections::BTreeMap<String, u16>,
+    gen_twins: &alloc::collections::BTreeMap<u16, u16>,
+) -> Result<MFunc, String> {
     let (param_tys, ret_ty) = hir_sig(f);
     // We may allocate extra scratch registers; seed with the HIR register file (1:1 types).
     let mut func = MFunc {
@@ -125,7 +156,7 @@ fn lower_func(f: &hir::Func, globals: &mut Vec<Global>, fields: &[String], sigs:
         let params: Vec<VReg> = b.params.iter().map(|&r| r as VReg).collect();
         let mut out: Vec<MInst> = Vec::new();
         for ins in &b.insts {
-            lower_inst(&mut func, globals, fields, &mut out, ins, f, sigs, &closures, fnames)?;
+            lower_inst(&mut func, globals, fields, &mut out, ins, f, sigs, &closures, fnames, gen_twins)?;
         }
         let term = lower_term(&func, f, &b.term)?;
         blocks.push(MBlock { params, insts: out, term });
@@ -216,6 +247,7 @@ fn lower_inst(
     sigs: &[(Vec<MTy>, MTy)],
     closures: &alloc::collections::BTreeMap<hir::Reg, (u16, Vec<hir::Reg>)>,
     fnames: &alloc::collections::BTreeMap<String, u16>,
+    gen_twins: &alloc::collections::BTreeMap<u16, u16>,
 ) -> Result<(), String> {
     use hir::Inst as I;
     let ty_of = |r: hir::Reg, func: &MFunc| func.ty_of(r as VReg).unwrap_or(MTy::I64);
@@ -962,6 +994,118 @@ fn lower_inst(
             out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::CtxSwitch), args: alloc::vec![sv, nv] });
         }
 
+        // ---- generators: eager-collection model with a cursor block ----
+        I::GenNew(r, fi, args) => {
+            // twin = __gen_<fi>; col = ListNew(); twin(col, args...); handle = block of
+            // [list @0][cursor @8]; result handle = that block.
+            let twin = *gen_twins
+                .get(fi)
+                .ok_or_else(|| format!("mir: GenNew target {} has no Yield (not a generator)", fi))?;
+            let col = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(col), callee: Callee::Runtime(Rt::ListNew), args: Vec::new() });
+            // twin signature: (original params..., collector list) — collector is LAST.
+            let (ptys, _) = sigs[twin as usize].clone();
+            let mut av: Vec<VReg> = Vec::new();
+            for (k, &a) in args.iter().enumerate() {
+                let want = ptys.get(k).copied().unwrap_or(MTy::I64);
+                av.push(coerce(func, out, a as VReg, want));
+            }
+            av.push(col);
+            let ret_ty = sigs[twin as usize].1;
+            if ret_ty == MTy::Unit {
+                out.push(MInst::Call { dst: None, callee: Callee::Direct(twin as FuncId), args: av });
+            } else {
+                let ret_tmp = func.new_reg(ret_ty);
+                out.push(MInst::Call { dst: Some(ret_tmp), callee: Callee::Direct(twin as FuncId), args: av });
+            }
+            // cursor block: 16 bytes [col @0][cursor @8]
+            let sz = const_i64(func, out, 16);
+            let h = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(h), callee: Callee::Runtime(Rt::Alloc), args: alloc::vec![sz] });
+            let hp = handle_to_ptr(func, out, h);
+            out.push(MInst::Store { ty: MTy::I64, addr: hp, val: col });
+            let zero = const_i64(func, out, 0);
+            let off8 = const_i64(func, out, 1);
+            let a8 = func.new_reg(MTy::Ptr);
+            out.push(MInst::Gep { dst: a8, base: hp, idx: off8, scale: 8 });
+            out.push(MInst::Store { ty: MTy::I64, addr: a8, val: zero });
+            store_into(func, out, *r, h, MTy::I64);
+        }
+        I::GenStep(vr, found, gen) => {
+            // list = h[0]; cur = h[1]; len = ListLen(list); if cur < len { v = ListGet(list,cur);
+            // h[1] = cur+1; found=1 } else { v=0; found=0 }
+            let h = coerce(func, out, *gen as VReg, MTy::I64);
+            let hp = handle_to_ptr(func, out, h);
+            let list = func.new_reg(MTy::I64);
+            out.push(MInst::Load { dst: list, ty: MTy::I64, addr: hp });
+            let off1 = const_i64(func, out, 1);
+            let a8 = func.new_reg(MTy::Ptr);
+            out.push(MInst::Gep { dst: a8, base: hp, idx: off1, scale: 8 });
+            let cur = func.new_reg(MTy::I64);
+            out.push(MInst::Load { dst: cur, ty: MTy::I64, addr: a8 });
+            let len = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(len), callee: Callee::Runtime(Rt::ListLen), args: alloc::vec![list] });
+            let has = func.new_reg(MTy::I8);
+            out.push(MInst::Cmp { dst: has, pred: MCmp::LtS, ty: MTy::I64, a: cur, b: len });
+            // v = has ? ListGet(list, cur) : 0  (evaluate both? ListGet is safe on OOB -> 0)
+            let got = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(got), callee: Callee::Runtime(Rt::ListGet), args: alloc::vec![list, cur] });
+            let zero = const_i64(func, out, 0);
+            let v = func.new_reg(MTy::I64);
+            out.push(MInst::Select { dst: v, ty: MTy::I64, cond: has, a: got, b: zero });
+            store_into(func, out, *vr, v, MTy::I64);
+            let hasv = func.new_reg(MTy::I64);
+            let one0 = const_i64(func, out, 1);
+            out.push(MInst::Select { dst: hasv, ty: MTy::I64, cond: has, a: one0, b: zero });
+            store_into(func, out, *found, hasv, MTy::I64);
+            // cursor++ if has (otherwise keep)
+            let cur1 = func.new_reg(MTy::I64);
+            out.push(MInst::Bin { dst: cur1, op: MBin::Add, ty: MTy::I64, a: cur, b: one0 });
+            let ncur = func.new_reg(MTy::I64);
+            out.push(MInst::Select { dst: ncur, ty: MTy::I64, cond: has, a: cur1, b: cur });
+            out.push(MInst::Store { ty: MTy::I64, addr: a8, val: ncur });
+        }
+        I::Yield(val) => {
+            // only valid inside a generator twin; the hidden collector list is its last parameter
+            let col = *f
+                .blocks
+                .first()
+                .and_then(|b| b.params.last())
+                .ok_or_else(|| String::from("mir: Yield outside a generator (no collector param)"))?;
+            let v = as_i64(func, out, *val);
+            let tmp = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(tmp), callee: Callee::Runtime(Rt::ListPush), args: alloc::vec![col, v] });
+            // ListPush may grow: update the collector register in place
+            out.push(MInst::Copy { dst: col, src: tmp });
+        }
+
+        // ---- scheduler hooks: Tick is a cooperative preemption point, Schedule enqueues a
+        // closure as a microtask. Both are no-ops on targets without user scheduling hooks. ----
+        I::Tick(_) => {}
+        I::Schedule(clo) => {
+            // no-op (microtask queue lives only in the interpreter); keep the handle alive.
+            let _ = clo;
+        }
+        I::SpawnDyn(r, fidx_reg, args) => {
+            // dynamic target: the runtime function index in fidx_reg selects the task function;
+            // same runtime call as SpawnTask with a runtime fidx word (SpawnArgs takes the index
+            // as its first argument, so a dynamic index works directly).
+            if args.len() > 6 {
+                return Err(format!("mir: SpawnDyn supports at most 6 arguments (got {})", args.len()));
+            }
+            let mut call_args: Vec<VReg> = Vec::new();
+            call_args.push(coerce(func, out, *fidx_reg as VReg, MTy::I64));
+            call_args.push(const_i64(func, out, args.len() as i64));
+            for i in 0..6 {
+                match args.get(i) {
+                    Some(&a) => call_args.push(coerce(func, out, a as VReg, MTy::I64)),
+                    None => call_args.push(const_i64(func, out, 0)),
+                }
+            }
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::SpawnArgs), args: call_args });
+        }
+
         // ---- not yet lowered in this MIR iteration ----
         other => {
             return Err(format!("mir: instruction {:?} not yet lowered to MIR", other));
@@ -1365,4 +1509,34 @@ fn lower_builtin(
         }
     }
     Ok(())
+}
+
+/// Build the generator twin of `f`: same blocks/registers, an extra trailing `Ty::I64` parameter
+/// (the collector list), and every `Yield(v)` replaced by a `ListPush(col, v)`.
+fn make_gen_twin(f: &hir::Func, new_idx: u16) -> hir::Func {
+    let mut g = f.clone();
+    g.name = format!("{}__gen_{}", f.name, new_idx);
+    let col = g.types.len() as hir::Reg;
+    g.types.push(hir::Ty::I64);
+    if let Some(b0) = g.blocks.first_mut() {
+        b0.params.push(col);
+    }
+    for b in &mut g.blocks {
+        let mut out: Vec<hir::Inst> = Vec::with_capacity(b.insts.len());
+        for ins in &b.insts {
+            match ins {
+                hir::Inst::Yield(v) => {
+                    let tmp = g.types.len() as hir::Reg;
+                    g.types.push(hir::Ty::I64);
+                    out.push(hir::Inst::Builtin(tmp, hir::B::Append, alloc::vec![col, *v]));
+                    // The builtin Append returns the (possibly grown) list; assign it back so the
+                    // collector list stays current across pushes.
+                    out.push(hir::Inst::Copy(col, tmp));
+                }
+                other => out.push(other.clone()),
+            }
+        }
+        b.insts = out;
+    }
+    g
 }

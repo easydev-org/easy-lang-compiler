@@ -369,6 +369,8 @@ impl Interp {
             Rt::Spawn | Rt::Await | Rt::SpawnArgs => Err(format!("interp: rt {:?} not modeled", rt)),
             Rt::CtxSwitch => Ok(Val::Int(0)),
             Rt::AggSet => Err(String::from("interp: rt AggSet should be linked as direct call")),
+            Rt::GenNew => Err(String::from("interp: rt GenNew should be lowered away")),
+            Rt::GenStep => Err(String::from("interp: rt GenStep should be lowered away")),
             Rt::GcCompact => Ok(Val::Int(0)),
             Rt::MsgSend => { self.mailbox.push((ai(1), ai(0))); Ok(Val::Int(0)) }
             Rt::MsgSendTo => { self.mailbox.push((ai(1), ai(0))); Ok(Val::Int(0)) }

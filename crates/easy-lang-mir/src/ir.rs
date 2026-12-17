@@ -281,6 +281,15 @@ pub enum Rt {
     /// the aggregate block (layout `[len][e0..en]`), store `val` at `idx`, return the new handle.
     /// Linked as the MIR-written helper `__rt_agg_set` (rtlib).
     AggSet,
+    // ---- generators (eager collection model: the generator body runs once, appending each
+    // `Yield` value to a list; `GenStep` walks that list) ----
+    /// `(fidx: I64, argc: I64, a0..a5: I64) -> I64` — run generator function `fidx`, collecting
+    /// each yielded value; returns the list handle of yielded values.
+    GenNew,
+    /// `(list: I64, cursor: I64) -> (value: I64, found: I64)` — read the cursor-th yielded value;
+    /// `found` is 0 when the cursor is past the end. Returns a 2-word tuple packed as `[found][val]`
+    /// in a heap block (`I64` handle). Targets: implement with ListGet/ListLen.
+    GenStep,
 }
 
 impl Rt {
@@ -332,6 +341,8 @@ impl Rt {
             Rt::Atomic => (&[I64, I64, I64, I64], Some(I64)),
             Rt::CtxSwitch => (&[I64, I64], None),
             Rt::AggSet => (&[I64, I64, I64], Some(I64)),
+            Rt::GenNew => (&[I64, I64, I64, I64, I64, I64, I64, I64], Some(I64)),
+            Rt::GenStep => (&[I64, I64], Some(I64)),
         }
     }
 }

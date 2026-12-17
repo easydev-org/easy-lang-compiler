@@ -558,6 +558,28 @@ fn lower_rt_call(
             emit_print_i64(fb, v, sys, data_va);
             Ok(None)
         }
+        Rt::PrintStr => {
+            let ptr = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let len = emit_cstrlen(fb, ptr);
+            let nr = fb.ins().iconst(types::I64, 1);
+            let one = fb.ins().iconst(types::I64, 1);
+            let z = fb.ins().iconst(types::I64, 0);
+            let c = fb.ins().call(sys, &[nr, one, ptr, len, z, z, z]);
+            let _ = fb.inst_results(c);
+            // trailing newline
+            emit_putc(fb, sys, 10);
+            Ok(None)
+        }
+        Rt::StrLenBytes => {
+            let ptr = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            Ok(Some(emit_cstrlen(fb, ptr)))
+        }
+        Rt::StrCharCount => {
+            // ASCII: count bytes until NUL (non-ASCII scalars count as bytes here; the minimal
+            // runtime is a byte string).
+            let ptr = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            Ok(Some(emit_cstrlen(fb, ptr)))
+        }
         other => Err(format!(
             "mir-native: runtime {:?} not implemented in the minimal native runtime (fall back)",
             other
@@ -610,4 +632,36 @@ fn emit_print_i64(fb: &mut FunctionBuilder, v: ir::Value, sys: ir::FuncRef, _dat
     fb.ins().store(MemFlags::new(), nl, p2, 0);
     let c2 = fb.ins().call(sys, &[nr, one, p2, one, z, z, z]);
     let _ = fb.inst_results(c2);
+}
+
+/// strlen of a NUL-terminated byte string: returns i64 length.
+fn emit_cstrlen(fb: &mut FunctionBuilder, ptr: ir::Value) -> ir::Value {
+    let head = fb.create_block();
+    let done = fb.create_block();
+    fb.append_block_param(done, types::I64);
+    let zero = fb.ins().iconst(types::I64, 0);
+    fb.ins().jump(head, &[zero]);
+    fb.switch_to_block(head);
+    fb.append_block_param(head, types::I64);
+    let i = fb.block_params(head)[0];
+    let addr = fb.ins().iadd(ptr, i);
+    let ch = fb.ins().load(types::I8, MemFlags::new(), addr, 0);
+    let is_nul = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, ch, 0);
+    let i1 = fb.ins().iadd_imm(i, 1);
+    fb.ins().brif(is_nul, done, &[i], head, &[i1]);
+    fb.switch_to_block(done);
+    fb.block_params(done)[0]
+}
+
+/// write one byte (e.g. newline) to stdout via syscall write(1, &slot, 1).
+fn emit_putc(fb: &mut FunctionBuilder, sys: ir::FuncRef, ch: i64) {
+    let slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let p = fb.ins().stack_addr(types::I64, slot, 0);
+    let c = fb.ins().iconst(types::I8, ch);
+    fb.ins().store(MemFlags::new(), c, p, 0);
+    let nr = fb.ins().iconst(types::I64, 1);
+    let one = fb.ins().iconst(types::I64, 1);
+    let z = fb.ins().iconst(types::I64, 0);
+    let call = fb.ins().call(sys, &[nr, one, p, one, z, z, z]);
+    let _ = fb.inst_results(call);
 }

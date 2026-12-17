@@ -40,7 +40,10 @@ impl Interp {
             mem.push(0);
             let h = next_handle;
             next_handle += 1;
-            strings.insert(h, g.bytes.clone());
+            // string globals are NUL-terminated; register under their address (AddrOf gives `off`)
+            let mut bytes = g.bytes.clone();
+            if let Some(pos) = bytes.iter().position(|&b| b == 0) { bytes.truncate(pos); }
+            strings.insert(off, bytes);
             globals.push((off, h));
         }
         Interp { mem, out: Vec::new(), lists: BTreeMap::new(), dicts: BTreeMap::new(), strings, next_handle, pending: None, uniq: 0, globals }
@@ -265,6 +268,12 @@ impl Interp {
         off
     }
 
+    fn str_bytes(&self, h: i64) -> Vec<u8> {
+        let mut b = self.strings.get(&h).cloned().unwrap_or_default();
+        if let Some(p) = b.iter().position(|&x| x == 0) { b.truncate(p); }
+        b
+    }
+
     fn rt(&mut self, rt: Rt, args: &[Val]) -> Result<Val, String> {
         let ai = |k| Self::ai(args, k);
         match rt {
@@ -285,32 +294,32 @@ impl Interp {
             Rt::PrintI64 => { self.out.push(format!("{}", ai(0))); Ok(Val::Int(0)) }
             Rt::PrintF64 => { self.out.push(format!("{}", match args.first() { Some(Val::Float(f)) => *f, _ => 0.0 })); Ok(Val::Int(0)) }
             Rt::PrintStr => {
-                let s = self.strings.get(&ai(0)).cloned().unwrap_or_default();
+                let s = self.str_bytes(ai(0));
                 self.out.push(String::from_utf8_lossy(&s).into_owned());
                 Ok(Val::Int(0))
             }
-            Rt::StrLenBytes => Ok(Val::Int(self.strings.get(&ai(0)).map(|s| s.len() as i64).unwrap_or(0))),
-            Rt::StrCharCount => Ok(Val::Int(self.strings.get(&ai(0)).map(|s| String::from_utf8_lossy(s).chars().count() as i64).unwrap_or(0))),
+            Rt::StrLenBytes => Ok(Val::Int(self.str_bytes(ai(0)).len() as i64)),
+            Rt::StrCharCount => Ok(Val::Int(String::from_utf8_lossy(&self.str_bytes(ai(0))).chars().count() as i64)),
             Rt::StrConcat => {
-                let mut a = self.strings.get(&ai(0)).cloned().unwrap_or_default();
-                let b = self.strings.get(&ai(1)).cloned().unwrap_or_default();
+                let mut a = self.str_bytes(ai(0));
+                let b = self.str_bytes(ai(1));
                 a.extend(b);
                 let h = self.new_handle(); self.strings.insert(h, a); Ok(Val::Int(h))
             }
             Rt::StrSlice => {
-                let s = self.strings.get(&ai(0)).cloned().unwrap_or_default();
+                let s = self.str_bytes(ai(0));
                 let st = ai(1).clamp(0, s.len() as i64) as usize;
                 let en = ai(2).clamp(0, s.len() as i64) as usize;
                 let sub = if st <= en { s[st..en].to_vec() } else { Vec::new() };
                 let h = self.new_handle(); self.strings.insert(h, sub); Ok(Val::Int(h))
             }
             Rt::StrEq => {
-                let a = self.strings.get(&ai(0)).cloned().unwrap_or_default();
-                let b = self.strings.get(&ai(1)).cloned().unwrap_or_default();
+                let a = self.str_bytes(ai(0));
+                let b = self.str_bytes(ai(1));
                 Ok(Val::Int((a == b) as i64))
             }
             Rt::StrToInt => {
-                let s = self.strings.get(&ai(0)).cloned().unwrap_or_default();
+                let s = self.str_bytes(ai(0));
                 Ok(Val::Int(String::from_utf8_lossy(&s).trim().parse::<i64>().unwrap_or(0)))
             }
             Rt::IntToStr => {

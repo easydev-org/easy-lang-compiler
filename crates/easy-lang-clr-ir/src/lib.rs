@@ -103,6 +103,11 @@ pub enum CilOp {
     BneUn(String),
     /// `stloc` to a named local that holds a reference (same opcode as `stloc`, distinct intent).
     Ldloca(String),
+    /// `ldelem.ref` / `stelem.ref` — reference-array element access (string tables).
+    LdelemRef,
+    StelemRef,
+    /// `newarr string` — allocate a reference array of strings.
+    NewarrString,
 }
 
 #[derive(Clone, Debug)]
@@ -227,6 +232,9 @@ fn cil_op(op: &CilOp) -> String {
         CilOp::StelemI4 => "stelem.i4".to_string(),
         CilOp::LdelemI8 => "ldelem.i8".to_string(),
         CilOp::StelemI8 => "stelem.i8".to_string(),
+        CilOp::LdelemRef => "ldelem.ref".to_string(),
+        CilOp::StelemRef => "stelem.ref".to_string(),
+        CilOp::NewarrString => "newarr string".to_string(),
         CilOp::Castclass(t) => format!("castclass {t}"),
         CilOp::Ldlen => "ldlen".to_string(),
         CilOp::LdcR8(v) => format!("ldc.r8 {v}"),

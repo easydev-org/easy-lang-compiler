@@ -7,7 +7,7 @@
 //! returns an error so the pipeline falls back to the legacy SSA->CLR lowering.
 
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use easy_lang_clr_ir::{CilOp, ClrAssembly, ClrMethod};
@@ -70,23 +70,53 @@ fn lower_program(p: &MProgram) -> Result<ClrAssembly, String> {
     let uses_mem = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
         MInst::Load { .. } | MInst::Store { .. } | MInst::Gep { .. }
         | MInst::Call { callee: Callee::Runtime(Rt::Alloc), .. }))));
+    let uses_str = !p.globals.is_empty() || p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
+        i, MInst::Call { callee: Callee::Runtime(Rt::StrConcat | Rt::StrLenBytes | Rt::StrCharCount | Rt::StrSlice | Rt::StrEq | Rt::StrToInt | Rt::IntToStr | Rt::PrintStr), .. }))));
     let mut static_fields = Vec::new();
+    let mut cc: Vec<CilOp> = Vec::new();
     if uses_mem {
         static_fields.push((String::from("arena"), String::from("int32[]")));
         static_fields.push((String::from("arenaTop"), String::from("int32")));
-        let mut cc: Vec<CilOp> = Vec::new();
         // arena = new int32[8M]  (32 MiB) ; arenaTop = 1024
         cc.push(CilOp::LdcI8(8 * 1024 * 1024)); cc.push(CilOp::ConvI4); cc.push(CilOp::NewarrI4);
         cc.push(CilOp::Stsfld(String::from("int32[] EasyProgram::arena")));
         cc.push(CilOp::LdcI8(1024)); cc.push(CilOp::ConvI4);
         cc.push(CilOp::Stsfld(String::from("int32 EasyProgram::arenaTop")));
+    }
+    if uses_str {
+        // string handle = int64 index into a static string[] table (strtab).
+        static_fields.push((String::from("strtab"), String::from("string[]")));
+        static_fields.push((String::from("strtabN"), String::from("int64")));
+        cc.push(CilOp::LdcI8(1024)); cc.push(CilOp::ConvI4);
+        cc.push(CilOp::NewarrString);
+        cc.push(CilOp::Stsfld(String::from("string[] EasyProgram::strtab")));
+        cc.push(CilOp::LdcI8(p.globals.len() as i64));
+        cc.push(CilOp::Stsfld(String::from("int64 EasyProgram::strtabN")));
+        for (gi, g) in p.globals.iter().enumerate() {
+            let text = String::from_utf8_lossy(&g.bytes).trim_end_matches('\0').to_string();
+            cc.push(CilOp::Ldsfld(String::from("string[] EasyProgram::strtab")));
+            cc.push(CilOp::LdcI8(gi as i64));
+            cc.push(CilOp::ConvI4);
+            cc.push(CilOp::Ldstr(text));
+            cc.push(CilOp::StelemRef);
+        }
+    }
+    if uses_str {
+        // helper methods operating on the string table (signatures use int64 handles)
+        methods.push(str_helper_cat());
+        methods.push(str_helper_slice());
+        methods.push(str_helper_eq());
+        methods.push(str_helper_int2str());
+        methods.push(str_helper_str2int());
+    }
+    if uses_mem || uses_str {
         cc.push(CilOp::Ret);
         methods.push(ClrMethod {
             name: String::from(".cctor"),
             is_static: true,
             params: Vec::new(),
             ret: String::from("void"),
-            max_stack: 4,
+            max_stack: 8,
             locals: Vec::new(),
             code: cc,
             entry: false,
@@ -389,8 +419,14 @@ fn lower_inst(
             if w(*val) == W::I64 { code.push(CilOp::ConvI4); }
             code.push(CilOp::StelemI4);
         }
-        MInst::AddrOf { .. } | MInst::FuncAddr { .. } => {
-            return Err(String::from("mir-clr: AddrOf/FuncAddr not yet implemented (fallback)"));
+        MInst::AddrOf { dst, global } => {
+            // string handle = global's slot index in strtab
+            code.push(CilOp::LdcI8(*global as i64));
+            if w(*dst) == W::I32 { code.push(CilOp::ConvI4); }
+            code.push(CilOp::Stloc(lname(*dst)));
+        }
+        MInst::FuncAddr { .. } => {
+            return Err(String::from("mir-clr: FuncAddr not yet implemented (fallback)"));
         }
         MInst::Call { dst, callee, args } => match callee {
             Callee::Direct(fi) => {
@@ -449,6 +485,76 @@ fn lower_inst(
                     code.push(CilOp::Pop);
                 }
             }
+            Callee::Runtime(Rt::PrintStr) => {
+                code.push(CilOp::Ldsfld(String::from("string[] EasyProgram::strtab")));
+                code.push(CilOp::Ldloc(lname(args[0])));
+                if w(args[0]) == W::I32 { code.push(CilOp::ConvI8); }
+                code.push(CilOp::ConvI4);
+                code.push(CilOp::LdelemRef);
+                code.push(CilOp::Call(String::from("void [mscorlib]System.Console::WriteLine(string)")));
+                if let Some(d) = dst {
+                    code.push(CilOp::LdcI8(0));
+                    if w(*d) == W::I32 { code.push(CilOp::ConvI4); }
+                    code.push(CilOp::Stloc(lname(*d)));
+                }
+            }
+            Callee::Runtime(Rt::StrLenBytes) => {
+                // Encoding.UTF8.GetByteCount(strtab[h])
+                code.push(CilOp::Call(String::from("class [mscorlib]System.Text.Encoding [mscorlib]System.Text.Encoding::get_UTF8()")));
+                code.push(CilOp::Ldsfld(String::from("string[] EasyProgram::strtab")));
+                code.push(CilOp::Ldloc(lname(args[0])));
+                if w(args[0]) == W::I32 { code.push(CilOp::ConvI8); }
+                code.push(CilOp::ConvI4);
+                code.push(CilOp::LdelemRef);
+                code.push(CilOp::Callvirt(String::from("int32 [mscorlib]System.Text.Encoding::GetByteCount(string)")));
+                code.push(CilOp::ConvI8);
+                if let Some(d) = dst {
+                    if w(*d) == W::I32 { code.push(CilOp::ConvI4); }
+                    code.push(CilOp::Stloc(lname(*d)));
+                } else { code.push(CilOp::Pop); }
+            }
+            Callee::Runtime(Rt::StrCharCount) => {
+                code.push(CilOp::Ldsfld(String::from("string[] EasyProgram::strtab")));
+                code.push(CilOp::Ldloc(lname(args[0])));
+                if w(args[0]) == W::I32 { code.push(CilOp::ConvI8); }
+                code.push(CilOp::ConvI4);
+                code.push(CilOp::LdelemRef);
+                code.push(CilOp::Callvirt(String::from("int32 [mscorlib]System.String::get_Length()")));
+                code.push(CilOp::ConvI8);
+                if let Some(d) = dst {
+                    if w(*d) == W::I32 { code.push(CilOp::ConvI4); }
+                    code.push(CilOp::Stloc(lname(*d)));
+                } else { code.push(CilOp::Pop); }
+            }
+            Callee::Runtime(Rt::StrConcat) => {
+                push_handle(code, args[0], lname, w);
+                push_handle(code, args[1], lname, w);
+                code.push(CilOp::Call(String::from("int64 EasyProgram::__strcat(int64, int64)")));
+                if let Some(d) = dst { store_handle(code, *d, lname, w); } else { code.push(CilOp::Pop); }
+            }
+            Callee::Runtime(Rt::StrSlice) => {
+                push_handle(code, args[0], lname, w);
+                push_handle(code, args[1], lname, w);
+                push_handle(code, args[2], lname, w);
+                code.push(CilOp::Call(String::from("int64 EasyProgram::__strslice(int64, int64, int64)")));
+                if let Some(d) = dst { store_handle(code, *d, lname, w); } else { code.push(CilOp::Pop); }
+            }
+            Callee::Runtime(Rt::StrEq) => {
+                push_handle(code, args[0], lname, w);
+                push_handle(code, args[1], lname, w);
+                code.push(CilOp::Call(String::from("int64 EasyProgram::__streq(int64, int64)")));
+                if let Some(d) = dst { store_handle(code, *d, lname, w); } else { code.push(CilOp::Pop); }
+            }
+            Callee::Runtime(Rt::IntToStr) => {
+                push_handle(code, args[0], lname, w);
+                code.push(CilOp::Call(String::from("int64 EasyProgram::__int2str(int64)")));
+                if let Some(d) = dst { store_handle(code, *d, lname, w); } else { code.push(CilOp::Pop); }
+            }
+            Callee::Runtime(Rt::StrToInt) => {
+                push_handle(code, args[0], lname, w);
+                code.push(CilOp::Call(String::from("int64 EasyProgram::__str2int(int64)")));
+                if let Some(d) = dst { store_handle(code, *d, lname, w); } else { code.push(CilOp::Pop); }
+            }
             other => {
                 return Err(format!(
                     "mir-clr: call {:?} not implemented in the minimal runtime (fallback)",
@@ -459,4 +565,121 @@ fn lower_inst(
         MInst::Safepoint { .. } => {}
     }
     Ok(())
+}
+
+fn str_helper_cat() -> ClrMethod {
+    use CilOp::*;
+    let code = alloc::vec![
+        Ldsfld(String::from("int64 EasyProgram::strtabN")),
+        Stloc(String::from("h")),
+        Ldloc(String::from("h")), LdcI8(1), Add,
+        Stsfld(String::from("int64 EasyProgram::strtabN")),
+        Ldsfld(String::from("string[] EasyProgram::strtab")),
+        Ldloc(String::from("h")), ConvI4,
+        Ldsfld(String::from("string[] EasyProgram::strtab")),
+        Ldarg(0), ConvI4, LdelemRef,
+        Ldsfld(String::from("string[] EasyProgram::strtab")),
+        Ldarg(1), ConvI4, LdelemRef,
+        Call(String::from("string [mscorlib]System.String::Concat(string, string)")),
+        StelemRef,
+        Ldloc(String::from("h")), Ret,
+    ];
+    ClrMethod {
+        name: String::from("__strcat"), is_static: true,
+        params: alloc::vec![String::from("int64"), String::from("int64")],
+        ret: String::from("int64"), max_stack: 8,
+        locals: alloc::vec![(String::from("h"), String::from("int64"))],
+        code, entry: false,
+    }
+}
+fn str_helper_slice() -> ClrMethod {
+    use CilOp::*;
+    let code = alloc::vec![
+        Ldsfld(String::from("int64 EasyProgram::strtabN")),
+        Stloc(String::from("h")),
+        Ldloc(String::from("h")), LdcI8(1), Add,
+        Stsfld(String::from("int64 EasyProgram::strtabN")),
+        Ldsfld(String::from("string[] EasyProgram::strtab")),
+        Ldloc(String::from("h")), ConvI4,
+        Ldsfld(String::from("string[] EasyProgram::strtab")),
+        Ldarg(0), ConvI4, LdelemRef,
+        Ldarg(1), ConvI4,
+        Ldarg(2), ConvI4,
+        Callvirt(String::from("string [mscorlib]System.String::Substring(int32, int32)")),
+        StelemRef,
+        Ldloc(String::from("h")), Ret,
+    ];
+    ClrMethod {
+        name: String::from("__strslice"), is_static: true,
+        params: alloc::vec![String::from("int64"), String::from("int64"), String::from("int64")],
+        ret: String::from("int64"), max_stack: 8,
+        locals: alloc::vec![(String::from("h"), String::from("int64"))],
+        code, entry: false,
+    }
+}
+fn str_helper_eq() -> ClrMethod {
+    use CilOp::*;
+    let code = alloc::vec![
+        Ldsfld(String::from("string[] EasyProgram::strtab")),
+        Ldarg(0), ConvI4, LdelemRef,
+        Ldsfld(String::from("string[] EasyProgram::strtab")),
+        Ldarg(1), ConvI4, LdelemRef,
+        Call(String::from("bool [mscorlib]System.String::op_Equality(string, string)")),
+        Brtrue(String::from("eq")),
+        LdcI8(0), Ret,
+        Label(String::from("eq")),
+        LdcI8(1), Ret,
+    ];
+    ClrMethod {
+        name: String::from("__streq"), is_static: true,
+        params: alloc::vec![String::from("int64"), String::from("int64")],
+        ret: String::from("int64"), max_stack: 6,
+        locals: alloc::vec![], code, entry: false,
+    }
+}
+fn str_helper_int2str() -> ClrMethod {
+    use CilOp::*;
+    let code = alloc::vec![
+        Ldsfld(String::from("int64 EasyProgram::strtabN")),
+        Stloc(String::from("h")),
+        Ldloc(String::from("h")), LdcI8(1), Add,
+        Stsfld(String::from("int64 EasyProgram::strtabN")),
+        Ldsfld(String::from("string[] EasyProgram::strtab")),
+        Ldloc(String::from("h")), ConvI4,
+        Ldarg(0),
+        Call(String::from("string [mscorlib]System.Convert::ToString(int64)")),
+        StelemRef,
+        Ldloc(String::from("h")), Ret,
+    ];
+    ClrMethod {
+        name: String::from("__int2str"), is_static: true,
+        params: alloc::vec![String::from("int64")],
+        ret: String::from("int64"), max_stack: 6,
+        locals: alloc::vec![(String::from("h"), String::from("int64"))],
+        code, entry: false,
+    }
+}
+fn str_helper_str2int() -> ClrMethod {
+    use CilOp::*;
+    let code = alloc::vec![
+        Ldsfld(String::from("string[] EasyProgram::strtab")),
+        Ldarg(0), ConvI4, LdelemRef,
+        Call(String::from("int64 [mscorlib]System.Int64::Parse(string)")),
+        Ret,
+    ];
+    ClrMethod {
+        name: String::from("__str2int"), is_static: true,
+        params: alloc::vec![String::from("int64")],
+        ret: String::from("int64"), max_stack: 4,
+        locals: alloc::vec![], code, entry: false,
+    }
+}
+
+fn push_handle(code: &mut Vec<CilOp>, r: VReg, lname: &dyn Fn(VReg) -> String, w: &dyn Fn(VReg) -> W) {
+    code.push(CilOp::Ldloc(lname(r)));
+    if w(r) == W::I32 { code.push(CilOp::ConvI8); }
+}
+fn store_handle(code: &mut Vec<CilOp>, d: VReg, lname: &dyn Fn(VReg) -> String, w: &dyn Fn(VReg) -> W) {
+    if w(d) == W::I32 { code.push(CilOp::ConvI4); }
+    code.push(CilOp::Stloc(lname(d)));
 }

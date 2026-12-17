@@ -235,7 +235,11 @@ fn lower_inst(
         }
         I::Str(r, text) => {
             let gid = globals.len() as GlobalId;
-            globals.push(Global { name: format!("__str_{}", gid), bytes: text.as_bytes().to_vec(), is_str: true });
+            // NUL-terminated so native/interp targets can treat a string handle as a C string
+            // (pointer to the first byte); the length is computed by scanning for the terminator.
+            let mut bytes = text.as_bytes().to_vec();
+            bytes.push(0);
+            globals.push(Global { name: format!("__str_{}", gid), bytes, is_str: true });
             let g = func.new_reg(MTy::Ptr);
             out.push(MInst::AddrOf { dst: g, global: gid });
             let dst = dst_reg(func, *r, MTy::I64);
@@ -249,6 +253,38 @@ fn lower_inst(
             store_into(func, out, *r, src, ts);
         }
         I::Bin(r, op, a, b) => {
+            // String operands: HIR overloads BinOp::Add/Eq/etc. on Str values. Lower those to the
+            // runtime string ABI (handle arguments) rather than integer ops on handles.
+            let ta = f.types.get(*a as usize).copied();
+            let tb = f.types.get(*b as usize).copied();
+            if ta == Some(hir::Ty::Str) || tb == Some(hir::Ty::Str) {
+                let av = as_i64(func, out, *a);
+                let bv = as_i64(func, out, *b);
+                match op {
+                    hir::BinOp::Add => {
+                        let tmp = func.new_reg(MTy::I64);
+                        out.push(MInst::Call { dst: Some(tmp), callee: Callee::Runtime(Rt::StrConcat), args: alloc::vec![av, bv] });
+                        store_into(func, out, *r, tmp, MTy::I64);
+                        return Ok(());
+                    }
+                    hir::BinOp::Eq | hir::BinOp::Ne => {
+                        let tmp = func.new_reg(MTy::I64);
+                        out.push(MInst::Call { dst: Some(tmp), callee: Callee::Runtime(Rt::StrEq), args: alloc::vec![av, bv] });
+                        if matches!(op, hir::BinOp::Ne) {
+                            let z = const_i64(func, out, 0);
+                            let c = func.new_reg(MTy::I8);
+                            out.push(MInst::Cmp { dst: c, pred: MCmp::Eq, ty: MTy::I64, a: tmp, b: z });
+                            store_into(func, out, *r, c, MTy::I8);
+                        } else {
+                            store_into(func, out, *r, tmp, MTy::I64);
+                        }
+                        return Ok(());
+                    }
+                    _ => {
+                        return Err(format!("mir: unsupported string BinOp {:?}", op));
+                    }
+                }
+            }
             let _ = f;
             let dst = *r as VReg;
             // Operand width: for a COMPARISON the operands are the *operand* width (the result is a

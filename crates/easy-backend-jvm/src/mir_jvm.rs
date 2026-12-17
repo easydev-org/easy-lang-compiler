@@ -9,6 +9,7 @@
 //! legacy SSA->JVM path.
 
 use alloc::format;
+use alloc::string::ToString;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -69,23 +70,47 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
 
     let uses_mem = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
         MInst::Call { callee: Callee::Runtime(Rt::Alloc), .. } | MInst::Load { .. } | MInst::Store { .. }))));
+    let uses_str = !p.globals.is_empty() || p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
+        i, MInst::Call { callee: Callee::Runtime(Rt::StrConcat | Rt::StrLenBytes | Rt::StrCharCount | Rt::StrSlice | Rt::StrEq | Rt::StrToInt | Rt::IntToStr | Rt::PrintStr), .. }))));
     let mut static_fields: Vec<(String, String)> = Vec::new();
+    let mut cc: Vec<JOp> = Vec::new();
     if uses_mem {
         static_fields.push((String::from("arena"), String::from("[I")));
         static_fields.push((String::from("arenaTop"), String::from("J")));
-        // <clinit>: arena = new int[16M] (64 MiB); arenaTop = 0
-        let mut cc: Vec<JOp> = Vec::new();
         cc.push(JOp::Const(16 * 1024 * 1024)); cc.push(JOp::L2I); cc.push(JOp::NewArrayInt);
         cc.push(JOp::PutStatic(String::from(CLASS), String::from("arena"), String::from("[I")));
         cc.push(JOp::Const(0));
         cc.push(JOp::PutStatic(String::from(CLASS), String::from("arenaTop"), String::from("J")));
+    }
+    if uses_str {
+        // string handle = long index into a static String[] table (strtab).
+        // strtab = new String[1024]; then each global fills slot gid; strtabN = next free index.
+        static_fields.push((String::from("strtab"), String::from("[Ljava/lang/String;")));
+        static_fields.push((String::from("strtabN"), String::from("J")));
+        cc.push(JOp::Const(1024)); cc.push(JOp::L2I);
+        cc.push(JOp::ANewArray(String::from("java/lang/String")));
+        cc.push(JOp::PutStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")));
+        cc.push(JOp::Const(p.globals.len() as i64));
+        cc.push(JOp::PutStatic(String::from(CLASS), String::from("strtabN"), String::from("J")));
+        for (gi, g) in p.globals.iter().enumerate() {
+            let text = String::from_utf8_lossy(&g.bytes).trim_end_matches('\0').to_string();
+            cc.push(JOp::GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")));
+            cc.push(JOp::Const(gi as i64)); cc.push(JOp::L2I);
+            cc.push(JOp::ConstStr(text));
+            cc.push(JOp::AAStore);
+        }
+    }
+    if uses_str {
+        methods.extend(string_helpers());
+    }
+    if uses_str || uses_mem {
         cc.push(JOp::Return);
         methods.push(JvmMethod {
             name: String::from("<clinit>"),
             desc: String::from("()V"),
             is_static: true,
             max_locals: 1,
-            max_stack: 4,
+            max_stack: 8,
             code: cc,
         });
     }
@@ -115,6 +140,97 @@ fn desc_of(t: MTy) -> &'static str {
         MTy::F64 | MTy::F32 => "D",
         MTy::Unit => "V",
     }
+}
+
+
+/// Emit runtime helper methods (string table operations) used by the MIR runtime calls.
+fn string_helpers() -> Vec<JvmMethod> {
+    let mut v = Vec::new();
+    // __strcat(JJ)J : h = strtabN++; strtab[h] = strtab[a].concat(strtab[b]); return h
+    {
+        use JOp::*;
+        let code = alloc::vec![
+            GetStatic(String::from(CLASS), String::from("strtabN"), String::from("J")),
+            Store(4),
+            Load(4), Const(1), LAdd,
+            PutStatic(String::from(CLASS), String::from("strtabN"), String::from("J")),
+            GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")),
+            Load(4), L2I,
+            GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")),
+            Load(0), L2I, AALoad,
+            GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")),
+            Load(2), L2I, AALoad,
+            InvokeVirtual(String::from("java/lang/String"), String::from("concat"), String::from("(Ljava/lang/String;)Ljava/lang/String;")),
+            AAStore,
+            Load(4), LReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__strcat"), desc: String::from("(JJ)J"), is_static: true, max_locals: 6, max_stack: 8, code });
+    }
+    // __strslice(JJJ)J
+    {
+        use JOp::*;
+        let code = alloc::vec![
+            GetStatic(String::from(CLASS), String::from("strtabN"), String::from("J")),
+            Store(6),
+            Load(6), Const(1), LAdd,
+            PutStatic(String::from(CLASS), String::from("strtabN"), String::from("J")),
+            GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")),
+            Load(6), L2I,
+            GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")),
+            Load(0), L2I, AALoad,
+            Load(2), L2I,
+            Load(4), L2I,
+            InvokeVirtual(String::from("java/lang/String"), String::from("substring"), String::from("(II)Ljava/lang/String;")),
+            AAStore,
+            Load(6), LReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__strslice"), desc: String::from("(JJJ)J"), is_static: true, max_locals: 8, max_stack: 8, code });
+    }
+    // __streq(JJ)J
+    {
+        use JOp::*;
+        let code = alloc::vec![
+            GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")),
+            Load(0), L2I, AALoad,
+            GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")),
+            Load(2), L2I, AALoad,
+            InvokeVirtual(String::from("java/lang/String"), String::from("equals"), String::from("(Ljava/lang/Object;)Z")),
+            IfEq(String::from("eq0")),
+            Const(1), LReturn,
+            Label(String::from("eq0")),
+            Const(0), LReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__streq"), desc: String::from("(JJ)J"), is_static: true, max_locals: 4, max_stack: 6, code });
+    }
+    // __inttostr(J)J : h = strtabN++; strtab[h] = String.valueOf(v); return h
+    {
+        use JOp::*;
+        let code = alloc::vec![
+            GetStatic(String::from(CLASS), String::from("strtabN"), String::from("J")),
+            Store(2),
+            Load(2), Const(1), LAdd,
+            PutStatic(String::from(CLASS), String::from("strtabN"), String::from("J")),
+            GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")),
+            Load(2), L2I,
+            Load(0),
+            InvokeStatic(String::from("java/lang/String"), String::from("valueOf"), String::from("(J)Ljava/lang/String;")),
+            AAStore,
+            Load(2), LReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__inttostr"), desc: String::from("(J)J"), is_static: true, max_locals: 4, max_stack: 6, code });
+    }
+    // __strtoint(J)J
+    {
+        use JOp::*;
+        let code = alloc::vec![
+            GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")),
+            Load(0), L2I, AALoad,
+            InvokeStatic(String::from("java/lang/Long"), String::from("parseLong"), String::from("(Ljava/lang/String;)J")),
+            LReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__strtoint"), desc: String::from("(J)J"), is_static: true, max_locals: 2, max_stack: 4, code });
+    }
+    v
 }
 
 fn lower_func(p: &MProgram, f: &MFunc, fi: usize) -> Result<JvmMethod, String> {
@@ -485,8 +601,11 @@ fn lower_inst(
             code.push(JOp::IAStore);
         }
         MInst::AddrOf { dst, global } => {
-            let _ = (dst, global);
-            return Err(String::from("mir-jvm: globals not yet implemented (fallback)"));
+            // string handle = the global's slot index in strtab
+            let v = *global as i64;
+            code.push(JOp::Const(v));
+            if rty[*dst as usize] == MTy::I32 { code.push(JOp::L2I); code.push(JOp::IStore(sl(*dst))); }
+            else { code.push(JOp::Store(sl(*dst))); }
         }
         MInst::FuncAddr { .. } => return Err(String::from("mir-jvm: FuncAddr not yet implemented (fallback)")),
         MInst::Call { dst, callee, args } => {
@@ -530,6 +649,20 @@ fn lower_inst(
         MInst::Safepoint { .. } => {}
     }
     Ok(())
+}
+
+fn store_long_result(code: &mut Vec<JOp>, d: VReg, rty: &[MTy], sl: &dyn Fn(VReg) -> u16) {
+    match rty[d as usize] {
+        MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::L2I); code.push(JOp::IStore(sl(d))); }
+        _ => code.push(JOp::Store(sl(d))),
+    }
+}
+
+fn call_push_result_zero(code: &mut Vec<JOp>, d: VReg, rty: &[MTy], sl: &dyn Fn(VReg) -> u16) {
+    match rty[d as usize] {
+        MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::IConst0); code.push(JOp::IStore(sl(d))); }
+        _ => { code.push(JOp::Const(0)); code.push(JOp::Store(sl(d))); }
+    }
 }
 
 fn store_default(code: &mut Vec<JOp>, t: MTy, slot: u16) {
@@ -587,6 +720,74 @@ fn lower_rt(
             load_as_long(code, args[0], rty, sl);
             code.push(JOp::InvokeStatic(String::from("java/lang/String"), String::from("valueOf"), String::from("(J)Ljava/lang/String;")));
             code.push(JOp::InvokeVirtual(String::from("java/io/PrintStream"), String::from("println"), String::from("(Ljava/lang/String;)V")));
+            Ok(())
+        }
+        Rt::PrintStr => {
+            // System.out.println(strtab[(int) h])
+            code.push(JOp::GetStatic(String::from("java/lang/System"), String::from("out"), String::from("Ljava/io/PrintStream;")));
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")));
+            load_as_long(code, args[0], rty, sl);
+            code.push(JOp::L2I);
+            code.push(JOp::AALoad);
+            code.push(JOp::InvokeVirtual(String::from("java/io/PrintStream"), String::from("println"), String::from("(Ljava/lang/String;)V")));
+            if let Some(d) = dst { call_push_result_zero(code, *d, rty, sl); }
+            Ok(())
+        }
+        Rt::StrLenBytes => {
+            // strtab[h].getBytes("UTF-8").length  (byte length)
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")));
+            load_as_long(code, args[0], rty, sl); code.push(JOp::L2I); code.push(JOp::AALoad);
+            code.push(JOp::ConstStr(String::from("UTF-8")));
+            code.push(JOp::InvokeVirtual(String::from("java/lang/String"), String::from("getBytes"), String::from("(Ljava/lang/String;)[B")));
+            code.push(JOp::ArrayLength);
+            if let Some(d) = dst {
+                if rty[*d as usize] == MTy::I32 { code.push(JOp::IStore(sl(*d))); }
+                else { code.push(JOp::I2L); code.push(JOp::Store(sl(*d))); }
+            } else { code.push(JOp::PopInt); }
+            Ok(())
+        }
+        Rt::StrCharCount => {
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")));
+            load_as_long(code, args[0], rty, sl); code.push(JOp::L2I); code.push(JOp::AALoad);
+            code.push(JOp::InvokeVirtual(String::from("java/lang/String"), String::from("length"), String::from("()I")));
+            if let Some(d) = dst {
+                if rty[*d as usize] == MTy::I32 { code.push(JOp::IStore(sl(*d))); }
+                else { code.push(JOp::I2L); code.push(JOp::Store(sl(*d))); }
+            } else { code.push(JOp::PopInt); }
+            Ok(())
+        }
+        Rt::StrConcat => {
+            load_as_long(code, args[0], rty, sl);
+            load_as_long(code, args[1], rty, sl);
+            code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__strcat"), String::from("(JJ)J")));
+            if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+            Ok(())
+        }
+        Rt::StrSlice => {
+            load_as_long(code, args[0], rty, sl);
+            load_as_long(code, args[1], rty, sl);
+            load_as_long(code, args[2], rty, sl);
+            code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__strslice"), String::from("(JJJ)J")));
+            if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+            Ok(())
+        }
+        Rt::StrEq => {
+            load_as_long(code, args[0], rty, sl);
+            load_as_long(code, args[1], rty, sl);
+            code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__streq"), String::from("(JJ)J")));
+            if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+            Ok(())
+        }
+        Rt::IntToStr => {
+            load_as_long(code, args[0], rty, sl);
+            code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__inttostr"), String::from("(J)J")));
+            if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+            Ok(())
+        }
+        Rt::StrToInt => {
+            load_as_long(code, args[0], rty, sl);
+            code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__strtoint"), String::from("(J)J")));
+            if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
             Ok(())
         }
         Rt::Alloc => {

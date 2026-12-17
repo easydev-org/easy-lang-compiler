@@ -35,6 +35,10 @@ fn lower_program(p: &MProgram) -> Result<String, String> {
     if uses_mem {
         out.push_str("const __arena = new Int32Array(16 * 1024 * 1024);\nlet __arenaTop = 0;\n");
     }
+    // string globals: handle i (>= 0x40000000) -> JS string; literal globals are interned at id
+    // 0x40000000+gid, runtime-created strings get increasing handles.
+    out.push_str("const __strs = new Map();\nlet __strNext = 0x50000000;\n");
+    out.push_str("function __str(h){ return __strs.get(h) ?? ''; }\n");
     for (fi, f) in p.funcs.iter().enumerate() {
         out.push_str(&format!("function f{}({}) {{\n", fi, params_js(f)));
         // locals
@@ -210,7 +214,17 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
         MInst::Store { addr, val, .. } => {
             out.push_str(&format!("      __arena[r{} >> 2] = r{};\n", addr, val));
         }
-        MInst::AddrOf { dst, .. } | MInst::FuncAddr { dst, .. } => {
+        MInst::AddrOf { dst, global } => {
+            let g = &p.globals[*global as usize];
+            let text = String::from_utf8_lossy(&g.bytes);
+            let mut text = text.into_owned();
+            if text.ends_with('\0') { text.pop(); }
+            out.push_str(&format!(
+                "      __strs.set(0x40000000 + {}, {:?}); r{} = 0x40000000 + {};\n",
+                global, text, dst, global
+            ));
+        }
+        MInst::FuncAddr { dst, .. } => {
             out.push_str(&format!("      r{} = 0;\n", dst));
         }
         MInst::Call { dst, callee, args } => match callee {
@@ -229,6 +243,40 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
                 if let Some(d) = dst {
                     out.push_str(&format!("      r{} = 0;\n", d));
                 }
+            }
+            Callee::Runtime(Rt::PrintStr) => {
+                out.push_str(&format!("      console.log(__str(r{}));\n", args[0]));
+                if let Some(d) = dst { out.push_str(&format!("      r{} = 0;\n", d)); }
+            }
+            Callee::Runtime(Rt::StrLenBytes) => {
+                out.push_str(&format!("      r{} = Buffer.from(__str(r{}), \"utf8\").length;\n", dst.unwrap_or(0), args[0]));
+            }
+            Callee::Runtime(Rt::StrCharCount) => {
+                out.push_str(&format!("      r{} = [...__str(r{})].length;\n", dst.unwrap_or(0), args[0]));
+            }
+            Callee::Runtime(Rt::StrConcat) => {
+                out.push_str(&format!(
+                    "      {{ const __t = __str(r{}) + __str(r{}); const __h = __strNext++; __strs.set(__h, __t); r{} = __h; }}\n",
+                    args[0], args[1], dst.unwrap_or(0)
+                ));
+            }
+            Callee::Runtime(Rt::StrEq) => {
+                out.push_str(&format!("      r{} = (__str(r{}) === __str(r{})) ? 1 : 0;\n", dst.unwrap_or(0), args[0], args[1]));
+            }
+            Callee::Runtime(Rt::StrSlice) => {
+                out.push_str(&format!(
+                    "      {{ const __s = __str(r{}); const __a = r{} | 0, __b = r{} | 0; const __t = __s.slice(__a, __b); const __h = __strNext++; __strs.set(__h, __t); r{} = __h; }}\n",
+                    args[0], args[1], args[2], dst.unwrap_or(0)
+                ));
+            }
+            Callee::Runtime(Rt::StrToInt) => {
+                out.push_str(&format!("      r{} = (parseInt(__str(r{})) | 0) || 0;\n", dst.unwrap_or(0), args[0]));
+            }
+            Callee::Runtime(Rt::IntToStr) => {
+                out.push_str(&format!(
+                    "      {{ const __h = __strNext++; __strs.set(__h, String(r{} | 0)); r{} = __h; }}\n",
+                    args[0], dst.unwrap_or(0)
+                ));
             }
             Callee::Runtime(Rt::Alloc) => {
                 let a = args[0];

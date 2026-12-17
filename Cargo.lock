@@ -143,6 +143,7 @@ dependencies = [
  "easy-lang-backend-core",
  "easy-lang-clr-ir",
  "easy-lang-ir",
+ "easy-lang-mir",
 ]
 
 [[package]]

@@ -11,6 +11,7 @@ name = "easy_backend_clr"
 path = "src/lib.rs"
 
 [dependencies]
+easy-lang-mir = { version = "0.1.0", path = "../easy-lang-mir" }
 easy-lang-ir = { version = "0.1.0", path = "../easy-lang-ir" }
 easy-lang-backend-core = { version = "0.1.0", path = "../easy-lang-backend-core" }
 easy-lang-clr-ir = { version = "0.1.0", path = "../easy-lang-clr-ir" }

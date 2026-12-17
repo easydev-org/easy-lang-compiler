@@ -19,6 +19,7 @@
 #![allow(dead_code)]
 
 extern crate alloc;
+pub mod mir_js;
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -52,6 +53,16 @@ impl Backend for JsBackend {
         ].into_iter().collect()
     }
     fn compile(&self, program: &Program) -> Result<Vec<u8>, String> {
+        // MIR pipeline first; fall back to the legacy SSA->JS lowering for IR/ops the MIR layer
+        // does not yet cover.
+        if let Ok(m) = easy_lang_mir::lower_program(program) {
+            if easy_lang_mir::verify_program(&m).is_ok() {
+                let m = easy_lang_mir::optimize(m);
+                if let Ok(js) = mir_js::compile_js(&m) {
+                    return Ok(js);
+                }
+            }
+        }
         compile_js(program).map(|s| s.into_bytes())
     }
 }

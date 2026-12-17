@@ -153,6 +153,7 @@ dependencies = [
  "easy-lang-backend-core",
  "easy-lang-backends",
  "easy-lang-ir",
+ "easy-lang-mir",
 ]
 
 [[package]]
@@ -215,6 +216,7 @@ dependencies = [
  "demos-core",
  "easy-backend-beam",
  "easy-backend-clr",
+ "easy-backend-js",
  "easy-backend-jvm",
  "easy-elf",
  "easy-lang-abi",

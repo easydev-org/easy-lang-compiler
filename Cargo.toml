@@ -29,6 +29,7 @@ easy-lang-backends = { version = "0.1.0", path = "crates/easy-lang-backends" }
 easy-backend-jvm = { version = "0.1.0", path = "crates/easy-backend-jvm" }
 easy-backend-clr = { version = "0.1.0", path = "crates/easy-backend-clr" }
 easy-backend-beam = { version = "0.1.0", path = "crates/easy-backend-beam" }
+easy-backend-js = { version = "0.1.0", path = "crates/easy-backend-js" }
 easy-lang-backend-core = { version = "0.1.0", path = "crates/easy-lang-backend-core" }
 wasmi = { version = "2.0.6", default-features = false, features = ["validate", "libm", "auto-dispatch"] }
 

@@ -1,0 +1,234 @@
+//! **MIR -> JavaScript** backend.
+//!
+//! JS numbers are f64, so an `MTy::I32` value is kept in range with `|0` after arithmetic/comparison
+//! (matching int32 wraparound); i64 values use JS numbers too (exact up to 53 bits, the same
+//! documented subset the SSA->JS backend uses). Blocks are emitted as a `pc` switch so MIR block
+//! params/edges map directly. Memory (`Gep`/`Load`/`Store`) uses a `Uint8Array`/`Int32Array` arena;
+//! `Rt::PrintI64` is `console.log`.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use easy_lang_mir::ir::*;
+
+pub fn compile_js(p: &MProgram) -> Result<Vec<u8>, String> {
+    let s = lower_program(p)?;
+    Ok(s.into_bytes())
+}
+
+fn lower_program(p: &MProgram) -> Result<String, String> {
+    let mut out = String::new();
+    out.push_str("'use strict';\n");
+    // shared int32 arena + bump top for Alloc/Gep/Load/Store
+    let uses_mem = p.funcs.iter().any(|f| {
+        f.blocks.iter().any(|b| {
+            b.insts.iter().any(|i| {
+                matches!(
+                    i,
+                    MInst::Load { .. } | MInst::Store { .. } | MInst::Gep { .. }
+                        | MInst::Call { callee: Callee::Runtime(Rt::Alloc), .. }
+                )
+            })
+        })
+    });
+    if uses_mem {
+        out.push_str("const __arena = new Int32Array(16 * 1024 * 1024);\nlet __arenaTop = 0;\n");
+    }
+    for (fi, f) in p.funcs.iter().enumerate() {
+        out.push_str(&format!("function f{}({}) {{\n", fi, params_js(f)));
+        // locals
+        for r in 0..f.regs.len() {
+            out.push_str(&format!("  let r{} = 0;\n", r));
+        }
+        out.push_str("  let pc = 0;\n  for (;;) switch (pc) {\n");
+        for (bi, b) in f.blocks.iter().enumerate() {
+            out.push_str(&format!("    case {}: {{\n", bi));
+            for ins in &b.insts {
+                lower_inst(&mut out, ins, f, p)?;
+            }
+            match &b.term {
+                MTerm::Jmp { target, args } => {
+                    emit_edge(&mut out, f, *target, args);
+                    out.push_str(&format!("      pc = {}; break;\n", target));
+                }
+                MTerm::Br { cond, t, targs, f: fb, fargs } => {
+                    out.push_str(&format!("      if ((r{} | 0) !== 0) {{\n", cond));
+                    emit_edge_ind(&mut out, f, *t, targs, "        ");
+                    out.push_str(&format!("        pc = {};\n", t));
+                    out.push_str("      } else {\n");
+                    emit_edge_ind(&mut out, f, *fb, fargs, "        ");
+                    out.push_str(&format!("        pc = {};\n", fb));
+                    out.push_str("      }\n      break;\n");
+                }
+                MTerm::Ret { val } => {
+                    out.push_str(&format!("      return r{};\n", val));
+                }
+                MTerm::Unreachable => {
+                    out.push_str("      return 0;\n");
+                }
+            }
+            out.push_str("    }\n");
+        }
+        out.push_str("    default: return 0;\n  }\n}\n");
+    }
+    // entry
+    let e = &p.funcs[p.entry as usize];
+    let defargs: Vec<&str> = e
+        .param_tys
+        .iter()
+        .map(|t| if matches!(t, MTy::I32 | MTy::I8 | MTy::I16) { "0" } else { "0" })
+        .collect();
+    out.push_str(&format!("f{}({});\n", p.entry, defargs.join(", ")));
+    Ok(out)
+}
+
+fn params_js(f: &MFunc) -> String {
+    let n = f.param_tys.len();
+    let mut v = Vec::new();
+    for k in 0..n {
+        v.push(format!("p{}", k));
+    }
+    v.join(", ")
+}
+
+fn emit_edge(out: &mut String, f: &MFunc, target: BlockId, args: &[VReg]) {
+    emit_edge_ind(out, f, target, args, "      ");
+}
+
+fn emit_edge_ind(out: &mut String, f: &MFunc, target: BlockId, args: &[VReg], ind: &str) {
+    let tb = &f.blocks[target as usize];
+    // stage through temps to avoid clobbering when sources alias target params
+    for (k, &a) in args.iter().enumerate() {
+        out.push_str(&format!("{}let __t{} = r{};\n", ind, k, a));
+    }
+    for (k, &pr) in tb.params.iter().enumerate() {
+        if k < args.len() {
+            out.push_str(&format!("{}r{} = __t{};\n", ind, pr, k));
+        }
+    }
+}
+
+fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<(), String> {
+    let i32op = |op: MBin| -> &'static str {
+        match op {
+            MBin::Add => "+",
+            MBin::Sub => "-",
+            MBin::Mul => "*",
+            MBin::DivS | MBin::DivU => "/",
+            MBin::RemS | MBin::RemU => "%",
+            MBin::And => "&",
+            MBin::Or => "|",
+            MBin::Xor => "^",
+            MBin::Shl => "<<",
+            MBin::ShrS | MBin::ShrU => ">>",
+        }
+    };
+    let w = |r: VReg| f.regs.get(r as usize).copied().unwrap_or(MTy::I64);
+    let is32 = |r: VReg| matches!(w(r), MTy::I32 | MTy::I8 | MTy::I16);
+    match ins {
+        MInst::Const { dst, ty, val } => {
+            let v = match ty {
+                MTy::F64 | MTy::F32 => format!("{}", f64::from_bits(*val as u64)),
+                _ => format!("{}", val),
+            };
+            out.push_str(&format!("      r{} = {};\n", dst, v));
+        }
+        MInst::Copy { dst, src } => {
+            out.push_str(&format!("      r{} = r{};\n", dst, src));
+        }
+        MInst::UnOp { dst, op, ty, a } => match op {
+            MUn::Neg => out.push_str(&format!("      r{} = -r{};\n", dst, a)),
+            MUn::Not => out.push_str(&format!("      r{} = (r{} === 0) ? 1 : 0;\n", dst, a)),
+        },
+        MInst::Bin { dst, op, ty, a, b } => {
+            let opstr = i32op(*op);
+            let t32 = is32(*dst);
+            if t32 {
+                out.push_str(&format!("      r{} = ((r{} {} r{}) | 0);\n", dst, a, opstr, b));
+            } else {
+                out.push_str(&format!("      r{} = r{} {} r{};\n", dst, a, opstr, b));
+            }
+            let _ = ty;
+        }
+        MInst::Cmp { dst, pred, ty, a, b } => {
+            let op = match pred {
+                MCmp::Eq => "===",
+                MCmp::Ne => "!==",
+                MCmp::LtS | MCmp::LtU => "<",
+                MCmp::LeS | MCmp::LeU => "<=",
+                MCmp::GtS | MCmp::GtU => ">",
+                MCmp::GeS | MCmp::GeU => ">=",
+            };
+            if is32(*a) {
+                out.push_str(&format!(
+                    "      r{} = (((r{} | 0) {} (r{} | 0)) ? 1 : 0);\n",
+                    dst, a, op, b
+                ));
+            } else {
+                out.push_str(&format!("      r{} = ((r{} {} r{}) ? 1 : 0);\n", dst, a, op, b));
+            }
+            let _ = ty;
+        }
+        MInst::Cast { dst, to, src, .. } => {
+            let e = match to {
+                MTy::I32 | MTy::I8 | MTy::I16 => format!("(r{} | 0)", src),
+                MTy::F64 | MTy::F32 => format!("+r{}", src),
+                _ => format!("r{}", src),
+            };
+            out.push_str(&format!("      r{} = {};\n", dst, e));
+        }
+        MInst::Select { dst, cond, a, b, .. } => {
+            out.push_str(&format!(
+                "      r{} = ((r{} | 0) !== 0) ? r{} : r{};\n",
+                dst, cond, a, b
+            ));
+        }
+        MInst::Gep { dst, base, idx, scale } => {
+            out.push_str(&format!(
+                "      r{} = r{} + r{} * {};\n",
+                dst, base, idx, scale
+            ));
+        }
+        MInst::Load { dst, addr, .. } => {
+            out.push_str(&format!("      r{} = __arena[r{} >> 2];\n", dst, addr));
+        }
+        MInst::Store { addr, val, .. } => {
+            out.push_str(&format!("      __arena[r{} >> 2] = r{};\n", addr, val));
+        }
+        MInst::AddrOf { dst, .. } | MInst::FuncAddr { dst, .. } => {
+            out.push_str(&format!("      r{} = 0;\n", dst));
+        }
+        MInst::Call { dst, callee, args } => match callee {
+            Callee::Direct(fi) => {
+                let av: Vec<String> = args.iter().map(|a| format!("r{}", a)).collect();
+                let call = format!("f{}({})", fi, av.join(", "));
+                match dst {
+                    Some(d) => out.push_str(&format!("      r{} = {};\n", d, call)),
+                    None => out.push_str(&format!("      {};\n", call)),
+                }
+            }
+            Callee::Runtime(Rt::PrintI64) => {
+                let a = args[0];
+                let e = if is32(a) { format!("(r{} | 0)", a) } else { format!("r{}", a) };
+                out.push_str(&format!("      console.log({});\n", e));
+                if let Some(d) = dst {
+                    out.push_str(&format!("      r{} = 0;\n", d));
+                }
+            }
+            Callee::Runtime(Rt::Alloc) => {
+                let a = args[0];
+                out.push_str(&format!("      {{ let __t = (__arenaTop + 3) & ~3; __arenaTop = __t + r{}; r{} = __t; }}\n", a, dst.unwrap_or(0)));
+            }
+            other => {
+                return Err(format!(
+                    "mir-js: call {:?} not implemented in the minimal runtime (fallback)",
+                    other
+                ));
+            }
+        },
+        MInst::Safepoint { .. } => {}
+    }
+    let _ = p;
+    Ok(())
+}

@@ -233,10 +233,14 @@ fn lower_inst(
         I::Bin(r, op, a, b) => {
             let _ = f;
             let dst = *r as VReg;
-            // Destination/operand width: use the destination register's MIR type.
-            let ty = ty_of(*r, func);
-            // Values must be the destination width already (HIR inserted TruncI32 / as_i32 so the
-            // widths line up); if an operand has a different MIR type, cast it.
+            // Operand width: for a COMPARISON the operands are the *operand* width (the result is a
+            // Bool/I8). For arithmetic, the operand width is the destination's width (HIR inserts
+            // as_i32/TruncI32 so results line up).
+            let ty = if op.is_compare() {
+                ty_of(*a, func)
+            } else {
+                ty_of(*r, func)
+            };
             let a2 = coerce(func, out, *a as VReg, ty);
             let b2 = coerce(func, out, *b as VReg, ty);
             match op {

@@ -220,14 +220,25 @@ fn lower_single(f: &Func, fi: usize, arities: &[usize]) -> Result<BeamFun, Strin
 }
 
 /// Multi-block body: one wrapper `fN/arity` plus one function per block (`fN__bK/1`).
+///
+/// The block-to-block state tuple carries ONLY the registers that are live across a block edge
+/// (threaded into a successor / returned), not the whole register file. Threading every register
+/// made each loop/if iteration rebuild and re-extract a tuple of all `nregs` registers — the
+/// dominant cost in arithmetic-heavy code (a fib was ~9x slower than the JVM path). `live_across`
+/// is the set of registers that must survive a block boundary; everything else stays local.
 fn lower_multi(f: &Func, fi: usize, arities: &[usize]) -> Result<Vec<BeamFun>, String> {
     let nregs = f.types.len();
-    // The wrapper: fN(P..) -> fN__b0(State0).
+    // A register is "threaded" if it is needed by a block other than the one that defines it, or
+    // returned. Compute per-block live-out: registers used by a successor block (or the return)
+    // that are defined elsewhere, plus the successor's own params (which carry values forward).
+    let threaded = threaded_regs(f);
+
+    // The wrapper: fN(P..) -> fN__b0(State0) where State0 is the threaded subset, in reg order.
     let entry = &f.blocks[0];
     let wrapper_params: Vec<String> = entry.params.iter().enumerate().map(|(i, _)| format!("P{}", i)).collect();
     let mut st0: Vec<Form> = Vec::new();
-    for i in 0..nregs {
-        match entry.params.iter().position(|p| *p as usize == i) {
+    for &r in &threaded {
+        match entry.params.iter().position(|p| *p == r) {
             Some(k) => st0.push(Form::Var(format!("P{}", k))),
             None => st0.push(Form::Atom(String::from("undefined"))),
         }
@@ -242,30 +253,41 @@ fn lower_multi(f: &Func, fi: usize, arities: &[usize]) -> Result<Vec<BeamFun>, S
         }],
     };
 
+    // Position of each threaded register inside the state tuple.
+    let state_pos = |r: Reg| threaded.iter().position(|&x| x == r);
+
     let mut out = alloc::vec![wrapper];
     for (bi, b) in f.blocks.iter().enumerate() {
         let state = String::from("State");
         let mut val: BTreeMap<Reg, Form> = Default::default();
         let mut body: Vec<Form> = Vec::new();
         for ins in &b.insts {
-            lower_inst_into(&mut body, &mut val, ins, Some(&state), &f.types, arities)?;
+            lower_inst_into(&mut body, &mut val, ins, Some((&state, &threaded)), &f.types, arities)?;
         }
-        // Read a register: local value if known, else threaded out of the incoming state tuple.
+        // Read a register: local value if computed in this block; otherwise extract from the state
+        // tuple if it is threaded; otherwise it is dead/undefined here (0).
         let rd = |v: &BTreeMap<Reg, Form>, r: Reg| -> Form {
-            v.get(&r)
-                .cloned()
-                .unwrap_or_else(|| state_elem(&state, r))
+            if let Some(e) = v.get(&r) { return e.clone(); }
+            match state_pos(r) {
+                Some(idx) => state_elem_idx(&state, idx),
+                None => Form::Integer(0),
+            }
         };
-        // Build the successor state tuple: known values inline, everything else threaded.
+        // Build the successor state tuple (only the threaded registers), binding the target block's
+        // params from the edge arguments.
         let build_state = |v: &BTreeMap<Reg, Form>, args: &[Reg], target: &[Reg]| -> Vec<Form> {
-            let mut elems: Vec<Form> = Vec::with_capacity(nregs);
-            for i in 0..nregs {
-                if let Some(k) = target.iter().position(|t| *t as usize == i) {
-                    elems.push(rd(v, args[k]));
-                } else if let Some(e) = v.get(&(i as Reg)) {
+            let mut elems: Vec<Form> = Vec::with_capacity(threaded.len());
+            for &r in &threaded {
+                if let Some(k) = target.iter().position(|t| *t == r) {
+                    if k < args.len() { elems.push(rd(v, args[k])); }
+                    else if let Some(e) = v.get(&r) { elems.push(e.clone()); }
+                    else { elems.push(Form::Integer(0)); }
+                } else if let Some(e) = v.get(&r) {
                     elems.push(e.clone());
+                } else if let Some(idx) = state_pos(r) {
+                    elems.push(state_elem_idx(&state, idx));
                 } else {
-                    elems.push(state_elem(&state, i as Reg));
+                    elems.push(Form::Integer(0));
                 }
             }
             elems
@@ -312,6 +334,42 @@ fn lower_multi(f: &Func, fi: usize, arities: &[usize]) -> Result<Vec<BeamFun>, S
         });
     }
     Ok(out)
+}
+
+/// Registers that must be threaded across block boundaries: block params (values carried along an
+/// edge), plus any register used in a block other than the one that defines it (or returned). A
+/// register used only within its defining block stays local and never enters the state tuple.
+fn threaded_regs(f: &Func) -> Vec<Reg> {
+    use alloc::collections::BTreeSet;
+    let nregs = f.types.len() as Reg;
+    // def_block[r] = the block that defines r (params belong to their block).
+    let mut def_block: alloc::vec::Vec<Option<usize>> = alloc::vec![None; nregs as usize];
+    for (bi, b) in f.blocks.iter().enumerate() {
+        for &p in &b.params { def_block[p as usize] = Some(bi); }
+        for ins in &b.insts {
+            if let Some(d) = ins.dst() { def_block[d as usize] = Some(bi); }
+        }
+    }
+    let mut threaded: BTreeSet<Reg> = BTreeSet::new();
+    // Every block param must cross its incoming edge.
+    for b in &f.blocks { for &p in &b.params { threaded.insert(p); } }
+    // Any register used in a block whose value is defined in another block (or never, but is a
+    // param) must be threaded. Returned registers likewise.
+    for (bi, b) in f.blocks.iter().enumerate() {
+        for ins in &b.insts {
+            for u in ins.uses() {
+                match def_block[u as usize] {
+                    Some(db) if db != bi => { threaded.insert(u); }
+                    None => { threaded.insert(u); }
+                    _ => {}
+                }
+            }
+        }
+        if let Term::Ret(r) = &b.term {
+            if def_block[*r as usize].map(|db| db != bi).unwrap_or(true) { threaded.insert(*r); }
+        }
+    }
+    threaded.into_iter().collect()
 }
 
 /// `set_nth/3` — immutable list index-assign (1-based):
@@ -529,6 +587,15 @@ fn block_fn(fi: usize, bi: usize) -> String {
     format!("f{}__b{}", fi, bi)
 }
 
+/// `element(Index1Based, State)` for a threaded register at 0-based position `idx`.
+fn state_elem_idx(state: &str, idx: usize) -> Form {
+    Form::CallRemote(
+        String::from("erlang"),
+        String::from("element"),
+        alloc::vec![Form::Integer(idx as i64 + 1), Form::Var(String::from(state))],
+    )
+}
+
 fn state_elem(state: &str, r: Reg) -> Form {
     Form::CallRemote(
         String::from("erlang"),
@@ -542,17 +609,21 @@ fn lower_inst_into(
     body: &mut Vec<Form>,
     val: &mut BTreeMap<Reg, Form>,
     ins: &Inst,
-    state: Option<&str>,
+    state: Option<(&str, &[Reg])>,
     types: &[easy_lang_ir::Ty],
     arities: &[usize],
 ) -> Result<(), String> {
     // Reading a register falls back to the threaded state tuple when the value was produced in a
-    // predecessor block (multi-block mode).
+    // predecessor block (multi-block mode). The tuple holds only the threaded subset, so map the
+    // register to its position there (not the raw register number).
     let rd = |v: &BTreeMap<Reg, Form>, r: Reg| -> Result<Form, String> {
         match v.get(&r) {
             Some(e) => Ok(e.clone()),
             None => match state {
-                Some(st) => Ok(state_elem(st, r)),
+                Some((st, order)) => match order.iter().position(|&x| x == r) {
+                    Some(idx) => Ok(state_elem_idx(st, idx)),
+                    None => Err(format!("ssa-beam: register {} used before definition (not threaded)", r)),
+                },
                 None => Err(format!("ssa-beam: register {} used before definition", r)),
             },
         }

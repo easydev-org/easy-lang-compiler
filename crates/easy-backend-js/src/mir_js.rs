@@ -41,6 +41,12 @@ fn lower_program(p: &MProgram) -> Result<String, String> {
         for r in 0..f.regs.len() {
             out.push_str(&format!("  let r{} = 0;\n", r));
         }
+        // entry block params receive the JS function arguments
+        if let Some(b0) = f.blocks.first() {
+            for (k, &pr) in b0.params.iter().enumerate() {
+                out.push_str(&format!("  r{} = p{};\n", pr, k));
+            }
+        }
         out.push_str("  let pc = 0;\n  for (;;) switch (pc) {\n");
         for (bi, b) in f.blocks.iter().enumerate() {
             out.push_str(&format!("    case {}: {{\n", bi));

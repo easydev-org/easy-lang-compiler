@@ -32,6 +32,10 @@ fn cty(t: MTy) -> MTy {
     }
 }
 
+pub fn lower_to_jvm_mir(p: &MProgram) -> Result<JvmClass, String> {
+    lower_program(p)
+}
+
 fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
     let mut methods: Vec<JvmMethod> = Vec::new();
     for (fi, f) in p.funcs.iter().enumerate() {

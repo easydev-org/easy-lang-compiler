@@ -1444,6 +1444,16 @@ impl SsaWasmBackend {
         if !ssa_wasm_supported(program) {
             return Err("ssa-wasm32: program uses constructs outside the wasm subset".into());
         }
+        // MIR pipeline first (HIR -> MIR -> verify -> optimize -> MIR->wasm); the legacy direct
+        // SSA->wasm lowering remains only as a fallback for IR outside the MIR wasm subset.
+        if let Ok(m) = easy_lang_mir::lower_program(program) {
+            if easy_lang_mir::verify_program(&m).is_ok() {
+                let m = easy_lang_mir::optimize(m);
+                if let Ok(w) = crate::mir_wasm::compile_wasm(&m) {
+                    return Ok(w);
+                }
+            }
+        }
         build_module(program)
     }
 }

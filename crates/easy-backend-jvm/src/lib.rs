@@ -105,6 +105,20 @@ pub fn ssa_jvm_supported(p: &Program) -> bool {
 /// Lower a whole program to a single JVM class. Function `fN` is a static method returning `long`;
 /// `main([Ljava/lang/String;)V` calls `f0` and discards its result.
 pub fn lower_to_jvm(p0: &Program) -> Result<JvmClass, String> {
+    // MIR pipeline first; fall back to the legacy direct SSA lowering for IR the MIR layer
+    // does not yet cover.
+    if let Ok(m) = easy_lang_mir::lower_program(p0) {
+        if easy_lang_mir::verify_program(&m).is_ok() {
+            let m = easy_lang_mir::optimize(m);
+            if let Ok(r) = mir_jvm::lower_to_jvm_mir(&m) {
+                return Ok(r);
+            }
+        }
+    }
+    lower_to_jvm_legacy(p0)
+}
+
+pub fn lower_to_jvm_legacy(p0: &Program) -> Result<JvmClass, String> {
     // Resolve CallExtern by name to a direct Call (link-time name resolution).
     let mut p_owned = p0.clone();
     for f in &mut p_owned.funcs { for b in &mut f.blocks { for ins in &mut b.insts {
@@ -303,6 +317,7 @@ pub fn lower_to_jvm(p0: &Program) -> Result<JvmClass, String> {
         methods,
     })
 }
+
 
 
 /// `public run()V` — the virtual-thread entry point. Dispatches on the packed `t_fidx` to the
@@ -1846,7 +1861,7 @@ mod tests {
             funcs: alloc::vec![f],
             ..Default::default()
         };
-        let class = lower_to_jvm(&p).expect("lower");
+        let class = lower_to_jvm_legacy(&p).expect("lower");
         let j = class.to_jasmin();
         assert!(j.contains(".class public EasyProgram"));
         assert!(j.contains("ldc2_w 42"), "assembly:\n{}", j);
@@ -1866,7 +1881,7 @@ mod tests {
           let five = b.const_i64(5); let r = b.apply(clo, &[five]); b.print(r);
           let z = b.const_i64(0); b.ret(z); pb.add(b.finish()); }
         let p = pb.build().unwrap();
-        let class = lower_to_jvm(&p).expect("lower");
+        let class = lower_to_jvm_legacy(&p).expect("lower");
         let j = class.to_jasmin();
         // captures array + caps dispatch present
         assert!(j.contains("newarray long"), "assembly:\n{j}");
@@ -1885,7 +1900,7 @@ mod tests {
         let sum=b.bin(BinOp::Add,ga,v2); b.print(sum);
         let z=b.const_i64(0); b.ret(z); pb.add(b.finish());
         let p=pb.build().unwrap();
-        let j=lower_to_jvm(&p).expect("lower").to_jasmin();
+        let j=lower_to_jvm_legacy(&p).expect("lower").to_jasmin();
         assert!(j.contains("new java/util/HashMap"), "assembly:\n{j}");
         assert!(j.contains("java/util/HashMap/put"), "assembly:\n{j}");
         assert!(j.contains("java/util/HashMap/get"), "assembly:\n{j}");
@@ -1905,7 +1920,7 @@ mod locals_tests {
         let g = b.local_get(base, i0); b.print(g);
         let z = b.const_i64(0); b.ret(z); pb.add(b.finish());
         let p = pb.build().unwrap();
-        let j = lower_to_jvm(&p).expect("lower").to_jasmin();
+        let j = lower_to_jvm_legacy(&p).expect("lower").to_jasmin();
         assert!(j.contains("newarray long"), "{j}");
         assert!(j.contains("laload"), "{j}");
         assert!(j.contains("lastore"), "{j}");
@@ -1925,7 +1940,7 @@ mod messaging_tests {
         let g = b.recv_tag(tag); b.print(g);
         let z = b.const_i64(0); b.ret(z); pb.add(b.finish());
         let p = pb.build().unwrap();
-        let out = lower_to_jvm(&p).map(|c| c.to_jasmin()).expect("lower");
+        let out = lower_to_jvm_legacy(&p).map(|c| c.to_jasmin()).expect("lower");
         assert!(out.contains("mailbox"), "{out}");
     }
 }
@@ -1944,7 +1959,7 @@ mod mem_tests {
         let one = b.const_i64(1); let old = b.atomic_op(AtomicOp::Add, &[base, one]); b.print(old);
         let z = b.const_i64(0); b.ret(z); pb.add(b.finish());
         let p = pb.build().unwrap();
-        let out = lower_to_jvm(&p).map(|c| c.to_jasmin()).expect("lower");
+        let out = lower_to_jvm_legacy(&p).map(|c| c.to_jasmin()).expect("lower");
         assert!(out.contains("heap"), "{out}");
     }
 }
@@ -1971,7 +1986,7 @@ mod gen_tests {
           ).unwrap();
           let z = b.const_i64(0); b.ret(z); pb.add(b.finish()); }
         let p = pb.build().unwrap();
-        let out = lower_to_jvm(&p).map(|c| c.to_jasmin()).expect("lower");
+        let out = lower_to_jvm_legacy(&p).map(|c| c.to_jasmin()).expect("lower");
         assert!(out.contains("gen_push"), "{out}");
     }
 }

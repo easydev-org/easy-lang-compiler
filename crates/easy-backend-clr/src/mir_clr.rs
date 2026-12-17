@@ -29,6 +29,10 @@ fn clr_ty(t: MTy) -> &'static str {
     }
 }
 
+pub fn lower_to_clr_mir(p: &MProgram) -> Result<ClrAssembly, String> {
+    lower_program(p)
+}
+
 fn lower_program(p: &MProgram) -> Result<ClrAssembly, String> {
     let mut methods: Vec<ClrMethod> = Vec::new();
     for (fi, f) in p.funcs.iter().enumerate() {

@@ -92,6 +92,20 @@ fn vname(r: Reg) -> String {
 /// Lower the program to a BEAM module. `fN` are functions over integers; `main/0` is exported and
 /// prints its result via `erlang:display/1` for parity with the other backends' `Print`.
 pub fn lower_to_beam(p0: &Program) -> Result<BeamModule, String> {
+    // MIR pipeline first; fall back to the legacy direct SSA lowering for IR the MIR layer
+    // does not yet cover.
+    if let Ok(m) = easy_lang_mir::lower_program(p0) {
+        if easy_lang_mir::verify_program(&m).is_ok() {
+            let m = easy_lang_mir::optimize(m);
+            if let Ok(r) = mir_beam::lower_to_beam_mir(&m) {
+                return Ok(r);
+            }
+        }
+    }
+    lower_to_beam_legacy(p0)
+}
+
+pub fn lower_to_beam_legacy(p0: &Program) -> Result<BeamModule, String> {
     // Resolve CallExtern by name to a direct Call (link-time name resolution).
     let mut p_owned = p0.clone();
     for f in &mut p_owned.funcs { for b in &mut f.blocks { for ins in &mut b.insts {
@@ -181,6 +195,7 @@ pub fn lower_to_beam(p0: &Program) -> Result<BeamModule, String> {
         funcs,
     })
 }
+
 
 /// Lower one IR function to one or more BEAM functions.
 ///
@@ -1435,7 +1450,7 @@ mod tests {
           let five = b.const_i64(5); let r = b.apply(clo, &[five]); b.print(r);
           let z = b.const_i64(0); b.ret(z); pb.add(b.finish()); }
         let p = pb.build().unwrap();
-        let m = lower_to_beam(&p).expect("lower");
+        let m = lower_to_beam_legacy(&p).expect("lower");
         let t = m.to_abstract_text();
         // a capturing closure is a tuple {fidx, cap}; the call prepends the cap.
         assert!(t.contains("{tuple,1,[{integer,1,1},{integer,1,10}]}") || t.contains("{tuple,1,[{integer,1,"), "forms:\n{t}");
@@ -1458,7 +1473,7 @@ mod dict_tests {
         let sum=b.bin(easy_lang_ir::BinOp::Add,ga,v2); b.print(sum);
         let z=b.const_i64(0); b.ret(z); pb.add(b.finish());
         let p=pb.build().unwrap();
-        let t=lower_to_beam(&p).expect("lower").to_abstract_text();
+        let t=lower_to_beam_legacy(&p).expect("lower").to_abstract_text();
         assert!(t.contains("maps,1,{atom,1,put}") || t.contains("maps"), "forms:\n{t}");
     }
 }
@@ -1476,7 +1491,7 @@ mod locals_tests {
         let g = b.local_get(base, i0); b.print(g);
         let z = b.const_i64(0); b.ret(z); pb.add(b.finish());
         let p = pb.build().unwrap();
-        let t = lower_to_beam(&p).expect("lower").to_abstract_text();
+        let t = lower_to_beam_legacy(&p).expect("lower").to_abstract_text();
         assert!(t.contains("make_tuple"), "{t}");
         assert!(t.contains("setelement") && t.contains("element"), "{t}");
     }
@@ -1495,7 +1510,7 @@ mod messaging_tests {
         let g = b.recv_tag(tag); b.print(g);
         let z = b.const_i64(0); b.ret(z); pb.add(b.finish());
         let p = pb.build().unwrap();
-        let out = lower_to_beam(&p).map(|m| m.to_abstract_text()).expect("lower");
+        let out = lower_to_beam_legacy(&p).map(|m| m.to_abstract_text()).expect("lower");
         assert!(out.contains("recv_tag"), "{out}");
     }
 }
@@ -1514,7 +1529,7 @@ mod mem_tests {
         let one = b.const_i64(1); let old = b.atomic_op(AtomicOp::Add, &[base, one]); b.print(old);
         let z = b.const_i64(0); b.ret(z); pb.add(b.finish());
         let p = pb.build().unwrap();
-        let out = lower_to_beam(&p).map(|m| m.to_abstract_text()).expect("lower");
+        let out = lower_to_beam_legacy(&p).map(|m| m.to_abstract_text()).expect("lower");
         assert!(out.contains("heap_store"), "{out}");
     }
 }
@@ -1541,7 +1556,7 @@ mod gen_tests {
           ).unwrap();
           let z = b.const_i64(0); b.ret(z); pb.add(b.finish()); }
         let p = pb.build().unwrap();
-        let out = lower_to_beam(&p).map(|m| m.to_abstract_text()).expect("lower");
+        let out = lower_to_beam_legacy(&p).map(|m| m.to_abstract_text()).expect("lower");
         assert!(out.contains("gen_step"), "{out}");
     }
 }

@@ -19,6 +19,10 @@ pub fn compile_beam(p: &MProgram) -> Result<Vec<u8>, String> {
     Ok(m.to_abstract_text().into_bytes())
 }
 
+pub fn lower_to_beam_mir(p: &MProgram) -> Result<BeamModule, String> {
+    lower_program(p)
+}
+
 fn lower_program(p: &MProgram) -> Result<BeamModule, String> {
     let mut funcs: Vec<BeamFun> = Vec::new();
     for (fi, f) in p.funcs.iter().enumerate() {
@@ -373,8 +377,11 @@ fn lower_inst(
                 if let Some(d) = dst { val.insert(*d, Form::Var(res)); }
             }
             Callee::Runtime(Rt::PrintStr) => {
+                // print a string followed by a newline (io:format ~s~n, matching the legacy
+                // BEAM backend; erlang:display would quote the string as "abcd").
                 let e = get(val, args[0]);
-                body.push(Form::CallRemote(String::from("erlang"), String::from("display"), alloc::vec![e]));
+                body.push(Form::CallRemote(String::from("io"), String::from("format"),
+                    alloc::vec![Form::Str(String::from("~s~n")), Form::List(alloc::vec![e])]));
                 if let Some(d) = dst { val.insert(*d, Form::Integer(0)); }
             }
             Callee::Runtime(Rt::StrLenBytes) => {

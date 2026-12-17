@@ -123,6 +123,20 @@ fn local_name(r: Reg) -> String {
 
 /// Lower a program to a CLR assembly. `fN` are static methods over int64; `Main` is the entry.
 pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
+    // MIR pipeline first; fall back to the legacy direct SSA lowering for IR the MIR layer
+    // does not yet cover.
+    if let Ok(m) = easy_lang_mir::lower_program(p0) {
+        if easy_lang_mir::verify_program(&m).is_ok() {
+            let m = easy_lang_mir::optimize(m);
+            if let Ok(r) = mir_clr::lower_to_clr_mir(&m) {
+                return Ok(r);
+            }
+        }
+    }
+    lower_to_clr_legacy(p0)
+}
+
+pub fn lower_to_clr_legacy(p0: &Program) -> Result<ClrAssembly, String> {
     // Resolve CallExtern by name to a direct Call (link-time name resolution).
     let mut p_owned = p0.clone();
     for f in &mut p_owned.funcs { for b in &mut f.blocks { for ins in &mut b.insts {
@@ -298,6 +312,7 @@ pub fn lower_to_clr(p0: &Program) -> Result<ClrAssembly, String> {
         methods,
     })
 }
+
 
 /// `void .ctor()` — the default instance constructor the task objects need.
 fn clr_task_ctor() -> ClrMethod {
@@ -1517,7 +1532,7 @@ mod tests {
           let five = b.const_i64(5); let r = b.apply(clo, &[five]); b.print(r);
           let z = b.const_i64(0); b.ret(z); pb.add(b.finish()); }
         let p = pb.build().unwrap();
-        let asm = lower_to_clr(&p).expect("lower");
+        let asm = lower_to_clr_legacy(&p).expect("lower");
         let il = asm.to_il();
         assert!(il.contains("newarr int64"), "il:\n{il}");
         assert!(il.contains("::f1(int64, int64)"), "il:\n{il}");
@@ -1539,7 +1554,7 @@ mod dict_tests {
         let sum=b.bin(easy_lang_ir::BinOp::Add,ga,v2); b.print(sum);
         let z=b.const_i64(0); b.ret(z); pb.add(b.finish());
         let p=pb.build().unwrap();
-        let il=lower_to_clr(&p).expect("lower").to_il();
+        let il=lower_to_clr_legacy(&p).expect("lower").to_il();
         assert!(il.contains("Hashtable"), "il:\n{il}");
         assert!(il.contains("::Add(object, object)"), "il:\n{il}");
     }
@@ -1558,7 +1573,7 @@ mod locals_tests {
         let g = b.local_get(base, i0); b.print(g);
         let z = b.const_i64(0); b.ret(z); pb.add(b.finish());
         let p = pb.build().unwrap();
-        let il = lower_to_clr(&p).expect("lower").to_il();
+        let il = lower_to_clr_legacy(&p).expect("lower").to_il();
         assert!(il.contains("newarr int64"), "{il}");
         assert!(il.contains("ldelem.i8"), "{il}");
         assert!(il.contains("stelem.i8"), "{il}");
@@ -1578,7 +1593,7 @@ mod messaging_tests {
         let g = b.recv_tag(tag); b.print(g);
         let z = b.const_i64(0); b.ret(z); pb.add(b.finish());
         let p = pb.build().unwrap();
-        let out = lower_to_clr(&p).map(|c| c.to_il()).expect("lower");
+        let out = lower_to_clr_legacy(&p).map(|c| c.to_il()).expect("lower");
         assert!(out.contains("ArrayList"), "{out}");
     }
 }
@@ -1597,7 +1612,7 @@ mod mem_tests {
         let one = b.const_i64(1); let old = b.atomic_op(AtomicOp::Add, &[base, one]); b.print(old);
         let z = b.const_i64(0); b.ret(z); pb.add(b.finish());
         let p = pb.build().unwrap();
-        let out = lower_to_clr(&p).map(|c| c.to_il()).expect("lower");
+        let out = lower_to_clr_legacy(&p).map(|c| c.to_il()).expect("lower");
         assert!(out.contains("heap"), "{out}");
     }
 }
@@ -1624,7 +1639,7 @@ mod gen_tests {
           ).unwrap();
           let z = b.const_i64(0); b.ret(z); pb.add(b.finish()); }
         let p = pb.build().unwrap();
-        let out = lower_to_clr(&p).map(|c| c.to_il()).expect("lower");
+        let out = lower_to_clr_legacy(&p).map(|c| c.to_il()).expect("lower");
         assert!(out.contains("gen_push"), "{out}");
     }
 }

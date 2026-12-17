@@ -311,8 +311,19 @@ fn lower_inst(
             let ta = f.types.get(*a as usize).copied();
             let tb = f.types.get(*b as usize).copied();
             if ta == Some(hir::Ty::Str) || tb == Some(hir::Ty::Str) {
-                let av = as_i64(func, out, *a);
-                let bv = as_i64(func, out, *b);
+                // string + int: coerce the non-string side to a string handle first (auto-toString,
+                // matching the legacy backends and the interpreter).
+                let to_str = |func: &mut MFunc, out: &mut Vec<MInst>, x: hir::Reg, t: Option<hir::Ty>| -> VReg {
+                    let v = as_i64(func, out, x);
+                    if t == Some(hir::Ty::Str) {
+                        return v;
+                    }
+                    let s = func.new_reg(MTy::I64);
+                    out.push(MInst::Call { dst: Some(s), callee: Callee::Runtime(Rt::IntToStr), args: alloc::vec![v] });
+                    s
+                };
+                let av = to_str(func, out, *a, ta);
+                let bv = to_str(func, out, *b, tb);
                 match op {
                     hir::BinOp::Add => {
                         let tmp = func.new_reg(MTy::I64);
@@ -1344,11 +1355,14 @@ fn lower_collop(
             out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::DictRemove), args: alloc::vec![dd, k] });
         }
         C::Len => {
+            // `Len` is polymorphic over strings, lists and dicts. The operand's HIR type decides
+            // the string case (a string handle is a raw pointer, not a list header); lists and
+            // dicts share the tagged polymorphic collection layout (see rtlib's `dict_len`).
+            let is_str = matches!(f.types.get(args[0] as usize), Some(hir::Ty::Str));
             let c = a64(func, out, args[0]);
             let d = a64(func, out, r);
-            // Len does not know list-vs-dict; HIR's list register is usually a list. Use ListLen;
-            // for a dict it is wrong but indistinguishable at this layer without type info.
-            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::ListLen), args: alloc::vec![c] });
+            let rt = if is_str { Rt::StrLenBytes } else { Rt::ListLen };
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(rt), args: alloc::vec![c] });
         }
         C::Slice => {
             let s = a64(func, out, args[0]);

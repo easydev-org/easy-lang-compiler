@@ -67,10 +67,32 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
     entry.code.push(JOp::Return);
     methods.push(entry);
 
+    let uses_mem = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
+        MInst::Call { callee: Callee::Runtime(Rt::Alloc), .. } | MInst::Load { .. } | MInst::Store { .. }))));
+    let mut static_fields: Vec<(String, String)> = Vec::new();
+    if uses_mem {
+        static_fields.push((String::from("arena"), String::from("[I")));
+        static_fields.push((String::from("arenaTop"), String::from("J")));
+        // <clinit>: arena = new int[16M] (64 MiB); arenaTop = 0
+        let mut cc: Vec<JOp> = Vec::new();
+        cc.push(JOp::Const(16 * 1024 * 1024)); cc.push(JOp::L2I); cc.push(JOp::NewArrayInt);
+        cc.push(JOp::PutStatic(String::from(CLASS), String::from("arena"), String::from("[I")));
+        cc.push(JOp::Const(0));
+        cc.push(JOp::PutStatic(String::from(CLASS), String::from("arenaTop"), String::from("J")));
+        cc.push(JOp::Return);
+        methods.push(JvmMethod {
+            name: String::from("<clinit>"),
+            desc: String::from("()V"),
+            is_static: true,
+            max_locals: 1,
+            max_stack: 4,
+            code: cc,
+        });
+    }
     Ok(JvmClass {
         name: String::from(CLASS),
         super_name: String::from("java/lang/Object"),
-        static_fields: Vec::new(),
+        static_fields,
         interfaces: Vec::new(),
         instance_fields: Vec::new(),
         methods,
@@ -243,22 +265,52 @@ fn emit_edge_copies(
         scratch.push(base);
         base += 2;
     }
-    // 1) copy sources into scratch (as their own width)
-    for (k, &a) in args.iter().enumerate() {
-        match rty[a as usize] {
-            MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::ILoad(sl(a))); code.push(JOp::I2L); code.push(JOp::Store(scratch[k])); }
-            MTy::F64 | MTy::F32 => { code.push(JOp::DLoad(sl(a))); code.push(JOp::DStore(scratch[k])); }
-            _ => { code.push(JOp::Load(sl(a))); code.push(JOp::Store(scratch[k])); }
-        }
-    }
-    // 2) store scratch into target params with width conversion
+    // Determine which params actually need a copy (skip when the incoming value already lives
+    // in the target param register) and whether any source is itself a target param (cycle →
+    // must stage through scratch to avoid clobbering).
+    let mut need: Vec<usize> = Vec::new();
     for (k, &pr) in tb.params.iter().enumerate() {
         if k >= args.len() { continue; }
+        if args[k] != pr {
+            need.push(k);
+        }
+    }
+    if need.is_empty() {
+        return;
+    }
+    let is_param = |r: VReg| tb.params.iter().any(|&p| p == r);
+    let has_cycle = need.iter().any(|&k| is_param(args[k]));
+    if !has_cycle {
+        // Direct copies (no aliasing): safe in any order.
+        for &k in &need {
+            let a = args[k];
+            let pr = tb.params[k];
+            match (rty[a as usize], rty[pr as usize]) {
+                (MTy::I32 | MTy::I8 | MTy::I16, MTy::I32 | MTy::I8 | MTy::I16) => { code.push(JOp::ILoad(sl(a))); code.push(JOp::IStore(sl(pr))); }
+                (MTy::I32 | MTy::I8 | MTy::I16, _) => { code.push(JOp::ILoad(sl(a))); code.push(JOp::I2L); code.push(JOp::Store(sl(pr))); }
+                (_, MTy::I32 | MTy::I8 | MTy::I16) => { code.push(JOp::Load(sl(a))); code.push(JOp::L2I); code.push(JOp::IStore(sl(pr))); }
+                (MTy::F64 | MTy::F32, MTy::F64 | MTy::F32) => { code.push(JOp::DLoad(sl(a))); code.push(JOp::DStore(sl(pr))); }
+                _ => { code.push(JOp::Load(sl(a))); code.push(JOp::Store(sl(pr))); }
+            }
+        }
+        return;
+    }
+    // Cyclic: stage every needed source into scratch first, then store.
+    for (si, &k) in need.iter().enumerate() {
+        let a = args[k];
+        match rty[a as usize] {
+            MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::ILoad(sl(a))); code.push(JOp::I2L); code.push(JOp::Store(scratch[si])); }
+            MTy::F64 | MTy::F32 => { code.push(JOp::DLoad(sl(a))); code.push(JOp::DStore(scratch[si])); }
+            _ => { code.push(JOp::Load(sl(a))); code.push(JOp::Store(scratch[si])); }
+        }
+    }
+    for (si, &k) in need.iter().enumerate() {
+        let pr = tb.params[k];
         let want = rty[pr as usize];
         match want {
-            MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::Load(scratch[k])); code.push(JOp::L2I); code.push(JOp::IStore(sl(pr))); }
-            MTy::F64 | MTy::F32 => { code.push(JOp::DLoad(scratch[k])); code.push(JOp::DStore(sl(pr))); }
-            _ => { code.push(JOp::Load(scratch[k])); code.push(JOp::Store(sl(pr))); }
+            MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::Load(scratch[si])); code.push(JOp::L2I); code.push(JOp::IStore(sl(pr))); }
+            MTy::F64 | MTy::F32 => { code.push(JOp::DLoad(scratch[si])); code.push(JOp::DStore(sl(pr))); }
+            _ => { code.push(JOp::Load(scratch[si])); code.push(JOp::Store(sl(pr))); }
         }
     }
     let _ = fresh;
@@ -406,13 +458,32 @@ fn lower_inst(
             code.push(JOp::Store(sl(*dst)));
         }
         MInst::Load { dst, ty, addr } => {
-            // Model: a pointer is a byte offset into a global `byte[]` arena (`EasyProgram::arena`
-            // is not declared here; instead we address a per-program long[]). For the minimal
-            // integer path this is replaced by a runtime helper call. → unsupported here.
-            let _ = (dst, ty, addr, p);
-            return Err(String::from("mir-jvm: Load not yet implemented (fallback)"));
+            // Load from the int[] arena at byte offset `addr` (arena index = addr >> 2).
+            if !matches!(cty(*ty), MTy::I32 | MTy::I8 | MTy::I16) {
+                return Err(String::from("mir-jvm: Load only supports 32-bit elements (fallback)"));
+            }
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("arena"), String::from("[I")));
+            code.push(JOp::Load(sl(*addr)));
+            code.push(JOp::Const(2)); code.push(JOp::L2I); code.push(JOp::LShr); code.push(JOp::L2I);
+            code.push(JOp::IALoad);
+            match rty[*dst as usize] {
+                MTy::I32 | MTy::I8 | MTy::I16 => code.push(JOp::IStore(sl(*dst))),
+                _ => { code.push(JOp::I2L); code.push(JOp::Store(sl(*dst))); }
+            }
         }
-        MInst::Store { .. } => return Err(String::from("mir-jvm: Store not yet implemented (fallback)")),
+        MInst::Store { ty, addr, val } => {
+            if !matches!(cty(*ty), MTy::I32 | MTy::I8 | MTy::I16) {
+                return Err(String::from("mir-jvm: Store only supports 32-bit elements (fallback)"));
+            }
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("arena"), String::from("[I")));
+            code.push(JOp::Load(sl(*addr)));
+            code.push(JOp::Const(2)); code.push(JOp::L2I); code.push(JOp::LShr); code.push(JOp::L2I);
+            match rty[*val as usize] {
+                MTy::I32 | MTy::I8 | MTy::I16 => code.push(JOp::ILoad(sl(*val))),
+                _ => { code.push(JOp::Load(sl(*val))); code.push(JOp::L2I); }
+            }
+            code.push(JOp::IAStore);
+        }
         MInst::AddrOf { dst, global } => {
             let _ = (dst, global);
             return Err(String::from("mir-jvm: globals not yet implemented (fallback)"));
@@ -516,6 +587,28 @@ fn lower_rt(
             load_as_long(code, args[0], rty, sl);
             code.push(JOp::InvokeStatic(String::from("java/lang/String"), String::from("valueOf"), String::from("(J)Ljava/lang/String;")));
             code.push(JOp::InvokeVirtual(String::from("java/io/PrintStream"), String::from("println"), String::from("(Ljava/lang/String;)V")));
+            Ok(())
+        }
+        Rt::Alloc => {
+            // top = (arenaTop + 3) & ~3 ; arenaTop = top + size ; return top
+            // stack: [top]
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("arenaTop"), String::from("J")));
+            code.push(JOp::Const(3)); code.push(JOp::LAdd);
+            code.push(JOp::Const(-4)); code.push(JOp::LAnd);
+            // dup top (long = 2 slots; JOp::Dup is dup2)
+            code.push(JOp::Dup);
+            load_as_long(code, args[0], rty, sl);
+            code.push(JOp::LAdd);
+            code.push(JOp::PutStatic(String::from(CLASS), String::from("arenaTop"), String::from("J")));
+            // stack: [top]
+            if let Some(d) = dst {
+                match rty[*d as usize] {
+                    MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::L2I); code.push(JOp::IStore(sl(*d))); }
+                    _ => code.push(JOp::Store(sl(*d))),
+                }
+            } else {
+                code.push(JOp::Pop);
+            }
             Ok(())
         }
         other => Err(format!("mir-jvm: runtime {:?} not implemented yet (fallback)", other)),

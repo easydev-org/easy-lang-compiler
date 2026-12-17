@@ -24,6 +24,7 @@ pub fn optimize_func(f: &mut MFunc) {
         let mut changed = false;
         changed |= fold_consts(f);
         changed |= propagate_copies(f);
+        changed |= coalesce_phis(f);
         changed |= simplify_branches(f);
         changed |= dce(f);
         if !changed {
@@ -301,5 +302,146 @@ mod tests {
         f.blocks[0].term = MTerm::Ret { val: z };
         optimize_func(&mut f);
         assert!(!f.blocks[0].insts.iter().any(|i| matches!(i, MInst::Bin { .. })), "dead mul should be removed");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Phi / edge coalescing (mirror of the HIR pass): a block with a single predecessor whose edge
+// passes register `v` to param `r` (non-entry, v != r, v defined in the predecessor or is a
+// predecessor param not itself removed) is renamed `r -> v` everywhere, and the param+arg dropped.
+// This removes the per-iteration block-param copies that dominate managed-backend array loops.
+// ---------------------------------------------------------------------------------------------
+fn coalesce_phis(f: &mut MFunc) -> bool {
+    use alloc::collections::{BTreeMap, BTreeSet};
+    loop {
+        let n = f.blocks.len();
+        let mut preds: alloc::vec::Vec<alloc::vec::Vec<usize>> = alloc::vec![alloc::vec::Vec::new(); n];
+        for (qi, q) in f.blocks.iter().enumerate() {
+            for s in q.term.successors() {
+                let t = s as usize;
+                if t < n && !preds[t].contains(&qi) {
+                    preds[t].push(qi);
+                }
+            }
+        }
+        let entry_params: BTreeSet<VReg> = f.blocks.first().map(|b| b.params.iter().copied().collect()).unwrap_or_default();
+        let mut changed = false;
+        for p in 1..n {
+            if preds[p].len() != 1 {
+                continue;
+            }
+            let q = preds[p][0];
+            // values bound to block p's params on edge q->p
+            let pairs: alloc::vec::Vec<(VReg, VReg)> = {
+                let qb = &f.blocks[q];
+                let pb = &f.blocks[p];
+                let args: alloc::vec::Vec<VReg> = match &qb.term {
+                    MTerm::Jmp { target, args } if *target as usize == p => args.clone(),
+                    MTerm::Br { t, targs, .. } if *t as usize == p => targs.clone(),
+                    MTerm::Br { f: fb, fargs, .. } if *fb as usize == p => fargs.clone(),
+                    _ => continue,
+                };
+                pb.params.iter().copied().zip(args.into_iter()).collect()
+            };
+            if pairs.is_empty() {
+                continue;
+            }
+            // Registers defined in q, plus q's own params (which dominate p).
+            let mut def_in_q: BTreeSet<VReg> = BTreeSet::new();
+            for ins in &f.blocks[q].insts {
+                if let Some(d) = ins.dst() {
+                    def_in_q.insert(d);
+                }
+            }
+            let q_params: BTreeSet<VReg> = f.blocks[q].params.iter().copied().collect();
+            let removing: BTreeSet<VReg> = pairs.iter().map(|(r, _)| *r).collect();
+            let mut rename: BTreeMap<VReg, VReg> = BTreeMap::new();
+            for (r, v) in &pairs {
+                let v_ok = def_in_q.contains(v) || (q_params.contains(v) && !removing.contains(v));
+                if *r != *v && !entry_params.contains(r) && v_ok {
+                    rename.insert(*r, *v);
+                }
+            }
+            if rename.is_empty() {
+                continue;
+            }
+            // 1) drop the coalesced params from block p and the matching args from the q->p edge
+            //    FIRST (so the rename below does not rewrite the params we are removing).
+            let new_params: alloc::vec::Vec<VReg> =
+                f.blocks[p].params.iter().copied().filter(|r| !rename.contains_key(r)).collect();
+            let new_args: alloc::vec::Vec<VReg> = pairs
+                .iter()
+                .filter(|(r, _)| !rename.contains_key(r))
+                .map(|(_, v)| *v)
+                .collect();
+            f.blocks[p].params = new_params;
+            match &mut f.blocks[q].term {
+                MTerm::Jmp { target, args } if *target as usize == p => *args = new_args,
+                MTerm::Br { t, targs, .. } if *t as usize == p => *targs = new_args,
+                MTerm::Br { f: fb, fargs, .. } if *fb as usize == p => *fargs = new_args,
+                _ => {}
+            }
+            // 2) rename all remaining occurrences of the removed params (uses in p, and any other
+            //    terminator/instruction operand; the removed param registers no longer appear as
+            //    params because we just dropped them).
+            let rn = |x: &mut VReg| { if let Some(&n) = rename.get(x) { *x = n; } };
+            for b in &mut f.blocks {
+                for ins in &mut b.insts {
+                    rename_inst(ins, &rename);
+                }
+                match &mut b.term {
+                    MTerm::Jmp { args, .. } => args.iter_mut().for_each(&rn),
+                    MTerm::Br { cond, targs, fargs, .. } => {
+                        rn(cond);
+                        targs.iter_mut().for_each(&rn);
+                        fargs.iter_mut().for_each(&rn);
+                    }
+                    MTerm::Ret { val } => rn(val),
+                    MTerm::Unreachable => {}
+                }
+            }
+            changed = true;
+        }
+        if !changed {
+            return false;
+        }
+    }
+}
+
+fn rename_inst(ins: &mut MInst, map: &alloc::collections::BTreeMap<VReg, VReg>) {
+    let rn = |r: &mut VReg| { if let Some(&n) = map.get(r) { *r = n; } };
+    if let Some(d) = ins.dst() {
+        let mut dd = d;
+        rn(&mut dd);
+        if dd != d {
+            set_dst(ins, dd);
+        }
+    }
+    match ins {
+        MInst::Copy { src, .. } => rn(src),
+        MInst::UnOp { a, .. } => rn(a),
+        MInst::Bin { a, b, .. } | MInst::Cmp { a, b, .. } => { rn(a); rn(b); }
+        MInst::Cast { src, .. } => rn(src),
+        MInst::Select { cond, a, b, .. } => { rn(cond); rn(a); rn(b); }
+        MInst::Gep { base, idx, .. } => { rn(base); rn(idx); }
+        MInst::Load { addr, .. } => rn(addr),
+        MInst::Store { addr, val, .. } => { rn(addr); rn(val); }
+        MInst::Call { callee, args, .. } => {
+            args.iter_mut().for_each(&rn);
+            if let Callee::Indirect(fp) = callee { rn(fp); }
+        }
+        MInst::Safepoint { roots } => roots.iter_mut().for_each(&rn),
+        _ => {}
+    }
+}
+
+fn set_dst(ins: &mut MInst, d: VReg) {
+    match ins {
+        MInst::Const { dst, .. } | MInst::Copy { dst, .. } | MInst::UnOp { dst, .. }
+        | MInst::Bin { dst, .. } | MInst::Cmp { dst, .. } | MInst::Cast { dst, .. }
+        | MInst::Select { dst, .. } | MInst::Gep { dst, .. } | MInst::Load { dst, .. }
+        | MInst::AddrOf { dst, .. } | MInst::FuncAddr { dst, .. } => *dst = d,
+        MInst::Call { dst, .. } => *dst = Some(d),
+        _ => {}
     }
 }

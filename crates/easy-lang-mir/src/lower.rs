@@ -681,9 +681,17 @@ fn lower_inst(
 
         // ---- misc ----
         I::TyOf(r, a) => {
-            let av = coerce(func, out, *a as VReg, MTy::I64);
+            // The runtime type tag is statically known from the HIR type: 0=Int, 1=Bool, 2=Array,
+            // 3=other (Str/Unit/float) — matching the interpreter's tag rule. Lower as a constant
+            // (no runtime call needed), so every backend supports TyOf automatically.
+            let t = f.types.get(*a as usize).copied().unwrap_or(hir::Ty::I64);
+            let tag: i64 = match t {
+                hir::Ty::I64 | hir::Ty::I32 | hir::Ty::I16 | hir::Ty::I8 if t != hir::Ty::Bool => 0,
+                hir::Ty::Bool => 1,
+                _ => 3,
+            };
             let dst = dst_reg(func, *r, MTy::I64);
-            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::TypeOf), args: alloc::vec![av] });
+            out.push(MInst::Const { dst, ty: MTy::I64, val: tag });
         }
         I::FnAddr(r, fi) => {
             let p = func.new_reg(MTy::Ptr);

@@ -26,6 +26,7 @@ use easy_lang_ir::Program;
 
 pub mod backend_common;
 pub mod ssa_native;
+pub mod mir_native;
 pub mod ssa_wasm;
 
 /// Native backend: SSA → cranelift → x86-64 machine code, framed as an ELF.

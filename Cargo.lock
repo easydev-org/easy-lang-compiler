@@ -194,6 +194,7 @@ dependencies = [
  "easy-elf",
  "easy-lang-backend-core",
  "easy-lang-ir",
+ "easy-lang-mir",
  "target-lexicon",
 ]
 

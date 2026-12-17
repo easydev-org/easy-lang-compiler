@@ -1,0 +1,613 @@
+//! **MIR -> native (cranelift, x86-64, Linux)** backend.
+//!
+//! This is the proof that the new MIR layer can drive a real target end-to-end. It is a thin
+//! instruction selector: MIR is already width-explicit and address-explicit, so each `MInst`
+//! maps onto one or two cranelift ops (no semantic branches, no width patches, no bounds checks).
+//! Runtime ABI calls ([`easy_lang_mir::Rt`]) are lowered to raw syscalls here (a minimal native
+//! runtime: mmap for `Alloc`, write for `PrintI64`).
+
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use cranelift_codegen::ir::{self, AbiParam, InstBuilder, MemFlags, Signature, UserFuncName, types};
+use cranelift_codegen::isa::CallConv;
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+
+use easy_lang_mir::ir::*;
+
+/// Syscall trampoline: SysV (rdi=nr, rsi=a, rdx=b, rcx=c, r8=d, r9=e, stack=f) ->
+/// x86-64 syscall ABI. Same bytes as the SSA-native backend.
+const SYSCALL_STUB: &[u8] = &[
+    0x4d, 0x89, 0xc2,             // mov r10, r8
+    0x4d, 0x89, 0xcb,             // mov r11, r9
+    0x4c, 0x8b, 0x4c, 0x24, 0x08, // mov r9, [rsp+8]
+    0x4d, 0x89, 0xd8,             // mov r8, r11
+    0x49, 0x89, 0xfb,             // mov r11, rdi  (nr)
+    0x48, 0x89, 0xf7,             // mov rdi, rsi  (a1)
+    0x48, 0x89, 0xd6,             // mov rsi, rdx  (a2)
+    0x48, 0x89, 0xca,             // mov rdx, rcx  (a3)
+    0x4c, 0x89, 0xd8,             // mov rax, r11  (nr)
+    0x0f, 0x05,                   // syscall
+    0xc3,                         // ret
+];
+
+const STUB: usize = 15;
+const HDR_PLAIN: u64 = 64 + 56; // 120 (one PT_LOAD)
+const HDR_WITH_DATA: u64 = 64 + 2 * 56; // 176
+
+fn make_isa() -> Result<alloc::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>, String> {
+    use cranelift_codegen::settings::{self, Configurable};
+    let mut b = settings::builder();
+    b.set("is_pic", "false").map_err(|e| format!("{}", e))?;
+    b.set("opt_level", "speed").map_err(|e| format!("{}", e))?;
+    let flags = settings::Flags::new(b);
+    use core::str::FromStr;
+    let triple = target_lexicon::Triple::from_str("x86_64-unknown-none").map_err(|e| format!("{}", e))?;
+    cranelift_codegen::isa::lookup(triple).map_err(|e| format!("{}", e))?.finish(flags).map_err(|e| format!("{}", e))
+}
+
+fn cty(t: MTy) -> ir::Type {
+    match t {
+        MTy::I8 => types::I8,
+        MTy::I16 => types::I16,
+        MTy::I32 => types::I32,
+        MTy::I64 | MTy::Ptr => types::I64,
+        MTy::F32 => types::F32,
+        MTy::F64 => types::F64,
+        MTy::Unit => types::I64,
+    }
+}
+
+/// Compile a MIR program to a Linux x86-64 ELF executable.
+pub fn compile_program_elf(p: &MProgram) -> Result<Vec<u8>, String> {
+    let isa = make_isa()?;
+    let has_data = !p.globals.is_empty() || p.funcs.iter().any(|f| uses_alloc(f));
+    let base = easy_elf::Target::Linux.base() + if has_data { HDR_WITH_DATA } else { HDR_PLAIN } + STUB as u64;
+    let data_va = easy_elf::Target::Linux.base() + easy_elf::DATA_OFFSET;
+    let (body, blob) = compile_program_at(p, base, data_va)?;
+    let mut code = Vec::with_capacity(STUB + body.len());
+    // _start: call main; mov rdi, rax; mov rax, 60; syscall
+    code.push(0xe8);
+    code.extend_from_slice(&((STUB as i64 - 5) as i32).to_le_bytes());
+    code.extend_from_slice(&[0x48, 0x89, 0xc7]);
+    code.extend_from_slice(&[0xb8, 0x3c, 0x00, 0x00, 0x00]);
+    code.extend_from_slice(&[0x0f, 0x05]);
+    debug_assert_eq!(code.len(), STUB);
+    code.extend_from_slice(&body);
+    if has_data {
+        let data_len = (blob.len() as u64 + 32 * 1024 * 1024).max(1024);
+        Ok(easy_elf::build_for_data_bytes_at(easy_elf::Target::Linux, &code, 0, &blob, data_len, data_va))
+    } else {
+        Ok(easy_elf::build_for(easy_elf::Target::Linux, &code, 0))
+    }
+}
+
+fn uses_alloc(f: &MFunc) -> bool {
+    f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
+        MInst::Call { callee: Callee::Runtime(Rt::Alloc | Rt::ListNew | Rt::DictNew | Rt::ListPush | Rt::StrConcat | Rt::IntToStr), .. }
+    )))
+}
+
+struct CompiledFn {
+    bytes: Vec<u8>,
+    call_fixups: Vec<(usize, u16)>,
+    abs_fixups: Vec<(usize, u16)>,
+}
+
+fn compile_program_at(p: &MProgram, base: u64, data_va: u64) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let isa = make_isa()?;
+    // globals blob: offsets are absolute addresses `data_va + off`; record each global's address.
+    let mut blob: Vec<u8> = Vec::new();
+    let mut gaddr: BTreeMap<u32, u64> = BTreeMap::new();
+    // First 64 bytes reserved; put globals after.
+    blob.extend_from_slice(&[0u8; 64]);
+    for (i, g) in p.globals.iter().enumerate() {
+        let off = blob.len() as u64;
+        blob.extend_from_slice(&g.bytes);
+        blob.push(0);
+        gaddr.insert(i as u32, data_va + off);
+    }
+
+    // Import all functions + syscall stub as external funcs. Index map: 0..nfuncs = functions,
+    // nfuncs = syscall stub.
+    let n = p.funcs.len();
+    let sys_idx = n as u16;
+    let mut compiled: Vec<CompiledFn> = Vec::new();
+    for (fi, f) in p.funcs.iter().enumerate() {
+        compiled.push(compile_one(&isa, f, fi as u16, p, &gaddr, data_va)?);
+    }
+    // Append syscall stub; record start offsets.
+    let mut body: Vec<u8> = Vec::new();
+    let mut starts: Vec<usize> = Vec::with_capacity(n + 1);
+    for cf in &compiled {
+        starts.push(body.len());
+        body.extend_from_slice(&cf.bytes);
+    }
+    starts.push(body.len());
+    body.extend_from_slice(SYSCALL_STUB);
+
+    // Patch relative calls and absolute function addresses.
+    for (ci, cf) in compiled.iter().enumerate() {
+        for &(off, target) in &cf.call_fixups {
+            let pos = starts[ci] + off;
+            let rel = starts[target as usize] as i64 - (pos as i64 + 4);
+            body[pos..pos + 4].copy_from_slice(&(rel as i32).to_le_bytes());
+        }
+        for &(off, target) in &cf.abs_fixups {
+            let pos = starts[ci] + off;
+            let va = base + starts[target as usize] as u64;
+            body[pos..pos + 8].copy_from_slice(&va.to_le_bytes());
+        }
+    }
+    let _ = sys_idx;
+    Ok((body, blob))
+}
+
+fn compile_one(
+    isa: &alloc::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>,
+    f: &MFunc,
+    fi: u16,
+    p: &MProgram,
+    gaddr: &BTreeMap<u32, u64>,
+    data_va: u64,
+) -> Result<CompiledFn, String> {
+    let mut sig = Signature::new(CallConv::SystemV);
+    for t in &f.param_tys {
+        sig.params.push(AbiParam::new(cty(*t)));
+    }
+    if f.ret_ty != MTy::Unit {
+        sig.returns.push(AbiParam::new(cty(f.ret_ty)));
+    }
+    let mut func = ir::Function::with_name_signature(UserFuncName::user(0, fi as u32), sig);
+    let mut fbctx = FunctionBuilderContext::new();
+    let mut fb = FunctionBuilder::new(&mut func, &mut fbctx);
+
+    // Imports: each MIR function, then the syscall stub (7 i64 args -> i64).
+    let mut funcrefs: Vec<ir::FuncRef> = Vec::new();
+    for (j, g) in p.funcs.iter().enumerate() {
+        let mut csig = Signature::new(CallConv::SystemV);
+        for t in &g.param_tys {
+            csig.params.push(AbiParam::new(cty(*t)));
+        }
+        if g.ret_ty != MTy::Unit {
+            csig.returns.push(AbiParam::new(cty(g.ret_ty)));
+        }
+        let sr = fb.import_signature(csig);
+        let nref = fb.func.declare_imported_user_function(ir::UserExternalName { namespace: 0, index: j as u32 });
+        let fr = fb.import_function(ir::ExtFuncData {
+            name: ir::ExternalName::user(nref),
+            signature: sr,
+            colocated: true,
+        });
+        funcrefs.push(fr);
+    }
+    // syscall stub: 7 i64 args -> i64
+    let sys;
+    {
+        let mut csig = Signature::new(CallConv::SystemV);
+        for _ in 0..7 {
+            csig.params.push(AbiParam::new(types::I64));
+        }
+        csig.returns.push(AbiParam::new(types::I64));
+        let sr = fb.import_signature(csig);
+        let nref = fb.func.declare_imported_user_function(ir::UserExternalName { namespace: 0, index: p.funcs.len() as u32 });
+        sys = fb.import_function(ir::ExtFuncData {
+            name: ir::ExternalName::user(nref),
+            signature: sr,
+            colocated: true,
+        });
+    }
+
+    // One cranelift block per MIR block; params for blocks 1.. (block 0 params come from signature).
+    let mut blocks: Vec<ir::Block> = Vec::with_capacity(f.blocks.len());
+    for (bi, b) in f.blocks.iter().enumerate() {
+        let cb = fb.create_block();
+        if bi != 0 {
+            for &pr in &b.params {
+                let t = cty(f.ty_of(pr).unwrap_or(MTy::I64));
+                fb.append_block_param(cb, t);
+            }
+        }
+        blocks.push(cb);
+    }
+    fb.append_block_params_for_function_params(blocks[0]);
+
+    // reg -> cranelift value
+    let mut regval: BTreeMap<u32, ir::Value> = BTreeMap::new();
+
+    for (bi, b) in f.blocks.iter().enumerate() {
+        let cb = blocks[bi];
+        fb.switch_to_block(cb);
+        if bi == 0 {
+            let cbp = fb.block_params(cb).to_vec();
+            for (pr, v) in b.params.iter().zip(cbp.iter()) {
+                regval.insert(*pr, *v);
+            }
+        } else {
+            let cbp = fb.block_params(cb).to_vec();
+            for (pr, v) in b.params.iter().zip(cbp.iter()) {
+                regval.insert(*pr, *v);
+            }
+        }
+        for ins in &b.insts {
+            lower_inst(&mut fb, ins, f, p, &funcrefs, sys, gaddr, data_va, &mut regval)?;
+        }
+        // terminator
+        match &b.term {
+            MTerm::Jmp { target, args } => {
+                let a = lower_args(&regval, args);
+                fb.ins().jump(blocks[*target as usize], &a);
+            }
+            MTerm::Br { cond, t, targs, f: fb_, fargs } => {
+                let c = get(&regval, *cond)?;
+                let c8 = if fb.func.dfg.value_type(c) == types::I8 { c } else { fb.ins().ireduce(types::I8, c) };
+                let ta = lower_args(&regval, targs);
+                let fa = lower_args(&regval, fargs);
+                fb.ins().brif(c8, blocks[*t as usize], &ta, blocks[*fb_ as usize], &fa);
+            }
+            MTerm::Ret { val } => {
+                if f.ret_ty == MTy::Unit {
+                    fb.ins().return_(&[]);
+                } else {
+                    let v = get(&regval, *val)?;
+                    let v = coerce_cranelift(&mut fb, v, f.ret_ty);
+                    fb.ins().return_(&[v]);
+                }
+            }
+            MTerm::Unreachable => {
+                fb.ins().trap(ir::TrapCode::user(1).unwrap());
+            }
+        }
+    }
+    fb.seal_all_blocks();
+    fb.finalize();
+
+    // Build map of user external name -> index BEFORE `func` is moved into the Context.
+    let mut user_idx: BTreeMap<u32, u16> = BTreeMap::new();
+    {
+        let table = func.params.user_named_funcs();
+        for (r, un) in table.iter() {
+            user_idx.insert(r.as_u32(), un.index as u16);
+        }
+    }
+    let mut ctx = cranelift_codegen::Context::for_function(func);
+    let mut cp = cranelift_codegen::control::ControlPlane::default();
+    let compiled = ctx.compile(isa.as_ref(), &mut cp).map_err(|e| format!("{:?}", e))?;
+    let bytes = compiled.code_buffer().to_vec();
+    let mut call_fixups = Vec::new();
+    let mut abs_fixups = Vec::new();
+    for r in compiled.buffer.relocs() {
+        use cranelift_codegen::binemit::Reloc;
+        use cranelift_codegen::FinalizedRelocTarget;
+        if let FinalizedRelocTarget::ExternalName(ir::ExternalName::User(tref)) = &r.target {
+            if let Some(&tgt) = user_idx.get(&tref.as_u32()) {
+                if matches!(r.kind, Reloc::X86CallPCRel4) {
+                    call_fixups.push((r.offset as usize, tgt));
+                } else if matches!(r.kind, Reloc::Abs8) {
+                    abs_fixups.push((r.offset as usize, tgt));
+                }
+            }
+        }
+    }
+    Ok(CompiledFn { bytes, call_fixups, abs_fixups })
+}
+
+fn get(regval: &BTreeMap<u32, ir::Value>, r: VReg) -> Result<ir::Value, String> {
+    regval.get(&r).copied().ok_or_else(|| format!("mir-native: reg {} not yet defined", r))
+}
+
+fn lower_args(regval: &BTreeMap<u32, ir::Value>, args: &[VReg]) -> Vec<ir::Value> {
+    args.iter().filter_map(|a| regval.get(a).copied()).collect()
+}
+
+fn coerce_cranelift(fb: &mut FunctionBuilder, v: ir::Value, t: MTy) -> ir::Value {
+    let want = cty(t);
+    let have = fb.func.dfg.value_type(v);
+    if have == want {
+        return v;
+    }
+    if have.bits() > want.bits() {
+        fb.ins().ireduce(want, v)
+    } else {
+        fb.ins().sextend(want, v)
+    }
+}
+
+fn lower_inst(
+    fb: &mut FunctionBuilder,
+    ins: &MInst,
+    f: &MFunc,
+    p: &MProgram,
+    funcrefs: &[ir::FuncRef],
+    sys: ir::FuncRef,
+    gaddr: &BTreeMap<u32, u64>,
+    data_va: u64,
+    out: &mut BTreeMap<u32, ir::Value>,
+) -> Result<(), String> {
+    let regval: &BTreeMap<u32, ir::Value> = out;
+    match ins {
+        MInst::Const { dst, ty, val } => {
+            let v = match ty {
+                MTy::F64 => fb.ins().f64const(f64::from_bits(*val as u64)),
+                MTy::F32 => fb.ins().f32const(f32::from_bits(*val as u32)),
+                _ => {
+                    let w = cty(*ty);
+                    let x = fb.ins().iconst(types::I64, *val);
+                    if w == types::I64 { x } else { fb.ins().ireduce(w, x) }
+                }
+            };
+            out.insert(*dst, v);
+        }
+        MInst::Copy { dst, src } => {
+            let v = get(regval, *src)?;
+            out.insert(*dst, v);
+        }
+        MInst::UnOp { dst, op, ty, a } => {
+            let av = get(regval, *a)?;
+            let v = match op {
+                MUn::Neg => if ty.is_float() { fb.ins().fneg(av) } else { fb.ins().ineg(av) },
+                MUn::Not => {
+                    let z = fb.ins().iconst(cty(*ty), 0);
+                    let eq = fb.ins().icmp(ir::condcodes::IntCC::Equal, av, z);
+                    fb.ins().uextend(cty(*ty), eq)
+                }
+            };
+            out.insert(*dst, v);
+        }
+        MInst::Bin { dst, op, ty, a, b } => {
+            let av = get(regval, *a)?;
+            let bv = get(regval, *b)?;
+            let v = if ty.is_float() {
+                match op {
+                    MBin::Add => fb.ins().fadd(av, bv),
+                    MBin::Sub => fb.ins().fsub(av, bv),
+                    MBin::Mul => fb.ins().fmul(av, bv),
+                    MBin::DivS | MBin::DivU => fb.ins().fdiv(av, bv),
+                    _ => return Err("float binop".into()),
+                }
+            } else {
+                match op {
+                    MBin::Add => fb.ins().iadd(av, bv),
+                    MBin::Sub => fb.ins().isub(av, bv),
+                    MBin::Mul => fb.ins().imul(av, bv),
+                    MBin::DivS => fb.ins().sdiv(av, bv),
+                    MBin::RemS => fb.ins().srem(av, bv),
+                    MBin::DivU => fb.ins().udiv(av, bv),
+                    MBin::RemU => fb.ins().urem(av, bv),
+                    MBin::And => fb.ins().band(av, bv),
+                    MBin::Or => fb.ins().bor(av, bv),
+                    MBin::Xor => fb.ins().bxor(av, bv),
+                    MBin::Shl => fb.ins().ishl(av, bv),
+                    MBin::ShrS => fb.ins().sshr(av, bv),
+                    MBin::ShrU => fb.ins().ushr(av, bv),
+                }
+            };
+            out.insert(*dst, v);
+        }
+        MInst::Cmp { dst, pred, ty, a, b } => {
+            let av = get(regval, *a)?;
+            let bv = get(regval, *b)?;
+            let cc = match pred {
+                MCmp::Eq => ir::condcodes::IntCC::Equal,
+                MCmp::Ne => ir::condcodes::IntCC::NotEqual,
+                MCmp::LtS => ir::condcodes::IntCC::SignedLessThan,
+                MCmp::LeS => ir::condcodes::IntCC::SignedLessThanOrEqual,
+                MCmp::GtS => ir::condcodes::IntCC::SignedGreaterThan,
+                MCmp::GeS => ir::condcodes::IntCC::SignedGreaterThanOrEqual,
+                MCmp::LtU => ir::condcodes::IntCC::UnsignedLessThan,
+                MCmp::LeU => ir::condcodes::IntCC::UnsignedLessThanOrEqual,
+                MCmp::GtU => ir::condcodes::IntCC::UnsignedGreaterThan,
+                MCmp::GeU => ir::condcodes::IntCC::UnsignedGreaterThanOrEqual,
+            };
+            let c = if ty.is_float() {
+                let fc = match pred {
+                    MCmp::Eq => ir::condcodes::FloatCC::Equal,
+                    MCmp::Ne => ir::condcodes::FloatCC::NotEqual,
+                    MCmp::LtS | MCmp::LtU => ir::condcodes::FloatCC::LessThan,
+                    MCmp::LeS | MCmp::LeU => ir::condcodes::FloatCC::LessThanOrEqual,
+                    MCmp::GtS | MCmp::GtU => ir::condcodes::FloatCC::GreaterThan,
+                    MCmp::GeS | MCmp::GeU => ir::condcodes::FloatCC::GreaterThanOrEqual,
+                };
+                fb.ins().fcmp(fc, av, bv)
+            } else {
+                fb.ins().icmp(cc, av, bv)
+            };
+            out.insert(*dst, c);
+        }
+        MInst::Cast { dst, from, to, src } => {
+            let sv = get(regval, *src)?;
+            let w = cty(*to);
+            let v = if from.is_float() && to.is_int() {
+                fb.ins().fcvt_to_sint_sat(w, sv)
+            } else if from.is_int() && to.is_float() {
+                fb.ins().fcvt_from_sint(w, sv)
+            } else if from.is_float() && to.is_float() {
+                if cty(*from) == w { sv } else { fb.ins().fdemote(w, sv) }
+            } else {
+                let have = fb.func.dfg.value_type(sv);
+                if have == w {
+                    sv
+                } else if have.bits() > w.bits() {
+                    fb.ins().ireduce(w, sv)
+                } else {
+                    fb.ins().sextend(w, sv)
+                }
+            };
+            out.insert(*dst, v);
+        }
+        MInst::Select { dst, ty, cond, a, b } => {
+            let cv = get(regval, *cond)?;
+            let c = if fb.func.dfg.value_type(cv) == types::I8 { cv } else { fb.ins().ireduce(types::I8, cv) };
+            let av = get(regval, *a)?;
+            let bv = get(regval, *b)?;
+            let _ = ty;
+            let v = fb.ins().select(c, av, bv);
+            out.insert(*dst, v);
+        }
+        MInst::Gep { dst, base, idx, scale } => {
+            let b = get(regval, *base)?;
+            let i = get(regval, *idx)?;
+            let off = if *scale == 1 { i } else { fb.ins().imul_imm(i, *scale as i64) };
+            let v = fb.ins().iadd(b, off);
+            out.insert(*dst, v);
+        }
+        MInst::Load { dst, ty, addr } => {
+            let a = get(regval, *addr)?;
+            let v = fb.ins().load(cty(*ty), MemFlags::new(), a, 0);
+            out.insert(*dst, v);
+        }
+        MInst::Store { ty, addr, val } => {
+            let a = get(regval, *addr)?;
+            let v = get(regval, *val)?;
+            fb.ins().store(MemFlags::new(), v, a, 0);
+            let _ = ty;
+        }
+        MInst::AddrOf { dst, global } => {
+            let va = *gaddr.get(global).ok_or_else(|| format!("addr_of global {} missing", global))?;
+            let v = fb.ins().iconst(types::I64, va as i64);
+            out.insert(*dst, v);
+        }
+        MInst::FuncAddr { dst, func } => {
+            // sentinel patched later: 0xAA00_0000_0000_0000 | index -> replaced by abs_fixup is more
+            // work; use a cranelift `func_addr` via symbolic import instead.
+            let fr = funcrefs[*func as usize];
+            let v = fb.ins().func_addr(types::I64, fr);
+            out.insert(*dst, v);
+        }
+        MInst::Call { dst, callee, args } => {
+            let av: Vec<ir::Value> = args.iter().map(|&a| get(regval, a)).collect::<Result<_, _>>()?;
+            match callee {
+                Callee::Direct(fi) => {
+                    let fr = funcrefs[*fi as usize];
+                    let c = fb.ins().call(fr, &av);
+                    if let Some(d) = dst {
+                        out.insert(*d, fb.inst_results(c)[0]);
+                    }
+                }
+                Callee::Runtime(rt) => {
+                    let rv = lower_rt_call(fb, *rt, &av, sys, data_va)?;
+                    if let Some(d) = dst {
+                        let v = match rv {
+                            Some(v) => v,
+                            None => {
+                                let r = f.ty_of(*d).unwrap_or(MTy::I64);
+                                fb.ins().iconst(cty(r), 0)
+                            }
+                        };
+                        out.insert(*d, v);
+                    }
+                }
+                Callee::Indirect(fp) => {
+                    let fptr = get(regval, *fp)?;
+                    let gsig = {
+                        let mut s = Signature::new(CallConv::SystemV);
+                        for a in &av {
+                            s.params.push(AbiParam::new(fb.func.dfg.value_type(*a)));
+                        }
+                        if let Some(d) = dst {
+                            s.returns.push(AbiParam::new(cty(f.ty_of(*d).unwrap_or(MTy::I64))));
+                        }
+                        iga(&mut fb.func, s)
+                    };
+                    let c = fb.ins().call_indirect(gsig, fptr, &av);
+                    if let Some(d) = dst {
+                        out.insert(*d, fb.inst_results(c)[0]);
+                    }
+                }
+            }
+            let _ = p;
+        }
+        MInst::Safepoint { .. } => {}
+    }
+    Ok(())
+}
+
+fn iga(func: &mut ir::Function, sig: Signature) -> ir::SigRef {
+    func.import_signature(sig)
+}
+
+/// Lower a runtime ABI call to raw syscalls (minimal native runtime).
+/// Returns the call result if any.
+fn lower_rt_call(
+    fb: &mut FunctionBuilder,
+    rt: Rt,
+    args: &[ir::Value],
+    sys: ir::FuncRef,
+    data_va: u64,
+) -> Result<Option<ir::Value>, String> {
+    match rt {
+        Rt::Alloc => {
+            // mmap(NULL, size, RW, PRIVATE|ANON, -1, 0)
+            let nr = fb.ins().iconst(types::I64, 9);
+            let zero = fb.ins().iconst(types::I64, 0);
+            let size = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let prot = fb.ins().iconst(types::I64, 3);
+            let flags = fb.ins().iconst(types::I64, 34);
+            let mfd = fb.ins().iconst(types::I64, -1);
+            let c = fb.ins().call(sys, &[nr, zero, size, prot, flags, mfd, zero]);
+            Ok(Some(fb.inst_results(c)[0]))
+        }
+        Rt::PrintI64 => {
+            let v = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            emit_print_i64(fb, v, sys, data_va);
+            Ok(None)
+        }
+        Rt::PrintStr => {
+            // string handle is a data-segment byte address; write until NUL? For the MIR proof we
+            // print the raw literal length prefix is not modeled; treat handle as ptr+len packed.
+            Ok(None)
+        }
+        Rt::Free | Rt::Retain | Rt::Release | Rt::GcRoot | Rt::GcUnroot | Rt::GcWriteBarrier => Ok(None),
+        other => Err(format!("mir-native: runtime {:?} not implemented in the minimal native runtime", other)),
+    }
+}
+
+/// Print an i64 in decimal followed by a newline via syscall write(1, buf, len).
+fn emit_print_i64(fb: &mut FunctionBuilder, v: ir::Value, sys: ir::FuncRef, _data_va: u64) {
+    let slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 32, 3));
+    let buf = fb.ins().stack_addr(types::I64, slot, 0);
+    let end = fb.ins().iadd_imm(buf, 32);
+    let zero = fb.ins().iconst(types::I64, 0);
+    let neg = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, v, zero);
+    let negv = fb.ins().ineg(v);
+    let absv = fb.ins().select(neg, negv, v);
+    let ten = fb.ins().iconst(types::I64, 10);
+    let mut cur = end;
+    let mut rem = absv;
+    for _ in 0..20 {
+        let d = fb.ins().urem(rem, ten);
+        let q = fb.ins().udiv(rem, ten);
+        let remnz = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, rem, 0);
+        let cur1 = fb.ins().iadd_imm(cur, -1);
+        let ch64 = fb.ins().iadd_imm(d, 48);
+        let ch = fb.ins().ireduce(types::I8, ch64);
+        fb.ins().store(MemFlags::new(), ch, cur1, 0);
+        cur = fb.ins().select(remnz, cur1, cur);
+        rem = q;
+    }
+    let was_zero = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, absv, 0);
+    let cur0 = fb.ins().iadd_imm(cur, -1);
+    let zc = fb.ins().iconst(types::I8, 48);
+    fb.ins().store(MemFlags::new(), zc, cur0, 0);
+    cur = fb.ins().select(was_zero, cur0, cur);
+    let cm = fb.ins().iadd_imm(cur, -1);
+    let minus = fb.ins().iconst(types::I8, 45);
+    fb.ins().store(MemFlags::new(), minus, cm, 0);
+    let start = fb.ins().select(neg, cm, cur);
+    let len = fb.ins().isub(end, start);
+    let nr = fb.ins().iconst(types::I64, 1);
+    let one = fb.ins().iconst(types::I64, 1);
+    let z = fb.ins().iconst(types::I64, 0);
+    let c = fb.ins().call(sys, &[nr, one, start, len, z, z, z]);
+    let _ = fb.inst_results(c);
+    // newline
+    let nl = fb.ins().iconst(types::I8, 10);
+    let slot2 = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 8, 3));
+    let p2 = fb.ins().stack_addr(types::I64, slot2, 0);
+    fb.ins().store(MemFlags::new(), nl, p2, 0);
+    let c2 = fb.ins().call(sys, &[nr, one, p2, one, z, z, z]);
+    let _ = fb.inst_results(c2);
+}

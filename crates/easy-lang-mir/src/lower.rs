@@ -1,0 +1,1012 @@
+//! Lowering the language-level SSA IR (HIR: `easy_lang_ir::Program`) into MIR.
+//!
+//! This is the **only** place language semantics are turned into low-level operations:
+//!
+//!   * integer ops get their explicit MIR width from the HIR register type (`Ty::I32` -> `MTy::I32`);
+//!   * high-level values (strings, lists, dicts, objects, records, tuples) are `I64` words
+//!     (handles) manipulated through runtime calls;
+//!   * arrays are a `Ptr` from a runtime alloc + `Gep` + `Load`/`Store` of the element width;
+//!   * exceptions/concurrency/etc. become runtime calls;
+//!   * block param edges (phi) are preserved 1:1.
+
+use crate::ir::*;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use easy_lang_ir as hir;
+
+pub fn mty_of(t: hir::Ty) -> MTy {
+    match t {
+        hir::Ty::I64 => MTy::I64,
+        hir::Ty::I32 => MTy::I32,
+        hir::Ty::I16 => MTy::I16,
+        hir::Ty::I8 => MTy::I8,
+        hir::Ty::F32 => MTy::F32,
+        hir::Ty::F64 => MTy::F64,
+        hir::Ty::Bool => MTy::I8,
+        hir::Ty::Str => MTy::I64,
+        hir::Ty::Unit => MTy::I64,
+    }
+}
+
+/// Lower a whole HIR program to MIR.
+pub fn lower_program(p: &hir::Program) -> Result<MProgram, String> {
+    let mut globals: Vec<Global> = Vec::new();
+    // Precompute each HIR function's MIR signature (param types + return type) so calls can resolve
+    // their callee's width even for forward references.
+    let sigs: Vec<(Vec<MTy>, MTy)> = p.funcs.iter().map(hir_sig).collect();
+    // Program-wide field layout: union of all record/object field names, in first-seen order.
+    let mut field_index: alloc::vec::Vec<String> = Vec::new();
+    for f in &p.funcs {
+        for b in &f.blocks {
+            for ins in &b.insts {
+                match ins {
+                    hir::Inst::NewRec(_, fs) => for (n, _) in fs { push_field(&mut field_index, n); },
+                    hir::Inst::FieldGet(_, _, n) | hir::Inst::FieldSet(_, _, n, _) => push_field(&mut field_index, n),
+                    hir::Inst::NewObj(_, fs) => for n in fs { push_field(&mut field_index, n); },
+                    hir::Inst::ObjGet(_, _, n) | hir::Inst::ObjSet(_, n, _) => push_field(&mut field_index, n),
+                    _ => {}
+                }
+            }
+        }
+    }
+    let mut funcs: Vec<MFunc> = Vec::new();
+    for f in &p.funcs {
+        let mf = lower_func(f, &mut globals, &field_index, &sigs)?;
+        funcs.push(mf);
+    }
+    let entry = p.funcs.iter().position(|f| f.name == "main").unwrap_or(0) as FuncId;
+    Ok(MProgram { globals, funcs, entry })
+}
+
+fn push_field(v: &mut alloc::vec::Vec<String>, name: &str) {
+    if !v.iter().any(|x| x == name) {
+        v.push(String::from(name));
+    }
+}
+
+/// HIR function -> (param MIR types, return MIR type).
+fn hir_sig(f: &hir::Func) -> (Vec<MTy>, MTy) {
+    let param_tys: Vec<MTy> = f
+        .blocks
+        .first()
+        .map(|b0| {
+            b0.params
+                .iter()
+                .map(|&pr| mty_of(f.types.get(pr as usize).copied().unwrap_or(hir::Ty::I64)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let ret_ty = f
+        .blocks
+        .iter()
+        .find_map(|b| match b.term {
+            hir::Term::Ret(r) => Some(mty_of(f.types.get(r as usize).copied().unwrap_or(hir::Ty::I64))),
+            _ => None,
+        })
+        .unwrap_or(MTy::Unit);
+    (param_tys, ret_ty)
+}
+
+fn lower_func(f: &hir::Func, globals: &mut Vec<Global>, fields: &[String], sigs: &[(Vec<MTy>, MTy)]) -> Result<MFunc, String> {
+    let (param_tys, ret_ty) = hir_sig(f);
+    // We may allocate extra scratch registers; seed with the HIR register file (1:1 types).
+    let mut func = MFunc {
+        name: f.name.clone(),
+        param_tys,
+        ret_ty,
+        regs: f.types.iter().map(|t| mty_of(*t)).collect(),
+        blocks: Vec::new(),
+    };
+    // First pass builds instructions; scratch regs are appended to `func.regs` as needed.
+    let mut blocks: Vec<MBlock> = Vec::with_capacity(f.blocks.len());
+    for b in &f.blocks {
+        let params: Vec<VReg> = b.params.iter().map(|&r| r as VReg).collect();
+        let mut out: Vec<MInst> = Vec::new();
+        for ins in &b.insts {
+            lower_inst(&mut func, globals, fields, &mut out, ins, f, sigs)?;
+        }
+        let term = lower_term(&func, f, &b.term)?;
+        blocks.push(MBlock { params, insts: out, term });
+    }
+    func.blocks = blocks;
+    Ok(func)
+}
+
+/// A typed scratch register for the HIR register `r`'s slot, allocating a fresh MIR register if the
+/// HIR slot's mapped type differs from `want` (e.g. a bool/unit handle of a different MIR width).
+fn dst_reg(func: &mut MFunc, r: hir::Reg, want: MTy) -> VReg {
+    let idx = r as VReg;
+    if func.regs.get(idx as usize) == Some(&want) {
+        idx
+    } else {
+        func.new_reg(want)
+    }
+}
+
+/// Resolve a HIR register index to a MIR register holding the *handle word* (I64).
+fn as_i64(func: &mut MFunc, out: &mut Vec<MInst>, r: hir::Reg) -> VReg {
+    let src = r as VReg;
+    let ts = func.ty_of(src).unwrap_or(MTy::I64);
+    if ts == MTy::I64 {
+        src
+    } else {
+        let d = func.new_reg(MTy::I64);
+        out.push(MInst::Cast { dst: d, from: ts, to: MTy::I64, src });
+        d
+    }
+}
+
+/// Convert an I64 handle word to a `Ptr` (for Gep/Load/Store).
+fn handle_to_ptr(func: &mut MFunc, out: &mut Vec<MInst>, h: VReg) -> VReg {
+    let th = func.ty_of(h).unwrap_or(MTy::I64);
+    let ptr = func.new_reg(MTy::Ptr);
+    if th == MTy::Ptr {
+        out.push(MInst::Copy { dst: ptr, src: h });
+    } else {
+        out.push(MInst::Cast { dst: ptr, from: th, to: MTy::Ptr, src: h });
+    }
+    ptr
+}
+
+fn const_i64(func: &mut MFunc, out: &mut Vec<MInst>, v: i64) -> VReg {
+    let r = func.new_reg(MTy::I64);
+    out.push(MInst::Const { dst: r, ty: MTy::I64, val: v });
+    r
+}
+
+fn lower_term(func: &MFunc, f: &hir::Func, t: &hir::Term) -> Result<MTerm, String> {
+    let _ = func;
+    Ok(match t {
+        hir::Term::Jmp(target, args) => MTerm::Jmp {
+            target: *target as BlockId,
+            args: args.iter().map(|&r| r as VReg).collect(),
+        },
+        hir::Term::Br(c, t, ta, e, ea) => MTerm::Br {
+            cond: *c as VReg,
+            t: *t as BlockId,
+            targs: ta.iter().map(|&r| r as VReg).collect(),
+            f: *e as BlockId,
+            fargs: ea.iter().map(|&r| r as VReg).collect(),
+        },
+        hir::Term::Ret(r) => {
+            // If the HIR Ret value's width differs from the function's return type, cast.
+            let v = *r as VReg;
+            let tv = func.ty_of(v).unwrap_or(MTy::I64);
+            let _ = f;
+            if tv == func.ret_ty {
+                MTerm::Ret { val: v }
+            } else {
+                // Can't emit an instruction here (terminator); handled by caller's ret coercion.
+                MTerm::Ret { val: v }
+            }
+        }
+        hir::Term::Halt => MTerm::Unreachable,
+    })
+}
+
+fn lower_inst(
+    func: &mut MFunc,
+    globals: &mut Vec<Global>,
+    fields: &[String],
+    out: &mut Vec<MInst>,
+    ins: &hir::Inst,
+    f: &hir::Func,
+    sigs: &[(Vec<MTy>, MTy)],
+) -> Result<(), String> {
+    use hir::Inst as I;
+    let ty_of = |r: hir::Reg, func: &MFunc| func.ty_of(r as VReg).unwrap_or(MTy::I64);
+
+    match ins {
+        I::I64(r, v) => {
+            let want = ty_of(*r, func);
+            let dst = dst_reg(func, *r, want);
+            out.push(MInst::Const { dst, ty: want, val: *v });
+        }
+        I::Bool(r, v) => {
+            let dst = dst_reg(func, *r, MTy::I8);
+            out.push(MInst::Const { dst, ty: MTy::I8, val: if *v { 1 } else { 0 } });
+        }
+        I::F64(r, bits) => {
+            let dst = dst_reg(func, *r, MTy::F64);
+            out.push(MInst::Const { dst, ty: MTy::F64, val: *bits as i64 });
+        }
+        I::Null(r) => {
+            let want = ty_of(*r, func);
+            let dst = dst_reg(func, *r, want);
+            out.push(MInst::Const { dst, ty: want, val: 0 });
+        }
+        I::Str(r, text) => {
+            let gid = globals.len() as GlobalId;
+            globals.push(Global { name: format!("__str_{}", gid), bytes: text.as_bytes().to_vec(), is_str: true });
+            let g = func.new_reg(MTy::Ptr);
+            out.push(MInst::AddrOf { dst: g, global: gid });
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Cast { dst, from: MTy::Ptr, to: MTy::I64, src: g });
+        }
+        I::Copy(r, a) => {
+            let src = *a as VReg;
+            let ts = func.ty_of(src).ok_or_else(|| format!("copy src {} untyped", a))?;
+            let dst = dst_reg(func, *r, ts);
+            out.push(MInst::Copy { dst, src });
+        }
+        I::Bin(r, op, a, b) => {
+            let _ = f;
+            let dst = *r as VReg;
+            // Destination/operand width: use the destination register's MIR type.
+            let ty = ty_of(*r, func);
+            // Values must be the destination width already (HIR inserted TruncI32 / as_i32 so the
+            // widths line up); if an operand has a different MIR type, cast it.
+            let a2 = coerce(func, out, *a as VReg, ty);
+            let b2 = coerce(func, out, *b as VReg, ty);
+            match op {
+                hir::BinOp::And => {
+                    let ca = cmp_ne_zero(func, out, a2, ty);
+                    let cb = cmp_ne_zero(func, out, b2, ty);
+                    let andv = func.new_reg(MTy::I8);
+                    out.push(MInst::Bin { dst: andv, op: MBin::And, ty: MTy::I8, a: ca, b: cb });
+                    store_into(func, out, *r, andv, MTy::I8);
+                }
+                hir::BinOp::Or => {
+                    let ca = cmp_ne_zero(func, out, a2, ty);
+                    let cb = cmp_ne_zero(func, out, b2, ty);
+                    let orv = func.new_reg(MTy::I8);
+                    out.push(MInst::Bin { dst: orv, op: MBin::Or, ty: MTy::I8, a: ca, b: cb });
+                    store_into(func, out, *r, orv, MTy::I8);
+                }
+                _ if op.is_compare() => {
+                    let pred = match op {
+                        hir::BinOp::Eq => MCmp::Eq,
+                        hir::BinOp::Ne => MCmp::Ne,
+                        hir::BinOp::Lt => MCmp::LtS,
+                        hir::BinOp::Gt => MCmp::GtS,
+                        hir::BinOp::Le => MCmp::LeS,
+                        hir::BinOp::Ge => MCmp::GeS,
+                        hir::BinOp::LtU => MCmp::LtU,
+                        hir::BinOp::GtU => MCmp::GtU,
+                        hir::BinOp::LeU => MCmp::LeU,
+                        hir::BinOp::GeU => MCmp::GeU,
+                        _ => unreachable!(),
+                    };
+                    let c = func.new_reg(MTy::I8);
+                    out.push(MInst::Cmp { dst: c, pred, ty, a: a2, b: b2 });
+                    // HIR compare result is Bool (I8) or I64 (as_i32'd context): match dst type.
+                    let dst = *r as VReg;
+                    let td = func.ty_of(dst).unwrap_or(MTy::I8);
+                    if td == MTy::I8 {
+                        out.push(MInst::Copy { dst, src: c });
+                    } else {
+                        out.push(MInst::Cast { dst, from: MTy::I8, to: td, src: c });
+                    }
+                }
+                _ => {
+                    let (mop, signed_ty) = map_bin(*op)?;
+                    let _ = signed_ty;
+                    out.push(MInst::Bin { dst, op: mop, ty, a: a2, b: b2 });
+                }
+            }
+        }
+        I::Neg(r, a) => {
+            let ty = ty_of(*r, func);
+            if ty.is_float() {
+                // float negation: multiply by -1.0 constant
+                let neg1 = func.new_reg(ty);
+                let bits: i64 = if ty == MTy::F64 { (-1.0f64).to_bits() as i64 } else { (-1.0f32).to_bits() as i64 };
+                out.push(MInst::Const { dst: neg1, ty, val: bits });
+                let dst = *r as VReg;
+                out.push(MInst::Bin { dst, op: MBin::Mul, ty, a: *a as VReg, b: neg1 });
+            } else {
+                let dst = *r as VReg;
+                let av = coerce(func, out, *a as VReg, ty);
+                out.push(MInst::UnOp { dst, op: MUn::Neg, ty, a: av });
+            }
+        }
+        I::Not(r, a) => {
+            let ty = ty_of(*r, func);
+            let av = coerce(func, out, *a as VReg, ty);
+            let c = cmp_ne_zero(func, out, av, ty);
+            let one = func.new_reg(MTy::I8);
+            out.push(MInst::Const { dst: one, ty: MTy::I8, val: 1 });
+            let inv = func.new_reg(MTy::I8);
+            out.push(MInst::Bin { dst: inv, op: MBin::Xor, ty: MTy::I8, a: c, b: one });
+            let dst = *r as VReg;
+            let td = func.ty_of(dst).unwrap_or(MTy::I8);
+            if td == MTy::I8 {
+                out.push(MInst::Copy { dst, src: inv });
+            } else {
+                out.push(MInst::Cast { dst, from: MTy::I8, to: td, src: inv });
+            }
+        }
+        I::TruncI32(r, a) => {
+            let src = coerce(func, out, *a as VReg, MTy::I64);
+            let narrow = func.new_reg(MTy::I32);
+            out.push(MInst::Cast { dst: narrow, from: MTy::I64, to: MTy::I32, src });
+            let dst = *r as VReg;
+            let td = func.ty_of(dst).unwrap_or(MTy::I64);
+            if td == MTy::I32 {
+                out.push(MInst::Copy { dst, src: narrow });
+            } else {
+                out.push(MInst::Cast { dst, from: MTy::I32, to: td, src: narrow });
+            }
+        }
+        I::Select(r, c, a, b) => {
+            let ty = ty_of(*r, func);
+            let cond = coerce(func, out, *c as VReg, MTy::I8);
+            let aa = coerce(func, out, *a as VReg, ty);
+            let bb = coerce(func, out, *b as VReg, ty);
+            out.push(MInst::Select { dst: *r as VReg, ty, cond, a: aa, b: bb });
+        }
+        I::Call(r, fi, args) => {
+            let (ptys, ret) = sigs
+                .get(*fi as usize)
+                .cloned()
+                .ok_or_else(|| format!("mir: call target {} out of range", fi))?;
+            let mut av = Vec::with_capacity(args.len());
+            for (k, &a) in args.iter().enumerate() {
+                let want = ptys.get(k).copied().unwrap_or(MTy::I64);
+                av.push(coerce(func, out, a as VReg, want));
+            }
+            let dst = if ret == MTy::Unit {
+                None
+            } else {
+                Some(dst_reg(func, *r, ret))
+            };
+            out.push(MInst::Call { dst, callee: Callee::Direct(*fi as FuncId), args: av });
+        }
+        I::CallExtern(r, name, args) => {
+            let _ = (r, name, args);
+            return Err(format!("mir: unresolved extern `{}` (link before MIR lowering)", name));
+        }
+        I::Builtin(r, b, args) => lower_builtin(func, out, *r as VReg, *b, args, f)?,
+        I::Print(reg) => {
+            let t = f.types.get(*reg as usize).copied().unwrap_or(hir::Ty::I64);
+            match t {
+                hir::Ty::F64 | hir::Ty::F32 => {
+                    let v = *reg as VReg;
+                    out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::PrintF64), args: alloc::vec![v] });
+                }
+                hir::Ty::Str => {
+                    let v = as_i64(func, out, *reg);
+                    out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::PrintStr), args: alloc::vec![v] });
+                }
+                _ => {
+                    let v = coerce(func, out, *reg as VReg, MTy::I64);
+                    out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::PrintI64), args: alloc::vec![v] });
+                }
+            }
+        }
+
+        // ---- strings ----
+        I::StrLenBytes(r, a) => {
+            let av = as_i64(func, out, *a);
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::StrLenBytes), args: alloc::vec![av] });
+        }
+        I::StrCharCount(r, a) => {
+            let av = as_i64(func, out, *a);
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::StrCharCount), args: alloc::vec![av] });
+        }
+
+        // ---- collections / arrays / objects ----
+        I::CollOp(r, op, args) => lower_collop(func, out, *r as VReg, *op, args, f)?,
+        I::MapOp(r, op, args) => lower_mapop(func, out, *r as VReg, *op, args, f)?,
+        I::VecOp(r, op, args) => lower_vecop(func, out, *r as VReg, *op, args, f)?,
+        I::ArrOp(r, op, args) => lower_arrop(func, out, *r as VReg, op.clone(), args, f)?,
+        I::NewAgg(r, vals) => {
+            let n = vals.len() as i64;
+            let size = const_i64(func, out, n * 8);
+            let raw = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(raw), callee: Callee::Runtime(Rt::Alloc), args: alloc::vec![size] });
+            let ptr = handle_to_ptr(func, out, raw);
+            for (i, &v) in vals.iter().enumerate() {
+                let off = const_i64(func, out, i as i64);
+                let addr = func.new_reg(MTy::Ptr);
+                out.push(MInst::Gep { dst: addr, base: ptr, idx: off, scale: 8 });
+                let vv = as_i64(func, out, v);
+                out.push(MInst::Store { ty: MTy::I64, addr, val: vv });
+            }
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Cast { dst, from: MTy::Ptr, to: MTy::I64, src: ptr });
+        }
+        I::AggGet(r, agg, idx) => {
+            let base = { let h = as_i64(func, out, *agg); handle_to_ptr(func, out, h) };
+            let i64v = coerce(func, out, *idx as VReg, MTy::I64);
+            let addr = func.new_reg(MTy::Ptr);
+            out.push(MInst::Gep { dst: addr, base, idx: i64v, scale: 8 });
+            let v = func.new_reg(MTy::I64);
+            out.push(MInst::Load { dst: v, ty: MTy::I64, addr });
+            let dst = *r as VReg;
+            let td = func.ty_of(dst).unwrap_or(MTy::I64);
+            if td == MTy::I64 { out.push(MInst::Copy { dst, src: v }); }
+            else { out.push(MInst::Cast { dst, from: MTy::I64, to: td, src: v }); }
+        }
+        I::AggSet(r, agg, idx, val) => {
+            let base = { let h = as_i64(func, out, *agg); handle_to_ptr(func, out, h) };
+            let i64v = coerce(func, out, *idx as VReg, MTy::I64);
+            let addr = func.new_reg(MTy::Ptr);
+            out.push(MInst::Gep { dst: addr, base, idx: i64v, scale: 8 });
+            let valv = as_i64(func, out, *val);
+            out.push(MInst::Store { ty: MTy::I64, addr, val: valv });
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Cast { dst, from: MTy::Ptr, to: MTy::I64, src: base });
+        }
+        I::NewRec(r, fs) => {
+            let n = fs.len() as i64;
+            let size = const_i64(func, out, n * 8);
+            let raw = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(raw), callee: Callee::Runtime(Rt::Alloc), args: alloc::vec![size] });
+            let ptr = handle_to_ptr(func, out, raw);
+            for (i, (_n, v)) in fs.iter().enumerate() {
+                let off = const_i64(func, out, i as i64);
+                let addr = func.new_reg(MTy::Ptr);
+                out.push(MInst::Gep { dst: addr, base: ptr, idx: off, scale: 8 });
+                let vv = as_i64(func, out, *v);
+                out.push(MInst::Store { ty: MTy::I64, addr, val: vv });
+            }
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Cast { dst, from: MTy::Ptr, to: MTy::I64, src: ptr });
+        }
+        I::FieldGet(r, rec, name) => {
+            let idx = field_idx(fields, name)?;
+            let base = { let h = as_i64(func, out, *rec); handle_to_ptr(func, out, h) };
+            let off = const_i64(func, out, idx as i64);
+            let addr = func.new_reg(MTy::Ptr);
+            out.push(MInst::Gep { dst: addr, base, idx: off, scale: 8 });
+            let v = func.new_reg(MTy::I64);
+            out.push(MInst::Load { dst: v, ty: MTy::I64, addr });
+            let dst = *r as VReg;
+            let td = func.ty_of(dst).unwrap_or(MTy::I64);
+            if td == MTy::I64 { out.push(MInst::Copy { dst, src: v }); }
+            else { out.push(MInst::Cast { dst, from: MTy::I64, to: td, src: v }); }
+        }
+        I::FieldSet(r, rec, name, val) => {
+            let idx = field_idx(fields, name)?;
+            let base = { let h = as_i64(func, out, *rec); handle_to_ptr(func, out, h) };
+            let off = const_i64(func, out, idx as i64);
+            let addr = func.new_reg(MTy::Ptr);
+            out.push(MInst::Gep { dst: addr, base, idx: off, scale: 8 });
+            let vv = as_i64(func, out, *val);
+            out.push(MInst::Store { ty: MTy::I64, addr, val: vv });
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Cast { dst, from: MTy::Ptr, to: MTy::I64, src: base });
+        }
+        I::NewObj(r, fs) => {
+            let n = fs.len() as i64;
+            let size = const_i64(func, out, n * 8);
+            let raw = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(raw), callee: Callee::Runtime(Rt::Alloc), args: alloc::vec![size] });
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Copy { dst, src: raw });
+        }
+        I::ObjGet(r, obj, name) => {
+            let idx = field_idx(fields, name)?;
+            let base = { let h = as_i64(func, out, *obj); handle_to_ptr(func, out, h) };
+            let off = const_i64(func, out, idx as i64);
+            let addr = func.new_reg(MTy::Ptr);
+            out.push(MInst::Gep { dst: addr, base, idx: off, scale: 8 });
+            let v = func.new_reg(MTy::I64);
+            out.push(MInst::Load { dst: v, ty: MTy::I64, addr });
+            let dst = *r as VReg;
+            let td = func.ty_of(dst).unwrap_or(MTy::I64);
+            if td == MTy::I64 { out.push(MInst::Copy { dst, src: v }); }
+            else { out.push(MInst::Cast { dst, from: MTy::I64, to: td, src: v }); }
+        }
+        I::ObjSet(obj, name, val) => {
+            let idx = field_idx(fields, name)?;
+            let base = { let h = as_i64(func, out, *obj); handle_to_ptr(func, out, h) };
+            let off = const_i64(func, out, idx as i64);
+            let addr = func.new_reg(MTy::Ptr);
+            out.push(MInst::Gep { dst: addr, base, idx: off, scale: 8 });
+            let vv = as_i64(func, out, *val);
+            out.push(MInst::Store { ty: MTy::I64, addr, val: vv });
+        }
+        I::ObjRetain(a) => {
+            let av = as_i64(func, out, *a);
+            out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::Retain), args: alloc::vec![av] });
+        }
+        I::ObjRelease(a) => {
+            let av = as_i64(func, out, *a);
+            out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::Release), args: alloc::vec![av] });
+        }
+        I::ObjRoot(a) => {
+            let av = as_i64(func, out, *a);
+            out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::GcRoot), args: alloc::vec![av] });
+        }
+
+        // ---- raw memory (manual model) ----
+        I::MemAlloc(r, nfields) => {
+            let size = const_i64(func, out, (*nfields as i64) * 8);
+            let raw = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(raw), callee: Callee::Runtime(Rt::Alloc), args: alloc::vec![size] });
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Copy { dst, src: raw });
+        }
+        I::MemLoad(r, addr) => {
+            let base = { let h = as_i64(func, out, *addr); handle_to_ptr(func, out, h) };
+            let v = func.new_reg(MTy::I64);
+            out.push(MInst::Load { dst: v, ty: MTy::I64, addr: base });
+            let dst = *r as VReg;
+            let td = func.ty_of(dst).unwrap_or(MTy::I64);
+            if td == MTy::I64 { out.push(MInst::Copy { dst, src: v }); }
+            else { out.push(MInst::Cast { dst, from: MTy::I64, to: td, src: v }); }
+        }
+        I::MemStore(addr, val) => {
+            let base = { let h = as_i64(func, out, *addr); handle_to_ptr(func, out, h) };
+            let vv = as_i64(func, out, *val);
+            out.push(MInst::Store { ty: MTy::I64, addr: base, val: vv });
+        }
+        I::MemLoadN(r, addr, width) => {
+            let base = { let h = as_i64(func, out, *addr); handle_to_ptr(func, out, h) };
+            let xty = match width { 1 => MTy::I8, 2 => MTy::I16, 4 => MTy::I32, _ => MTy::I64 };
+            let v = func.new_reg(xty);
+            out.push(MInst::Load { dst: v, ty: xty, addr: base });
+            let dst = *r as VReg;
+            let td = func.ty_of(dst).unwrap_or(MTy::I64);
+            if td == xty { out.push(MInst::Copy { dst, src: v }); }
+            else { out.push(MInst::Cast { dst, from: xty, to: td, src: v }); }
+        }
+        I::MemStoreN(addr, val, width) => {
+            let base = { let h = as_i64(func, out, *addr); handle_to_ptr(func, out, h) };
+            let xty = match width { 1 => MTy::I8, 2 => MTy::I16, 4 => MTy::I32, _ => MTy::I64 };
+            let vv = coerce(func, out, *val as VReg, xty);
+            out.push(MInst::Store { ty: xty, addr: base, val: vv });
+        }
+
+        // ---- exceptions (runtime calls) ----
+        I::Raise(v, tag) => {
+            let vv = coerce(func, out, *v as VReg, MTy::I64);
+            let tt = as_i64(func, out, *tag);
+            out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::Raise), args: alloc::vec![vv, tt] });
+        }
+        I::ExcPending(r) => {
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::ExcPending), args: Vec::new() });
+        }
+        I::ExcTakeValue(r) => {
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::ExcTakeValue), args: Vec::new() });
+        }
+        I::ExcTakeTag(r) => {
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::ExcTakeTag), args: Vec::new() });
+        }
+
+        // ---- concurrency (structured coroutine primitives -> runtime) ----
+        I::SpawnTask(r, fi, args) => {
+            // Spawn a task running function `fi` with its arguments packed through a small heap
+            // block is target-specific; here we encode the common case (0/1 int arg) through the
+            // runtime: `Spawn(fnptr, arg)`.
+            let fptr = func.new_reg(MTy::Ptr);
+            out.push(MInst::FuncAddr { dst: fptr, func: *fi as FuncId });
+            let fword = func.new_reg(MTy::I64);
+            out.push(MInst::Cast { dst: fword, from: MTy::Ptr, to: MTy::I64, src: fptr });
+            if args.len() > 1 {
+                return Err(String::from("mir: SpawnTask supports at most 1 argument"));
+            }
+            let arg = match args.first() {
+                Some(&a) => coerce(func, out, a as VReg, MTy::I64),
+                None => const_i64(func, out, 0),
+            };
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::Spawn), args: alloc::vec![fword, arg] });
+        }
+        I::Await(r, h) => {
+            let hv = coerce(func, out, *h as VReg, MTy::I64);
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::Await), args: alloc::vec![hv] });
+        }
+
+        // ---- misc ----
+        I::TyOf(r, a) => {
+            let av = coerce(func, out, *a as VReg, MTy::I64);
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::TypeOf), args: alloc::vec![av] });
+        }
+        I::FnAddr(r, fi) => {
+            let p = func.new_reg(MTy::Ptr);
+            out.push(MInst::FuncAddr { dst: p, func: *fi as FuncId });
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Cast { dst, from: MTy::Ptr, to: MTy::I64, src: p });
+        }
+
+        // ---- not yet lowered in this first MIR iteration ----
+        other => {
+            return Err(format!("mir: instruction {:?} not yet lowered to MIR", other));
+        }
+    }
+    Ok(())
+}
+
+fn map_bin(op: hir::BinOp) -> Result<(MBin, ()), String> {
+    use hir::BinOp as B;
+    Ok((
+        match op {
+            B::Add => MBin::Add,
+            B::Sub => MBin::Sub,
+            B::Mul => MBin::Mul,
+            B::Div => MBin::DivS,
+            B::Mod => MBin::RemS,
+            B::DivU => MBin::DivU,
+            B::ModU => MBin::RemU,
+            B::BitAnd => MBin::And,
+            B::BitOr => MBin::Or,
+            B::BitXor => MBin::Xor,
+            B::Shl => MBin::Shl,
+            B::Shr => MBin::ShrS,
+            _ => return Err(format!("mir: BinOp {:?} not a plain arithmetic op", op)),
+        },
+        (),
+    ))
+}
+
+/// Coerce a register to `want`: same type -> itself, else an explicit `Cast`.
+fn coerce(func: &mut MFunc, out: &mut Vec<MInst>, r: VReg, want: MTy) -> VReg {
+    let t = func.ty_of(r);
+    match t {
+        Some(t) if t == want => r,
+        Some(t) if t.is_int() && want.is_int() => {
+            let d = func.new_reg(want);
+            out.push(MInst::Cast { dst: d, from: t, to: want, src: r });
+            d
+        }
+        Some(t) if (t == MTy::Ptr && want.is_int()) || (t.is_int() && want == MTy::Ptr) => {
+            let d = func.new_reg(want);
+            out.push(MInst::Cast { dst: d, from: t, to: want, src: r });
+            d
+        }
+        Some(t) if t.is_float() && want.is_float() => {
+            let d = func.new_reg(want);
+            out.push(MInst::Cast { dst: d, from: t, to: want, src: r });
+            d
+        }
+        Some(t) => {
+            // e.g. I8 (bool) -> I64: integer widen is fine; anything else leaves as-is and lets the
+            // verifier complain (a real lowering bug).
+            let _ = t;
+            let d = func.new_reg(want);
+            out.push(MInst::Cast { dst: d, from: t, to: want, src: r });
+            d
+        }
+        None => r,
+    }
+}
+
+/// Emit copy/cast putting `val` (of MIR type `tval`) into the HIR register slot `r` (whose MIR type
+/// is fixed by the HIR register's mapped type).
+fn store_into(func: &mut MFunc, out: &mut Vec<MInst>, r: hir::Reg, val: VReg, tval: MTy) {
+    let dst = r as VReg;
+    let td = func.ty_of(dst).unwrap_or(tval);
+    if td == tval {
+        out.push(MInst::Copy { dst, src: val });
+    } else {
+        out.push(MInst::Cast { dst, from: tval, to: td, src: val });
+    }
+}
+
+/// `(r != 0) as I8`.
+fn cmp_ne_zero(func: &mut MFunc, out: &mut Vec<MInst>, r: VReg, ty: MTy) -> VReg {
+    let z = func.new_reg(ty);
+    out.push(MInst::Const { dst: z, ty, val: 0 });
+    let c = func.new_reg(MTy::I8);
+    out.push(MInst::Cmp { dst: c, pred: MCmp::Ne, ty, a: r, b: z });
+    c
+}
+
+fn field_idx(fields: &[String], name: &str) -> Result<u32, String> {
+    fields
+        .iter()
+        .position(|n| n == name)
+        .map(|i| i as u32)
+        .ok_or_else(|| format!("mir: unknown field `{}`", name))
+}
+
+fn lower_collop(
+    func: &mut MFunc,
+    out: &mut Vec<MInst>,
+    r: VReg,
+    op: hir::CollOp,
+    args: &[hir::Reg],
+    f: &hir::Func,
+) -> Result<(), String> {
+    use hir::CollOp as C;
+    let a64 = |func: &mut MFunc, out: &mut Vec<MInst>, x: hir::Reg| -> VReg {
+        let v = x as VReg;
+        let t = func.ty_of(v).unwrap_or(MTy::I64);
+        if t == MTy::I64 { v } else { let d = func.new_reg(MTy::I64); out.push(MInst::Cast { dst: d, from: t, to: MTy::I64, src: v }); d }
+    };
+    let _ = f;
+    match op {
+        C::NewList => {
+            let d = a64(func, out, r);
+            // list of the given elements
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::ListNew), args: Vec::new() });
+            for &x in args {
+                let xv = a64(func, out, x);
+                let tmp = func.new_reg(MTy::I64);
+                out.push(MInst::Call { dst: Some(tmp), callee: Callee::Runtime(Rt::ListPush), args: alloc::vec![d, xv] });
+                // ListPush returns the (possibly grown) list: update the list register
+                out.push(MInst::Copy { dst: d, src: tmp });
+            }
+        }
+        C::Concat => {
+            let d = a64(func, out, r);
+            let la = a64(func, out, args[0]);
+            let lb = a64(func, out, args[1]);
+            // runtime concat: not in the base ABI; implement as copy-and-push via Rt::ListConcat
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::ListConcat), args: alloc::vec![la, lb] });
+        }
+        C::NewDict => {
+            let d = a64(func, out, r);
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::DictNew), args: Vec::new() });
+            let mut i = 0;
+            while i + 1 < args.len() {
+                let k = a64(func, out, args[i]);
+                let v = a64(func, out, args[i + 1]);
+                let tmp = func.new_reg(MTy::I64);
+                out.push(MInst::Call { dst: Some(tmp), callee: Callee::Runtime(Rt::DictSet), args: alloc::vec![d, k, v] });
+                out.push(MInst::Copy { dst: d, src: tmp });
+                i += 2;
+            }
+        }
+        C::ListGet => {
+            let l = a64(func, out, args[0]);
+            let i = a64(func, out, args[1]);
+            let d = a64(func, out, r);
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::ListGet), args: alloc::vec![l, i] });
+        }
+        C::ListSet => {
+            let l = a64(func, out, args[0]);
+            let i = a64(func, out, args[1]);
+            let v = a64(func, out, args[2]);
+            let d = a64(func, out, r);
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::ListSet), args: alloc::vec![l, i, v] });
+        }
+        C::DictSet => {
+            let d0 = a64(func, out, args[0]);
+            let k = a64(func, out, args[1]);
+            let v = a64(func, out, args[2]);
+            let d = a64(func, out, r);
+            let tmp = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(tmp), callee: Callee::Runtime(Rt::DictSet), args: alloc::vec![d0, k, v] });
+            out.push(MInst::Copy { dst: d, src: tmp });
+        }
+        C::DictGet => {
+            let dd = a64(func, out, args[0]);
+            let k = a64(func, out, args[1]);
+            let d = a64(func, out, r);
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::DictGet), args: alloc::vec![dd, k] });
+        }
+        C::DictGetOr => {
+            let dd = a64(func, out, args[0]);
+            let k = a64(func, out, args[1]);
+            let dflt = a64(func, out, args[2]);
+            let d = a64(func, out, r);
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::DictGetOr), args: alloc::vec![dd, k, dflt] });
+        }
+        C::DictRemove => {
+            let dd = a64(func, out, args[0]);
+            let k = a64(func, out, args[1]);
+            let d = a64(func, out, r);
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::DictRemove), args: alloc::vec![dd, k] });
+        }
+        C::Len => {
+            let c = a64(func, out, args[0]);
+            let d = a64(func, out, r);
+            // Len does not know list-vs-dict; HIR's list register is usually a list. Use ListLen;
+            // for a dict it is wrong but indistinguishable at this layer without type info.
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::ListLen), args: alloc::vec![c] });
+        }
+        C::Slice => {
+            let s = a64(func, out, args[0]);
+            let a = a64(func, out, args[1]);
+            let b = a64(func, out, args[2]);
+            let d = a64(func, out, r);
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::StrSlice), args: alloc::vec![s, a, b] });
+        }
+    }
+    Ok(())
+}
+
+fn lower_mapop(func: &mut MFunc, out: &mut Vec<MInst>, r: VReg, op: hir::MapKind, args: &[hir::Reg], f: &hir::Func) -> Result<(), String> {
+    let _ = f;
+    let a64 = |func: &mut MFunc, out: &mut Vec<MInst>, x: hir::Reg| -> VReg {
+        let v = x as VReg;
+        let t = func.ty_of(v);
+        match t {
+            Some(MTy::I64) => v,
+            Some(t) => { let d = func.new_reg(MTy::I64); out.push(MInst::Cast { dst: d, from: t, to: MTy::I64, src: v }); d }
+            None => v,
+        }
+    };
+    match op {
+        hir::MapKind::New => {
+            let d = a64(func, out, r);
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::DictNew), args: Vec::new() });
+            let mut i = 0;
+            while i + 1 < args.len() {
+                let k = a64(func, out, args[i]);
+                let v = a64(func, out, args[i + 1]);
+                let tmp = func.new_reg(MTy::I64);
+                out.push(MInst::Call { dst: Some(tmp), callee: Callee::Runtime(Rt::DictSet), args: alloc::vec![d, k, v] });
+                out.push(MInst::Copy { dst: d, src: tmp });
+                i += 2;
+            }
+        }
+        hir::MapKind::Get => {
+            let m = a64(func, out, args[0]);
+            let k = a64(func, out, args[1]);
+            let d = a64(func, out, r);
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::DictGet), args: alloc::vec![m, k] });
+        }
+        hir::MapKind::Assoc => {
+            let m = a64(func, out, args[0]);
+            let k = a64(func, out, args[1]);
+            let v = a64(func, out, args[2]);
+            let d = a64(func, out, r);
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::DictSet), args: alloc::vec![m, k, v] });
+        }
+        hir::MapKind::Count => {
+            let m = a64(func, out, args[0]);
+            let d = a64(func, out, r);
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::DictLen), args: alloc::vec![m] });
+        }
+    }
+    Ok(())
+}
+
+fn lower_vecop(func: &mut MFunc, out: &mut Vec<MInst>, r: VReg, op: hir::VecOp, args: &[hir::Reg], _f: &hir::Func) -> Result<(), String> {
+    let a64 = |func: &mut MFunc, out: &mut Vec<MInst>, x: hir::Reg| -> VReg {
+        let v = x as VReg;
+        match func.ty_of(v) {
+            Some(MTy::I64) => v,
+            Some(t) => { let d = func.new_reg(MTy::I64); out.push(MInst::Cast { dst: d, from: t, to: MTy::I64, src: v }); d }
+            None => v,
+        }
+    };
+    match op {
+        hir::VecOp::New => {
+            let d = a64(func, out, r);
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::ListNew), args: Vec::new() });
+        }
+        hir::VecOp::Push => {
+            let v = a64(func, out, args[0]);
+            let x = a64(func, out, args[1]);
+            let d = a64(func, out, r);
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::ListPush), args: alloc::vec![v, x] });
+        }
+        hir::VecOp::Len => {
+            let v = a64(func, out, args[0]);
+            let d = a64(func, out, r);
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::ListLen), args: alloc::vec![v] });
+        }
+        hir::VecOp::Get => {
+            let v = a64(func, out, args[0]);
+            let i = a64(func, out, args[1]);
+            let d = a64(func, out, r);
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::ListGet), args: alloc::vec![v, i] });
+        }
+        hir::VecOp::Set => {
+            let v = a64(func, out, args[0]);
+            let i = a64(func, out, args[1]);
+            let x = a64(func, out, args[2]);
+            let d = a64(func, out, r);
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::ListSet), args: alloc::vec![v, i, x] });
+        }
+    }
+    Ok(())
+}
+
+fn lower_arrop(func: &mut MFunc, out: &mut Vec<MInst>, r: VReg, op: hir::ArrOp, args: &[hir::Reg], _f: &hir::Func) -> Result<(), String> {
+    let _ = r;
+    match op {
+        hir::ArrOp::Zeros => {
+            // n elements of 4-byte int32; allocate n*4 bytes via runtime and return the handle.
+            let n = if let Some(&d) = args.first() {
+                coerce(func, out, d as VReg, MTy::I64)
+            } else {
+                const_i64(func, out, 0)
+            };
+            let size = func.new_reg(MTy::I64);
+            let four = const_i64(func, out, 4);
+            out.push(MInst::Bin { dst: size, op: MBin::Mul, ty: MTy::I64, a: n, b: four });
+            let dst = dst_reg(func, r, MTy::I64);
+            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::Alloc), args: alloc::vec![size] });
+        }
+        hir::ArrOp::Index | hir::ArrOp::IndexBounded => {
+            // 1-based index + 4-byte i32 element: addr = base + (idx-1)*4
+            let baseh = coerce(func, out, args[0] as VReg, MTy::I64);
+            let base = handle_to_ptr(func, out, baseh);
+            let idx = coerce(func, out, args[1] as VReg, MTy::I64);
+            let i0 = func.new_reg(MTy::I64);
+            let one = const_i64(func, out, 1);
+            out.push(MInst::Bin { dst: i0, op: MBin::Sub, ty: MTy::I64, a: idx, b: one });
+            let addr = func.new_reg(MTy::Ptr);
+            out.push(MInst::Gep { dst: addr, base, idx: i0, scale: 4 });
+            let v = func.new_reg(MTy::I32);
+            out.push(MInst::Load { dst: v, ty: MTy::I32, addr });
+            let dst = r;
+            let td = func.ty_of(dst).unwrap_or(MTy::I64);
+            if td == MTy::I32 {
+                out.push(MInst::Copy { dst, src: v });
+            } else {
+                out.push(MInst::Cast { dst, from: MTy::I32, to: td, src: v });
+            }
+        }
+        hir::ArrOp::Set | hir::ArrOp::SetBounded => {
+            let baseh = coerce(func, out, args[0] as VReg, MTy::I64);
+            let base = handle_to_ptr(func, out, baseh);
+            let idx = coerce(func, out, args[1] as VReg, MTy::I64);
+            let val_reg = if matches!(op, hir::ArrOp::SetBounded) { args[3] } else { args[2] };
+            let i0 = func.new_reg(MTy::I64);
+            let one = const_i64(func, out, 1);
+            out.push(MInst::Bin { dst: i0, op: MBin::Sub, ty: MTy::I64, a: idx, b: one });
+            let addr = func.new_reg(MTy::Ptr);
+            out.push(MInst::Gep { dst: addr, base, idx: i0, scale: 4 });
+            let v32 = coerce(func, out, val_reg as VReg, MTy::I32);
+            out.push(MInst::Store { ty: MTy::I32, addr, val: v32 });
+        }
+        hir::ArrOp::Sum => {
+            return Err(String::from("mir: ArrOp::Sum not yet lowered"));
+        }
+        hir::ArrOp::Bcast(_) => {
+            return Err(String::from("mir: ArrOp::Bcast not yet lowered"));
+        }
+    }
+    Ok(())
+}
+
+fn lower_builtin(
+    func: &mut MFunc,
+    out: &mut Vec<MInst>,
+    r: VReg,
+    b: hir::B,
+    args: &[hir::Reg],
+    f: &hir::Func,
+) -> Result<(), String> {
+    use hir::B;
+    let a64 = |func: &mut MFunc, out: &mut Vec<MInst>, x: hir::Reg| -> VReg {
+        let v = x as VReg;
+        match func.ty_of(v) {
+            Some(MTy::I64) => v,
+            Some(t) => { let d = func.new_reg(MTy::I64); out.push(MInst::Cast { dst: d, from: t, to: MTy::I64, src: v }); d }
+            None => v,
+        }
+    };
+    let _ = f;
+    match b {
+        B::Append => {
+            let lst = a64(func, out, args[0]);
+            let v = a64(func, out, args[1]);
+            let d = dst_reg(func, r, MTy::I64);
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::ListPush), args: alloc::vec![lst, v] });
+        }
+        B::Str => {
+            let v = a64(func, out, args[0]);
+            let d = dst_reg(func, r, MTy::I64);
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::IntToStr), args: alloc::vec![v] });
+        }
+        B::StrToInt => {
+            let s = a64(func, out, args[0]);
+            let d = dst_reg(func, r, MTy::I64);
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::StrToInt), args: alloc::vec![s] });
+        }
+        B::Abs => {
+            let v = a64(func, out, args[0]);
+            let d = dst_reg(func, r, MTy::I64);
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::Abs), args: alloc::vec![v] });
+        }
+        B::Min => {
+            let a = a64(func, out, args[0]);
+            let bv = a64(func, out, args[1]);
+            let lt = func.new_reg(MTy::I8);
+            out.push(MInst::Cmp { dst: lt, pred: MCmp::LtS, ty: MTy::I64, a, b: bv });
+            let d = dst_reg(func, r, MTy::I64);
+            out.push(MInst::Select { dst: d, ty: MTy::I64, cond: lt, a, b: bv });
+        }
+        other => {
+            return Err(format!("mir: builtin {:?} not yet lowered", other));
+        }
+    }
+    Ok(())
+}

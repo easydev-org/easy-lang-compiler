@@ -1,0 +1,15 @@
+[package]
+name = "easy-lang-mir"
+version = "0.1.0"
+edition = "2021"
+description = "Mid-level IR (MIR): low-level, width-explicit, address-explicit, phi-free; target-independent optimization layer"
+license = "MIT"
+repository = "https://github.com/easydev-org/easy-lang-compiler"
+
+[lib]
+name = "easy_lang_mir"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+easy-lang-ir = { version = "0.1.0", path = "../easy-lang-ir" }

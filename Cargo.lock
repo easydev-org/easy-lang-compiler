@@ -218,6 +218,7 @@ dependencies = [
  "easy-lang-backend-core",
  "easy-lang-backends",
  "easy-lang-ir",
+ "easy-lang-mir",
  "easy-lang-runtime",
  "wasmi",
 ]
@@ -233,6 +234,14 @@ dependencies = [
 [[package]]
 name = "easy-lang-jvm-ir"
 version = "0.1.0"
+
+[[package]]
+name = "easy-lang-mir"
+version = "0.1.0"
+dependencies = [
+ "easy-lang-ir",
+ "serde",
+]
 
 [[package]]
 name = "easy-lang-runtime"

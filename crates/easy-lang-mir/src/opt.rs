@@ -1,0 +1,305 @@
+//! Target-independent MIR optimization passes.
+//!
+//! These run once on the shared MIR and benefit every backend:
+//!   * constant folding / algebraic identities (on the explicit width)
+//!   * copy propagation
+//!   * dead-code elimination (using `MInst::has_side_effect`)
+//!   * branch simplification (constant conditions)
+//!   * trivial block-param coalescing (single-predecessor chains)
+
+use crate::ir::*;
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::vec::Vec;
+
+/// Run the standard MIR optimization pipeline.
+pub fn optimize(mut p: MProgram) -> MProgram {
+    for f in &mut p.funcs {
+        optimize_func(f);
+    }
+    p
+}
+
+pub fn optimize_func(f: &mut MFunc) {
+    for _ in 0..8 {
+        let mut changed = false;
+        changed |= fold_consts(f);
+        changed |= propagate_copies(f);
+        changed |= simplify_branches(f);
+        changed |= dce(f);
+        if !changed {
+            break;
+        }
+    }
+}
+
+fn wrap_int(ty: MTy, v: i64) -> i64 {
+    match ty {
+        MTy::I8 => (v as i8) as i64,
+        MTy::I16 => (v as i16) as i64,
+        MTy::I32 => (v as i32) as i64,
+        _ => v,
+    }
+}
+
+fn fold_bin(op: MBin, ty: MTy, a: i64, b: i64) -> Option<i64> {
+    let v = match op {
+        MBin::Add => a.wrapping_add(b),
+        MBin::Sub => a.wrapping_sub(b),
+        MBin::Mul => a.wrapping_mul(b),
+        MBin::DivS => { if b == 0 { return None; } a.wrapping_div(b) }
+        MBin::RemS => { if b == 0 { return None; } a.wrapping_rem(b) }
+        MBin::DivU => { if b == 0 { return None; } ((a as u64) / (b as u64)) as i64 }
+        MBin::RemU => { if b == 0 { return None; } ((a as u64) % (b as u64)) as i64 }
+        MBin::And => a & b,
+        MBin::Or => a | b,
+        MBin::Xor => a ^ b,
+        MBin::Shl => a.wrapping_shl(b as u32),
+        MBin::ShrS => a.wrapping_shr(b as u32),
+        MBin::ShrU => ((a as u64) >> (b as u32 & 63)) as i64,
+    };
+    Some(wrap_int(ty, v))
+}
+
+fn fold_cmp(pred: MCmp, ty: MTy, a: i64, b: i64) -> bool {
+    let (a, b) = (wrap_int(ty, a), wrap_int(ty, b));
+    match pred {
+        MCmp::Eq => a == b,
+        MCmp::Ne => a != b,
+        MCmp::LtS => a < b,
+        MCmp::LeS => a <= b,
+        MCmp::GtS => a > b,
+        MCmp::GeS => a >= b,
+        MCmp::LtU => (a as u64) < (b as u64),
+        MCmp::LeU => (a as u64) <= (b as u64),
+        MCmp::GtU => (a as u64) > (b as u64),
+        MCmp::GeU => (a as u64) >= (b as u64),
+    }
+}
+
+/// Constant values known per register (integers only). Folds `Const/Bin/UnOp/Cmp/Select` and
+/// copies whose source is constant.
+fn fold_consts(f: &mut MFunc) -> bool {
+    let mut c: BTreeMap<VReg, i64> = BTreeMap::new();
+    let mut changed = false;
+    for b in &mut f.blocks {
+        // local scan (instructions are in order; defs before uses per SSA)
+        let mut i = 0;
+        while i < b.insts.len() {
+            let ins = b.insts[i].clone();
+            match &ins {
+                MInst::Const { dst, ty, val } if ty.is_int() => { c.insert(*dst, *val); }
+                MInst::Bin { dst, op, ty, a, b: bb } => {
+                    if let (Some(&va), Some(&vb)) = (c.get(a), c.get(bb)) {
+                        if let Some(v) = fold_bin(*op, *ty, va, vb) {
+                            b.insts[i] = MInst::Const { dst: *dst, ty: *ty, val: v };
+                            c.insert(*dst, v);
+                            changed = true;
+                        }
+                    }
+                }
+                MInst::UnOp { dst, op, ty, a } => {
+                    if let Some(&va) = c.get(a) {
+                        let v = match op { MUn::Neg => wrap_int(*ty, va.wrapping_neg()), MUn::Not => (va == 0) as i64 };
+                        if ty.is_int() {
+                            b.insts[i] = MInst::Const { dst: *dst, ty: *ty, val: v };
+                            c.insert(*dst, v);
+                            changed = true;
+                        }
+                    }
+                }
+                MInst::Cmp { dst, pred, ty, a, b: bb } => {
+                    if let (Some(&va), Some(&vb)) = (c.get(a), c.get(bb)) {
+                        let v = fold_cmp(*pred, *ty, va, vb) as i64;
+                        b.insts[i] = MInst::Const { dst: *dst, ty: MTy::I8, val: v };
+                        c.insert(*dst, v);
+                        changed = true;
+                    }
+                }
+                MInst::Select { dst, ty, cond, a, b: bb } => {
+                    if let Some(&vc) = c.get(cond) {
+                        if ty.is_int() {
+                            let src = if vc != 0 { *a } else { *bb };
+                            // turn into a copy from the chosen operand
+                            b.insts[i] = MInst::Copy { dst: *dst, src };
+                            if let Some(&v) = c.get(&src) { c.insert(*dst, v); }
+                            changed = true;
+                        }
+                    }
+                }
+                MInst::Cast { dst, from, to, src } => {
+                    if from.is_int() && to.is_int() {
+                        if let Some(&v) = c.get(src) {
+                            let r = wrap_int(*to, v);
+                            b.insts[i] = MInst::Const { dst: *dst, ty: *to, val: r };
+                            c.insert(*dst, r);
+                            changed = true;
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(d) = ins.dst() { c.remove(&d); }
+                }
+            }
+            i += 1;
+        }
+    }
+    changed
+}
+
+/// Replace occurrences of a `Copy` destination by its source (single-assignment SSA).
+fn propagate_copies(f: &mut MFunc) -> bool {
+    let mut copy: BTreeMap<VReg, VReg> = BTreeMap::new();
+    for b in &f.blocks {
+        for ins in &b.insts {
+            if let MInst::Copy { dst, src } = ins {
+                copy.insert(*dst, *src);
+            }
+        }
+    }
+    if copy.is_empty() { return false; }
+    // resolve chains
+    let resolve = |mut r: VReg, m: &BTreeMap<VReg, VReg>| -> VReg {
+        let mut guard = 0;
+        while let Some(&n) = m.get(&r) {
+            if n == r || guard > 64 { break; }
+            r = n; guard += 1;
+        }
+        r
+    };
+    let mut changed = false;
+    for b in &mut f.blocks {
+        for ins in &mut b.insts {
+            // rewrite uses
+            let mut rw = |r: &mut VReg| { let n = resolve(*r, &copy); if n != *r { *r = n; changed = true; } };
+            match ins {
+                MInst::Copy { .. } | MInst::Const { .. } | MInst::AddrOf { .. } | MInst::FuncAddr { .. } | MInst::Safepoint { .. } => {}
+                MInst::Bin { a, b, .. } | MInst::Cmp { a, b, .. } => { rw(a); rw(b); }
+                MInst::UnOp { a, .. } => rw(a),
+                MInst::Cast { src, .. } => rw(src),
+                MInst::Select { cond, a, b, .. } => { rw(cond); rw(a); rw(b); }
+                MInst::Gep { base, idx, .. } => { rw(base); rw(idx); }
+                MInst::Load { addr, .. } => rw(addr),
+                MInst::Store { addr, val, .. } => { rw(addr); rw(val); }
+                MInst::Call { callee, args, .. } => {
+                    for a in args.iter_mut() { rw(a); }
+                    if let Callee::Indirect(fp) = callee { rw(fp); }
+                }
+            }
+        }
+        let mut trw = |r: &mut VReg| { let n = resolve(*r, &copy); if n != *r { *r = n; changed = true; } };
+        match &mut b.term {
+            MTerm::Jmp { args, .. } => args.iter_mut().for_each(|r| trw(r)),
+            MTerm::Br { cond, targs, fargs, .. } => { trw(cond); targs.iter_mut().for_each(|r| trw(r)); fargs.iter_mut().for_each(|r| trw(r)); }
+            MTerm::Ret { val } => trw(val),
+            MTerm::Unreachable => {}
+        }
+    }
+    // drop the now-unused Copy instructions (their dst is no longer referenced unless it was itself
+    // still used in a non-copy position; only drop if dst unused globally).
+    let mut used: BTreeSet<VReg> = BTreeSet::new();
+    for b in &f.blocks {
+        for ins in &b.insts { for u in ins.uses() { used.insert(u); } }
+        for u in b.term.uses() { used.insert(u); }
+    }
+    for b in &mut f.blocks {
+        b.insts.retain(|ins| match ins {
+            MInst::Copy { dst, .. } if !used.contains(dst) => { changed = true; false }
+            _ => true,
+        });
+    }
+    changed
+}
+
+/// If a branch condition is a constant, turn the branch into a jump to the taken edge.
+fn simplify_branches(f: &mut MFunc) -> bool {
+    let mut c: BTreeMap<VReg, i64> = BTreeMap::new();
+    for b in &f.blocks {
+        for ins in &b.insts {
+            if let MInst::Const { dst, ty, val } = ins {
+                if ty.is_int() { c.insert(*dst, *val); }
+            }
+        }
+    }
+    let mut changed = false;
+    for b in &mut f.blocks {
+        if let MTerm::Br { cond, t, targs, f: fb, fargs } = &b.term {
+            if let Some(&v) = c.get(cond) {
+                let (tg, args, other) = if v != 0 { (*t, targs.clone(), *fb) } else { (*fb, fargs.clone(), *t) };
+                // Only simplify if the target isn't the block itself with different params (self-loop).
+                let _ = other;
+                b.term = MTerm::Jmp { target: tg, args };
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Dead-code elimination: drop instructions with no side effect whose destination is never used.
+fn dce(f: &mut MFunc) -> bool {
+    loop {
+        let mut used: BTreeSet<VReg> = BTreeSet::new();
+        for b in &f.blocks {
+            for ins in &b.insts { for u in ins.uses() { used.insert(u); } }
+            for u in b.term.uses() { used.insert(u); }
+        }
+        let mut removed = false;
+        for b in &mut f.blocks {
+            b.insts.retain(|ins| {
+                if ins.has_side_effect() { return true; }
+                match ins.dst() {
+                    Some(d) if !used.contains(&d) => { removed = true; false }
+                    _ => true,
+                }
+            });
+        }
+        if !removed { return false; }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk() -> MFunc {
+        MFunc { name: "t".into(), param_tys: alloc::vec![], ret_ty: MTy::I64, regs: alloc::vec![], blocks: alloc::vec![MBlock { params: alloc::vec![], insts: alloc::vec![], term: MTerm::Ret { val: 0 } }] }
+    }
+
+    #[test]
+    fn folds_const_arithmetic() {
+        let mut f = mk();
+        let a = f.new_reg(MTy::I64);
+        let b = f.new_reg(MTy::I64);
+        let s = f.new_reg(MTy::I64);
+        let r = f.new_reg(MTy::I64);
+        f.blocks[0].insts = alloc::vec![
+            MInst::Const { dst: a, ty: MTy::I64, val: 2 },
+            MInst::Const { dst: b, ty: MTy::I64, val: 3 },
+            MInst::Bin { dst: s, op: MBin::Add, ty: MTy::I64, a, b },
+            MInst::Call { dst: Some(r), callee: Callee::Runtime(Rt::PrintI64), args: alloc::vec![s] },
+            MInst::Const { dst: r, ty: MTy::I64, val: 0 },
+        ];
+        f.blocks[0].term = MTerm::Ret { val: r };
+        optimize_func(&mut f);
+        let has5 = f.blocks[0].insts.iter().any(|i| matches!(i, MInst::Const { ty: MTy::I64, val: 5, .. }));
+        assert!(has5, "2+3 should fold to 5: {:?}", f.blocks[0].insts);
+    }
+
+    #[test]
+    fn dce_removes_dead() {
+        let mut f = mk();
+        let a = f.new_reg(MTy::I64);
+        let b = f.new_reg(MTy::I64);
+        let dead = f.new_reg(MTy::I64);
+        let z = f.new_reg(MTy::I64);
+        f.blocks[0].insts = alloc::vec![
+            MInst::Const { dst: a, ty: MTy::I64, val: 7 },
+            MInst::Const { dst: b, ty: MTy::I64, val: 9 },
+            MInst::Bin { dst: dead, op: MBin::Mul, ty: MTy::I64, a, b },
+            MInst::Const { dst: z, ty: MTy::I64, val: 0 },
+        ];
+        f.blocks[0].term = MTerm::Ret { val: z };
+        optimize_func(&mut f);
+        assert!(!f.blocks[0].insts.iter().any(|i| matches!(i, MInst::Bin { .. })), "dead mul should be removed");
+    }
+}

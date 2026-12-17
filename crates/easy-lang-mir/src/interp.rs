@@ -1,0 +1,371 @@
+//! Reference interpreter for MIR — validates that lowering preserves semantics.
+//!
+//! One flat byte address space (`mem`) models raw memory: `Alloc` returns an offset, and
+//! `Gep`/`Load`/`Store` address into it. Strings, lists and dicts are side tables keyed by a
+//! handle integer (they are opaque words in the runtime ABI).
+
+use crate::ir::*;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+pub struct Interp {
+    pub mem: Vec<u8>,
+    pub out: Vec<String>,
+    pub lists: BTreeMap<i64, Vec<i64>>,
+    pub dicts: BTreeMap<i64, BTreeMap<i64, i64>>,
+    pub strings: BTreeMap<i64, Vec<u8>>,
+    pub next_handle: i64,
+    pub pending: Option<(i64, i64)>,
+    pub uniq: i64,
+    pub globals: Vec<(i64, i64)>, // (offset in mem, handle)
+}
+
+#[derive(Clone, Debug)]
+pub enum Val {
+    Int(i64),
+    Float(f64),
+}
+
+impl Interp {
+    pub fn new(p: &MProgram) -> Self {
+        let mut mem = alloc::vec![0u8; 64];
+        let mut strings = BTreeMap::new();
+        let mut globals = Vec::new();
+        let mut next_handle = 1i64;
+        for g in &p.globals {
+            let off = mem.len() as i64;
+            mem.extend_from_slice(&g.bytes);
+            mem.push(0);
+            let h = next_handle;
+            next_handle += 1;
+            strings.insert(h, g.bytes.clone());
+            globals.push((off, h));
+        }
+        Interp { mem, out: Vec::new(), lists: BTreeMap::new(), dicts: BTreeMap::new(), strings, next_handle, pending: None, uniq: 0, globals }
+    }
+
+    pub fn run(&mut self, p: &MProgram) -> Result<Vec<String>, String> {
+        let entry = p.entry as usize;
+        let n = p.funcs[entry].param_tys.len();
+        let args = alloc::vec![Val::Int(0); n];
+        self.call(p, entry, args)?;
+        Ok(self.out.clone())
+    }
+
+    fn new_handle(&mut self) -> i64 {
+        let h = self.next_handle;
+        self.next_handle += 1;
+        h
+    }
+
+    fn call(&mut self, p: &MProgram, fi: usize, args: Vec<Val>) -> Result<Val, String> {
+        let f = &p.funcs[fi];
+        let mut regs: Vec<Val> = alloc::vec![Val::Int(0); f.regs.len()];
+        let mut cur = 0usize;
+        let mut arg_vals = args;
+        let mut fuel: u64 = 500_000_000;
+        loop {
+            if fuel == 0 { return Err("interp: fuel exhausted".into()); }
+            fuel -= 1;
+            let blk = &f.blocks[cur];
+            for (pr, v) in blk.params.iter().zip(arg_vals.iter()) {
+                if (*pr as usize) < regs.len() { regs[*pr as usize] = v.clone(); }
+            }
+            for ins in &blk.insts {
+                self.exec_inst(p, f, ins, &mut regs)?;
+            }
+            match &blk.term {
+                MTerm::Jmp { target, args } => {
+                    arg_vals = args.iter().map(|&r| self.r(&regs, r)).collect();
+                    cur = *target as usize;
+                }
+                MTerm::Br { cond, t, targs, f: fb, fargs } => {
+                    let pick = matches!(self.r(&regs, *cond), Val::Int(x) if x != 0);
+                    let (tg, aa) = if pick { (t, targs) } else { (fb, fargs) };
+                    arg_vals = aa.iter().map(|&r| self.r(&regs, r)).collect();
+                    cur = *tg as usize;
+                }
+                MTerm::Ret { val } => return Ok(self.r(&regs, *val)),
+                MTerm::Unreachable => return Err("interp: unreachable".into()),
+            }
+        }
+    }
+
+    fn r(&self, regs: &[Val], r: VReg) -> Val {
+        regs.get(r as usize).cloned().unwrap_or(Val::Int(0))
+    }
+
+    fn exec_inst(&mut self, p: &MProgram, f: &MFunc, ins: &MInst, regs: &mut Vec<Val>) -> Result<(), String> {
+        let _ = f;
+        let set = |regs: &mut Vec<Val>, d: VReg, v: Val| {
+            if (d as usize) >= regs.len() { regs.resize(d as usize + 1, Val::Int(0)); }
+            regs[d as usize] = v;
+        };
+        match ins {
+            MInst::Const { dst, ty, val } => {
+                let v = match ty {
+                    MTy::F32 => Val::Float(f32::from_bits(*val as u32) as f64),
+                    MTy::F64 => Val::Float(f64::from_bits(*val as u64)),
+                    MTy::I32 => Val::Int((*val as i32) as i64),
+                    MTy::I16 => Val::Int((*val as i16) as i64),
+                    MTy::I8 => Val::Int((*val as i8) as i64),
+                    _ => Val::Int(*val),
+                };
+                set(regs, *dst, v);
+            }
+            MInst::Copy { dst, src } => { let v = self.r(regs, *src); set(regs, *dst, v); }
+            MInst::UnOp { dst, op, ty, a } => {
+                let v = match (op, self.r(regs, *a)) {
+                    (MUn::Neg, Val::Int(x)) => Val::Int(wrap(*ty, x.wrapping_neg())),
+                    (MUn::Neg, Val::Float(x)) => Val::Float(-x),
+                    (MUn::Not, Val::Int(x)) => Val::Int((x == 0) as i64),
+                    _ => return Err("unop".into()),
+                };
+                set(regs, *dst, v);
+            }
+            MInst::Bin { dst, op, ty, a, b } => {
+                let (av, bv) = (self.r(regs, *a), self.r(regs, *b));
+                let v = match (av, bv) {
+                    (Val::Float(x), Val::Float(y)) => Val::Float(match op {
+                        MBin::Add => x + y, MBin::Sub => x - y, MBin::Mul => x * y,
+                        MBin::DivS | MBin::DivU => x / y, _ => return Err("fbin".into()),
+                    }),
+                    (Val::Int(x), Val::Int(y)) => {
+                        let r = match op {
+                            MBin::Add => x.wrapping_add(y),
+                            MBin::Sub => x.wrapping_sub(y),
+                            MBin::Mul => x.wrapping_mul(y),
+                            MBin::DivS => if y == 0 { 0 } else { x.wrapping_div(y) },
+                            MBin::RemS => if y == 0 { 0 } else { x.wrapping_rem(y) },
+                            MBin::DivU => if y == 0 { 0 } else { ((x as u64) / (y as u64)) as i64 },
+                            MBin::RemU => if y == 0 { 0 } else { ((x as u64) % (y as u64)) as i64 },
+                            MBin::And => x & y,
+                            MBin::Or => x | y,
+                            MBin::Xor => x ^ y,
+                            MBin::Shl => x.wrapping_shl(y as u32),
+                            MBin::ShrS => x.wrapping_shr(y as u32),
+                            MBin::ShrU => ((x as u64) >> (y as u32 & 63)) as i64,
+                        };
+                        Val::Int(wrap(*ty, r))
+                    }
+                    _ => return Err("binop type".into()),
+                };
+                set(regs, *dst, v);
+            }
+            MInst::Cmp { dst, pred, ty, a, b } => {
+                let (av, bv) = (self.r(regs, *a), self.r(regs, *b));
+                let res = match (av, bv) {
+                    (Val::Int(x), Val::Int(y)) => {
+                        let (x, y) = (wrap(*ty, x), wrap(*ty, y));
+                        match pred {
+                            MCmp::Eq => x == y, MCmp::Ne => x != y,
+                            MCmp::LtS => x < y, MCmp::LeS => x <= y, MCmp::GtS => x > y, MCmp::GeS => x >= y,
+                            MCmp::LtU => (x as u64) < (y as u64), MCmp::LeU => (x as u64) <= (y as u64),
+                            MCmp::GtU => (x as u64) > (y as u64), MCmp::GeU => (x as u64) >= (y as u64),
+                        }
+                    }
+                    _ => return Err("cmp type".into()),
+                };
+                set(regs, *dst, Val::Int(res as i64));
+            }
+            MInst::Cast { dst, to, src, .. } => {
+                let sv = self.r(regs, *src);
+                let v = match sv {
+                    Val::Int(x) => if to.is_float() { Val::Float(x as f64) } else { Val::Int(wrap(*to, x)) },
+                    Val::Float(x) => if to.is_float() { Val::Float(x) } else { Val::Int(wrap(*to, x as i64)) },
+                };
+                set(regs, *dst, v);
+            }
+            MInst::Select { dst, ty, cond, a, b } => {
+                let pick = matches!(self.r(regs, *cond), Val::Int(x) if x != 0);
+                let v = if pick { self.r(regs, *a) } else { self.r(regs, *b) };
+                let v = match v { Val::Int(x) if ty.is_int() => Val::Int(wrap(*ty, x)), v => v };
+                set(regs, *dst, v);
+            }
+            MInst::Gep { dst, base, idx, scale } => {
+                let (Val::Int(b), Val::Int(i)) = (self.r(regs, *base), self.r(regs, *idx)) else { return Err("gep type".into()); };
+                set(regs, *dst, Val::Int(b.wrapping_add(i.wrapping_mul(*scale as i64))));
+            }
+            MInst::Load { dst, ty, addr } => {
+                let Val::Int(a) = self.r(regs, *addr) else { return Err("load addr".into()); };
+                let v = self.load(*ty, a)?;
+                set(regs, *dst, v);
+            }
+            MInst::Store { ty, addr, val } => {
+                let Val::Int(a) = self.r(regs, *addr) else { return Err("store addr".into()); };
+                let v = self.r(regs, *val);
+                self.store(*ty, a, v)?;
+            }
+            MInst::AddrOf { dst, global } => {
+                let (off, _h) = self.globals.get(*global as usize).copied().unwrap_or((0, 1));
+                set(regs, *dst, Val::Int(off));
+            }
+            MInst::FuncAddr { dst, func } => set(regs, *dst, Val::Int(*func as i64)),
+            MInst::Call { dst, callee, args } => {
+                let av: Vec<Val> = args.iter().map(|&a| self.r(regs, a)).collect();
+                let rv = self.do_call(p, callee, &av)?;
+                if let Some(d) = dst { set(regs, *d, rv); }
+            }
+            MInst::Safepoint { .. } => {}
+        }
+        Ok(())
+    }
+
+    fn load(&self, ty: MTy, a: i64) -> Result<Val, String> {
+        let o = a as usize;
+        let sz = ty.size_bytes().unwrap_or(8) as usize;
+        if o + sz > self.mem.len() { return Err(format!("load OOB {} (mem {})", o, self.mem.len())); }
+        Ok(match ty {
+            MTy::I8 => Val::Int((self.mem[o] as i8) as i64),
+            MTy::I16 => Val::Int(i16::from_le_bytes([self.mem[o], self.mem[o + 1]]) as i64),
+            MTy::I32 => Val::Int(i32::from_le_bytes([self.mem[o], self.mem[o + 1], self.mem[o + 2], self.mem[o + 3]]) as i64),
+            MTy::F64 => {
+                let mut x = [0u8; 8]; x.copy_from_slice(&self.mem[o..o + 8]);
+                Val::Float(f64::from_le_bytes(x))
+            }
+            _ => {
+                let mut x = [0u8; 8]; x.copy_from_slice(&self.mem[o..o + 8]);
+                Val::Int(i64::from_le_bytes(x))
+            }
+        })
+    }
+    fn store(&mut self, ty: MTy, a: i64, v: Val) -> Result<(), String> {
+        let o = a as usize;
+        let sz = ty.size_bytes().unwrap_or(8) as usize;
+        if o + sz > self.mem.len() { return Err(format!("store OOB {} (mem {})", o, self.mem.len())); }
+        match ty {
+            MTy::I8 => self.mem[o] = match v { Val::Int(x) => x as u8, _ => 0 },
+            MTy::I16 => { let x = match v { Val::Int(x) => x as i16, _ => 0 }; self.mem[o..o + 2].copy_from_slice(&x.to_le_bytes()); }
+            MTy::I32 => { let x = match v { Val::Int(x) => x as i32, _ => 0 }; self.mem[o..o + 4].copy_from_slice(&x.to_le_bytes()); }
+            MTy::F64 => { let x = match v { Val::Float(x) => x, _ => 0.0 }; self.mem[o..o + 8].copy_from_slice(&x.to_le_bytes()); }
+            _ => { let x = match v { Val::Int(x) => x, _ => 0 }; self.mem[o..o + 8].copy_from_slice(&x.to_le_bytes()); }
+        }
+        Ok(())
+    }
+
+    fn do_call(&mut self, p: &MProgram, callee: &Callee, args: &[Val]) -> Result<Val, String> {
+        match callee {
+            Callee::Direct(fi) => self.call(p, *fi as usize, args.to_vec()),
+            Callee::Indirect(_) => Err("interp: indirect call unsupported".into()),
+            Callee::Runtime(rt) => self.rt(*rt, args),
+        }
+    }
+
+    fn ai(args: &[Val], k: usize) -> i64 {
+        match args.get(k) { Some(Val::Int(x)) => *x, Some(Val::Float(f)) => *f as i64, None => 0 }
+    }
+
+    fn alloc(&mut self, size: usize) -> i64 {
+        let cur = (self.mem.len() + 7) & !7;
+        if self.mem.len() < cur { self.mem.resize(cur, 0); }
+        let off = self.mem.len() as i64;
+        self.mem.resize(cur + size.max(8), 0);
+        off
+    }
+
+    fn rt(&mut self, rt: Rt, args: &[Val]) -> Result<Val, String> {
+        let ai = |k| Self::ai(args, k);
+        match rt {
+            Rt::Alloc => Ok(Val::Int(self.alloc(ai(0).max(0) as usize))),
+            Rt::Free | Rt::Retain | Rt::Release | Rt::GcRoot | Rt::GcUnroot | Rt::GcWriteBarrier => Ok(Val::Int(0)),
+            Rt::Memcpy => {
+                let (d, s, n) = (ai(0) as usize, ai(1) as usize, ai(2).max(0) as usize);
+                let mut tmp = alloc::vec![0u8; n];
+                for i in 0..n { if s + i < self.mem.len() { tmp[i] = self.mem[s + i]; } }
+                for i in 0..n { if d + i < self.mem.len() { self.mem[d + i] = tmp[i]; } }
+                Ok(Val::Int(0))
+            }
+            Rt::Memset => {
+                let (d, b, n) = (ai(0) as usize, ai(1) as u8, ai(2).max(0) as usize);
+                for i in 0..n { if d + i < self.mem.len() { self.mem[d + i] = b; } }
+                Ok(Val::Int(0))
+            }
+            Rt::PrintI64 => { self.out.push(format!("{}", ai(0))); Ok(Val::Int(0)) }
+            Rt::PrintF64 => { self.out.push(format!("{}", match args.first() { Some(Val::Float(f)) => *f, _ => 0.0 })); Ok(Val::Int(0)) }
+            Rt::PrintStr => {
+                let s = self.strings.get(&ai(0)).cloned().unwrap_or_default();
+                self.out.push(String::from_utf8_lossy(&s).into_owned());
+                Ok(Val::Int(0))
+            }
+            Rt::StrLenBytes => Ok(Val::Int(self.strings.get(&ai(0)).map(|s| s.len() as i64).unwrap_or(0))),
+            Rt::StrCharCount => Ok(Val::Int(self.strings.get(&ai(0)).map(|s| String::from_utf8_lossy(s).chars().count() as i64).unwrap_or(0))),
+            Rt::StrConcat => {
+                let mut a = self.strings.get(&ai(0)).cloned().unwrap_or_default();
+                let b = self.strings.get(&ai(1)).cloned().unwrap_or_default();
+                a.extend(b);
+                let h = self.new_handle(); self.strings.insert(h, a); Ok(Val::Int(h))
+            }
+            Rt::StrSlice => {
+                let s = self.strings.get(&ai(0)).cloned().unwrap_or_default();
+                let st = ai(1).clamp(0, s.len() as i64) as usize;
+                let en = ai(2).clamp(0, s.len() as i64) as usize;
+                let sub = if st <= en { s[st..en].to_vec() } else { Vec::new() };
+                let h = self.new_handle(); self.strings.insert(h, sub); Ok(Val::Int(h))
+            }
+            Rt::StrEq => {
+                let a = self.strings.get(&ai(0)).cloned().unwrap_or_default();
+                let b = self.strings.get(&ai(1)).cloned().unwrap_or_default();
+                Ok(Val::Int((a == b) as i64))
+            }
+            Rt::StrToInt => {
+                let s = self.strings.get(&ai(0)).cloned().unwrap_or_default();
+                Ok(Val::Int(String::from_utf8_lossy(&s).trim().parse::<i64>().unwrap_or(0)))
+            }
+            Rt::IntToStr => {
+                let h = self.new_handle();
+                self.strings.insert(h, format!("{}", ai(0)).into_bytes());
+                Ok(Val::Int(h))
+            }
+            Rt::ListNew => { let h = self.new_handle(); self.lists.insert(h, Vec::new()); Ok(Val::Int(h)) }
+            Rt::ListCap => Ok(Val::Int(ai(0))),
+            Rt::ListPush => { let h = ai(0); self.lists.entry(h).or_default().push(ai(1)); Ok(Val::Int(h)) }
+            Rt::ListGet => Ok(Val::Int(self.lists.get(&ai(0)).and_then(|l| l.get(ai(1) as usize).copied()).unwrap_or(0))),
+            Rt::ListSet => {
+                let h = ai(0); let i = ai(1) as usize; let v = ai(2);
+                let l = self.lists.entry(h).or_default();
+                if i < l.len() { l[i] = v; } else { while l.len() < i { l.push(0); } l.push(v); }
+                Ok(Val::Int(h))
+            }
+            Rt::ListLen => Ok(Val::Int(self.lists.get(&ai(0)).map(|l| l.len() as i64).unwrap_or(0))),
+            Rt::ListConcat => {
+                let a = self.lists.get(&ai(0)).cloned().unwrap_or_default();
+                let b = self.lists.get(&ai(1)).cloned().unwrap_or_default();
+                let mut l = a; l.extend(b);
+                let h = self.new_handle(); self.lists.insert(h, l); Ok(Val::Int(h))
+            }
+            Rt::DictNew => { let h = self.new_handle(); self.dicts.insert(h, BTreeMap::new()); Ok(Val::Int(h)) }
+            Rt::DictSet => { let h = ai(0); self.dicts.entry(h).or_default().insert(ai(1), ai(2)); Ok(Val::Int(h)) }
+            Rt::DictGet => Ok(Val::Int(self.dicts.get(&ai(0)).and_then(|d| d.get(&ai(1)).copied()).unwrap_or(0))),
+            Rt::DictGetOr => Ok(Val::Int(self.dicts.get(&ai(0)).and_then(|d| d.get(&ai(1)).copied()).unwrap_or(ai(2)))),
+            Rt::DictRemove => { let h = ai(0); if let Some(d) = self.dicts.get_mut(&h) { d.remove(&ai(1)); } Ok(Val::Int(h)) }
+            Rt::DictLen => Ok(Val::Int(self.dicts.get(&ai(0)).map(|d| d.len() as i64).unwrap_or(0))),
+            Rt::DictKeys => {
+                let ks: Vec<i64> = self.dicts.get(&ai(0)).map(|d| d.keys().copied().collect()).unwrap_or_default();
+                let h = self.new_handle(); self.lists.insert(h, ks); Ok(Val::Int(h))
+            }
+            Rt::DictValues => {
+                let vs: Vec<i64> = self.dicts.get(&ai(0)).map(|d| d.values().copied().collect()).unwrap_or_default();
+                let h = self.new_handle(); self.lists.insert(h, vs); Ok(Val::Int(h))
+            }
+            Rt::Raise => { self.pending = Some((ai(0), ai(1))); Ok(Val::Int(0)) }
+            Rt::ExcPending => Ok(Val::Int(self.pending.is_some() as i64)),
+            Rt::ExcTakeValue => Ok(Val::Int(self.pending.take().map(|x| x.0).unwrap_or(0))),
+            Rt::ExcTakeTag => Ok(Val::Int(self.pending.as_ref().map(|x| x.1).unwrap_or(0))),
+            Rt::TypeOf => Ok(Val::Int(0)),
+            Rt::Abs => Ok(Val::Int(ai(0).wrapping_abs())),
+            Rt::UniqueInt => { self.uniq += 1; Ok(Val::Int(self.uniq)) }
+            Rt::Spawn | Rt::Await => Err(format!("interp: rt {:?} not modeled", rt)),
+        }
+    }
+}
+
+fn wrap(ty: MTy, x: i64) -> i64 {
+    match ty {
+        MTy::I8 => (x as i8) as i64,
+        MTy::I16 => (x as i16) as i64,
+        MTy::I32 => (x as i32) as i64,
+        _ => x,
+    }
+}

@@ -1,0 +1,501 @@
+//! MIR data model: types, instructions, blocks, functions, programs.
+//!
+//! The MIR is the **low-level, target-independent** representation between the language-level
+//! SSA IR (HIR) and the per-target emitters. Its contract:
+//!
+//!   * **Widths are explicit.** Every value has an [`MTy`]; a 32-bit `int` is `MTy::I32` all the
+//!     way through (no `i64 + TruncI32` patch instructions).
+//!   * **Address arithmetic and memory are explicit.** Arrays/fields are `Gep` + `Load`/`Store`
+//!     with no implicit bounds checks; a bounds check, if needed, is an ordinary `Cmp` + `Br`.
+//!   * **No language-level sugar.** Collections, strings, exceptions, closures, etc. are lowered
+//!     to `Call(Callee::Runtime(Rt::…))` calls; memory models (manual/ARC/tracing) are expressed
+//!     through runtime ops plus explicit `Safepoint`s, never as bespoke instructions.
+//!   * **SSA with block parameters.** A block's parameters are its phi; edges carry the values.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use serde::{Deserialize, Serialize};
+
+/// A virtual register (value) within one function.
+pub type VReg = u32;
+/// A basic block index within one function.
+pub type BlockId = u32;
+/// A function index within one program.
+pub type FuncId = u32;
+/// A global constant index within one program.
+pub type GlobalId = u32;
+
+/// Machine-level type of a MIR value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum MTy {
+    I8,
+    I16,
+    I32,
+    I64,
+    F32,
+    F64,
+    /// An address (width is target-dependent; `Ptr` is always 8 bytes in the canonical model).
+    Ptr,
+    /// No value (the result type of a `void` call / `Ret`).
+    Unit,
+}
+
+impl MTy {
+    pub fn is_int(self) -> bool {
+        matches!(self, MTy::I8 | MTy::I16 | MTy::I32 | MTy::I64)
+    }
+    pub fn is_float(self) -> bool {
+        matches!(self, MTy::F32 | MTy::F64)
+    }
+    pub fn is_ptr(self) -> bool {
+        self == MTy::Ptr
+    }
+    pub fn is_scalar(self) -> bool {
+        self.is_int() || self.is_float() || self.is_ptr() || self == MTy::Unit
+    }
+    /// Bit width for integers/floats; `None` for pointers and unit.
+    pub fn bits(self) -> Option<u16> {
+        match self {
+            MTy::I8 => Some(8),
+            MTy::I16 => Some(16),
+            MTy::I32 => Some(32),
+            MTy::I64 => Some(64),
+            MTy::F32 => Some(32),
+            MTy::F64 => Some(64),
+            MTy::Ptr | MTy::Unit => None,
+        }
+    }
+    /// Storage size in bytes for integers/floats; `None` for pointers/unit.
+    pub fn size_bytes(self) -> Option<u32> {
+        self.bits().map(|b| u32::from(b) / 8)
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            MTy::I8 => "i8",
+            MTy::I16 => "i16",
+            MTy::I32 => "i32",
+            MTy::I64 => "i64",
+            MTy::F32 => "f32",
+            MTy::F64 => "f64",
+            MTy::Ptr => "ptr",
+            MTy::Unit => "unit",
+        }
+    }
+}
+
+/// Integer arithmetic. Signed vs unsigned is explicit where it differs (`Div/Rem/Shr`); `Add/Sub/
+/// Mul/And/Or/Xor/Shl` produce the same bits either way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MBin {
+    Add,
+    Sub,
+    Mul,
+    DivS,
+    DivU,
+    RemS,
+    RemU,
+    And,
+    Or,
+    Xor,
+    Shl,
+    ShrS,
+    ShrU,
+}
+
+/// Integer comparison predicate (result is 0/1 in an `I8`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MCmp {
+    Eq,
+    Ne,
+    LtS,
+    LeS,
+    GtS,
+    GeS,
+    LtU,
+    LeU,
+    GtU,
+    GeU,
+}
+
+/// Unary scalar operations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MUn {
+    /// Two's-complement negation (`-a`).
+    Neg,
+    /// Logical not: 0 -> 1, any non-zero -> 0.
+    Not,
+}
+
+/// What a `Call` calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Callee {
+    /// A function in the same program (direct call).
+    Direct(FuncId),
+    /// A runtime primitive (see [`Rt`] for the ABI).
+    Runtime(Rt),
+    /// A function pointer held in a register.
+    Indirect(VReg),
+}
+
+/// The runtime ABI: every language-level operation (allocation, collections, strings, printing,
+/// exceptions, concurrency) is one of these calls. A target implements each as native code or
+/// maps it onto its VM's owned primitives; the MIR never grows per-model instructions.
+///
+/// Dynamically-typed payloads (anything stored in a list/dict, a closure capture, etc.) travel as
+/// `I64` words; `Ptr` values convert to/from `I64` with an explicit [`MInst::Cast`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Rt {
+    // ---- memory ----
+    /// `(size: I64) -> Ptr` — allocate `size` zeroed bytes on the language heap.
+    Alloc,
+    /// `(ptr: Ptr) -> ()` — release a block allocated by `Alloc` (manual/ARC).
+    Free,
+    /// `(ptr: Ptr) -> ()` — increment a reference count (ARC).
+    Retain,
+    /// `(ptr: Ptr) -> ()` — decrement a reference count, freeing at zero (ARC).
+    Release,
+    /// `(dst: Ptr, src: Ptr, n: I64) -> ()` — copy `n` bytes.
+    Memcpy,
+    /// `(dst: Ptr, byte: I64, n: I64) -> ()` — fill `n` bytes.
+    Memset,
+
+    // ---- I/O ----
+    /// `(v: I64) -> ()` — print an integer followed by a newline.
+    PrintI64,
+    /// `(v: F64) -> ()` — print a float followed by a newline.
+    PrintF64,
+    /// `(s: Ptr) -> ()` — print a string followed by a newline.
+    PrintStr,
+
+    // ---- strings (a string value is a `Ptr` to a length-prefixed byte sequence) ----
+    /// `(s: Ptr) -> I64` — byte length.
+    StrLenBytes,
+    /// `(s: Ptr) -> I64` — number of Unicode scalar values.
+    StrCharCount,
+    /// `(a: Ptr, b: Ptr) -> Ptr` — concatenation.
+    StrConcat,
+    /// `(s: Ptr, start: I64, end: I64) -> Ptr` — substring.
+    StrSlice,
+    /// `(a: Ptr, b: Ptr) -> I64` — 1 if equal, else 0.
+    StrEq,
+    /// `(s: Ptr) -> I64` — parse a decimal integer (0 on failure).
+    StrToInt,
+    /// `(v: I64) -> Ptr` — decimal rendering of an integer.
+    IntToStr,
+
+    // ---- lists (a list is a mutable, dynamically-sized `Ptr` of `I64` words) ----
+    /// `() -> Ptr` — a new empty list.
+    ListNew,
+    /// `(list: Ptr) -> Ptr` — a fresh list with room for at least `cap` elements.
+    ListCap,
+    /// `(list: Ptr, v: I64) -> Ptr` — append; returns the (possibly grown) list.
+    ListPush,
+    /// `(list: Ptr, idx: I64) -> I64` — element read (0 if out of range).
+    ListGet,
+    /// `(list: Ptr, idx: I64, v: I64) -> Ptr` — element write (grows if needed); returns the list.
+    ListSet,
+    /// `(list: Ptr) -> I64` — element count.
+    ListLen,
+    /// `(list: Ptr) -> I64` — total count (alias of `ListLen`).
+    ListConcat,
+
+    // ---- dictionaries (a dict is a `Ptr` mapping `I64` keys to `I64` values) ----
+    /// `() -> Ptr` — a new empty dict.
+    DictNew,
+    /// `(d: Ptr, k: I64, v: I64) -> Ptr` — insert/update; returns the dict.
+    DictSet,
+    /// `(d: Ptr, k: I64) -> I64` — lookup (0 if absent).
+    DictGet,
+    /// `(d: Ptr, k: I64, dflt: I64) -> I64` — lookup with default.
+    DictGetOr,
+    /// `(d: Ptr, k: I64) -> Ptr` — remove; returns the dict.
+    DictRemove,
+    /// `(d: Ptr) -> I64` — number of entries.
+    DictLen,
+    /// `(d: Ptr) -> Ptr` — the keys as a list.
+    DictKeys,
+    /// `(d: Ptr) -> Ptr` — the values as a list.
+    DictValues,
+
+    // ---- precise-GC write barrier / root registration (tracing GC targets) ----
+    /// `(ptr: Ptr) -> ()` — register a root with the collector.
+    GcRoot,
+    /// `(ptr: Ptr) -> ()` — unregister a root.
+    GcUnroot,
+    /// `(from: Ptr, to: Ptr) -> ()` — relocation write barrier.
+    GcWriteBarrier,
+
+    // ---- exceptions ----
+    /// `(val: I64, tag: Ptr) -> ()` — raise; marks a pending exception.
+    Raise,
+    /// `() -> I64` — 1 if an exception is pending, else 0.
+    ExcPending,
+    /// `() -> I64` — pop the pending exception value.
+    ExcTakeValue,
+    /// `() -> Ptr` — pop the pending exception tag.
+    ExcTakeTag,
+
+    // ---- concurrency (structured, stackless: coroutines) ----
+    /// `(fn: Ptr, arg: I64) -> I64` — start a task; returns a task handle.
+    Spawn,
+    /// `(handle: I64) -> I64` — join a task and return its result.
+    Await,
+
+    // ---- misc language helpers ----
+    /// `(v: I64) -> I64` — runtime type tag of a value (multiple dispatch / `TyOf`).
+    TypeOf,
+    /// `(v: I64) -> I64` — absolute value.
+    Abs,
+    /// `() -> I64` — a fresh unique positive integer (object identities etc.).
+    UniqueInt,
+}
+
+impl Rt {
+    /// The ABI signature: argument types and optional result type.
+    pub fn sig(self) -> (&'static [MTy], Option<MTy>) {
+        use MTy::*;
+        match self {
+            // runtime ABI: every handle/string/pointer-like value travels as an I64 word.
+            Rt::Alloc => (&[I64], Some(I64)),
+            Rt::Free | Rt::Retain | Rt::Release => (&[I64], None),
+            Rt::Memcpy | Rt::Memset => (&[I64, I64, I64], None),
+            Rt::PrintI64 => (&[I64], None),
+            Rt::PrintF64 => (&[F64], None),
+            Rt::PrintStr => (&[I64], None),
+            Rt::StrLenBytes | Rt::StrCharCount => (&[I64], Some(I64)),
+            Rt::StrConcat => (&[I64, I64], Some(I64)),
+            Rt::StrSlice => (&[I64, I64, I64], Some(I64)),
+            Rt::StrEq => (&[I64, I64], Some(I64)),
+            Rt::StrToInt => (&[I64], Some(I64)),
+            Rt::IntToStr => (&[I64], Some(I64)),
+            Rt::ListNew => (&[], Some(I64)),
+            Rt::ListCap => (&[I64, I64], Some(I64)),
+            Rt::ListPush => (&[I64, I64], Some(I64)),
+            Rt::ListGet => (&[I64, I64], Some(I64)),
+            Rt::ListSet => (&[I64, I64, I64], Some(I64)),
+            Rt::ListLen | Rt::ListConcat => (&[I64], Some(I64)),
+            Rt::DictNew => (&[], Some(I64)),
+            Rt::DictSet | Rt::DictGetOr => (&[I64, I64, I64], Some(I64)),
+            Rt::DictGet => (&[I64, I64], Some(I64)),
+            Rt::DictRemove => (&[I64, I64], Some(I64)),
+            Rt::DictLen => (&[I64], Some(I64)),
+            Rt::DictKeys | Rt::DictValues => (&[I64], Some(I64)),
+            Rt::GcRoot | Rt::GcUnroot => (&[I64], None),
+            Rt::GcWriteBarrier => (&[I64, I64], None),
+            Rt::Raise => (&[I64, I64], None),
+            Rt::ExcPending | Rt::ExcTakeValue => (&[], Some(I64)),
+            Rt::ExcTakeTag => (&[], Some(I64)),
+            Rt::Spawn => (&[I64, I64], Some(I64)),
+            Rt::Await => (&[I64], Some(I64)),
+            Rt::TypeOf | Rt::Abs => (&[I64], Some(I64)),
+            Rt::UniqueInt => (&[], Some(I64)),
+        }
+    }
+}
+
+/// One MIR instruction. Everything is explicit: result type, operand types, address arithmetic.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum MInst {
+    /// `dst = <const>`; for integer/pointer types `val` is the numeric value; for `F32`/`F64` it is
+    /// the IEEE-754 bit pattern in the low 32/64 bits.
+    Const { dst: VReg, ty: MTy, val: i64 },
+    /// `dst = src` (same type).
+    Copy { dst: VReg, src: VReg },
+    /// `dst = a <op> b`, both operands and the result have type `ty` (an integer type).
+    Bin { dst: VReg, op: MBin, ty: MTy, a: VReg, b: VReg },
+    /// `dst = (a <pred> b)`, operands have type `ty` (integer), `dst` is `I8` (0/1).
+    Cmp { dst: VReg, pred: MCmp, ty: MTy, a: VReg, b: VReg },
+    /// `dst = <op> a` (same type as operand).
+    UnOp { dst: VReg, op: MUn, ty: MTy, a: VReg },
+    /// `dst = cast(src)` — the explicit narrow/widen/bitcast; the only place types change.
+    Cast { dst: VReg, from: MTy, to: MTy, src: VReg },
+    /// `dst = cond ? a : b` (all scalars of type `ty`; `cond` is `I8`).
+    Select { dst: VReg, ty: MTy, cond: VReg, a: VReg, b: VReg },
+    /// `dst = base + idx * scale` — explicit address arithmetic (`dst` is `Ptr`). No bounds check.
+    Gep { dst: VReg, base: VReg, idx: VReg, scale: u8 },
+    /// `dst = *(addr as ty)`.
+    Load { dst: VReg, ty: MTy, addr: VReg },
+    /// `*(addr as ty) = val`.
+    Store { ty: MTy, addr: VReg, val: VReg },
+    /// `dst = address of global` (`dst` is `Ptr`).
+    AddrOf { dst: VReg, global: GlobalId },
+    /// `dst = address of function` (`dst` is `Ptr`; a callable function pointer).
+    FuncAddr { dst: VReg, func: FuncId },
+    /// A call. `dst` is `Some` exactly when the callee returns a value.
+    Call { dst: Option<VReg>, callee: Callee, args: Vec<VReg> },
+    /// A GC safepoint: the listed pointer registers are the exact live roots here.
+    Safepoint { roots: Vec<VReg> },
+}
+
+impl MInst {
+    /// The register this instruction defines, if any.
+    pub fn dst(&self) -> Option<VReg> {
+        match self {
+            MInst::Const { dst, .. }
+            | MInst::Copy { dst, .. }
+            | MInst::Bin { dst, .. }
+            | MInst::Cmp { dst, .. }
+            | MInst::Cast { dst, .. }
+            | MInst::Select { dst, .. }
+            | MInst::Gep { dst, .. }
+            | MInst::Load { dst, .. }
+            | MInst::AddrOf { dst, .. }
+            | MInst::FuncAddr { dst, .. }
+            | MInst::UnOp { dst, .. } => Some(*dst),
+            MInst::Call { dst, .. } => *dst,
+            MInst::Store { .. } | MInst::Safepoint { .. } => None,
+        }
+    }
+
+    /// Registers read by this instruction.
+    pub fn uses(&self) -> Vec<VReg> {
+        match self {
+            MInst::Const { .. } | MInst::AddrOf { .. } | MInst::FuncAddr { .. } | MInst::Safepoint { .. } => Vec::new(),
+            MInst::Copy { src, .. } => alloc::vec![*src],
+            MInst::UnOp { a, .. } => alloc::vec![*a],
+            MInst::Bin { a, b, .. } | MInst::Cmp { a, b, .. } => alloc::vec![*a, *b],
+            MInst::Cast { src, .. } => alloc::vec![*src],
+            MInst::Select { cond, a, b, .. } => alloc::vec![*cond, *a, *b],
+            MInst::Gep { base, idx, .. } => alloc::vec![*base, *idx],
+            MInst::Load { addr, .. } => alloc::vec![*addr],
+            MInst::Store { addr, val, .. } => alloc::vec![*addr, *val],
+            MInst::Call { callee, args, .. } => {
+                let mut v = args.clone();
+                if let Callee::Indirect(r) = callee {
+                    v.push(*r);
+                }
+                v
+            }
+        }
+    }
+
+    /// True when the instruction can observe or mutate state beyond producing its destination.
+    pub fn has_side_effect(&self) -> bool {
+        match self {
+            MInst::Store { .. } | MInst::Safepoint { .. } => true,
+            MInst::Load { addr, .. } => {
+                let _ = addr;
+                false // a load can be dropped only if unused; pure for DCE purposes (no visible effect)
+            }
+            MInst::Call { callee, .. } => match callee {
+                // Pure runtime helpers may be dropped when unused; the rest are effectful.
+                Callee::Runtime(rt) => !matches!(
+                    rt,
+                    Rt::StrLenBytes
+                        | Rt::StrCharCount
+                        | Rt::StrEq
+                        | Rt::StrToInt
+                        | Rt::IntToStr
+                        | Rt::ListGet
+                        | Rt::ListLen
+                        | Rt::ListConcat
+                        | Rt::DictGet
+                        | Rt::DictGetOr
+                        | Rt::DictLen
+                        | Rt::TypeOf
+                        | Rt::Abs
+                        | Rt::UniqueInt
+                ),
+                _ => true,
+            },
+            _ => false,
+        }
+    }
+}
+
+/// A block terminator. Edges carry the values bound to the target block's parameters.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum MTerm {
+    Jmp { target: BlockId, args: Vec<VReg> },
+    Br { cond: VReg, t: BlockId, targs: Vec<VReg>, f: BlockId, fargs: Vec<VReg> },
+    Ret { val: VReg },
+    Unreachable,
+}
+
+impl MTerm {
+    pub fn successors(&self) -> Vec<BlockId> {
+        match self {
+            MTerm::Jmp { target, .. } => alloc::vec![*target],
+            MTerm::Br { t, f, .. } => alloc::vec![*t, *f],
+            MTerm::Ret { .. } | MTerm::Unreachable => Vec::new(),
+        }
+    }
+    pub fn uses(&self) -> Vec<VReg> {
+        match self {
+            MTerm::Jmp { args, .. } => args.clone(),
+            MTerm::Br { cond, targs, fargs, .. } => {
+                let mut v = alloc::vec![*cond];
+                v.extend_from_slice(targs);
+                v.extend_from_slice(fargs);
+                v
+            }
+            MTerm::Ret { val } => alloc::vec![*val],
+            MTerm::Unreachable => Vec::new(),
+        }
+    }
+    /// Replace operands through `f`.
+    pub fn map_uses(&mut self, mut f: impl FnMut(VReg) -> VReg) {
+        match self {
+            MTerm::Jmp { args, .. } => args.iter_mut().for_each(|r| *r = f(*r)),
+            MTerm::Br { cond, targs, fargs, .. } => {
+                *cond = f(*cond);
+                targs.iter_mut().for_each(|r| *r = f(*r));
+                fargs.iter_mut().for_each(|r| *r = f(*r));
+            }
+            MTerm::Ret { val } => { *val = f(*val); }
+            MTerm::Unreachable => {}
+        }
+    }
+}
+
+/// A basic block: block parameters (the phi), straight-line instructions, a terminator.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MBlock {
+    /// Registers receiving the values carried on incoming edges. Block 0's params are the function
+    /// parameters.
+    pub params: Vec<VReg>,
+    pub insts: Vec<MInst>,
+    pub term: MTerm,
+}
+
+/// A function in MIR.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MFunc {
+    pub name: String,
+    /// Type of the function's parameters (length == block 0's `params.len()`).
+    pub param_tys: Vec<MTy>,
+    /// Result type (`MTy::Unit` for a void function).
+    pub ret_ty: MTy,
+    /// Type of every virtual register (indexed by `VReg`).
+    pub regs: Vec<MTy>,
+    pub blocks: Vec<MBlock>,
+}
+
+impl MFunc {
+    pub fn new_reg(&mut self, ty: MTy) -> VReg {
+        let r = self.regs.len() as VReg;
+        self.regs.push(ty);
+        r
+    }
+    pub fn ty_of(&self, r: VReg) -> Option<MTy> {
+        self.regs.get(r as usize).copied()
+    }
+}
+
+/// A global constant (string literal bytes, initialized data).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Global {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    /// True for string literals (a `Ptr` to these bytes is a valid string value).
+    pub is_str: bool,
+}
+
+/// A whole program in MIR.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MProgram {
+    pub globals: Vec<Global>,
+    pub funcs: Vec<MFunc>,
+    /// Index of the program entry function (usually 0).
+    pub entry: FuncId,
+}

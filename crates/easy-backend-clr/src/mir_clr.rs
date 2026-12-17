@@ -532,6 +532,7 @@ fn lower_inst(
                     code.push(CilOp::Pop);
                 }
             }
+            Callee::Runtime(Rt::Tick) => {}
             Callee::Runtime(Rt::GcCompact) => {
                 code.push(CilOp::LdcI8(0));
                 if let Some(d) = dst {

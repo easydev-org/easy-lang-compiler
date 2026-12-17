@@ -367,7 +367,7 @@ impl Interp {
             Rt::Abs => Ok(Val::Int(ai(0).wrapping_abs())),
             Rt::UniqueInt => { self.uniq += 1; Ok(Val::Int(self.uniq)) }
             Rt::Spawn | Rt::Await | Rt::SpawnArgs => Err(format!("interp: rt {:?} not modeled", rt)),
-            Rt::CtxSwitch => Ok(Val::Int(0)),
+            Rt::CtxSwitch | Rt::Tick => Ok(Val::Int(0)),
             Rt::AggSet => Err(String::from("interp: rt AggSet should be linked as direct call")),
             Rt::GenNew => Err(String::from("interp: rt GenNew should be lowered away")),
             Rt::GenStep => Err(String::from("interp: rt GenStep should be lowered away")),
@@ -405,6 +405,27 @@ impl Interp {
                 let l = self.lists.get(&ai(0)).cloned().unwrap_or_default();
                 let mut out = Vec::new();
                 for (i, v) in l.iter().enumerate() { out.push(i as i64); out.push(*v); }
+                let h = self.new_handle(); self.lists.insert(h, out); Ok(Val::Int(h))
+            }
+            Rt::CollCopy => {
+                let c = ai(0);
+                if let Some(d) = self.dicts.get(&c).cloned() {
+                    let h = self.new_handle(); self.dicts.insert(h, d); Ok(Val::Int(h))
+                } else {
+                    let l = self.lists.get(&c).cloned().unwrap_or_default();
+                    let h = self.new_handle(); self.lists.insert(h, l); Ok(Val::Int(h))
+                }
+            }
+            Rt::ListZip => {
+                let a = self.lists.get(&ai(0)).cloned().unwrap_or_default();
+                let b2 = self.lists.get(&ai(1)).cloned().unwrap_or_default();
+                let n = a.len().min(b2.len());
+                let mut out = Vec::new();
+                for i in 0..n {
+                    let p = self.new_handle();
+                    self.lists.insert(p, alloc::vec![a[i], b2[i]]);
+                    out.push(p);
+                }
                 let h = self.new_handle(); self.lists.insert(h, out); Ok(Val::Int(h))
             }
             Rt::Pow => {

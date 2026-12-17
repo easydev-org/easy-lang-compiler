@@ -16,7 +16,7 @@ use easy_lang_ir::{BinOp, FnBuilder, ProgramBuilder, Ty};
 
 /// Run a program natively, returning its stdout lines.
 fn native_lines(p: &easy_lang_ir::Program) -> Vec<String> {
-    let elf = easy_lang_frontends::ssa_native::compile_program_elf_for(p, easy_elf::Target::Linux)
+    let elf = easy_lang_frontends::ssa_native::compile_program_elf_for_legacy(p, easy_elf::Target::Linux)
         .expect("elf");
     // unique per call so parallel tests in this file don't clobber each other's temp ELF
     use core::sync::atomic::{AtomicU64, Ordering};
@@ -188,7 +188,7 @@ fn backend_emits_the_spill_stores() {
     let p2 = pb2.build().unwrap();
     assert!(p2.safe_points.get(&0).map(|v| !v[0].roots.is_empty()).unwrap_or(false));
 
-    let elf = easy_lang_frontends::ssa_native::compile_program_elf_for(&p2, easy_elf::Target::Linux)
+    let elf = easy_lang_frontends::ssa_native::compile_program_elf_for_legacy(&p2, easy_elf::Target::Linux)
         .expect("elf");
     // data_va = Linux base (0x400000) + DATA_OFFSET (0x1000000); root array at +20 MiB.
     let data_va: u64 = 0x40_0000 + easy_elf::DATA_OFFSET;

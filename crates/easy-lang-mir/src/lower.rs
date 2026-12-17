@@ -158,7 +158,22 @@ fn lower_func(
         for ins in &b.insts {
             lower_inst(&mut func, globals, fields, &mut out, ins, f, sigs, &closures, fnames, gen_twins)?;
         }
-        let term = lower_term(&func, f, &b.term)?;
+        let term = match &b.term {
+            // `Halt` ends the program; the legacy native path returns 0 from the function. MIR
+            // has no trap-on-halt, so return a zero of the function's return type.
+            hir::Term::Halt => {
+                if func.ret_ty == MTy::Unit {
+                    let z = func.new_reg(MTy::I64);
+                    out.push(MInst::Const { dst: z, ty: MTy::I64, val: 0 });
+                    MTerm::Ret { val: z }
+                } else {
+                    let z = func.new_reg(func.ret_ty);
+                    out.push(MInst::Const { dst: z, ty: func.ret_ty, val: 0 });
+                    MTerm::Ret { val: z }
+                }
+            }
+            _ => lower_term(&func, f, &b.term)?,
+        };
         blocks.push(MBlock { params, insts: out, term });
     }
     func.blocks = blocks;
@@ -1114,7 +1129,12 @@ fn lower_inst(
 
         // ---- scheduler hooks: Tick is a cooperative preemption point, Schedule enqueues a
         // closure as a microtask. Both are no-ops on targets without user scheduling hooks. ----
-        I::Tick(_) => {}
+        I::Tick(hook) => {
+            // cooperative preemption point: call the scheduler hook when non-zero (the native
+            // runtime does the null check); other targets treat it as a no-op.
+            let hv = coerce(func, out, *hook as VReg, MTy::I64);
+            out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::Tick), args: alloc::vec![hv] });
+        }
         I::Schedule(clo) => {
             // no-op (microtask queue lives only in the interpreter); keep the handle alive.
             let _ = clo;
@@ -1373,11 +1393,14 @@ fn lower_mapop(func: &mut MFunc, out: &mut Vec<MInst>, r: VReg, op: hir::MapKind
             out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::DictGet), args: alloc::vec![m, k] });
         }
         hir::MapKind::Assoc => {
+            // Persistent assoc: copy the map, then insert into the copy (original unchanged).
             let m = a64(func, out, args[0]);
             let k = a64(func, out, args[1]);
             let v = a64(func, out, args[2]);
+            let cp = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(cp), callee: Callee::Runtime(Rt::CollCopy), args: alloc::vec![m] });
             let d = a64(func, out, r);
-            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::DictSet), args: alloc::vec![m, k, v] });
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::DictSet), args: alloc::vec![cp, k, v] });
         }
         hir::MapKind::Count => {
             let m = a64(func, out, args[0]);
@@ -1447,37 +1470,92 @@ fn lower_arrop(func: &mut MFunc, out: &mut Vec<MInst>, r: VReg, op: hir::ArrOp, 
             out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::Alloc), args: alloc::vec![size] });
         }
         hir::ArrOp::Index | hir::ArrOp::IndexBounded => {
-            // 1-based index + 4-byte i32 element: addr = base + (idx-1)*4
+            // 1-based index + 4-byte i32 element: addr = base + (idx-1)*4. Out-of-range reads
+            // yield 0 (guarded, no OOB load), matching the legacy native backend: `1 <= idx` and
+            // (when the explicit length is present) `idx <= len`.
             let baseh = coerce(func, out, args[0] as VReg, MTy::I64);
             let base = handle_to_ptr(func, out, baseh);
             let idx = coerce(func, out, args[1] as VReg, MTy::I64);
-            let i0 = func.new_reg(MTy::I64);
             let one = const_i64(func, out, 1);
-            out.push(MInst::Bin { dst: i0, op: MBin::Sub, ty: MTy::I64, a: idx, b: one });
+            let zero = const_i64(func, out, 0);
+            let lo_ok = func.new_reg(MTy::I8);
+            out.push(MInst::Cmp { dst: lo_ok, pred: MCmp::GeS, ty: MTy::I64, a: idx, b: one });
+            let inb = match (op, args.get(2)) {
+                (hir::ArrOp::IndexBounded, Some(&len_reg)) => {
+                    let len = coerce(func, out, len_reg as VReg, MTy::I64);
+                    let hi_ok = func.new_reg(MTy::I8);
+                    out.push(MInst::Cmp { dst: hi_ok, pred: MCmp::LeS, ty: MTy::I64, a: idx, b: len });
+                    let and = func.new_reg(MTy::I8);
+                    out.push(MInst::Bin { dst: and, op: MBin::And, ty: MTy::I8, a: lo_ok, b: hi_ok });
+                    and
+                }
+                _ => lo_ok,
+            };
+            // safe index for the speculative load: 1 when out of bounds so `base + 0` is read
+            // (the loaded value is discarded by the select below).
+            let safe_idx = func.new_reg(MTy::I64);
+            out.push(MInst::Select { dst: safe_idx, ty: MTy::I64, cond: inb, a: idx, b: one });
+            let i0 = func.new_reg(MTy::I64);
+            out.push(MInst::Bin { dst: i0, op: MBin::Sub, ty: MTy::I64, a: safe_idx, b: one });
             let addr = func.new_reg(MTy::Ptr);
             out.push(MInst::Gep { dst: addr, base, idx: i0, scale: 4 });
             let v = func.new_reg(MTy::I32);
             out.push(MInst::Load { dst: v, ty: MTy::I32, addr });
+            let v64 = func.new_reg(MTy::I64);
+            out.push(MInst::Cast { dst: v64, from: MTy::I32, to: MTy::I64, src: v });
+            let outv = func.new_reg(MTy::I64);
+            out.push(MInst::Select { dst: outv, ty: MTy::I64, cond: inb, a: v64, b: zero });
             let dst = r;
             let td = func.ty_of(dst).unwrap_or(MTy::I64);
-            if td == MTy::I32 {
-                out.push(MInst::Copy { dst, src: v });
+            if td == MTy::I64 {
+                out.push(MInst::Copy { dst, src: outv });
+            } else if td == MTy::I32 {
+                out.push(MInst::Cast { dst, from: MTy::I64, to: MTy::I32, src: outv });
             } else {
-                out.push(MInst::Cast { dst, from: MTy::I32, to: td, src: v });
+                out.push(MInst::Cast { dst, from: MTy::I64, to: td, src: outv });
             }
         }
         hir::ArrOp::Set | hir::ArrOp::SetBounded => {
+            // 1-based store; guarded so an out-of-range write is a no-op. The bounded form also
+            // checks `idx <= len`. (A guarded no-op is expressed as storing to slot 0 only when in
+            // range via a clamped index, then restoring... simpler: clamp the index to 1 when out of
+            // range would corrupt slot 0 — instead emit a conditional branch around the store.)
             let baseh = coerce(func, out, args[0] as VReg, MTy::I64);
             let base = handle_to_ptr(func, out, baseh);
             let idx = coerce(func, out, args[1] as VReg, MTy::I64);
             let val_reg = if matches!(op, hir::ArrOp::SetBounded) { args[3] } else { args[2] };
-            let i0 = func.new_reg(MTy::I64);
             let one = const_i64(func, out, 1);
-            out.push(MInst::Bin { dst: i0, op: MBin::Sub, ty: MTy::I64, a: idx, b: one });
+            let lo_ok = func.new_reg(MTy::I8);
+            out.push(MInst::Cmp { dst: lo_ok, pred: MCmp::GeS, ty: MTy::I64, a: idx, b: one });
+            let inb = match (op, args.get(2)) {
+                (hir::ArrOp::SetBounded, Some(&len_reg)) => {
+                    let len = coerce(func, out, len_reg as VReg, MTy::I64);
+                    let hi_ok = func.new_reg(MTy::I8);
+                    out.push(MInst::Cmp { dst: hi_ok, pred: MCmp::LeS, ty: MTy::I64, a: idx, b: len });
+                    let and = func.new_reg(MTy::I8);
+                    out.push(MInst::Bin { dst: and, op: MBin::And, ty: MTy::I8, a: lo_ok, b: hi_ok });
+                    and
+                }
+                _ => lo_ok,
+            };
+            // save the current slot-0 value, write to slot 0 when out of range, restore it.
+            // This avoids a CFG split in the lowering (which emits into a single instruction list).
+            let zidx = zero_reg(func, out);
+            let save_addr = func.new_reg(MTy::Ptr);
+            out.push(MInst::Gep { dst: save_addr, base, idx: zidx, scale: 4 });
+            let saved = func.new_reg(MTy::I32);
+            out.push(MInst::Load { dst: saved, ty: MTy::I32, addr: save_addr });
+            // safe index: idx when in range, else 1 (slot 0)
+            let safe_idx = func.new_reg(MTy::I64);
+            out.push(MInst::Select { dst: safe_idx, ty: MTy::I64, cond: inb, a: idx, b: one });
+            let i0 = func.new_reg(MTy::I64);
+            out.push(MInst::Bin { dst: i0, op: MBin::Sub, ty: MTy::I64, a: safe_idx, b: one });
             let addr = func.new_reg(MTy::Ptr);
             out.push(MInst::Gep { dst: addr, base, idx: i0, scale: 4 });
             let v32 = coerce(func, out, val_reg as VReg, MTy::I32);
-            out.push(MInst::Store { ty: MTy::I32, addr, val: v32 });
+            let store_val = func.new_reg(MTy::I32);
+            out.push(MInst::Select { dst: store_val, ty: MTy::I32, cond: inb, a: v32, b: saved });
+            out.push(MInst::Store { ty: MTy::I32, addr, val: store_val });
         }
         hir::ArrOp::Sum => {
             // The legacy native lowering also cannot know the extent of a shape-less flat array
@@ -1602,6 +1680,13 @@ fn lower_builtin(
             out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::ListEnumerate), args: alloc::vec![l] });
             store_into(func, out, r, __t, MTy::I64);
         }
+        B::Zip => {
+            let a = a64(func, out, args[0]);
+            let b2 = a64(func, out, args[1]);
+            let __t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::ListZip), args: alloc::vec![a, b2] });
+            store_into(func, out, r, __t, MTy::I64);
+        }
         B::Pow => {
             let a = a64(func, out, args[0]);
             let bv = a64(func, out, args[1]);
@@ -1652,4 +1737,11 @@ fn make_gen_twin(f: &hir::Func, new_idx: u16) -> hir::Func {
         b.insts = out;
     }
     g
+}
+
+/// A zero constant register (i64).
+fn zero_reg(func: &mut MFunc, out: &mut Vec<MInst>) -> VReg {
+    let z = func.new_reg(MTy::I64);
+    out.push(MInst::Const { dst: z, ty: MTy::I64, val: 0 });
+    z
 }

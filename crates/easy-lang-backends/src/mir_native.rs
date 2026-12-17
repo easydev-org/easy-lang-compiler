@@ -882,6 +882,23 @@ fn lower_rt_call(
             let _ = (is5, zero);
             Ok(Some(res5))
         }
+        Rt::Tick => {
+            // call hook() when the pointer is non-zero
+            let h = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let z = fb.ins().iconst(types::I64, 0);
+            let nz = fb.ins().icmp(ir::condcodes::IntCC::NotEqual, h, z);
+            let (do_call, after) = (fb.create_block(), fb.create_block());
+            fb.ins().brif(nz, do_call, &[], after, &[]);
+            fb.switch_to_block(do_call);
+            let mut sig = Signature::new(CallConv::SystemV);
+            sig.returns.push(AbiParam::new(types::I64));
+            let sigref = fb.import_signature(sig);
+            let c = fb.ins().call_indirect(sigref, h, &[]);
+            let _ = fb.inst_results(c);
+            fb.ins().jump(after, &[]);
+            fb.switch_to_block(after);
+            Ok(None)
+        }
         Rt::CtxSwitch => {
             // raw stack-pointer switch: call the ctx_switch stub (save, next_sp).
             let a = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));

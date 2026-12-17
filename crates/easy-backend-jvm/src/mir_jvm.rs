@@ -820,6 +820,7 @@ fn lower_rt(
             code.push(JOp::InvokeVirtual(String::from("java/io/PrintStream"), String::from("println"), String::from("(Ljava/lang/String;)V")));
             Ok(())
         }
+        Rt::Tick => Ok(()),
         Rt::GcCompact => {
             // no moving object heap in the MIR arena model: no-op returning 0.
             if let Some(d) = dst { call_push_result_zero(code, *d, rty, sl); } else { code.push(JOp::Pop); }

@@ -267,6 +267,7 @@ fn lower_inst(
                     val.insert(*d, Form::Var(name));
                 }
             }
+            Callee::Runtime(Rt::Tick) => {}
             Callee::Runtime(Rt::GcCompact) => {
                 if let Some(d) = dst { val.insert(*d, Form::Integer(0)); }
             }

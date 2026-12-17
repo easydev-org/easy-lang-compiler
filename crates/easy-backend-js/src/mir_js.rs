@@ -264,6 +264,7 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
                     out.push_str(&format!("      r{} = 0;\n", d));
                 }
             }
+            Callee::Runtime(Rt::Tick) => {}
             Callee::Runtime(Rt::GcCompact) => {
                 if let Some(d) = dst { out.push_str(&format!("      r{} = 0;\n", d)); }
             }

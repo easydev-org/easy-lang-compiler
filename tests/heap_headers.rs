@@ -18,7 +18,7 @@ const K_VECTOR: i64 = 3;
 const K_LOCALS: i64 = 4;
 
 fn run_native(p: &easy_lang_ir::Program) -> Vec<String> {
-    let elf = easy_lang_frontends::ssa_native::compile_program_elf_for(p, easy_elf::Target::Linux)
+    let elf = easy_lang_frontends::ssa_native::compile_program_elf_for_legacy(p, easy_elf::Target::Linux)
         .expect("elf");
     let path = format!("/tmp/heapwalk_{}.elf_", std::process::id());
     std::fs::write(&path, &elf).unwrap();

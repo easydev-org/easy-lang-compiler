@@ -399,6 +399,23 @@ pub fn compile_program_elf(p: &Program) -> Result<Vec<u8>, String> {
 /// Compile to an ELF for a specific target (Easyos or Linux). Code is placed at
 /// `target.base() + 120`; rows that use `func_addr`/fibers get correct absolute VAs.
 pub fn compile_program_elf_for(p: &Program, target: easy_elf::Target) -> Result<Vec<u8>, String> {
+    if target == easy_elf::Target::Linux {
+        if let Ok(m) = easy_lang_mir::lower_program(p) {
+            if easy_lang_mir::verify_program(&m).is_ok() {
+                let m = easy_lang_mir::optimize(m);
+                if let Ok(elf) = crate::mir_native::compile_program_elf(&m) {
+                    return Ok(elf);
+                }
+            }
+        }
+    }
+    compile_program_elf_for_legacy(p, target)
+}
+
+/// The legacy direct SSA lowering (kept only for the heap-layout / moving-GC internal tests that
+/// introspect the old object-heap headers and precise-root spill; the product pipeline is
+/// [`compile_program_elf_for`] → MIR).
+pub fn compile_program_elf_for_legacy(p: &Program, target: easy_elf::Target) -> Result<Vec<u8>, String> {
     match target {
         easy_elf::Target::Easyos => {
             let base = target.base() + 120;

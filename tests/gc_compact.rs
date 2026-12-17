@@ -10,7 +10,7 @@
 use easy_lang_ir::{BinOp, FnBuilder, ProgramBuilder};
 
 fn run_native(p: &easy_lang_ir::Program) -> Vec<String> {
-    let elf = easy_lang_frontends::ssa_native::compile_program_elf_for(p, easy_elf::Target::Linux)
+    let elf = easy_lang_frontends::ssa_native::compile_program_elf_for_legacy(p, easy_elf::Target::Linux)
         .expect("elf");
     let path = format!("/tmp/gcmove_{}.elf_", std::process::id());
     std::fs::write(&path, &elf).unwrap();

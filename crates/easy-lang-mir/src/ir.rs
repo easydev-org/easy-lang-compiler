@@ -307,6 +307,14 @@ pub enum Rt {
     ListEnumerate,
     /// `(base, exp) -> I64` — integer power.
     Pow,
+    /// `(a, b) -> I64` — list of [ai, bi] pairs (min length).
+    ListZip,
+    /// `(hook: I64) -> ()` — cooperative preemption point: if `hook` is a non-zero function
+    /// address, call it as `hook() -> I64` (ignored). No-op when hook == 0.
+    Tick,
+    /// `(d: I64) -> I64` — a fresh copy of the collection (list/dict) with the same contents.
+    /// Used by persistent map `assoc` so the original is left unchanged.
+    CollCopy,
 }
 
 impl Rt {
@@ -364,6 +372,9 @@ impl Rt {
             Rt::ListContains | Rt::ListIndexOf => (&[I64, I64], Some(I64)),
             Rt::ListRange => (&[I64, I64, I64], Some(I64)),
             Rt::Pow => (&[I64, I64], Some(I64)),
+            Rt::ListZip => (&[I64, I64], Some(I64)),
+            Rt::Tick => (&[I64], None),
+            Rt::CollCopy => (&[I64], Some(I64)),
         }
     }
 }

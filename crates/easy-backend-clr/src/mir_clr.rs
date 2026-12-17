@@ -67,10 +67,35 @@ fn lower_program(p: &MProgram) -> Result<ClrAssembly, String> {
     main.code.push(CilOp::Ret);
     methods.push(main);
 
+    let uses_mem = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
+        MInst::Load { .. } | MInst::Store { .. } | MInst::Gep { .. }
+        | MInst::Call { callee: Callee::Runtime(Rt::Alloc), .. }))));
+    let mut static_fields = Vec::new();
+    if uses_mem {
+        static_fields.push((String::from("arena"), String::from("int32[]")));
+        static_fields.push((String::from("arenaTop"), String::from("int32")));
+        let mut cc: Vec<CilOp> = Vec::new();
+        // arena = new int32[8M]  (32 MiB) ; arenaTop = 1024
+        cc.push(CilOp::LdcI8(8 * 1024 * 1024)); cc.push(CilOp::ConvI4); cc.push(CilOp::NewarrI4);
+        cc.push(CilOp::Stsfld(String::from("int32[] EasyProgram::arena")));
+        cc.push(CilOp::LdcI8(1024)); cc.push(CilOp::ConvI4);
+        cc.push(CilOp::Stsfld(String::from("int32 EasyProgram::arenaTop")));
+        cc.push(CilOp::Ret);
+        methods.push(ClrMethod {
+            name: String::from(".cctor"),
+            is_static: true,
+            params: Vec::new(),
+            ret: String::from("void"),
+            max_stack: 4,
+            locals: Vec::new(),
+            code: cc,
+            entry: false,
+        });
+    }
     Ok(ClrAssembly {
         name: String::from(ASSEMBLY),
         methods,
-        static_fields: Vec::new(),
+        static_fields,
         instance_fields: Vec::new(),
     })
 }
@@ -324,8 +349,48 @@ fn lower_inst(
             code.push(CilOp::Label(l2));
             let _ = ty;
         }
-        MInst::Gep { .. } | MInst::Load { .. } | MInst::Store { .. } | MInst::AddrOf { .. } | MInst::FuncAddr { .. } => {
-            return Err(String::from("mir-clr: memory/address ops not yet implemented (fallback)"));
+        MInst::Gep { dst, base, idx, scale } => {
+            // addr (byte offset, int64) = base + idx * scale
+            code.push(CilOp::Ldloc(lname(*base)));
+            code.push(CilOp::Ldloc(lname(*idx)));
+            if *scale != 1 {
+                code.push(CilOp::LdcI8(*scale as i64));
+                code.push(CilOp::Mul);
+            }
+            code.push(CilOp::Add);
+            code.push(CilOp::Stloc(lname(*dst)));
+        }
+        MInst::Load { dst, ty, addr } => {
+            // byte offset -> arena index = addr >> 2
+            if !matches!(w_of(*ty), W::I32) {
+                return Err(String::from("mir-clr: Load only supports 32-bit elements (fallback)"));
+            }
+            code.push(CilOp::Ldsfld(String::from("int32[] EasyProgram::arena")));
+            code.push(CilOp::Ldloc(lname(*addr)));
+            code.push(CilOp::LdcI4(2)); code.push(CilOp::Shr);
+            code.push(CilOp::ConvI4);
+            code.push(CilOp::LdelemI4);
+            if w(*dst) == W::I32 {
+                code.push(CilOp::Stloc(lname(*dst)));
+            } else {
+                code.push(CilOp::ConvI8);
+                code.push(CilOp::Stloc(lname(*dst)));
+            }
+        }
+        MInst::Store { ty, addr, val } => {
+            if !matches!(w_of(*ty), W::I32) {
+                return Err(String::from("mir-clr: Store only supports 32-bit elements (fallback)"));
+            }
+            code.push(CilOp::Ldsfld(String::from("int32[] EasyProgram::arena")));
+            code.push(CilOp::Ldloc(lname(*addr)));
+            code.push(CilOp::LdcI4(2)); code.push(CilOp::Shr);
+            code.push(CilOp::ConvI4);
+            code.push(CilOp::Ldloc(lname(*val)));
+            if w(*val) == W::I64 { code.push(CilOp::ConvI4); }
+            code.push(CilOp::StelemI4);
+        }
+        MInst::AddrOf { .. } | MInst::FuncAddr { .. } => {
+            return Err(String::from("mir-clr: AddrOf/FuncAddr not yet implemented (fallback)"));
         }
         MInst::Call { dst, callee, args } => match callee {
             Callee::Direct(fi) => {
@@ -363,6 +428,25 @@ fn lower_inst(
                 if let Some(d) = dst {
                     code.push(CilOp::LdcI8(0));
                     if w(*d) == W::I32 { code.push(CilOp::Stloc(lname(*d))); } else { code.push(CilOp::Stloc(lname(*d))); }
+                }
+            }
+            Callee::Runtime(Rt::Alloc) => {
+                // top = (arenaTop + 3) & ~3 ; arenaTop = top + size ; result = top
+                code.push(CilOp::Ldsfld(String::from("int32 EasyProgram::arenaTop")));
+                code.push(CilOp::LdcI4(3)); code.push(CilOp::Add);
+                code.push(CilOp::LdcI4(-4)); code.push(CilOp::And);
+                // duplicate top: store in a local scratch? we can recompute after updating.
+                // arenaTop = top + (int)args[0]
+                code.push(CilOp::Dup);
+                code.push(CilOp::Ldloc(lname(args[0])));
+                if w(args[0]) == W::I64 { code.push(CilOp::ConvI4); }
+                code.push(CilOp::Add);
+                code.push(CilOp::Stsfld(String::from("int32 EasyProgram::arenaTop")));
+                if let Some(d) = dst {
+                    if w(*d) == W::I64 { code.push(CilOp::ConvI8); }
+                    code.push(CilOp::Stloc(lname(*d)));
+                } else {
+                    code.push(CilOp::Pop);
                 }
             }
             other => {

@@ -478,13 +478,16 @@ fn lower_inst(
         I::VecOp(r, op, args) => lower_vecop(func, out, *r as VReg, *op, args, f)?,
         I::ArrOp(r, op, args) => lower_arrop(func, out, *r as VReg, op.clone(), args, f)?,
         I::NewAgg(r, vals) => {
+            // Block layout: [len @0][e0 @8]... so `AggGet`/`AggSet` can bounds-check and copy.
             let n = vals.len() as i64;
-            let size = const_i64(func, out, n * 8);
+            let size = const_i64(func, out, (n + 1) * 8);
             let raw = func.new_reg(MTy::I64);
             out.push(MInst::Call { dst: Some(raw), callee: Callee::Runtime(Rt::Alloc), args: alloc::vec![size] });
             let ptr = handle_to_ptr(func, out, raw);
+            let len = const_i64(func, out, n);
+            out.push(MInst::Store { ty: MTy::I64, addr: ptr, val: len });
             for (i, &v) in vals.iter().enumerate() {
-                let off = const_i64(func, out, i as i64);
+                let off = const_i64(func, out, (i + 1) as i64);
                 let addr = func.new_reg(MTy::Ptr);
                 out.push(MInst::Gep { dst: addr, base: ptr, idx: off, scale: 8 });
                 let vv = as_i64(func, out, v);
@@ -494,26 +497,44 @@ fn lower_inst(
             out.push(MInst::Cast { dst, from: MTy::Ptr, to: MTy::I64, src: ptr });
         }
         I::AggGet(r, agg, idx) => {
+            // Layout [len][e0..]; out-of-range (neg or >= len) yields 0.
             let base = { let h = as_i64(func, out, *agg); handle_to_ptr(func, out, h) };
             let i64v = coerce(func, out, *idx as VReg, MTy::I64);
+            let len = func.new_reg(MTy::I64);
+            out.push(MInst::Load { dst: len, ty: MTy::I64, addr: base });
+            let zero = const_i64(func, out, 0);
+            let neg = func.new_reg(MTy::I8);
+            out.push(MInst::Cmp { dst: neg, pred: MCmp::LtS, ty: MTy::I64, a: i64v, b: zero });
+            let ge = func.new_reg(MTy::I8);
+            out.push(MInst::Cmp { dst: ge, pred: MCmp::GeS, ty: MTy::I64, a: i64v, b: len });
+            let oob = func.new_reg(MTy::I8);
+            out.push(MInst::Bin { dst: oob, op: MBin::Or, ty: MTy::I8, a: neg, b: ge });
+            // clamp index for the (speculative) load: safe_idx = oob ? 0 : idx
+            let one = const_i64(func, out, 1);
+            let safe_i = func.new_reg(MTy::I64);
+            out.push(MInst::Select { dst: safe_i, ty: MTy::I64, cond: oob, a: zero, b: i64v });
+            let off = func.new_reg(MTy::I64);
+            out.push(MInst::Bin { dst: off, op: MBin::Add, ty: MTy::I64, a: safe_i, b: one });
             let addr = func.new_reg(MTy::Ptr);
-            out.push(MInst::Gep { dst: addr, base, idx: i64v, scale: 8 });
+            out.push(MInst::Gep { dst: addr, base, idx: off, scale: 8 });
             let v = func.new_reg(MTy::I64);
             out.push(MInst::Load { dst: v, ty: MTy::I64, addr });
+            let outv = func.new_reg(MTy::I64);
+            out.push(MInst::Select { dst: outv, ty: MTy::I64, cond: oob, a: zero, b: v });
             let dst = *r as VReg;
             let td = func.ty_of(dst).unwrap_or(MTy::I64);
-            if td == MTy::I64 { out.push(MInst::Copy { dst, src: v }); }
-            else { out.push(MInst::Cast { dst, from: MTy::I64, to: td, src: v }); }
+            if td == MTy::I64 { out.push(MInst::Copy { dst, src: outv }); }
+            else { out.push(MInst::Cast { dst, from: MTy::I64, to: td, src: outv }); }
         }
         I::AggSet(r, agg, idx, val) => {
-            let base = { let h = as_i64(func, out, *agg); handle_to_ptr(func, out, h) };
-            let i64v = coerce(func, out, *idx as VReg, MTy::I64);
-            let addr = func.new_reg(MTy::Ptr);
-            out.push(MInst::Gep { dst: addr, base, idx: i64v, scale: 8 });
-            let valv = as_i64(func, out, *val);
-            out.push(MInst::Store { ty: MTy::I64, addr, val: valv });
-            let dst = dst_reg(func, *r, MTy::I64);
-            out.push(MInst::Cast { dst, from: MTy::Ptr, to: MTy::I64, src: base });
+            // Functional update: a NEW aggregate block with the element replaced (the original is
+            // unchanged). Implemented by the MIR-written runtime helper `__rt_agg_set`.
+            let av = as_i64(func, out, *agg);
+            let iv = coerce(func, out, *idx as VReg, MTy::I64);
+            let vv = as_i64(func, out, *val);
+            let tmp = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(tmp), callee: Callee::Runtime(Rt::AggSet), args: alloc::vec![av, iv, vv] });
+            store_into(func, out, *r, tmp, MTy::I64);
         }
         I::NewRec(r, fs) => {
             let n = fs.len() as i64;

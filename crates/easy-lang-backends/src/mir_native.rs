@@ -49,6 +49,15 @@ const GOROUTINE_STUB: &[u8] = &[
 /// Data-segment offset of the single-slot mailbox [found][val][tag] (words at 0/8/16).
 const MAILBOX_BASE: u64 = 2 * 1024 * 1024;
 
+/// Fiber context switch: `ctx_switch(&save, next_sp)`. Same bytes as the SSA-native stub.
+const CTX_SWITCH_STUB: &[u8] = &[
+    0x55, 0x53, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, // push rbp,rbx,r12..r15
+    0x48, 0x89, 0x27,             // mov [rdi], rsp
+    0x48, 0x89, 0xf4,             // mov rsp, rsi
+    0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5b, 0x5d, // pop r15..rbp
+    0xc3,                         // ret
+];
+
 const STUB: usize = 15;
 const HDR_PLAIN: u64 = 64 + 56; // 120 (one PT_LOAD)
 const HDR_WITH_DATA: u64 = 64 + 2 * 56; // 176
@@ -134,7 +143,7 @@ fn compile_program_at(p: &MProgram, base: u64, data_va: u64) -> Result<(Vec<u8>,
     let sys_idx = n as u16;
     let mut compiled: Vec<CompiledFn> = Vec::new();
     for (fi, f) in p.funcs.iter().enumerate() {
-        compiled.push(compile_one(&isa, f, fi as u16, p, &gaddr, data_va, (n as u16) + 1)?);
+        compiled.push(compile_one(&isa, f, fi as u16, p, &gaddr, data_va, (n as u16) + 1, (n as u16) + 2)?);
     }
     // Append syscall stub; record start offsets.
     let mut body: Vec<u8> = Vec::new();
@@ -148,6 +157,9 @@ fn compile_program_at(p: &MProgram, base: u64, data_va: u64) -> Result<(Vec<u8>,
     let gor_stub_idx = starts.len() as u16;
     starts.push(body.len());
     body.extend_from_slice(GOROUTINE_STUB);
+    let ctx_stub_idx = starts.len() as u16;
+    starts.push(body.len());
+    body.extend_from_slice(CTX_SWITCH_STUB);
 
     // Patch relative calls and absolute function addresses.
     for (ci, cf) in compiled.iter().enumerate() {
@@ -175,6 +187,7 @@ fn compile_one(
     gaddr: &BTreeMap<u32, u64>,
     data_va: u64,
     gor_idx: u16,
+    ctx_idx: u16,
 ) -> Result<CompiledFn, String> {
     let mut sig = Signature::new(CallConv::SystemV);
     for t in &f.param_tys {
@@ -238,6 +251,21 @@ fn compile_one(
             colocated: true,
         });
     }
+    // ctx_switch stub: 2 i64 args -> ()
+    let ctxsw;
+    {
+        let mut csig = Signature::new(CallConv::SystemV);
+        for _ in 0..2 {
+            csig.params.push(AbiParam::new(types::I64));
+        }
+        let sr = fb.import_signature(csig);
+        let nref = fb.func.declare_imported_user_function(ir::UserExternalName { namespace: 0, index: ctx_idx as u32 });
+        ctxsw = fb.import_function(ir::ExtFuncData {
+            name: ir::ExternalName::user(nref),
+            signature: sr,
+            colocated: true,
+        });
+    }
     let task_call_idx = p.funcs.iter().position(|g| g.name == "__task_call");
 
     // One cranelift block per MIR block; params for blocks 1.. (block 0 params come from signature).
@@ -274,7 +302,7 @@ fn compile_one(
             fb.def_var(make_var(*pr as u32), *v);
         }
         for ins in &b.insts {
-            lower_inst(&mut fb, ins, f, p, &funcrefs, sys, gor, task_call_idx, gaddr, data_va)?;
+            lower_inst(&mut fb, ins, f, p, &funcrefs, sys, gor, ctxsw, task_call_idx, gaddr, data_va)?;
         }
         // terminator
         match &b.term {
@@ -373,6 +401,7 @@ fn lower_inst(
     funcrefs: &[ir::FuncRef],
     sys: ir::FuncRef,
     gor: ir::FuncRef,
+    ctxsw: ir::FuncRef,
     task_call_idx: Option<usize>,
     gaddr: &BTreeMap<u32, u64>,
     data_va: u64,
@@ -422,10 +451,21 @@ fn lower_inst(
                     MBin::Add => fb.ins().iadd(av, bv),
                     MBin::Sub => fb.ins().isub(av, bv),
                     MBin::Mul => fb.ins().imul(av, bv),
-                    MBin::DivS => fb.ins().sdiv(av, bv),
-                    MBin::RemS => fb.ins().srem(av, bv),
-                    MBin::DivU => fb.ins().udiv(av, bv),
-                    MBin::RemU => fb.ins().urem(av, bv),
+                    MBin::DivS | MBin::RemS | MBin::DivU | MBin::RemU => {
+                        // div/mod by zero yields 0 (never SIGFPE), matching the interpreter and
+                        // the legacy native lowering.
+                        let zero = fb.ins().iconst(cty(*ty), 0);
+                        let is_z = fb.ins().icmp(ir::condcodes::IntCC::Equal, bv, zero);
+                        let one = fb.ins().iconst(cty(*ty), 1);
+                        let safe_b = fb.ins().select(is_z, one, bv);
+                        let r = match op {
+                            MBin::DivS => fb.ins().sdiv(av, safe_b),
+                            MBin::RemS => fb.ins().srem(av, safe_b),
+                            MBin::DivU => fb.ins().udiv(av, safe_b),
+                            _ => fb.ins().urem(av, safe_b),
+                        };
+                        fb.ins().select(is_z, zero, r)
+                    }
                     MBin::And => fb.ins().band(av, bv),
                     MBin::Or => fb.ins().bor(av, bv),
                     MBin::Xor => fb.ins().bxor(av, bv),
@@ -537,7 +577,7 @@ fn lower_inst(
                     }
                 }
                 Callee::Runtime(rt) => {
-                    let rv = lower_rt_call(fb, *rt, &av, sys, gor, task_call_idx, funcrefs, data_va)?;
+                    let rv = lower_rt_call(fb, *rt, &av, sys, gor, ctxsw, task_call_idx, funcrefs, data_va)?;
                     if let Some(d) = dst {
                         let v = match rv {
                             Some(v) => v,
@@ -586,6 +626,7 @@ fn lower_rt_call(
     args: &[ir::Value],
     sys: ir::FuncRef,
     gor: ir::FuncRef,
+    ctxsw: ir::FuncRef,
     task_call_idx: Option<usize>,
     funcrefs: &[ir::FuncRef],
     data_va: u64,
@@ -771,8 +812,11 @@ fn lower_rt_call(
             Ok(Some(res5))
         }
         Rt::CtxSwitch => {
-            // raw stack-pointer switch: the minimal MIR native runtime keeps fibers out of scope
-            // (the legacy path has CTX_SWITCH_STUB; here it's a documented no-op).
+            // raw stack-pointer switch: call the ctx_switch stub (save, next_sp).
+            let a = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let b = args.get(1).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let c = fb.ins().call(ctxsw, &[a, b]);
+            let _ = fb.inst_results(c);
             Ok(None)
         }
         Rt::GcCompact => {

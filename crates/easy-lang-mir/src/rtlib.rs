@@ -30,6 +30,7 @@ pub const DICT_GET: &str = "__rt_dict_get";
 pub const DICT_GET_OR: &str = "__rt_dict_get_or";
 pub const DICT_REMOVE: &str = "__rt_dict_remove";
 pub const DICT_LEN: &str = "__rt_dict_len";
+pub const AGG_SET: &str = "__rt_agg_set";
 
 /// Build the rtlib functions the program needs, append them to `p.funcs`, and rewrite
 /// `Call(Runtime(List*/Dict*))` to `Call(Direct(fid))`.
@@ -51,6 +52,7 @@ pub fn link_rtlib(p: &mut MProgram) {
     }
     let need_list = used.keys().any(|n| n.starts_with("__rt_list"));
     let need_dict = used.keys().any(|n| n.starts_with("__rt_dict"));
+    let need_agg = used.keys().any(|n| n.starts_with("__rt_agg"));
 
     let mut names: BTreeMap<&'static str, FuncId> = BTreeMap::new();
     let base = p.funcs.len() as FuncId;
@@ -69,6 +71,10 @@ pub fn link_rtlib(p: &mut MProgram) {
             names.insert(n, p.funcs.len() as FuncId);
             p.funcs.push(f);
         }
+    }
+    if need_agg {
+        names.insert(AGG_SET, p.funcs.len() as FuncId);
+        p.funcs.push(agg_set());
     }
     // rtlib emits calls between its own functions using ids relative to the rtlib base; fix them up.
     let rtlib_count = p.funcs.len() as FuncId - base;
@@ -115,6 +121,7 @@ fn rt_name(rt: Rt) -> Option<&'static str> {
         Rt::DictGetOr => DICT_GET_OR,
         Rt::DictRemove => DICT_REMOVE,
         Rt::DictLen => DICT_LEN,
+        Rt::AggSet => AGG_SET,
         _ => return None,
     })
 }
@@ -702,6 +709,43 @@ fn dict_len() -> MFunc {
     b.switch(nz);
     let n = b.load(d, 0);
     b.ret(n);
+    b.finish()
+}
+
+/// `__rt_agg_set(agg, idx, val) -> new_agg`: aggregate block layout is `[len @0][e0 @8]...`.
+/// Allocates a fresh block of (len+1) words, copies the old words, stores `val` at `1+idx`.
+fn agg_set() -> MFunc {
+    let mut b = B::new(AGG_SET, &[MTy::I64, MTy::I64, MTy::I64], MTy::I64);
+    let (agg, idx, val) = (0, 1, 2);
+    let len = b.load(agg, 0);
+    let one0 = b.c64(1);
+    let words = b.bin(MBin::Add, len, one0);
+    let eight = b.c64(8);
+    let bytes = b.bin(MBin::Mul, words, eight);
+    let newp = b.call_rt(Rt::Alloc, vec![bytes]);
+    // copy loop: i = 0; while i < len+1 { new[i] = old[i]; i++ }
+    let i0 = b.c64(0);
+    let cl_ps = b.block(&[MTy::I64]);
+    let hl = cl_ps.0;
+    let ci = cl_ps.1[0];
+    let (cd, _) = b.block(&[]);
+    b.jmp_arg(hl, vec![i0]);
+    b.switch(hl);
+    let cond = b.cmp(MCmp::LtS, ci, words);
+    let (body, _) = b.block(&[]);
+    b.br_arg(cond, body, vec![], cd, vec![]);
+    b.switch(body);
+    let ov = b.load_idx(agg, ci);
+    b.store_idx(newp, ci, ov);
+    let one = b.c64(1);
+    let ci1 = b.bin(MBin::Add, ci, one);
+    b.jmp_arg(hl, vec![ci1]);
+    b.switch(cd);
+    // newp[idx+1] = val
+    let one2 = b.c64(1);
+    let pos = b.bin(MBin::Add, idx, one2);
+    b.store_idx(newp, pos, val);
+    b.ret(newp);
     b.finish()
 }
 

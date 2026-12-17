@@ -277,6 +277,10 @@ pub enum Rt {
     /// `(save: I64, next_sp: I64) -> ()` — raw stack-pointer context switch (stackful fibers;
     /// bare-metal only). Other targets declare `Feature::Fibers` unsupported.
     CtxSwitch,
+    /// `(agg: I64, idx: I64, val: I64) -> I64` — functional aggregate update: allocate a copy of
+    /// the aggregate block (layout `[len][e0..en]`), store `val` at `idx`, return the new handle.
+    /// Linked as the MIR-written helper `__rt_agg_set` (rtlib).
+    AggSet,
 }
 
 impl Rt {
@@ -327,6 +331,7 @@ impl Rt {
             Rt::Syscall => (&[I64, I64, I64, I64, I64, I64, I64], Some(I64)),
             Rt::Atomic => (&[I64, I64, I64, I64], Some(I64)),
             Rt::CtxSwitch => (&[I64, I64], None),
+            Rt::AggSet => (&[I64, I64, I64], Some(I64)),
         }
     }
 }

@@ -368,6 +368,7 @@ impl Interp {
             Rt::UniqueInt => { self.uniq += 1; Ok(Val::Int(self.uniq)) }
             Rt::Spawn | Rt::Await | Rt::SpawnArgs => Err(format!("interp: rt {:?} not modeled", rt)),
             Rt::CtxSwitch => Ok(Val::Int(0)),
+            Rt::AggSet => Err(String::from("interp: rt AggSet should be linked as direct call")),
             Rt::GcCompact => Ok(Val::Int(0)),
             Rt::MsgSend => { self.mailbox.push((ai(1), ai(0))); Ok(Val::Int(0)) }
             Rt::MsgSendTo => { self.mailbox.push((ai(1), ai(0))); Ok(Val::Int(0)) }

@@ -12,5 +12,6 @@ path = "src/lib.rs"
 
 [dependencies]
 easy-lang-ir = { version = "0.1.0", path = "../easy-lang-ir" }
+easy-lang-mir = { version = "0.1.0", path = "../easy-lang-mir" }
 easy-lang-backend-core = { version = "0.1.0", path = "../easy-lang-backend-core" }
 easy-lang-jvm-ir = { version = "0.1.0", path = "../easy-lang-jvm-ir" }

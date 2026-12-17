@@ -161,6 +161,7 @@ dependencies = [
  "easy-lang-backend-core",
  "easy-lang-ir",
  "easy-lang-jvm-ir",
+ "easy-lang-mir",
 ]
 
 [[package]]

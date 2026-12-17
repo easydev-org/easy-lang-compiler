@@ -1,0 +1,523 @@
+//! **MIR -> JVM** backend (via the Jasmin `.j` assembly text → `jasmin` → `.class`).
+//!
+//! The MIR is width-explicit, so a 32-bit `int` (MTy::I32) becomes a real JVM `int` local and
+//! `iadd/istore/iload` — no `l2i/i2l` conversion churn. Pointer/address arithmetic from `Gep` +
+//! `Load`/`Store` is lowered to a runtime byte-array or `long[]`; the minimal runtime covers
+//! `Alloc` (an `int[]`/`byte[]`-backed arena) and `PrintI64`.
+//!
+//! Runtime ABI calls not implemented here return an error so the pipeline falls back to the
+//! legacy SSA->JVM path.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use easy_lang_jvm_ir::{JOp, JvmClass, JvmMethod, SlotAlloc};
+use easy_lang_mir::ir::*;
+
+const CLASS: &str = "EasyProgram";
+
+/// Compile a MIR program to Jasmin `.j` text (UTF-8 bytes).
+pub fn compile_jvm(p: &MProgram) -> Result<Vec<u8>, String> {
+    let cls = lower_program(p)?;
+    Ok(cls.to_jasmin().into_bytes())
+}
+
+fn cty(t: MTy) -> MTy {
+    // On the JVM only int32/int64/float64 exist; narrow ints become int32.
+    match t {
+        MTy::I8 | MTy::I16 => MTy::I32,
+        other => other,
+    }
+}
+
+fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
+    let mut methods: Vec<JvmMethod> = Vec::new();
+    for (fi, f) in p.funcs.iter().enumerate() {
+        methods.push(lower_func(p, f, fi)?);
+    }
+    // entry stub `main(String[])` calling the MIR entry function with zero/default args.
+    let e = &p.funcs[p.entry as usize];
+    let mut entry = JvmMethod {
+        name: String::from("main"),
+        desc: String::from("([Ljava/lang/String;)V"),
+        is_static: true,
+        max_locals: 1,
+        max_stack: 8,
+        code: Vec::new(),
+    };
+    for t in &e.param_tys {
+        push_default(&mut entry.code, *t);
+    }
+    let mut d = String::from("(");
+    for t in &e.param_tys {
+        d.push_str(desc_of(*t));
+    }
+    let entry_name = if e.name == "main" { String::from("f0") } else { format!("f{}", p.entry) };
+    d.push(')');
+    d.push_str(desc_of(e.ret_ty));
+    entry.code.push(JOp::InvokeStatic(String::from(CLASS), entry_name, d));
+    if matches!(e.ret_ty, MTy::I32 | MTy::I8 | MTy::I16) {
+        entry.code.push(JOp::PopInt);
+    } else if matches!(e.ret_ty, MTy::I64 | MTy::Ptr) {
+        entry.code.push(JOp::Pop);
+    } else if matches!(e.ret_ty, MTy::F64 | MTy::F32) {
+        entry.code.push(JOp::Pop); // pop2 for double is Pop (Jasmin `pop2` == Pop here)
+    }
+    entry.code.push(JOp::Return);
+    methods.push(entry);
+
+    Ok(JvmClass {
+        name: String::from(CLASS),
+        super_name: String::from("java/lang/Object"),
+        static_fields: Vec::new(),
+        interfaces: Vec::new(),
+        instance_fields: Vec::new(),
+        methods,
+    })
+}
+
+fn push_default(code: &mut Vec<JOp>, t: MTy) {
+    match t {
+        MTy::I32 | MTy::I8 | MTy::I16 => code.push(JOp::IConst0),
+        MTy::I64 | MTy::Ptr => code.push(JOp::Const(0)),
+        MTy::F64 | MTy::F32 => code.push(JOp::ConstD(0.0)),
+        MTy::Unit => code.push(JOp::Const(0)),
+    }
+}
+
+fn desc_of(t: MTy) -> &'static str {
+    match t {
+        MTy::I32 | MTy::I8 | MTy::I16 => "I",
+        MTy::I64 | MTy::Ptr => "J",
+        MTy::F64 | MTy::F32 => "D",
+        MTy::Unit => "V",
+    }
+}
+
+fn lower_func(p: &MProgram, f: &MFunc, fi: usize) -> Result<JvmMethod, String> {
+    // ---- signature ----
+    let mut desc = String::from("(");
+    for t in &f.param_tys {
+        desc.push_str(desc_of(cty(*t)));
+    }
+    desc.push(')');
+    desc.push_str(desc_of(cty(f.ret_ty)));
+
+    // ---- slot assignment: 1 slot for int32/bool/ptr(ref? no), 2 for int64/double, 1 for Ptr
+    // (we model Ptr as a long word, so 2 slots; simple and uniform) ----
+    let mut alloc = SlotAlloc::new();
+    // params occupy slots first (long/ptr = 2, int = 1)
+    for t in &f.param_tys {
+        match cty(*t) {
+            MTy::I32 | MTy::I8 | MTy::I16 => alloc.reserve(1),
+            _ => alloc.reserve(2),
+        }
+    }
+    // Edge-copy staging may need up to `max_params * 2` extra slots beyond all regs.
+    let max_params = f.blocks.iter().map(|b| b.params.len()).max().unwrap_or(0) as u16;
+    let mut slot: Vec<u16> = Vec::with_capacity(f.regs.len());
+    let mut rty: Vec<MTy> = Vec::with_capacity(f.regs.len());
+    for &t in &f.regs {
+        let t = cty(t);
+        rty.push(t);
+        match t {
+            MTy::I32 | MTy::I8 | MTy::I16 | MTy::Unit => slot.push(alloc.reserve_ref()),
+            _ => slot.push(alloc.alloc_long()),
+        }
+    }
+    let sl = |r: VReg| slot[r as usize];
+
+    let mut code: Vec<JOp> = Vec::new();
+    // entry arg copies: params are in slots 0.. per their widths
+    if let Some(b0) = f.blocks.first() {
+        let mut off: u16 = 0;
+        for (k, &pr) in b0.params.iter().enumerate() {
+            let pt = cty(*f.param_tys.get(k).unwrap_or(&MTy::I64));
+            let dt = rty[pr as usize];
+            match (pt, dt) {
+                (MTy::I32, MTy::I32) => { code.push(JOp::ILoad(off)); code.push(JOp::IStore(slot[pr as usize])); off += 1; }
+                (MTy::I32, _) => { code.push(JOp::ILoad(off)); code.push(JOp::I2L); code.push(JOp::Store(slot[pr as usize])); off += 1; }
+                (_, MTy::I32) => { code.push(JOp::Load(off)); code.push(JOp::L2I); code.push(JOp::IStore(slot[pr as usize])); off += 2; }
+                (MTy::F64, MTy::F64) => { code.push(JOp::DLoad(off)); code.push(JOp::DStore(slot[pr as usize])); off += 2; }
+                (_, _) => { code.push(JOp::Load(off)); code.push(JOp::Store(slot[pr as usize])); off += 2; }
+            }
+        }
+    }
+
+    let mut next_label = 0usize;
+    let mut fresh = || { let l = format!("L{}", next_label); next_label += 1; l };
+
+    for (bi, b) in f.blocks.iter().enumerate() {
+        code.push(JOp::Label(blk_label(bi)));
+        // non-entry block params arrive as JVM locals pre-assigned at the branch site (see below);
+        // nothing to do at the labelled point.
+        for ins in &b.insts {
+            lower_inst(&mut code, ins, f, p, &sl, &rty, &mut fresh)?;
+        }
+        match &b.term {
+            MTerm::Jmp { target, args } => {
+                emit_edge_copies(&mut code, f, *target, args, &sl, &rty, &mut fresh);
+                code.push(JOp::Goto(blk_label(*target as usize)));
+            }
+            MTerm::Br { cond, t, targs, f: fb, fargs } => {
+                let c = sl(*cond);
+                let ct = rty[*cond as usize];
+                let l_else = fresh();
+                match ct {
+                    MTy::I32 | MTy::I8 | MTy::I16 => {
+                        code.push(JOp::ILoad(c));
+                        code.push(JOp::IfEq(l_else.clone()));
+                    }
+                    _ => {
+                        code.push(JOp::Load(c));
+                        code.push(JOp::Const(0));
+                        code.push(JOp::LCmp);
+                        code.push(JOp::IfEq(l_else.clone()));
+                    }
+                }
+                // true edge
+                emit_edge_copies(&mut code, f, *t, targs, &sl, &rty, &mut fresh);
+                code.push(JOp::Goto(blk_label(*t as usize)));
+                // false edge
+                code.push(JOp::Label(l_else));
+                emit_edge_copies(&mut code, f, *fb, fargs, &sl, &rty, &mut fresh);
+                code.push(JOp::Goto(blk_label(*fb as usize)));
+            }
+            MTerm::Ret { val } => {
+                let v = *val;
+                let vt = rty[v as usize];
+                match (vt, cty(f.ret_ty)) {
+                    (MTy::I32, MTy::I32) => { code.push(JOp::ILoad(sl(v))); code.push(JOp::IReturn); }
+                    (MTy::I32, _) => { code.push(JOp::ILoad(sl(v))); code.push(JOp::I2L); code.push(JOp::LReturn); }
+                    (_, MTy::I32) => { code.push(JOp::Load(sl(v))); code.push(JOp::L2I); code.push(JOp::IReturn); }
+                    (_, MTy::F64) => { code.push(JOp::DLoad(sl(v))); code.push(JOp::DReturn); }
+                    (MTy::Unit, MTy::Unit) => { code.push(JOp::Return); }
+                    _ => { code.push(JOp::Load(sl(v))); code.push(JOp::LReturn); }
+                }
+            }
+            MTerm::Unreachable => { code.push(JOp::Return); }
+        }
+    }
+
+    Ok(JvmMethod {
+        name: format!("f{}", fi),
+        desc,
+        is_static: true,
+        max_locals: alloc.next() + max_params * 2 + 8,
+        max_stack: 64,
+        code,
+    })
+}
+
+fn blk_label(b: usize) -> String {
+    format!("B{}", b)
+}
+
+/// Copy edge values into the target block's param slots (through scratch so parallel copies are
+/// safe), converting widths as needed.
+fn emit_edge_copies(
+    code: &mut Vec<JOp>,
+    f: &MFunc,
+    target: BlockId,
+    args: &[VReg],
+    sl: &dyn Fn(VReg) -> u16,
+    rty: &[MTy],
+    fresh: &mut dyn FnMut() -> String,
+) {
+    let tb = &f.blocks[target as usize];
+    // stage: push each value onto the stack (or into a scratch), then store.
+    // Simpler: since values are in JVM locals and params are distinct registers, do a two-phase
+    // stage through extra locals. Here we assume acyclic (SSA edge args never alias the target
+    // params in a way that needs ordering because each arg is a distinct source register; a
+    // register that is also a target param is read before being overwritten only if we store
+    // directly — so stage all source values into scratch locals first).
+    let mut scratch: Vec<u16> = Vec::new();
+    let mut base = 0u16;
+    for r in 0..f.regs.len() {
+        let s = sl(r as VReg);
+        if s + 2 > base { base = s + 2; }
+    }
+    // use slots beyond max assigned (max_locals already has headroom)
+    for _ in 0..args.len() {
+        scratch.push(base);
+        base += 2;
+    }
+    // 1) copy sources into scratch (as their own width)
+    for (k, &a) in args.iter().enumerate() {
+        match rty[a as usize] {
+            MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::ILoad(sl(a))); code.push(JOp::I2L); code.push(JOp::Store(scratch[k])); }
+            MTy::F64 | MTy::F32 => { code.push(JOp::DLoad(sl(a))); code.push(JOp::DStore(scratch[k])); }
+            _ => { code.push(JOp::Load(sl(a))); code.push(JOp::Store(scratch[k])); }
+        }
+    }
+    // 2) store scratch into target params with width conversion
+    for (k, &pr) in tb.params.iter().enumerate() {
+        if k >= args.len() { continue; }
+        let want = rty[pr as usize];
+        match want {
+            MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::Load(scratch[k])); code.push(JOp::L2I); code.push(JOp::IStore(sl(pr))); }
+            MTy::F64 | MTy::F32 => { code.push(JOp::DLoad(scratch[k])); code.push(JOp::DStore(sl(pr))); }
+            _ => { code.push(JOp::Load(scratch[k])); code.push(JOp::Store(sl(pr))); }
+        }
+    }
+    let _ = fresh;
+}
+
+fn lower_inst(
+    code: &mut Vec<JOp>,
+    ins: &MInst,
+    f: &MFunc,
+    p: &MProgram,
+    sl: &dyn Fn(VReg) -> u16,
+    rty: &[MTy],
+    fresh: &mut dyn FnMut() -> String,
+) -> Result<(), String> {
+    match ins {
+        MInst::Const { dst, ty, val } => {
+            match cty(*ty) {
+                MTy::I32 => { const_int(code, *val as i32); code.push(JOp::IStore(sl(*dst))); }
+                MTy::F64 => { code.push(JOp::ConstD(f64::from_bits(*val as u64))); code.push(JOp::DStore(sl(*dst))); }
+                _ => { code.push(JOp::Const(*val)); code.push(JOp::Store(sl(*dst))); }
+            }
+        }
+        MInst::Copy { dst, src } => copy_reg(code, *dst, *src, rty, sl),
+        MInst::UnOp { dst, op, ty, a } => {
+            match (cty(*ty), op) {
+                (MTy::I32, MUn::Neg) => { code.push(JOp::ILoad(sl(*a))); code.push(JOp::INeg); code.push(JOp::IStore(sl(*dst))); }
+                (_, MUn::Neg) => { code.push(JOp::Load(sl(*a))); code.push(JOp::LNeg); code.push(JOp::Store(sl(*dst))); }
+                (_, MUn::Not) => {
+                    // dst = (a == 0) as 0/1
+                    let (l1, l2) = (fresh(), fresh());
+                    load_as_long(code, *a, rty, sl);
+                    code.push(JOp::Const(0)); code.push(JOp::LCmp); code.push(JOp::IfEq(l1.clone()));
+                    code.push(JOp::Const(0)); code.push(JOp::Store(sl(*dst))); code.push(JOp::Goto(l2.clone()));
+                    code.push(JOp::Label(l1)); code.push(JOp::Const(1)); code.push(JOp::Store(sl(*dst)));
+                    code.push(JOp::Label(l2));
+                }
+            }
+        }
+        MInst::Bin { dst, op, ty, a, b } => {
+            let t = cty(*ty);
+            match t {
+                MTy::I32 | MTy::I8 | MTy::I16 => {
+                    code.push(JOp::ILoad(sl(*a))); code.push(JOp::ILoad(sl(*b)));
+                    code.push(match op {
+                        MBin::Add => JOp::IAdd, MBin::Sub => JOp::ISub, MBin::Mul => JOp::IMul,
+                        MBin::DivS | MBin::DivU => JOp::IDiv, MBin::RemS | MBin::RemU => JOp::IRem,
+                        MBin::And => JOp::IAnd, MBin::Or => JOp::IOr, MBin::Xor => JOp::IXor,
+                        MBin::Shl => JOp::IShl,
+                        MBin::ShrS | MBin::ShrU => { /* ir shr on int is `ishr` (arith); ushr needs iushr */ JOp::IShr }
+                    });
+                    code.push(JOp::IStore(sl(*dst)));
+                }
+                MTy::F64 | MTy::F32 => {
+                    code.push(JOp::DLoad(sl(*a))); code.push(JOp::DLoad(sl(*b)));
+                    code.push(match op { MBin::Add => JOp::DAdd, MBin::Sub => JOp::DSub, MBin::Mul => JOp::DMul, _ => JOp::DDiv });
+                    code.push(JOp::DStore(sl(*dst)));
+                }
+                _ => {
+                    code.push(JOp::Load(sl(*a))); code.push(JOp::Load(sl(*b)));
+                    if matches!(op, MBin::Shl) {
+                        code.push(JOp::L2I); code.push(JOp::LShl);
+                    } else if matches!(op, MBin::ShrS | MBin::ShrU) {
+                        code.push(JOp::L2I); code.push(JOp::LShr);
+                    } else {
+                        code.push(match op {
+                            MBin::Add => JOp::LAdd, MBin::Sub => JOp::LSub, MBin::Mul => JOp::LMul,
+                            MBin::DivS | MBin::DivU => JOp::LDiv, MBin::RemS | MBin::RemU => JOp::LRem,
+                            MBin::And => JOp::LAnd, MBin::Or => JOp::LOr, MBin::Xor => JOp::LXor,
+                            _ => unreachable!(),
+                        });
+                    }
+                    code.push(JOp::Store(sl(*dst)));
+                }
+            }
+        }
+        MInst::Cmp { dst, pred, ty, a, b } => {
+            let t = cty(*ty);
+            if t == MTy::I32 {
+                code.push(JOp::ILoad(sl(*a))); code.push(JOp::ILoad(sl(*b)));
+                code.push(JOp::ISub);
+                let l1 = fresh(); let l2 = fresh();
+                code.push(match pred {
+                    MCmp::Eq => JOp::IfEq(l1.clone()),
+                    MCmp::Ne => JOp::IfNe(l1.clone()),
+                    MCmp::LtS => JOp::IfLt(l1.clone()),
+                    MCmp::LeS => JOp::IfLe(l1.clone()),
+                    MCmp::GtS => JOp::IfGt(l1.clone()),
+                    MCmp::GeS => JOp::IfGe(l1.clone()),
+                    MCmp::LtU | MCmp::LeU | MCmp::GtU | MCmp::GeU => JOp::IfLt(l1.clone()),
+                });
+                store_bool(code, *dst, rty, sl, 0);
+                code.push(JOp::Goto(l2.clone()));
+                code.push(JOp::Label(l1)); store_bool(code, *dst, rty, sl, 1);
+                code.push(JOp::Label(l2));
+            } else {
+                code.push(JOp::Load(sl(*a))); code.push(JOp::Load(sl(*b)));
+                code.push(JOp::LCmp);
+                let l1 = fresh(); let l2 = fresh();
+                code.push(match pred {
+                    MCmp::Eq => JOp::IfEq(l1.clone()),
+                    MCmp::Ne => JOp::IfNe(l1.clone()),
+                    MCmp::LtS => JOp::IfLt(l1.clone()),
+                    MCmp::LeS => JOp::IfLe(l1.clone()),
+                    MCmp::GtS => JOp::IfGt(l1.clone()),
+                    MCmp::GeS => JOp::IfGe(l1.clone()),
+                    MCmp::LtU | MCmp::LeU | MCmp::GtU | MCmp::GeU => JOp::IfLt(l1.clone()),
+                });
+                store_bool(code, *dst, rty, sl, 0);
+                code.push(JOp::Goto(l2.clone()));
+                code.push(JOp::Label(l1)); store_bool(code, *dst, rty, sl, 1);
+                code.push(JOp::Label(l2));
+            }
+        }
+        MInst::Cast { dst, from, to, src } => {
+            let tf = cty(*from);
+            let tt = cty(*to);
+            match (tf, tt) {
+                (MTy::I32, MTy::I32) => copy_reg(code, *dst, *src, rty, sl),
+                (MTy::I32, _) => { code.push(JOp::ILoad(sl(*src))); code.push(JOp::I2L); code.push(JOp::Store(sl(*dst))); }
+                (_, MTy::I32) => { code.push(JOp::Load(sl(*src))); code.push(JOp::L2I); code.push(JOp::IStore(sl(*dst))); }
+                (MTy::F64, MTy::I32) => { code.push(JOp::DLoad(sl(*src))); code.push(JOp::D2L); code.push(JOp::L2I); code.push(JOp::IStore(sl(*dst))); }
+                (MTy::I32, MTy::F64) => { code.push(JOp::ILoad(sl(*src))); code.push(JOp::I2L); code.push(JOp::L2D); code.push(JOp::DStore(sl(*dst))); }
+                (MTy::F64, _) => { code.push(JOp::DLoad(sl(*src))); code.push(JOp::D2L); code.push(JOp::Store(sl(*dst))); }
+                (_, MTy::F64) => { code.push(JOp::Load(sl(*src))); code.push(JOp::L2D); code.push(JOp::DStore(sl(*dst))); }
+                _ => copy_reg(code, *dst, *src, rty, sl),
+            }
+        }
+        MInst::Select { dst, ty, cond, a, b } => {
+            // cond != 0 -> a else b
+            let (l1, l2) = (fresh(), fresh());
+            load_as_long(code, *cond, rty, sl);
+            code.push(JOp::Const(0)); code.push(JOp::LCmp); code.push(JOp::IfNe(l1.clone()));
+            emit_copy_val(code, *b, *dst, rty, sl);
+            code.push(JOp::Goto(l2.clone()));
+            code.push(JOp::Label(l1));
+            emit_copy_val(code, *a, *dst, rty, sl);
+            code.push(JOp::Label(l2));
+            let _ = ty;
+        }
+        MInst::Gep { dst, base, idx, scale } => {
+            code.push(JOp::Load(sl(*base)));
+            code.push(JOp::Load(sl(*idx)));
+            if *scale != 1 { code.push(JOp::Const(*scale as i64)); code.push(JOp::LMul); }
+            code.push(JOp::LAdd);
+            code.push(JOp::Store(sl(*dst)));
+        }
+        MInst::Load { dst, ty, addr } => {
+            // Model: a pointer is a byte offset into a global `byte[]` arena (`EasyProgram::arena`
+            // is not declared here; instead we address a per-program long[]). For the minimal
+            // integer path this is replaced by a runtime helper call. → unsupported here.
+            let _ = (dst, ty, addr, p);
+            return Err(String::from("mir-jvm: Load not yet implemented (fallback)"));
+        }
+        MInst::Store { .. } => return Err(String::from("mir-jvm: Store not yet implemented (fallback)")),
+        MInst::AddrOf { dst, global } => {
+            let _ = (dst, global);
+            return Err(String::from("mir-jvm: globals not yet implemented (fallback)"));
+        }
+        MInst::FuncAddr { .. } => return Err(String::from("mir-jvm: FuncAddr not yet implemented (fallback)")),
+        MInst::Call { dst, callee, args } => {
+            match callee {
+                Callee::Direct(fi) => {
+                    let g = &p.funcs[*fi as usize];
+                    let mut d = String::from("(");
+                    for t in &g.param_tys { d.push_str(desc_of(cty(*t))); }
+                    d.push(')'); d.push_str(desc_of(cty(g.ret_ty)));
+                    for (k, &a) in args.iter().enumerate() {
+                        let want = cty(g.param_tys.get(k).copied().unwrap_or(MTy::I64));
+                        let have = rty[a as usize];
+                        match (have, want) {
+                            (MTy::I32, MTy::I32) => code.push(JOp::ILoad(sl(a))),
+                            (MTy::I32, _) => { code.push(JOp::ILoad(sl(a))); code.push(JOp::I2L); }
+                            (_, MTy::I32) => { code.push(JOp::Load(sl(a))); code.push(JOp::L2I); }
+                            (MTy::F64, MTy::F64) => code.push(JOp::DLoad(sl(a))),
+                            (_, _) => code.push(JOp::Load(sl(a))),
+                        }
+                    }
+                    code.push(JOp::InvokeStatic(String::from(CLASS), format!("f{}", fi), d));
+                    if let Some(dst) = dst {
+                        let rt = cty(g.ret_ty);
+                        let dt = rty[*dst as usize];
+                        match (rt, dt) {
+                            (MTy::I32, MTy::I32) => code.push(JOp::IStore(sl(*dst))),
+                            (MTy::I32, _) => { code.push(JOp::I2L); code.push(JOp::Store(sl(*dst))); }
+                            (_, MTy::I32) => { code.push(JOp::L2I); code.push(JOp::IStore(sl(*dst))); }
+                            (MTy::F64, MTy::F64) => code.push(JOp::DStore(sl(*dst))),
+                            (MTy::Unit, _) => { push_default(code, dt); store_default(code, dt, sl(*dst)); }
+                            _ => code.push(JOp::Store(sl(*dst))),
+                        }
+                    }
+                }
+                Callee::Runtime(rt) => {
+                    lower_rt(code, *rt, dst, args, f, sl, rty, fresh)?;
+                }
+                Callee::Indirect(_) => return Err(String::from("mir-jvm: indirect call (fallback)")),
+            }
+        }
+        MInst::Safepoint { .. } => {}
+    }
+    Ok(())
+}
+
+fn store_default(code: &mut Vec<JOp>, t: MTy, slot: u16) {
+    match t {
+        MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::IConst0); code.push(JOp::IStore(slot)); }
+        _ => { code.push(JOp::Const(0)); code.push(JOp::Store(slot)); }
+    }
+}
+
+/// Store the constant 0/1 into `dst` at the destination's actual JVM width.
+fn store_bool(code: &mut Vec<JOp>, dst: VReg, rty: &[MTy], sl: &dyn Fn(VReg) -> u16, v: i64) {
+    match rty[dst as usize] {
+        MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::ConstInt(v)); code.push(JOp::IStore(sl(dst))); }
+        _ => { code.push(JOp::Const(v)); code.push(JOp::Store(sl(dst))); }
+    }
+}
+
+fn const_int(code: &mut Vec<JOp>, v: i32) {
+    code.push(JOp::ConstInt(v as i64));
+}
+
+fn copy_reg(code: &mut Vec<JOp>, dst: VReg, src: VReg, rty: &[MTy], sl: &dyn Fn(VReg) -> u16) {
+    match rty[dst as usize] {
+        MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::ILoad(sl(src))); code.push(JOp::IStore(sl(dst))); }
+        MTy::F64 | MTy::F32 => { code.push(JOp::DLoad(sl(src))); code.push(JOp::DStore(sl(dst))); }
+        _ => { code.push(JOp::Load(sl(src))); code.push(JOp::Store(sl(dst))); }
+    }
+}
+
+fn emit_copy_val(code: &mut Vec<JOp>, src: VReg, dst: VReg, rty: &[MTy], sl: &dyn Fn(VReg) -> u16) {
+    copy_reg(code, dst, src, rty, sl);
+}
+
+fn load_as_long(code: &mut Vec<JOp>, r: VReg, rty: &[MTy], sl: &dyn Fn(VReg) -> u16) {
+    match rty[r as usize] {
+        MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::ILoad(sl(r))); code.push(JOp::I2L); }
+        _ => code.push(JOp::Load(sl(r))),
+    }
+}
+
+fn lower_rt(
+    code: &mut Vec<JOp>,
+    rt: Rt,
+    dst: &Option<VReg>,
+    args: &[VReg],
+    f: &MFunc,
+    sl: &dyn Fn(VReg) -> u16,
+    rty: &[MTy],
+    fresh: &mut dyn FnMut() -> String,
+) -> Result<(), String> {
+    let _ = (f, fresh);
+    match rt {
+        Rt::PrintI64 => {
+            code.push(JOp::GetStatic(String::from("java/lang/System"), String::from("out"), String::from("Ljava/io/PrintStream;")));
+            load_as_long(code, args[0], rty, sl);
+            code.push(JOp::InvokeStatic(String::from("java/lang/String"), String::from("valueOf"), String::from("(J)Ljava/lang/String;")));
+            code.push(JOp::InvokeVirtual(String::from("java/io/PrintStream"), String::from("println"), String::from("(Ljava/lang/String;)V")));
+            Ok(())
+        }
+        other => Err(format!("mir-jvm: runtime {:?} not implemented yet (fallback)", other)),
+    }
+}

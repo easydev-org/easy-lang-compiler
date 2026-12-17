@@ -17,6 +17,7 @@
 #![allow(dead_code)]
 
 extern crate alloc;
+pub mod mir_jvm;
 
 use alloc::collections::BTreeSet;
 use alloc::format;

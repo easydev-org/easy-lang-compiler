@@ -165,6 +165,13 @@ pub enum JOp {
     /// `tableswitch <low> {labels…} default:<label>` — dense int switch (used by the task `run()`
     /// dispatcher). Jasmin syntax: `tableswitch <low>` newline labels newline `default : <label>`.
     TableSwitch(i32, Vec<String>, String),
+    /// `iload slot` / `istore slot` — 32-bit int locals (1 slot).
+    ILoad(u16),
+    IStore(u16),
+    /// int32 arithmetic / comparisons.
+    IAdd, ISub, IMul, IDiv, IRem, IAnd, IOr, IShl, IShr, INeg,
+    /// `ireturn` / `dreturn` — return an int32 / double.
+    IReturn, DReturn,
 }
 
 /// A method in the JVM-target IR.
@@ -332,6 +339,20 @@ fn jasmin_op(op: &JOp) -> String {
         JOp::Swap => "swap".to_string(),
         JOp::GetField(c, n, d) => format!("getfield {c}/{n} {d}"),
         JOp::PutField(c, n, d) => format!("putfield {c}/{n} {d}"),
+        JOp::ILoad(s) => format!("iload {s}"),
+        JOp::IStore(s) => format!("istore {s}"),
+        JOp::IAdd => "iadd".to_string(),
+        JOp::ISub => "isub".to_string(),
+        JOp::IMul => "imul".to_string(),
+        JOp::IDiv => "idiv".to_string(),
+        JOp::IRem => "irem".to_string(),
+        JOp::IAnd => "iand".to_string(),
+        JOp::IOr => "ior".to_string(),
+        JOp::IShl => "ishl".to_string(),
+        JOp::IShr => "ishr".to_string(),
+        JOp::INeg => "ineg".to_string(),
+        JOp::IReturn => "ireturn".to_string(),
+        JOp::DReturn => "dreturn".to_string(),
         JOp::ConstInt(v) => {
             if *v == 0 { "iconst_0".to_string() }
             else if *v == 1 { "iconst_1".to_string() }

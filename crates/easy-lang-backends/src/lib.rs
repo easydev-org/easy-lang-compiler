@@ -41,7 +41,10 @@ impl Backend for NativeSsaBackend {
         Tier::Aot
     }
     fn compile(&self, program: &Program) -> Result<Vec<u8>, String> {
-        crate::ssa_native::compile_program_elf(program)
+        // Emit a LINUX-runnable ELF (with the `_start` stub) rather than the bare easyos image.
+        // The easyos image has no `_start`, so executing it on Linux faults the moment `main`
+        // returns. `--emit native` and `compile_to(Native)` must produce a runnable program.
+        crate::ssa_native::compile_program_elf_for(program, easy_elf::Target::Linux)
     }
     /// Native (cranelift) supports every IR feature except exceptions: it has no cross-frame
     /// pending-exception unwind, so `Raise/Exc*` programs are rejected rather than miscompiled.

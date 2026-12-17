@@ -121,6 +121,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ca20d576e5070044d0a72a9effc2deacf4d6aa650403189d8ea50126483944d"
 
 [[package]]
+name = "demos-core"
+version = "0.1.0"
+dependencies = [
+ "easy-lang-ir",
+]
+
+[[package]]
 name = "easy-backend-beam"
 version = "0.1.0"
 dependencies = [
@@ -202,6 +209,7 @@ version = "0.1.0"
 name = "easy-lang-frontends"
 version = "0.1.0"
 dependencies = [
+ "demos-core",
  "easy-backend-beam",
  "easy-backend-clr",
  "easy-backend-jvm",

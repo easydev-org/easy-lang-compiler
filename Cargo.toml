@@ -30,3 +30,6 @@ easy-backend-clr = { version = "0.1.0", path = "crates/easy-backend-clr" }
 easy-backend-beam = { version = "0.1.0", path = "crates/easy-backend-beam" }
 easy-lang-backend-core = { version = "0.1.0", path = "crates/easy-lang-backend-core" }
 wasmi = { version = "2.0.6", default-features = false, features = ["validate", "libm", "auto-dispatch"] }
+
+[dev-dependencies]
+demos-core = { path = "../easy-lang-frontend-demos/crates/demos-core" }

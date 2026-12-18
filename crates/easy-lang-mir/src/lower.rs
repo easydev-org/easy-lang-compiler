@@ -1800,10 +1800,12 @@ fn lower_builtin(
             store_into(func, out, r, __t, MTy::I64);
         }
         B::IndexOf => {
+            let is_str = matches!(f.types.get(args[0] as usize), Some(hir::Ty::Str));
             let l = a64(func, out, args[0]);
             let v = a64(func, out, args[1]);
             let __t = func.new_reg(MTy::I64);
-            out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::ListIndexOf), args: alloc::vec![l, v] });
+            let rt = if is_str { Rt::StrFind } else { Rt::ListIndexOf };
+            out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(rt), args: alloc::vec![l, v] });
             store_into(func, out, r, __t, MTy::I64);
         }
         B::Range => {
@@ -1879,10 +1881,17 @@ fn lower_builtin(
             store_into(func, out, r, t, MTy::I64);
         }
         B::LastIndex => {
+            // Polymorphic: string receiver -> last substring offset; list receiver -> last index
+            // of an equal element (-1 if absent).
+            let is_str = matches!(f.types.get(args[0] as usize), Some(hir::Ty::Str));
             let v = a64(func, out, args[0]);
             let n = a64(func, out, args[1]);
             let t = func.new_reg(MTy::I64);
-            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::StrLastIndex), args: alloc::vec![v, n] });
+            if is_str {
+                out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::StrLastIndex), args: alloc::vec![v, n] });
+            } else {
+                out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::ListLastIndex), args: alloc::vec![v, n] });
+            }
             store_into(func, out, r, t, MTy::I64);
         }
         B::StartsWith => {

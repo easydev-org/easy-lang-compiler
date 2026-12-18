@@ -891,11 +891,6 @@ fn lower_rt_call(
             let v = args.first().copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
             Ok(Some(emit_len_dyn(fb, v, data_va)))
         }
-        Rt::StrRepeat => {
-            let a = args.first().copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
-            let n = args.get(1).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
-            Ok(Some(emit_str_repeat(fb, a, n, data_va)))
-        }
         Rt::ValToStr => {
             let a = args.first().copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
             Ok(Some(emit_val_to_str(fb, a, data_va)))
@@ -1608,9 +1603,10 @@ fn emit_print_val(fb: &mut FunctionBuilder, v: ir::Value, sys: ir::FuncRef, data
         let zero = fb.ins().iconst(types::I64, 0);
         let lo_ok = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThanOrEqual, len, 0);
         let lt_cap = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThanOrEqual, len, cap);
-        let one = fb.ins().iconst(types::I64, 1);
-        let cap_ok = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThanOrEqual, cap, 1);
-        let dp_ok = fb.ins().icmp_imm(ir::condcodes::IntCC::UnsignedGreaterThan, datap, 0x10000);
+        let cap_ok = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThanOrEqual, cap, 0);
+        let dp_big = fb.ins().icmp_imm(ir::condcodes::IntCC::UnsignedGreaterThan, datap, 0x10000);
+        let dp_zero = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, datap, 0);
+        let dp_ok = fb.ins().bor(dp_big, dp_zero);
         let a1 = fb.ins().band(lo_ok, lt_cap);
         let a2 = fb.ins().band(cap_ok, dp_ok);
         let is_list = fb.ins().band(a1, a2);
@@ -1862,6 +1858,7 @@ fn emit_str_find(fb: &mut FunctionBuilder, hay: ir::Value, needle: ir::Value, la
     fb.def_var(resv, neg1);
     // limit: candidates are [0, hn-nn] inclusive
     let lim = fb.ins().isub(hn, nn);
+    let lim1 = fb.ins().iadd_imm(lim, 1);
     let neg = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, lim, zero);
     let miss = fb.create_block(); let start = fb.create_block();
     fb.ins().brif(neg, miss, &[], start, &[]);
@@ -1876,7 +1873,7 @@ fn emit_str_find(fb: &mut FunctionBuilder, hay: ir::Value, needle: ir::Value, la
     let cont = if last {
         fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThanOrEqual, i, 0)
     } else {
-        fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, i, lim)
+        fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, i, lim1)
     };
     fb.ins().brif(cont, lb, &[], ld, &[]);
     fb.switch_to_block(lb);

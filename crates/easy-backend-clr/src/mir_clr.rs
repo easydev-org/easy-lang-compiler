@@ -635,9 +635,11 @@ fn lower_inst(
                 }
             }
             Callee::Runtime(Rt::PrintVal) => {
+                // PrintVal is a void runtime call: push the word and call WriteLine(int64), then
+                // push the (zero) result only when the MIR instruction expects one.
                 push_handle(code, args[0], lname, w);
                 code.push(CilOp::Call(String::from("void [mscorlib]System.Console::WriteLine(int64)")));
-                if let Some(d) = dst { store_handle(code, *d, lname, w); } else { code.push(CilOp::Pop); }
+                if let Some(d) = dst { code.push(CilOp::LdcI8(0)); code.push(CilOp::Stloc(lname(*d))); }
             }
             Callee::Runtime(Rt::PrintStr) => {
                 code.push(CilOp::Ldsfld(String::from("string[] EasyProgram::strtab")));

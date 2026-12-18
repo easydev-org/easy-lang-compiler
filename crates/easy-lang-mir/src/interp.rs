@@ -413,6 +413,12 @@ impl Interp {
                 let l = self.lists.get(&ai(0)).cloned().unwrap_or_default();
                 Ok(Val::Int(l.contains(&ai(1)) as i64))
             }
+            Rt::ListLastIndex => {
+                let l = self.lists.get(&ai(0)).cloned().unwrap_or_default();
+                let target = ai(1);
+                let pos = l.iter().rposition(|&x| x == target).map(|i| i as i64).unwrap_or(-1);
+                Ok(Val::Int(pos))
+            }
             Rt::ListIndexOf => {
                 let l = self.lists.get(&ai(0)).cloned().unwrap_or_default();
                 Ok(Val::Int(l.iter().position(|x| *x == ai(1)).map(|i| i as i64).unwrap_or(-1)))

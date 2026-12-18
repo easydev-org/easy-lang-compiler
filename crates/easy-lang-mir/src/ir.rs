@@ -375,6 +375,8 @@ pub enum Rt {
     StrCharAt,
     /// `(s, n) -> s` — repeat n times.
     StrRepeat,
+    /// `(list, v) -> i64` — last index of an equal element, or -1.
+    ListLastIndex,
     /// `(base, exp) -> i64` — floor division (Python semantics).
     FloorDiv,
     /// `(s) -> i64` — parse integer (0 on failure) — alias used by some frontends.
@@ -453,7 +455,7 @@ impl Rt {
             Rt::GenNew => (&[I64, I64, I64, I64, I64, I64, I64, I64], Some(I64)),
             Rt::GenStep => (&[I64, I64], Some(I64)),
             Rt::ListSum | Rt::ListReversed | Rt::ListSorted | Rt::ListEnumerate => (&[I64], Some(I64)),
-            Rt::ListContains | Rt::ListIndexOf => (&[I64, I64], Some(I64)),
+            Rt::ListContains | Rt::ListIndexOf | Rt::ListLastIndex => (&[I64, I64], Some(I64)),
             Rt::ListRange => (&[I64, I64, I64], Some(I64)),
             Rt::Pow => (&[I64, I64], Some(I64)),
             Rt::ListZip => (&[I64, I64], Some(I64)),
@@ -463,7 +465,8 @@ impl Rt {
             Rt::DictSetDefault => (&[I64, I64, I64], Some(I64)),
             Rt::DictPop | Rt::DictMerge | Rt::ListSetAdd | Rt::ListSetUnion | Rt::ListSetInter | Rt::ListSetDiff | Rt::ListCount => (&[I64, I64], Some(I64)),
             Rt::ResNew => (&[I64, I64, I64], Some(I64)),
-            Rt::StrUpper | Rt::StrLower | Rt::StrTrim | Rt::StrRepeat | Rt::StringLen => (&[I64], Some(I64)),
+            Rt::StrUpper | Rt::StrLower | Rt::StrTrim | Rt::StringLen => (&[I64], Some(I64)),
+            Rt::StrRepeat => (&[I64, I64], Some(I64)),
             Rt::StrFind | Rt::StrLastIndex | Rt::StrStartsWith | Rt::StrEndsWith | Rt::StrCharAt | Rt::StrContains => (&[I64, I64], Some(I64)),
             Rt::StrReplace => (&[I64, I64, I64], Some(I64)),
             Rt::StrIndex => (&[I64, I64], Some(I64)),

@@ -36,6 +36,7 @@ pub const LIST_REVERSED: &str = "__rt_list_reversed";
 pub const LIST_SORTED: &str = "__rt_list_sorted";
 pub const LIST_CONTAINS: &str = "__rt_list_contains";
 pub const LIST_INDEXOF: &str = "__rt_list_indexof";
+pub const LIST_LASTINDEX: &str = "__rt_list_lastindex";
 pub const LIST_RANGE: &str = "__rt_list_range";
 pub const LIST_ENUMERATE: &str = "__rt_list_enumerate";
 pub const POW: &str = "__rt_pow";
@@ -87,7 +88,7 @@ pub fn link_rtlib(p: &mut MProgram) {
     let need_zip = used.keys().any(|n| n.starts_with("__rt_list_zip"));
     let extra_dict = used.keys().any(|n| matches!(*n, DICT_KEYS | DICT_VALUES | DICT_SET_DEFAULT | DICT_POP | DICT_MERGE));
     let extra_list = used.keys().any(|n| matches!(*n, LIST_POP | LIST_DISTINCT | LIST_SET_ADD | LIST_SET_UNION
-        | LIST_SET_INTER | LIST_SET_DIFF | LIST_COUNT | LIST_ANY | LIST_ALL | LIST_MIN | LIST_MAX | LIST_CONTAINS | LIST_INDEXOF));
+        | LIST_SET_INTER | LIST_SET_DIFF | LIST_COUNT | LIST_ANY | LIST_ALL | LIST_MIN | LIST_MAX | LIST_CONTAINS | LIST_INDEXOF | LIST_LASTINDEX));
     let need_dict = need_dict || extra_dict;
     let need_list = need_list || extra_list || extra_dict;
 
@@ -95,7 +96,7 @@ pub fn link_rtlib(p: &mut MProgram) {
     // builders): 0=new,1=push,2=get,3=set,4=len,5=concat. So these must be appended contiguously
     // (as the first block of rtlib) whenever any of them is needed.
     let any_extra_list = used.keys().any(|n| matches!(*n,
-        LIST_SUM | LIST_REVERSED | LIST_SORTED | LIST_CONTAINS | LIST_INDEXOF | LIST_RANGE | LIST_ENUMERATE));
+        LIST_SUM | LIST_REVERSED | LIST_SORTED | LIST_CONTAINS | LIST_INDEXOF | LIST_LASTINDEX | LIST_RANGE | LIST_ENUMERATE));
     let need_list = need_list || any_extra_list || extra_list;
     let mut names: BTreeMap<&'static str, FuncId> = BTreeMap::new();
     let base = p.funcs.len() as FuncId;
@@ -123,7 +124,7 @@ pub fn link_rtlib(p: &mut MProgram) {
     }
     let extra: &[(&str, fn() -> MFunc)] = &[
         (LIST_SUM, list_sum), (LIST_REVERSED, list_reversed), (LIST_SORTED, list_sorted),
-        (LIST_CONTAINS, list_contains), (LIST_INDEXOF, list_indexof), (LIST_RANGE, list_range),
+        (LIST_CONTAINS, list_contains), (LIST_INDEXOF, list_indexof), (LIST_LASTINDEX, list_lastindex), (LIST_RANGE, list_range),
         (LIST_ENUMERATE, list_enumerate),
     ];
     for (name, ctor) in extra {
@@ -210,6 +211,7 @@ fn rt_name(rt: Rt) -> Option<&'static str> {
         Rt::ListSorted => LIST_SORTED,
         Rt::ListContains => LIST_CONTAINS,
         Rt::ListIndexOf => LIST_INDEXOF,
+        Rt::ListLastIndex => LIST_LASTINDEX,
         Rt::ListRange => LIST_RANGE,
         Rt::ListEnumerate => LIST_ENUMERATE,
         Rt::Pow => POW,
@@ -2040,5 +2042,36 @@ fn res_new() -> MFunc {
     b.store(h, 0, tag);
     b.store_idx(h, one, payload);
     b.ret(h);
+    b.finish()
+}
+
+fn list_lastindex() -> MFunc {
+    // (list, v) -> last index of an equal element, or -1
+    let mut b = B::new(LIST_LASTINDEX, &[MTy::I64, MTy::I64], MTy::I64);
+    let (list, v) = (0, 1);
+    let n = b.load(list, 0);
+    let data = b.load(list, 2);
+    let one0 = b.c64(1);
+    let i0 = b.bin(MBin::Sub, n, one0);
+    let neg1 = b.c64(-1);
+    let __bp_hl = b.block(&[MTy::I64]); let hl = __bp_hl.0; let i = __bp_hl.1[0];
+    let __bp_yes = b.block(&[]); let yes = __bp_yes.0;
+    let __bp_no = b.block(&[]); let no = __bp_no.0;
+    b.jmp_arg(hl, vec![i0]);
+    b.switch(hl);
+    let zero = b.c64(0);
+    let cond = b.cmp(MCmp::GeS, i, zero);
+    let __bp_body = b.block(&[]); let body = __bp_body.0;
+    b.br_arg(cond, body, vec![], no, vec![]);
+    b.switch(body);
+    let x = b.load_idx(data, i);
+    let eq = b.keyeq(x, v);
+    let one = b.c64(1);
+    let i1 = b.bin(MBin::Sub, i, one);
+    b.br_arg(eq, yes, vec![], hl, vec![i1]);
+    b.switch(yes);
+    b.ret(i);
+    b.switch(no);
+    b.ret(neg1);
     b.finish()
 }

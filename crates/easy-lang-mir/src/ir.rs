@@ -716,4 +716,40 @@ pub struct MProgram {
     /// Descriptive metadata for host-facing marshalling helpers; no instruction embeds it.
     #[serde(default)]
     pub fields: Vec<String>,
+    /// Semantic type definitions carried over from HIR (user classes/structs + hosted external
+    /// types). Backends/optimizers can use this for layout, alias analysis, and host ABI.
+    #[serde(default)]
+    pub types: Vec<easy_lang_ir::TypeDef>,
+    /// Semantic signatures of foreign symbols referenced by `Callee::Foreign` calls. Lets a
+    /// backend lower a call with its real signature and descriptor instead of inferring from a
+    /// name string.
+    #[serde(default)]
+    pub extern_sigs: alloc::collections::BTreeMap<String, easy_lang_ir::FnSig>,
+    /// Memory/reclamation model declared by the frontend (descriptive metadata).
+    #[serde(default)]
+    pub memory: easy_lang_ir::MemoryKind,
+    /// Per-function, per-register semantic type annotations (register index -> semantic type name
+    /// or structure descriptor such as `obj:P`, `list:str`, `map:str:str`). Purely descriptive;
+    /// instructions remain width-typed `MTy` values.
+    #[serde(default)]
+    pub reg_notes: alloc::collections::BTreeMap<u16, alloc::collections::BTreeMap<u32, String>>,
+    /// Optional memory-operation annotations keyed by `(func index, block index, inst index)`:
+    /// alignment / alias / readonly hints for `Load`/`Store` so optimizers can reason about them.
+    #[serde(default)]
+    pub mem_info: alloc::collections::BTreeMap<(u16, u32, u32), MemInfo>,
+}
+
+/// Memory-operation metadata for one `Load`/`Store` (or `Call` touching memory).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MemInfo {
+    /// Known alignment in bytes (0 = unknown).
+    pub align: u8,
+    /// This access does not alias other heap objects (LLVM `!noalias`-style hint).
+    pub noalias: bool,
+    /// The loaded memory is not written while live (e.g. read-only field / string bytes).
+    pub readonly: bool,
+    /// The address is known non-null.
+    pub nonnull: bool,
+    /// The loaded value is invariant (loop-invariant load).
+    pub invariant: bool,
 }

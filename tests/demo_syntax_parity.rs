@@ -105,3 +105,25 @@ fn extended_syntax_parity() {
     assert_eq!(run("eramo", "erl", "-module(d).\nmain() -> io:format(\"~p\", [lists:map(fun(X) -> X * 2 end, [1,2,3])])."), "[2, 4, 6]");
     assert_eq!(run("eramo", "erl", "-module(d).\nf(X) when X > 0 -> 1;\nf(_) -> 0.\nmain() -> io:format(\"~p\", [f(5)])."), "1");
 }
+
+
+/// HIR/MIR type-metadata preservation: the frontend's semantic type definitions (user class +
+/// fields/methods, hosted external types) and the memory model survive into HIR and MIR, and
+/// lowering annotates heap load/store sites with alignment/non-null metadata for the optimizer.
+#[test]
+fn jamo_type_metadata_preserved_into_mir() {
+    let src = "class P { int v; int get() { return this.v; } static void main() { P p = new P(); p.v = 7; System.out.println(p.get()); } }";
+    let l = load("jamo", "java").expect("jamo wasm");
+    let p = l.lower_ssa(src).expect("lower");
+    assert_eq!(p.memory, easy_lang_ir::MemoryKind::Gc, "frontend memory model recorded in HIR");
+    let td = p.types.iter().find(|t| t.name == "P").expect("HIR preserves user type P");
+    assert_eq!(td.fields.len(), 1);
+    assert_eq!(td.fields[0].0, "v");
+    assert!(td.methods.iter().any(|(n, _)| n == "get"), "HIR preserves method metadata");
+    let m = easy_lang_mir::lower_program(&p).expect("mir");
+    let mt = m.types.iter().find(|t| t.name == "P").expect("MIR carries type metadata");
+    assert_eq!(mt.fields.len(), 1);
+    assert_eq!(m.memory, easy_lang_ir::MemoryKind::Gc);
+    assert!(!m.mem_info.is_empty(), "lowering annotates heap load/store memory info");
+    assert!(m.mem_info.values().any(|mi| mi.align >= 8 && mi.nonnull), "alignment/non-null facts present");
+}

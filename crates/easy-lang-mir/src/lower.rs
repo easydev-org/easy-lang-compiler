@@ -104,7 +104,70 @@ fn lower_program_inner(p: &hir::Program, link: bool) -> Result<MProgram, String>
             exports.push((name, i as FuncId));
         }
     }
-    let mut prog = MProgram { globals, funcs, entry, exports, fields: field_index.clone() };
+    // Memory-operation metadata: every Store into an `Alloc`-derived object/record/collection
+    // block and every Load from one is known aligned (8 bytes) and non-trapping (the address came
+    // from `Alloc` or `AddrOf`); string literals are read-only. This gives native/Cranelift and any
+    // future LLVM backend alias/alignment facts instead of an unannotated `load/store`.
+    let mut mem_info: alloc::collections::BTreeMap<(u16, u32, u32), MemInfo> = alloc::collections::BTreeMap::new();
+    for (fi, f) in funcs.iter().enumerate() {
+        // Track registers whose address is known to come from an allocator/global pointer:
+        //   ptr = Cast(I64->Ptr)(raw) where raw = Call(Rt::Alloc) or Ptr from AddrOf
+        let mut safe_ptr: alloc::collections::BTreeSet<VReg> = alloc::collections::BTreeSet::new();
+        for b in &f.blocks {
+            for ins in &b.insts {
+                match ins {
+                    MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::Alloc), .. } => { safe_ptr.insert(*d); }
+                    MInst::AddrOf { dst, .. } => { safe_ptr.insert(*dst); }
+                    MInst::Cast { dst, from: MTy::I64, to: MTy::Ptr, src } => { if safe_ptr.contains(src) { safe_ptr.insert(*dst); } }
+                    MInst::Gep { dst, base, .. } => { if safe_ptr.contains(base) { safe_ptr.insert(*dst); } }
+                    _ => {}
+                }
+            }
+        }
+        for (bi, b) in f.blocks.iter().enumerate() {
+            for (ii, ins) in b.insts.iter().enumerate() {
+                match ins {
+                    MInst::Load { addr, .. } => {
+                        if safe_ptr.contains(addr) {
+                            mem_info.insert((fi as u16, bi as u32, ii as u32), MemInfo { align: 8, noalias: true, readonly: false, nonnull: true, invariant: false });
+                        }
+                    }
+                    MInst::Store { addr, .. } => {
+                        if safe_ptr.contains(addr) {
+                            mem_info.insert((fi as u16, bi as u32, ii as u32), MemInfo { align: 8, noalias: false, readonly: false, nonnull: true, invariant: false });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    // Global constants (string literals) are read-only: annotate loads from `AddrOf` directly.
+    for (fi, f) in funcs.iter().enumerate() {
+        let mut global_refs: alloc::collections::BTreeSet<VReg> = alloc::collections::BTreeSet::new();
+        for b in &f.blocks {
+            for ins in &b.insts {
+                if let MInst::AddrOf { dst, .. } = ins { global_refs.insert(*dst); }
+            }
+        }
+        for (bi, b) in f.blocks.iter().enumerate() {
+            for (ii, ins) in b.insts.iter().enumerate() {
+                if let MInst::Load { addr, .. } = ins {
+                    if global_refs.contains(addr) {
+                        mem_info.insert((fi as u16, bi as u32, ii as u32), MemInfo { align: 1, noalias: false, readonly: true, nonnull: true, invariant: true });
+                    }
+                }
+            }
+        }
+    }
+    let mut prog = MProgram {
+        globals, funcs, entry, exports, fields: field_index.clone(),
+        types: p.types.clone(),
+        extern_sigs: p.extern_sigs.clone(),
+        memory: p.memory,
+        reg_notes: alloc::collections::BTreeMap::new(),
+        mem_info,
+    };
     let _ = &mut prog;
     if link {
         // Resolve portable foreign symbols (`std/…`) to their runtime ops, then link the MIR-written

@@ -608,6 +608,119 @@ pub struct Program {
     /// means only the default `main` entry is exposed.
     #[serde(default)]
     pub exports: Vec<String>,
+    /// Type definitions preserved from the frontend (user classes/structs/interfaces/records and
+    /// **external hosted types** such as `java.util.HashMap`). Descriptive metadata for backends
+    /// and optimizers: the instructions still carry opaque handles, but this table lets a backend
+    /// recover which object shape / field types a handle has (alias analysis, SROA, host ABI).
+    #[serde(default)]
+    pub types: Vec<TypeDef>,
+    /// Signatures of external/foreign symbols referenced by `CallExtern` (e.g. an `ext/jvm/...`
+    /// symbol and its real parameter/return types + machine descriptor). Backends can use this to
+    /// lower calls with precise host signatures instead of guessing from the symbol string alone.
+    #[serde(default)]
+    pub extern_sigs: alloc::collections::BTreeMap<String, FnSig>,
+    /// The memory/allocation model the frontend targets (`gc`, `arc`, `manual`, ...). Descriptive:
+    /// the instructions themselves express it (`ObjRetain`/`ObjRelease`, `MemAlloc`, ...), and this
+    /// field lets a backend that offers choices (e.g. a precise GC or an RC runtime) select the
+    /// matching strategy.
+    #[serde(default)]
+    pub memory: MemoryKind,
+}
+
+/// The memory/reclamation strategy a frontend targets (descriptive metadata, not an instruction).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum MemoryKind {
+    #[default]
+    Unknown,
+    /// Tracing garbage collector (Java/C#/Go/...).
+    Gc,
+    /// Reference counting (Swift/C++/...).
+    Arc,
+    /// Manual memory management (C/Zig/...).
+    Manual,
+    /// Ownership / linear types (Rust-like; no runtime reclamation).
+    Ownership,
+    /// Dynamic reference-counted / cycle-tolerant runtime (Python/JS/...).
+    Dynamic,
+}
+
+/// What kind of named type a [`TypeDef`] describes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum TypeKind {
+    #[default]
+    Class,
+    Struct,
+    Interface,
+    Record,
+    Enum,
+    /// A hosted/platform type outside the program (e.g. `java.util.HashMap`, `System.Text.StringBuilder`).
+    External,
+}
+
+/// A named type definition preserved from the frontend (or registered for an external type).
+#[derive(Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct TypeDef {
+    pub id: u32,
+    pub name: String,
+    pub kind: TypeKind,
+    /// Base class id (`None` for root classes / interfaces).
+    #[serde(default)]
+    pub base: Option<u32>,
+    /// Implemented interface ids.
+    #[serde(default)]
+    pub ifaces: Vec<u32>,
+    /// Declared fields in layout order: `(name, semantic type)`.
+    #[serde(default)]
+    pub fields: Vec<(String, TyRef)>,
+    /// Declared methods: `(name, signature)`.
+    #[serde(default)]
+    pub methods: Vec<(String, FnSig)>,
+    /// True when a value of this type is a reference (hosted object / class instance) rather than
+    /// a flat value.
+    #[serde(default)]
+    pub is_ref: bool,
+}
+
+/// A semantic (type-level) reference: the shape of a value as the frontend knew it. Unlike `Ty`
+/// this can name user/external types and mention container element types.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum TyRef {
+    /// A scalar with an HIR [`Ty`] (ints/floats/bool/str/unit).
+    Scalar(Ty),
+    /// A named type: index into `Program::types`.
+    Named(u32),
+    /// A type name not yet resolved to a `TypeDef` (e.g. an external class name).
+    Name(String),
+    /// A list/array with element type.
+    List(Box<TyRef>),
+    /// A map/dict with key and value types.
+    Map(Box<TyRef>, Box<TyRef>),
+    /// A function/closure value.
+    Fn(Box<FnSig>),
+    /// Unknown / erased.
+    Any,
+}
+
+impl Default for TyRef {
+    fn default() -> Self { TyRef::Any }
+}
+
+/// A function signature in semantic (type-level) form.
+#[derive(Clone, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct FnSig {
+    #[serde(default)]
+    pub params: Vec<TyRef>,
+    #[serde(default)]
+    pub ret: TyRef,
+    /// Optional machine-level descriptor (e.g. a JVM method descriptor `(J)Ljava/lang/String;`,
+    /// or a C ABI symbol name) when the type comes from a hosted platform. Empty for plain
+    /// language functions.
+    #[serde(default)]
+    pub abi: String,
+    /// Optional opaque attributes as `(name, value)` pairs (e.g. `noalias`, `nounwind`,
+    /// `pure`, `align=8`); backends may translate them to their own annotation format.
+    #[serde(default)]
+    pub attrs: Vec<(String, String)>,
 }
 
 /// A precise-GC safepoint: `(block, inst)` where a collection may start, plus the live reference
@@ -2228,12 +2341,24 @@ pub struct ProgramBuilder {
     funcs: Vec<Func>,
     pending_safe_points: alloc::collections::BTreeMap<u16, Vec<SafePoint>>,
     exports: Vec<String>,
+    types: Vec<TypeDef>,
+    extern_sigs: alloc::collections::BTreeMap<String, FnSig>,
+    memory: MemoryKind,
 }
 
 impl ProgramBuilder {
     pub fn new() -> Self {
-        ProgramBuilder { funcs: Vec::new(), pending_safe_points: alloc::collections::BTreeMap::new(), exports: Vec::new() }
+        ProgramBuilder { funcs: Vec::new(), pending_safe_points: alloc::collections::BTreeMap::new(), exports: Vec::new(), types: Vec::new(), extern_sigs: alloc::collections::BTreeMap::new(), memory: MemoryKind::Unknown }
     }
+    /// Attach the frontend's type definition table (includes external/hosted types).
+    pub fn set_types(&mut self, types: Vec<TypeDef>) -> &mut Self { self.types = types; self }
+    /// Register the semantic signature of an external/foreign symbol.
+    pub fn set_extern_sig(&mut self, symbol: &str, sig: FnSig) -> &mut Self {
+        self.extern_sigs.insert(String::from(symbol), sig);
+        self
+    }
+    /// Declare the memory/reclamation model the frontend targets.
+    pub fn set_memory(&mut self, m: MemoryKind) -> &mut Self { self.memory = m; self }
     pub fn add(&mut self, f: Func) -> u16 {
         let i = self.funcs.len() as u16;
         if f.is_export && !self.exports.contains(&f.name) { self.exports.push(f.name.clone()); }
@@ -2294,7 +2419,7 @@ impl ProgramBuilder {
             self.pending_safe_points = sp;
             self.funcs = reordered;
         }
-        Ok(Program { funcs: self.funcs, safe_points: self.pending_safe_points, exports: self.exports })
+        Ok(Program { funcs: self.funcs, safe_points: self.pending_safe_points, exports: self.exports, types: self.types, extern_sigs: self.extern_sigs, memory: self.memory })
     }
 }
 

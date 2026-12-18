@@ -382,8 +382,9 @@ fn compile_one(
         for (pr, v) in b.params.iter().zip(cbp.iter()) {
             fb.def_var(make_var(*pr as u32), *v);
         }
-        for ins in &b.insts {
-            lower_inst(&mut fb, ins, f, p, &funcrefs, sys, gor, ctxsw, pv, task_call_idx, gaddr, data_va)?;
+        for (ii, ins) in b.insts.iter().enumerate() {
+            let mi = p.mem_info.get(&(fi, bi as u32, ii as u32)).copied();
+            lower_inst(&mut fb, ins, mi, f, p, &funcrefs, sys, gor, ctxsw, pv, task_call_idx, gaddr, data_va)?;
         }
         // terminator
         match &b.term {
@@ -474,9 +475,25 @@ fn def(fb: &mut FunctionBuilder, r: VReg, v: ir::Value) {
     fb.def_var(make_var(r as u32), v);
 }
 
+/// Translate MIR memory metadata into Cranelift `MemFlags`: alignment, non-null/non-trapping,
+/// and read-only hints give the optimizer alias/reordering freedom.
+fn mem_flags_of(mi: Option<MemInfo>) -> MemFlags {
+    match mi {
+        None => MemFlags::new(),
+        Some(m) => {
+            let mut fl = MemFlags::new();
+            if m.nonnull || m.align > 0 { fl = fl.with_notrap(); }
+            if m.align > 0 { fl = fl.with_aligned(); }
+            if m.readonly || m.invariant { fl = fl.with_readonly(); }
+            fl
+        }
+    }
+}
+
 fn lower_inst(
     fb: &mut FunctionBuilder,
     ins: &MInst,
+    mem: Option<MemInfo>,
     f: &MFunc,
     p: &MProgram,
     funcrefs: &[ir::FuncRef],
@@ -636,13 +653,13 @@ fn lower_inst(
         }
         MInst::Load { dst, ty, addr } => {
             let a = get(fb, *addr)?;
-            let v = fb.ins().load(cty(*ty), MemFlags::new(), a, 0);
+            let v = fb.ins().load(cty(*ty), mem_flags_of(mem), a, 0);
             def(fb, *dst, v);
         }
         MInst::Store { ty, addr, val } => {
             let a = get(fb, *addr)?;
             let v = get(fb, *val)?;
-            fb.ins().store(MemFlags::new(), v, a, 0);
+            fb.ins().store(mem_flags_of(mem), v, a, 0);
             let _ = ty;
         }
         MInst::AddrOf { dst, global } => {

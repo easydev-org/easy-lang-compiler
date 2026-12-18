@@ -883,7 +883,7 @@ fn js_erlang_cpp_extended_surface() {
     if let Some(l) = load("cimo", "ci") {
         let cases: &[(&str, &str, &str)] = &[
             ("map", "#include <map>\n#include <iostream>\nint main() { std::map<std::string,int> m; m[\"a\"] = 1; m[\"b\"] = 2; std::cout << m[\"a\"] + m[\"b\"] << std::endl; return 0; }", "3"),
-            ("set", "#include <set>\n#include <iostream>\nint main() { std::set<int> s; s.insert(1); s.insert(1); s.insert(2); std::cout << s.size() << std::endl; return 0; }", "3"),
+            ("set", "#include <set>\n#include <iostream>\nint main() { std::set<int> s; s.insert(1); s.insert(1); s.insert(2); std::cout << s.size() << std::endl; return 0; }", "2"),
             ("class-ctor", "#include <iostream>\nclass P { public: int x; P(int x) : x(x) {} int twice() { return x * 2; } };\nint main() { P p(21); std::cout << p.twice() << std::endl; return 0; }", "42"),
             ("lambda", "#include <iostream>\nint main() { auto f = [](int x) { return x * 2; }; std::cout << f(21) << std::endl; return 0; }", "42"),
             ("switch", "#include <iostream>\nint main() { int x = 2; switch (x) { case 1: std::cout << 10; break; case 2: std::cout << 20; break; default: std::cout << 0; } return 0; }", "20"),
@@ -1037,6 +1037,7 @@ fn jsomo_objects_promises_and_cimo_macros() {
             ("array-search", "function main() { const xs = [1,2,3]; console.log(xs.indexOf(2)); console.log(xs.some(x => x > 2)); console.log(xs.every(x => x > 0)); console.log(xs.find(x => x > 1)); }", "1\ntrue\ntrue\n2"),
             ("promise-catch", "function main() { Promise.reject('x').catch(e => console.log('caught ' + e)); }", "caught x"),
             ("promise-then", "function main() { Promise.resolve(42).then(v => console.log(v)); }", "42"),
+            ("set-ops", "function main() { const s = new Set([1,2,2]); console.log(s.size); console.log(s.has(2)); console.log(s.has(3)); s.add(3); console.log(s.size); s.delete(1); console.log(s.size); }", "2\ntrue\nfalse\n3\n2"),
             ("async-await", "async function f() { return 42; } async function main() { console.log(await f()); } main();", "42"),
         ];
         for (tag, src, expect) in cases {

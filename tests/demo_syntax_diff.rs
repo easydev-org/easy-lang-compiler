@@ -218,3 +218,63 @@ fn chamo_property_and_linq_operators_vs_mcs() {
         assert_eq!(mine, theirs, "chamo prop/linq case {i}: our output != mcs+mono");
     }
 }
+
+#[test]
+fn jamo_modern_java_syntax_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let cases: &[(&str, &str)] = &[
+        // labeled break
+        ("class P { static void main() { int s=0; outer: for (int i=0;i<3;i++){ for(int j=0;j<3;j++){ if(j==1) break outer; s++; } } System.out.println(s); } }",
+         "class P { public static void main(String[] a) { int s=0; outer: for (int i=0;i<3;i++){ for(int j=0;j<3;j++){ if(j==1) break outer; s++; } } System.out.println(s); } }"),
+        // try-with-resources
+        ("class R implements AutoCloseable { public void close() {} }\nclass P { static void main() { try (var x = new R()) { System.out.println(42); } } }",
+         "class R implements AutoCloseable { public void close() {} }\nclass P { public static void main(String[] a) { try (var x = new R()) { System.out.println(42); } } }"),
+        // instanceof pattern
+        ("class P { static void main() { Object o = \"abc\"; if (o instanceof String s) { System.out.println(s.length()); } } }",
+         "class P { public static void main(String[] a) { Object o = \"abc\"; if (o instanceof String s) { System.out.println(s.length()); } } }"),
+        // static field + static initializer
+        ("class P { static int v; static { v = 42; } static void main() { System.out.println(v); } }",
+         "class P { static int v; static { v = 42; } public static void main(String[] a) { System.out.println(v); } }"),
+        // method reference
+        ("class P { static int sq(int x) { return x * x; } static void main() { var f = P::sq; System.out.println(f.apply(7)); } }",
+         "import java.util.function.*; class P { static int sq(int x) { return x * x; } public static void main(String[] a) { IntUnaryOperator f = P::sq; System.out.println(f.applyAsInt(7)); } }"),
+        // stream pipeline
+        ("import java.util.*; class P { static void main() { List<Integer> xs = new ArrayList<>(); xs.add(1); xs.add(2); xs.add(3); int s = xs.stream().filter(x -> x > 1).map(x -> x * 2).mapToInt(x -> x).sum(); System.out.println(s); } }",
+         "import java.util.*; class P { public static void main(String[] a) { List<Integer> xs = new ArrayList<>(); xs.add(1); xs.add(2); xs.add(3); int s = xs.stream().filter(x -> x > 1).map(x -> x * 2).mapToInt(x -> x).sum(); System.out.println(s); } }"),
+        // Arrays.sort
+        ("import java.util.*; class P { static void main() { int[] a = {3, 1, 2}; Arrays.sort(a); System.out.println(a[0]); System.out.println(a[2]); } }",
+         "import java.util.*; class P { public static void main(String[] a) { int[] b = {3, 1, 2}; Arrays.sort(b); System.out.println(b[0]); System.out.println(b[2]); } }"),
+        // multi-dimensional arrays
+        ("class P { static void main() { int[][] m = new int[2][2]; m[0][0] = 3; m[1][1] = 39; System.out.println(m[0][0] + m[1][1]); } }",
+         "class P { public static void main(String[] a) { int[][] m = new int[2][2]; m[0][0] = 3; m[1][1] = 39; System.out.println(m[0][0] + m[1][1]); } }"),
+        // String.format
+        ("class P { static void main() { System.out.println(String.format(\"%s=%d\", \"x\", 42)); } }",
+         "class P { public static void main(String[] a) { System.out.println(String.format(\"%s=%d\", \"x\", 42)); } }"),
+        // StringBuilder
+        ("class P { static void main() { StringBuilder sb = new StringBuilder(); sb.append(\"ab\"); sb.append(42); System.out.println(sb.toString()); } }",
+         "class P { public static void main(String[] a) { StringBuilder sb = new StringBuilder(); sb.append(\"ab\"); sb.append(42); System.out.println(sb.toString()); } }"),
+        // HashMap
+        ("import java.util.*; class P { static void main() { Map<String,Integer> m = new HashMap<>(); m.put(\"a\", 41); m.put(\"b\", 1); System.out.println(m.get(\"a\") + m.get(\"b\")); } }",
+         "import java.util.*; class P { public static void main(String[] a) { Map<String,Integer> m = new HashMap<>(); m.put(\"a\", 41); m.put(\"b\", 1); System.out.println(m.get(\"a\") + m.get(\"b\")); } }"),
+        // string methods
+        ("class P { static void main() { String s = \" hello \"; System.out.println(s.trim().toUpperCase()); System.out.println(s.charAt(1)); System.out.println(s.indexOf(\"e\")); System.out.println(s.contains(\"ell\")); System.out.println(s.replace(\"l\", \"L\")); } }",
+         "class P { public static void main(String[] a) { String s = \" hello \"; System.out.println(s.trim().toUpperCase()); System.out.println(s.charAt(1)); System.out.println(s.indexOf(\"e\")); System.out.println(s.contains(\"ell\")); System.out.println(s.replace(\"l\", \"L\")); } }"),
+        // anonymous class
+        ("interface F { int apply(int x); }\nclass P { static void main() { F f = new F() { public int apply(int x) { return x + 1; } }; System.out.println(f.apply(41)); } }",
+         "interface F { int apply(int x); }\nclass P { public static void main(String[] a) { F f = new F() { public int apply(int x) { return x + 1; } }; System.out.println(f.apply(41)); } }"),
+    ];
+    for (i, (ours, real)) in cases.iter().enumerate() {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo lower case {i}: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo interp case {i}: {e}"));
+        let mine: Vec<String> = mine.iter().map(|l| l.trim().to_string()).collect();
+        let dir = tmpdir("jamo2");
+        let jf = format!("{dir}/P.java");
+        std::fs::write(&jf, real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+        assert!(c.status.success(), "javac case {i}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "jamo case {i}: our output != javac+java\nours:  {ours}\nreal:  {real}");
+    }
+}

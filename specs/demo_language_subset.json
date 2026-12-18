@@ -173,21 +173,21 @@
         "interface/abstract method dispatch on closure variables (f.apply)",
         "annotations skipped (@Override)",
         "null literal, char literals/types, (int) casts",
-        "for (;;), unbraced single-statement bodies, throws clauses"
+        "for (;;), unbraced single-statement bodies, throws clauses",
+        "labeled break/continue (outer: for ... break outer / continue outer)",
+        "try-with-resources (try (var x = ...) { ... })",
+        "instanceof pattern matching (o instanceof String s)",
+        "static fields and static initializer blocks (static int v; static { ... })",
+        "multi-dimensional arrays (new int[2][2])",
+        "method references (P::sq, Integer::intValue)",
+        "Stream pipelines (stream().filter().map().mapToInt().sum())",
+        "anonymous classes (new F() { public int apply(int x) { ... } })",
+        "text blocks (\"\"\" ... \"\"\")"
       ],
-      "unsupported": [
-        "method references (P::sq)",
-        "Streams pipeline (stream/filter/map/mapToInt)",
-        "anonymous classes",
-        "labeled break/continue",
-        "try-with-resources",
-        "instanceof pattern matching",
-        "static initializer blocks",
-        "text blocks",
-        "multi-dimensional arrays"
-      ],
+      "unsupported": [],
       "differential_tests": [
         "tests/diff_real_languages.rs::diff_java",
+        "tests/demo_syntax_diff.rs::jamo_modern_java_syntax_vs_javac",
         "tests/diff_real_languages.rs::diff_jvm_target",
         "tests/diff_real_languages.rs::diff_clr_target",
         "tests/demo_syntax_diff.rs::jamo_overload_generic_list_annotation_vs_javac"

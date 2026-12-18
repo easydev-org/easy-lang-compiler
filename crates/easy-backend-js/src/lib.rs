@@ -53,9 +53,10 @@ impl Backend for JsBackend {
         ].into_iter().collect()
     }
     fn compile(&self, program: &Program) -> Result<Vec<u8>, String> {
-        // MIR-only pipeline: HIR -> MIR -> verify -> optimize -> MIR->JS.
-        let m = easy_lang_mir::lower_program(program)?;
+        // MIR-only pipeline: HIR -> MIR -> verify -> resolve foreign symbols/rtlib -> optimize -> JS.
+        let m = easy_lang_mir::lower_program_unlinked(program)?;
         easy_lang_mir::verify_program(&m)?;
+        let m = resolve_foreign(&m)?;
         let m = easy_lang_mir::optimize(m);
         mir_js::compile_js(&m)
     }
@@ -512,3 +513,16 @@ mod tests;
 
 #[cfg(test)]
 mod feature_gate_tests;
+
+/// Resolve portable foreign symbols (`std/…`), link the MIR runtime library, and reject symbols
+/// this target does not implement.
+fn resolve_foreign(p: &easy_lang_mir::MProgram) -> Result<easy_lang_mir::MProgram, String> {
+    let mut m = p.clone();
+    easy_lang_mir::rtlib::resolve_foreign_default(&mut m, &[]);
+    let left = easy_lang_mir::rtlib::unresolved_foreign(&m);
+    if !left.is_empty() {
+        return Err(alloc::format!("program uses foreign symbols not supported by this target: [{}]", left.join(", ")));
+    }
+    easy_lang_mir::rtlib::link_rtlib(&mut m);
+    Ok(m)
+}

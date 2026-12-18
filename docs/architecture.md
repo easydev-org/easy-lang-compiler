@@ -301,3 +301,31 @@ Memory, Atomics, Fibers, Locals, Thunks, ExternLink.
   ("ABI mismatch"). In either case, after changing `Inst`/`Ty` you must **rebuild all five wasm
   plugins** (`sdk/lang000N-plugin`, `--target wasm32-unknown-unknown`) or the plugin tests fail on
   decode.
+## 6f. Open foreign symbols: target-specific capabilities without touching HIR/MIR
+
+The closed `Rt` runtime ABI covers portable semantics (allocation, collections, strings, printing,
+exceptions, concurrency). New capabilities — including **target-specific** ones such as CLR LINQ —
+must not change the IR enums or the global feature list.
+
+- **IR extension point**: `MInst::Call { callee: Callee::Foreign(name), .. }` (and HIR
+  `CallExtern(name)`) carries only a symbol **name string**; the IR never enumerates it.
+  - `std/…`: portable semantics; the MIR runtime library (`easy-lang-mir/src/rtlib.rs`) provides a
+    default implementation and every backend can use it or override it.
+  - `opt/<target>/…`: an optional target-specific implementation hint for a `std/…` operation.
+  - `ext/<target>/…`: a target-specific capability only that target implements.
+- **Resolution is a backend step**, after lowering and before optimization/emission:
+  1. `rtlib::resolve_foreign_default(&mut m, &override_list)` maps known `std/…` symbols to their
+     runtime op (e.g. `std/list/sum` → `Rt::ListSum`), except symbols the target overrides.
+  2. `rtlib::unresolved_foreign(&m)` lists what is left; a target rejects the program naming the
+     symbol (`program uses foreign symbols not supported by this target: [...]`).
+  3. `rtlib::link_rtlib(&mut m)` links the MIR runtime helper for the resolved runtime ops.
+- **Example (CLR LINQ)**: `B::Sum` lowers to the portable symbol `std/list/sum`. Native/JVM/JS/BEAM
+  link the rtlib loop; the CLR backend keeps `std/list/sum` unresolved, emits a
+  `System.Linq.Enumerable::Sum` call and adds the `System.Core` assembly reference. HIR/MIR, the
+  `Feature` enum and `Rt` are unchanged; the frontend only emits the generic `B::Sum`.
+- **Language target declaration** is a separate, orthogonal mechanism: `Language::supported_outputs`
+  (wasm plugins export `easy_targets()`), checked by `compile_to_for_language` / `easyc --emit` /
+  `--target-report` before backend selection. `jamo` declares JVM only and `chamo` declares CLR only.
+- **Cost/tradeoff**: open symbols lose enum exhaustiveness; the symbol-resolution gate restores
+  fail-loudly behaviour at compile time. A symbol table (`easy-lang-runtime-spec`) can carry names,
+  signatures and purity so optimizers know which foreign calls are pure.

@@ -77,6 +77,26 @@ pub use easy_lang_backend_core as target;
 pub use easy_lang_backends::compile_to;
 /// The registry populated with every backend the compiler ships (native + wasm + js).
 pub fn ssa_backends_default() -> target::Backends { easy_lang_backends::default_set() }
+
+/// Compile `p` to `out` **for the given language**: first enforce the language's declared target
+/// set (`Language::supported_outputs`), then delegate to the backend feature gate (`compile_to`).
+/// A language that targets only some targets (e.g. jamo -> JVM, chamo -> CLR) fails here with a
+/// clear "language does not support target ..." message for every other output.
+pub fn compile_to_for_language(lang: &dyn crate::plugin::Language, p: &crate::ssa::Program, out: target::Output) -> Result<Vec<u8>, String> {
+    let want = match out {
+        target::Output::Native => crate::plugin::Target::Native,
+        target::Output::Wasm => crate::plugin::Target::Wasm,
+        target::Output::Js => crate::plugin::Target::Js,
+        target::Output::Jvm => crate::plugin::Target::Jvm,
+        target::Output::Clr => crate::plugin::Target::Clr,
+        target::Output::Beam => crate::plugin::Target::Beam,
+    };
+    if !lang.supported_outputs().contains(&want) {
+        let names: alloc::vec::Vec<&str> = lang.supported_outputs().iter().map(|t| t.name()).collect();
+        return Err(alloc::format!("language `{}` does not support target `{}` (supports: {})", lang.id(), want.name(), names.join(", ")));
+    }
+    easy_lang_backends::compile_to(p, out)
+}
 pub use easy_lang_runtime::host;
 pub use easy_lang_backends::backend_common;
 // The IR data model is now the standalone `easy-lang-ir` crate (workspace crates/easy-lang-ir).

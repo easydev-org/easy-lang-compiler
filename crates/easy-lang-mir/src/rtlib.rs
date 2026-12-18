@@ -60,6 +60,66 @@ pub const RES_NEW: &str = "__rt_res_new";
 pub const DICT_KEYS: &str = "__rt_dict_keys";
 pub const DICT_VALUES: &str = "__rt_dict_values";
 
+/// Stable **foreign symbol** names (open extension point, never encoded in the IR enums).
+/// `std/…` = portable semantics with a default MIR rtlib implementation; `opt/<target>/…` =
+/// optional target-specific implementation hint (semantically equivalent to a `std/…` op);
+/// `ext/<target>/…` = target-specific capability only that target can implement.
+pub const SYM_LIST_SUM: &str = "std/list/sum";
+
+/// Map a foreign symbol name to the runtime op that implements its portable semantics (used by
+/// the MIR interpreter and as the default resolution target for backends). `None` for unknown or
+/// target-specific (`ext/…`) symbols.
+pub fn foreign_to_rt(name: &str) -> Option<Rt> {
+    Some(match name {
+        SYM_LIST_SUM => Rt::ListSum,
+        _ => return None,
+    })
+}
+
+/// Rewrite `Callee::Foreign(name)` calls whose portable semantics is known into
+/// `Callee::Runtime(rt)` (so every backend's existing runtime lowering handles them). Symbols in
+/// `skip` are left as `Foreign` for a backend that overrides them (e.g. CLR's LINQ).
+pub fn resolve_foreign_default(p: &mut MProgram, skip: &[&str]) {
+    for f in &mut p.funcs {
+        for b in &mut f.blocks {
+            for i in &mut b.insts {
+                if let MInst::Call { callee, .. } = i {
+                    if let Callee::Foreign(name) = callee {
+                        if skip.iter().any(|s| s == name) { continue; }
+                        if let Some(rt) = foreign_to_rt(name) {
+                            *callee = Callee::Runtime(rt);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Names of foreign symbols still unresolved in the program (each would be an extension symbol
+/// only a specific target could implement, or a typo), excluding symbols the calling target
+/// implements itself (`handled`).
+pub fn unresolved_foreign(p: &MProgram) -> Vec<String> {
+    unresolved_foreign_except(p, &[])
+}
+
+/// Like [`unresolved_foreign`], but symbols in `handled` are implemented directly by the target
+/// (e.g. CLR's LINQ override of `std/list/sum`) and are not reported as unresolved.
+pub fn unresolved_foreign_except(p: &MProgram, handled: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for f in &p.funcs {
+        for b in &f.blocks {
+            for i in &b.insts {
+                if let MInst::Call { callee: Callee::Foreign(name), .. } = i {
+                    if handled.iter().any(|h| h == name) { continue; }
+                    if !out.contains(name) { out.push(name.clone()); }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Build the rtlib functions the program needs, append them to `p.funcs`, and rewrite
 /// `Call(Runtime(List*/Dict*))` to `Call(Direct(fid))`.
 ///

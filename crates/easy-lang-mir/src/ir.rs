@@ -127,7 +127,7 @@ pub enum MUn {
 }
 
 /// What a `Call` calls.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Callee {
     /// A function in the same program (direct call).
     Direct(FuncId),
@@ -135,6 +135,12 @@ pub enum Callee {
     Runtime(Rt),
     /// A function pointer held in a register.
     Indirect(VReg),
+    /// An open **foreign symbol** call (name-resolved, target/runtime-defined). This is the
+    /// extension point for runtime/library semantics outside the closed `Rt` ABI: `std/…` is a
+    /// portable symbol that the runtime library provides by default; `opt/<target>/…` is an
+    /// optional target-specific implementation hint; `ext/<target>/…` is a target-specific
+    /// capability only that target can implement. The IR itself never enumerates these names.
+    Foreign(String),
 }
 
 /// The runtime ABI: every language-level operation (allocation, collections, strings, printing,

@@ -195,8 +195,18 @@ fn check_inst(f: &MFunc, ins: &MInst, fi: usize, p: &MProgram) -> Result<(), Str
                     // unknown signature: accept any arg types, result must be declared by `dst`.
                     (alloc::vec![], MTy::Unit)
                 }
+                Callee::Foreign(name) => {
+                    if name.is_empty() {
+                        return Err(String::from("foreign call with empty symbol name"));
+                    }
+                    // Open symbol ABI: the signature is defined by the resolved implementation, not
+                    // by the IR. Args/dst are still checked to be typed/defined by the generic
+                    // checks below.
+                    (alloc::vec![], MTy::Unit)
+                }
             };
-            if !matches!(callee, Callee::Indirect(_)) {
+            let _open = matches!(callee, Callee::Indirect(_) | Callee::Foreign(_));
+            if !_open {
                 if args.len() != param_tys.len() {
                     return Err(format!("call expects {} args, got {}", param_tys.len(), args.len()));
                 }
@@ -206,9 +216,9 @@ fn check_inst(f: &MFunc, ins: &MInst, fi: usize, p: &MProgram) -> Result<(), Str
             }
             match (dst, ret) {
                 (Some(d), _) => {
-                    // result type must match the callee's declared result (for indirect calls the
-                    // dst type is trusted since the signature is dynamic).
-                    if !matches!(callee, Callee::Indirect(_)) {
+                    // result type must match the callee's declared result (for indirect/foreign
+                    // calls the dst type is trusted since the signature is resolved dynamically).
+                    if !_open {
                         expect_def_ty(f, *d, ret, "call dst")?;
                     } else if f.ty_of(*d).is_none() {
                         return Err(format!("call dst {} untyped", d));

@@ -681,6 +681,9 @@ fn emit_inst(o: &mut Vec<u8>, ins: &MInst, ctx: &Ctx) -> Result<(), String> {
             Callee::Runtime(other) => {
                 return Err(format!("mir-wasm: runtime {:?} not implemented (fallback)", other));
             }
+            Callee::Foreign(name) => {
+                return Err(format!("mir-wasm: foreign symbol `{}` is not supported by this target", name));
+            }
             Callee::Indirect(_) => {
                 return Err(String::from("mir-wasm: indirect call unsupported"));
             }

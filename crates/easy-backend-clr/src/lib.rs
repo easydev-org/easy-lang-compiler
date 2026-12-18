@@ -67,9 +67,10 @@ impl Backend for ClrBackend {
     }
     /// Returns **CIL `.il` assembly text**; the driver runs `ilasm` to produce the `.exe`.
     fn compile(&self, program: &Program) -> Result<Vec<u8>, String> {
-        // MIR-only pipeline: HIR -> MIR -> verify -> optimize -> MIR->CLR.
-        let m = easy_lang_mir::lower_program(program)?;
+        // MIR-only pipeline: HIR -> MIR -> verify -> CLR symbol resolution (LINQ overrides) -> optimize -> CLR.
+        let m = easy_lang_mir::lower_program_unlinked(program)?;
         easy_lang_mir::verify_program(&m)?;
+        let m = mir_clr::link_for_clr(&m)?;
         let m = easy_lang_mir::optimize(m);
         mir_clr::compile_clr(&m)
     }

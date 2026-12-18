@@ -661,6 +661,9 @@ fn lower_inst(
                         def(fb, *d, v);
                     }
                 }
+                Callee::Foreign(name) => {
+                    return Err(format!("mir-native: foreign symbol `{}` is not supported by this target", name));
+                }
                 Callee::Indirect(fp) => {
                     let fptr = get(fb, *fp)?;
                     let gsig = {

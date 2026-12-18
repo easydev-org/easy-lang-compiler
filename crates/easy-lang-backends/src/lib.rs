@@ -43,11 +43,10 @@ impl Backend for NativeSsaBackend {
         Tier::Aot
     }
     fn compile(&self, program: &Program) -> Result<Vec<u8>, String> {
-        // MIR-only pipeline: HIR -> MIR -> verify -> optimize -> MIR->native. The MIR layer is the
-        // low-level, width/address-explicit representation; the emitter is a thin instruction
-        // selector. No legacy SSA direct-lowering fallback.
-        let m = easy_lang_mir::lower_program(program)?;
+        // MIR-only pipeline: HIR -> MIR -> verify -> resolve symbols/rtlib -> optimize -> native.
+        let m = easy_lang_mir::lower_program_unlinked(program)?;
         easy_lang_mir::verify_program(&m)?;
+        let m = resolve_foreign(&m)?;
         let m = easy_lang_mir::optimize(m);
         crate::mir_native::compile_program_elf(&m)
     }
@@ -88,12 +87,26 @@ impl Backend for WasmSsaBackend {
         else { Some(alloc::format!("ssa-wasm32: program uses instructions outside the wasm subset")) }
     }
     fn compile(&self, program: &Program) -> Result<Vec<u8>, String> {
-        // MIR-only pipeline: HIR -> MIR -> verify -> optimize -> MIR->wasm.
-        let m = easy_lang_mir::lower_program(program)?;
+        // MIR-only pipeline: HIR -> MIR -> verify -> resolve symbols/rtlib -> optimize -> wasm.
+        let m = easy_lang_mir::lower_program_unlinked(program)?;
         easy_lang_mir::verify_program(&m)?;
+        let m = resolve_foreign(&m)?;
         let m = easy_lang_mir::optimize(m);
         crate::mir_wasm::compile_wasm(&m)
     }
+}
+
+/// Resolve portable foreign symbols (`std/…`) to their runtime ops, link the MIR runtime library,
+/// and reject any symbol this target cannot implement (`ext/<other-target>/…` or unknown).
+pub fn resolve_foreign(p: &easy_lang_mir::MProgram) -> Result<easy_lang_mir::MProgram, String> {
+    let mut m = p.clone();
+    easy_lang_mir::rtlib::resolve_foreign_default(&mut m, &[]);
+    let left = easy_lang_mir::rtlib::unresolved_foreign(&m);
+    if !left.is_empty() {
+        return Err(alloc::format!("program uses foreign symbols not supported by this target: [{}]", left.join(", ")));
+    }
+    easy_lang_mir::rtlib::link_rtlib(&mut m);
+    Ok(m)
 }
 
 /// The default backend set: native SSA (cranelift) + wasm SSA + JS.

@@ -537,6 +537,9 @@ fn lower_inst(
             Callee::Runtime(Rt::Syscall) | Callee::Runtime(Rt::Atomic) => {
                 if let Some(d) = dst { val.insert(*d, Form::Integer(0)); }
             }
+            Callee::Foreign(name) => {
+                return Err(format!("mir-beam: foreign symbol `{}` is not supported by this target", name));
+            }
             other => {
                 return Err(format!("mir-beam: call {:?} not implemented (fallback)", other));
             }

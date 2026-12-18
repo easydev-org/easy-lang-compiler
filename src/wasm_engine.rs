@@ -63,3 +63,11 @@ pub fn run_lower(bytes: &[u8], src: &[u8], out_base: usize, entry: &str) -> Resu
     }
     Ok((ret, out))
 }
+
+/// Run the plugin's zero-argument `easy_targets() -> i32` export (returns the target bitmask).
+pub fn run_targets(bytes: &[u8]) -> Result<i32, WasmError> {
+    let (mut store, instance, _mem) = instantiate(bytes, b"", "easy_targets")?;
+    let f = instance.get_typed_func::<(), i32>(&store, "easy_targets")
+        .map_err(|e| WasmError(alloc::format!("export `easy_targets`: {}", e)))?;
+    f.call(&mut store, ()).map_err(|e| WasmError(alloc::format!("call `easy_targets`: {}", e)))
+}

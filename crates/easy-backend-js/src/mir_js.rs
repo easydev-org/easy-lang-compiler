@@ -376,6 +376,9 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
                 let a = args[0];
                 out.push_str(&format!("      {{ let __t = (__arenaTop + 3) & ~3; __arenaTop = __t + r{}; r{} = __t; }}\n", a, dst.unwrap_or(0)));
             }
+            Callee::Foreign(name) => {
+                return Err(format!("mir-js: foreign symbol `{}` is not supported by this target", name));
+            }
             other => {
                 return Err(format!(
                     "mir-js: call {:?} not implemented in the minimal runtime (fallback)",

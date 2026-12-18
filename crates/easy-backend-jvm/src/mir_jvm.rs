@@ -38,7 +38,9 @@ pub fn lower_to_jvm_mir(p: &MProgram) -> Result<JvmClass, String> {
 
 fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
     let mut methods: Vec<JvmMethod> = Vec::new();
+    let reach = mir_reachable(p);
     for (fi, f) in p.funcs.iter().enumerate() {
+        if fi != p.entry as usize && !reach.contains(&fi) { continue; }
         methods.push(lower_func(p, f, fi)?);
     }
     // entry stub `main(String[])` calling the MIR entry function with zero/default args.
@@ -743,6 +745,12 @@ fn lower_inst(
                     lower_rt(code, *rt, dst, args, f, sl, rty, tmp_long, tmp_ref, fresh)?;
                 }
                 Callee::Indirect(_) => return Err(String::from("mir-jvm: indirect call (fallback)")),
+                Callee::Foreign(name) => {
+                    // Open foreign symbol. Default resolution already turned portable `std/…` into
+                    // `Runtime(rt)` (and linked rtlib); a symbol reaching here is target-specific
+                    // and not implemented by this backend.
+                    return Err(format!("mir-jvm: foreign symbol `{}` is not supported by this target", name));
+                }
             }
         }
         MInst::CallClosure { dst, clo, args } => {
@@ -1321,4 +1329,22 @@ fn jvm_closure_dispatcher(p: &MProgram) -> JvmMethod {
         max_stack: 64,
         code,
     }
+}
+
+/// Indices of MIR functions reachable from the entry (direct calls). Unreachable rtlib helpers
+/// (e.g. dict ops when a program only uses a list) must not block a target that does not implement
+/// their runtime ops.
+fn mir_reachable(p: &MProgram) -> alloc::collections::BTreeSet<usize> {
+    let mut seen = alloc::collections::BTreeSet::new();
+    let mut stack = alloc::vec![p.entry as usize];
+    while let Some(fi) = stack.pop() {
+        if fi >= p.funcs.len() || !seen.insert(fi) { continue; }
+        let f = &p.funcs[fi];
+        for b in &f.blocks {
+            for ins in &b.insts {
+                if let MInst::Call { callee: Callee::Direct(t), .. } = ins { stack.push(*t as usize); }
+            }
+        }
+    }
+    seen
 }

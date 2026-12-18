@@ -24,6 +24,6 @@ pub mod rtlib;
 pub mod verify;
 
 pub use ir::*;
-pub use lower::lower_program;
+pub use lower::{lower_program, lower_program_unlinked};
 pub use opt::optimize;
 pub use verify::verify_program;

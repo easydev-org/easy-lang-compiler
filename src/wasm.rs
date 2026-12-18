@@ -23,9 +23,12 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+/// Target bitmask matching the SDK `TARGET_*` constants (all targets).
+pub const TARGET_ALL_HOST: u32 = (1 << 6) - 1;
+
 /// ABI version a wasm plugin must report. Bump on any change to the serialized
 /// `ssa::Program`/`Inst` postcard schema (so a stale plugin fails loud, not silent).
-pub const PLUGIN_ABI: i32 = 3;
+pub const PLUGIN_ABI: i32 = 4;
 /// Where the host places the source bytes in plugin memory.
 pub const SRC_BASE: usize = 8 * 1024 * 1024; // 8 MiB: above plugin static data / allocator arena
 /// Where the plugin must write lowered IR text.
@@ -104,6 +107,8 @@ pub struct WasmPlugin {
     pub ext: String,
     bytes: Vec<u8>,
     exports: Vec<String>,
+    /// Target bitmask from the plugin's `easy_targets()` export (all targets when absent).
+    pub targets: u32,
 }
 
 impl WasmPlugin {
@@ -111,7 +116,7 @@ impl WasmPlugin {
     /// This does not require an execution engine.
     pub fn load(bytes: &[u8], name: &str, ext: &str) -> Result<WasmPlugin, WasmError> {
         let exports = validate_plugin(bytes)?;
-        let p = WasmPlugin { name: String::from(name), ext: String::from(ext), bytes: bytes.to_vec(), exports };
+        let mut p = WasmPlugin { name: String::from(name), ext: String::from(ext), bytes: bytes.to_vec(), exports, targets: TARGET_ALL_HOST };
         // Verify the plugin's ABI version matches ours (layout/SRC/OUT conventions). Our own
         // hand-assembled test module reports via easy_abi; a real SDK plugin always does.
         if p.exports.iter().any(|n| n == "easy_abi") {
@@ -119,6 +124,11 @@ impl WasmPlugin {
                 if v > 0 && v != PLUGIN_ABI {
                     return Err(WasmError(alloc::format!("plugin `{}` ABI {} != host {}", name, v, PLUGIN_ABI)));
                 }
+            }
+        }
+        if p.exports.iter().any(|n| n == "easy_targets") {
+            if let Ok(v) = crate::wasm_engine::run_targets(&p.bytes) {
+                if v > 0 { p.targets = v as u32; }
             }
         }
         Ok(p)
@@ -176,6 +186,9 @@ impl WasmLangPlugin {
 
 impl crate::plugin::Language for WasmLangPlugin {
     fn id(&self) -> &str { self.wasm.name.as_str() }
+    fn supported_outputs(&self) -> alloc::vec::Vec<crate::plugin::Target> {
+        crate::plugin::Target::from_bits(self.wasm.targets)
+    }
     fn ext(&self) -> &str { self.wasm.ext.as_str() }
     fn runtime(&self) -> crate::plugin::RuntimeSpec {
         crate::plugin::RuntimeSpec { gc: self.policy, kind: crate::plugin::ExecKind::SharedIr }

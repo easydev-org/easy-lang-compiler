@@ -35,6 +35,23 @@ impl LangError {
     pub fn new(phase: Phase, msg: impl Into<String>) -> Self { LangError { phase, message: msg.into() } }
 }
 
+/// An output target a language can compile to. Mirrors `easy_lang_backend_core::Output` and the
+/// SDK `TARGET_*` bitmask so a language/plugin can declare which targets it supports (e.g. jamo
+/// -> JVM only, chamo -> CLR only). The host rejects compilation to an unsupported target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Target { Native, Wasm, Js, Jvm, Clr, Beam }
+
+impl Target {
+    pub fn all() -> Vec<Target> { alloc::vec![Target::Native, Target::Wasm, Target::Js, Target::Jvm, Target::Clr, Target::Beam] }
+    pub fn bit(self) -> u32 { 1 << (self as u32) }
+    pub fn from_bits(bits: u32) -> Vec<Target> {
+        Target::all().into_iter().filter(|t| bits & t.bit() != 0).collect()
+    }
+    pub fn name(self) -> &'static str {
+        match self { Target::Native => "native", Target::Wasm => "wasm", Target::Js => "js", Target::Jvm => "jvm", Target::Clr => "clr", Target::Beam => "beam" }
+    }
+}
+
 /// How a language maps its execution onto the shared runtime.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RuntimeSpec {
@@ -95,6 +112,11 @@ pub trait Language {
     fn run_typed(&self, _src: &str) -> Result<Vec<String>, LangError> {
         Err(LangError::new(Phase::Runtime, "this language has no typed evaluator; run via shared IR"))
     }
+
+    /// The output targets this language supports. Default: every target. A platform-tied
+    /// language (jamo -> JVM, chamo -> CLR) returns the subset; `compile_to`/the CLI reject any
+    /// other target with a clear "language does not target ..." error before backend selection.
+    fn supported_outputs(&self) -> Vec<Target> { Target::all() }
 
     /// Compile to a native ELF (only [`ExecKind::NativeAot`] languages). Default: unsupported.
     fn compile_aot(&self, _src: &str, _target: easy_elf::Target) -> Result<Vec<u8>, LangError> {
@@ -228,6 +250,8 @@ pub struct PluginManifest {
     pub kind: ExecKind,
     /// "builtin" = compiled into easyc; otherwise a path to a .so/.wasm (future).
     pub entry: String,
+    /// Optional comma-separated output targets (`native,wasm,js,jvm,clr,beam`). Empty = all.
+    pub targets: Vec<Target>,
 }
 
 /// The ABI version a plugin must declare to be loadable by this core.
@@ -238,6 +262,7 @@ pub fn parse_manifest(text: &str) -> Result<PluginManifest, LangError> {
     let mut name = String::new(); let mut ext = String::new(); let mut version = String::from("0.0.0");
     let mut abi = PLUGIN_ABI; let mut gc = GcPolicy::MarkSweep; let mut kind = ExecKind::TypedEvaluator;
     let mut entry = String::from("builtin");
+    let mut targets: Vec<Target> = Vec::new();
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') || line.starts_with('[') { continue; }
@@ -250,13 +275,23 @@ pub fn parse_manifest(text: &str) -> Result<PluginManifest, LangError> {
             "gc" => gc = match v { "refcount" | "refcount+cycle" => GcPolicy::RefcountCycle, "generational" => GcPolicy::Generational, _ => GcPolicy::MarkSweep },
             "kind" => kind = match v { "shared-ir" => ExecKind::SharedIr, "native-aot" => ExecKind::NativeAot, _ => ExecKind::TypedEvaluator },
             "entry" => entry = String::from(v),
+            "targets" => {
+                for t in v.split(',').map(|x| x.trim().to_ascii_lowercase()) {
+                    let tg = match t.as_str() {
+                        "native" | "elf" => Target::Native, "wasm" => Target::Wasm, "js" => Target::Js,
+                        "jvm" | "class" => Target::Jvm, "clr" | "il" => Target::Clr, "beam" | "erl" => Target::Beam,
+                        _ => continue,
+                    };
+                    if !targets.contains(&tg) { targets.push(tg); }
+                }
+            }
             _ => {}
         }
     }
     if name.is_empty() || ext.is_empty() {
         return Err(LangError::new(Phase::Parse, "plugin manifest needs `name` and `ext`"));
     }
-    Ok(PluginManifest { name, ext, version, abi, gc, kind, entry })
+    Ok(PluginManifest { name, ext, version, abi, gc, kind, entry, targets })
 }
 
 /// The plugin host: discovers manifests and registers the matching builtin plugins.

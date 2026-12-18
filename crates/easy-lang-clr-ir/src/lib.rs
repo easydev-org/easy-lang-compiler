@@ -129,6 +129,8 @@ pub struct ClrMethod {
 #[derive(Clone, Debug)]
 pub struct ClrAssembly {
     pub name: String,
+    /// extra `.assembly extern` references (beyond mscorlib), e.g. System.Core for LINQ
+    pub externs: Vec<String>,
     pub methods: Vec<ClrMethod>,
     /// Static fields on the class: `(name, type)`. Used by exception state shared across methods.
     pub static_fields: Vec<(String, String)>,
@@ -142,6 +144,7 @@ impl ClrAssembly {
     pub fn to_il(&self) -> String {
         let mut out = String::new();
         out.push_str(".assembly extern mscorlib {}\n");
+        for e in &self.externs { out.push_str(e); if !e.ends_with('\n') { out.push('\n'); } }
         out.push_str(&format!(".assembly {} {{}}\n", self.name));
         out.push_str(&format!(
             ".class public auto ansi {} extends [mscorlib]System.Object {{\n",
@@ -266,7 +269,7 @@ mod tests {
     #[test]
     fn emits_hello_il() {
         let a = ClrAssembly {
-            name: "P".into(),
+            name: "P".into(), externs: vec![],
             static_fields: alloc::vec![],
             instance_fields: alloc::vec![],
             methods: alloc::vec![ClrMethod {

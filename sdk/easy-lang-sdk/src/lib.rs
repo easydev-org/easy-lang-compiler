@@ -72,7 +72,17 @@ mod bump_alloc {
     }
 }
 
-pub const PLUGIN_ABI: i32 = 3; // v3: postcard schema of ssa::Inst changed (MemLoadN/MemStoreN added).
+pub const PLUGIN_ABI: i32 = 4; // v4: added easy_targets() (language target declaration).
+
+/// Output target bits for [`Plugin::targets`] / the `easy_targets()` ABI export.
+pub const TARGET_NATIVE: u32 = 1 << 0;
+pub const TARGET_WASM: u32 = 1 << 1;
+pub const TARGET_JS: u32 = 1 << 2;
+pub const TARGET_JVM: u32 = 1 << 3;
+pub const TARGET_CLR: u32 = 1 << 4;
+pub const TARGET_BEAM: u32 = 1 << 5;
+/// Every target (the default when a language does not restrict itself).
+pub const TARGET_ALL: u32 = TARGET_NATIVE | TARGET_WASM | TARGET_JS | TARGET_JVM | TARGET_CLR | TARGET_BEAM;
 // Bump whenever the serialized `ssa::Program`/`Inst` schema changes, so a stale plugin fails LOUD
 // (ABI mismatch) instead of a silent "Serde Deserialization Error".
 pub const SRC_BASE: usize = 8 * 1024 * 1024;
@@ -89,6 +99,10 @@ pub trait Plugin {
     /// a full frontend (e.g. one of the five core languages) ships as a wasm plugin without needing
     /// a `Program -> text` renderer. Default: None (use `lower`).
     fn lower_program(&self, _src: &str) -> Option<alloc::vec::Vec<u8>> { None }
+    /// The output targets this language supports (a bitmask of `TARGET_*`). A language whose
+    /// semantics is tied to one platform (e.g. jamo = JVM, chamo = CLR) restricts it; the host
+    /// rejects compilation to any other target. Default: all targets.
+    fn targets(&self) -> u32 { TARGET_ALL }
 }
 
 /// The generated ABI helpers need a `String`-like buffer; in `no_std`/wasm we keep a fixed
@@ -146,6 +160,12 @@ macro_rules! easy_lang_plugin {
             let src = $crate::abi::source(len.max(0) as usize);
             match $crate::Plugin::lower_program(&p, src) { Some(bytes) => $crate::abi::emit_bytes(&bytes), None => 0 }
         }
+        /// Bitmask of the output targets this plugin's language supports (`TARGET_*`).
+        #[no_mangle]
+        pub extern "C" fn easy_targets() -> i32 {
+            let p = $plugin;
+            $crate::Plugin::targets(&p) as i32
+        }
     };
 }
 
@@ -173,7 +193,7 @@ mod tests {
 
     #[test]
     fn abi_constants() {
-        assert_eq!(PLUGIN_ABI, 3);
+        assert_eq!(PLUGIN_ABI, 4);
         assert!(OUT_BASE > SRC_BASE);
     }
 }

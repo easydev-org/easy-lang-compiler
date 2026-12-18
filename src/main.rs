@@ -689,11 +689,15 @@ fn cmd_emit(argv: &[String]) {
     let out_name = match argv.get(3) { Some(o) => o.clone(), None => { eprintln!("{}", usage); std::process::exit(2); } };
     let want = match parse_output(&out_name) { Some(o) => o, None => { eprintln!("unknown output `{}` (want native|wasm|js|jvm|clr|beam)", out_name); std::process::exit(2); } };
     let src = std::fs::read_to_string(&file).unwrap_or_else(|e| { eprintln!("read: {}", e); std::process::exit(1); });
-    let prog = match easy_lang_frontends::plugin::builtin_by_name(lang.as_str()).and_then(|pl| pl.lower_ssa(&src).ok()) {
-        Some(p) => p,
-        None => { eprintln!("compile error lowering {}", lang); std::process::exit(1); }
+    let pl = match easy_lang_frontends::plugin::builtin_by_name(lang.as_str()) {
+        Some(pl) => pl,
+        None => { eprintln!("unknown language: {}", lang); std::process::exit(2); }
     };
-    let bytes = match easy_lang_frontends::compile_to(&prog, want) {
+    let prog = match pl.lower_ssa(&src) {
+        Ok(p) => p,
+        Err(e) => { eprintln!("compile error lowering {}: {}", lang, e); std::process::exit(1); }
+    };
+    let bytes = match easy_lang_frontends::compile_to_for_language(&*pl, &prog, want) {
         Ok(b) => b,
         Err(e) => { eprintln!("{} backend: {}", out_name, e); std::process::exit(1); }
     };
@@ -729,6 +733,22 @@ fn cmd_emit_report(argv: &[String]) {
 
     if let Some(out_name) = argv.get(3) {
         let want = match parse_output(out_name) { Some(o) => o, None => { eprintln!("unknown output `{}` (want native|wasm|js|jvm|clr|beam)", out_name); std::process::exit(2); } };
+        // language target declaration gate
+        if let Some(pl) = easy_lang_frontends::plugin::builtin_by_name(lang.as_str()) {
+            let tw = match want {
+                easy_lang_frontends::target::Output::Native => easy_lang_frontends::plugin::Target::Native,
+                easy_lang_frontends::target::Output::Wasm => easy_lang_frontends::plugin::Target::Wasm,
+                easy_lang_frontends::target::Output::Js => easy_lang_frontends::plugin::Target::Js,
+                easy_lang_frontends::target::Output::Jvm => easy_lang_frontends::plugin::Target::Jvm,
+                easy_lang_frontends::target::Output::Clr => easy_lang_frontends::plugin::Target::Clr,
+                easy_lang_frontends::target::Output::Beam => easy_lang_frontends::plugin::Target::Beam,
+            };
+            if !pl.supported_outputs().contains(&tw) {
+                let names: Vec<&str> = pl.supported_outputs().iter().map(|t| t.name()).collect();
+                println!("RESULT: BLOCKED — language `{}` does not support target `{}` (supports: {})", lang, tw.name(), names.join(", "));
+                std::process::exit(3);
+            }
+        }
         let be = match set.by_output(want) {
             Some(b) => b,
             None => { eprintln!("no backend registered for {:?}", want); std::process::exit(1); }

@@ -265,6 +265,12 @@ impl Interp {
             Callee::Direct(fi) => self.call(p, *fi as usize, args.to_vec()),
             Callee::Indirect(_) => Err("interp: indirect call unsupported".into()),
             Callee::Runtime(rt) => self.rt(*rt, args),
+            Callee::Foreign(name) => {
+                match crate::rtlib::foreign_to_rt(name) {
+                    Some(rt) => self.rt(rt, args),
+                    None => Err(alloc::format!("interp: foreign symbol `{}` not implemented", name)),
+                }
+            }
         }
     }
 

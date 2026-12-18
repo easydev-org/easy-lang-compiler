@@ -31,6 +31,17 @@ pub fn mty_of(t: hir::Ty) -> MTy {
 
 /// Lower a whole HIR program to MIR.
 pub fn lower_program(p: &hir::Program) -> Result<MProgram, String> {
+    lower_program_inner(p, true)
+}
+
+/// Lower to MIR **without** resolving/linking runtime symbols. A backend that wants to override a
+/// portable `std/…` foreign symbol (e.g. CLR's LINQ implementation of `std/list/sum`) lowers with
+/// this entry and performs the symbol resolution/rtlib linking itself (see `rtlib`).
+pub fn lower_program_unlinked(p: &hir::Program) -> Result<MProgram, String> {
+    lower_program_inner(p, false)
+}
+
+fn lower_program_inner(p: &hir::Program, link: bool) -> Result<MProgram, String> {
     let mut globals: Vec<Global> = Vec::new();
     // Precompute each HIR function's MIR signature (param types + return type) so calls can resolve
     // their callee's width even for forward references.
@@ -85,9 +96,12 @@ pub fn lower_program(p: &hir::Program) -> Result<MProgram, String> {
     }
     let entry = p.funcs.iter().position(|f| f.name == "main").unwrap_or(0) as FuncId;
     let mut prog = MProgram { globals, funcs, entry };
-    // Link the MIR-written runtime library (lists/dicts) into the program when used, rewriting
-    // Call(Runtime(List*/Dict*)) to direct calls.
-    crate::rtlib::link_rtlib(&mut prog);
+    if link {
+        // Resolve portable foreign symbols (`std/…`) to their runtime ops, then link the MIR-written
+        // runtime library (lists/dicts) into the program when used.
+        crate::rtlib::resolve_foreign_default(&mut prog, &[]);
+        crate::rtlib::link_rtlib(&mut prog);
+    }
     // Uniform task-entry wrappers `__task_wrap_{fi}(argbuf) -> i64` for dynamically spawned tasks.
     crate::rtlib::link_task_wrappers(&mut prog);
     Ok(prog)
@@ -689,24 +703,39 @@ fn lower_inst(
             }
         }
         I::CallExtern(r, name, args) => {
-            let fi = *fnames
-                .get(name)
-                .ok_or_else(|| format!("mir: unresolved extern `{}` (link before MIR lowering)", name))?;
-            let (ptys, ret) = sigs
-                .get(fi as usize)
-                .cloned()
-                .ok_or_else(|| format!("mir: extern target {} out of range", fi))?;
-            let mut av = Vec::with_capacity(args.len());
-            for (k, &a) in args.iter().enumerate() {
-                let want = ptys.get(k).copied().unwrap_or(MTy::I64);
-                av.push(coerce(func, out, a as VReg, want));
-            }
-            if ret == MTy::Unit {
-                out.push(MInst::Call { dst: None, callee: Callee::Direct(fi as FuncId), args: av });
+            // A name that is a program function links directly; any other name is an open
+            // **foreign symbol** call (`std/…`, `opt/<target>/…`, `ext/<target>/…`) resolved later
+            // by the runtime library / backend. The IR carries only the name string.
+            if let Some(&fi) = fnames.get(name) {
+                let (ptys, ret) = sigs
+                    .get(fi as usize)
+                    .cloned()
+                    .ok_or_else(|| format!("mir: extern target {} out of range", fi))?;
+                let mut av = Vec::with_capacity(args.len());
+                for (k, &a) in args.iter().enumerate() {
+                    let want = ptys.get(k).copied().unwrap_or(MTy::I64);
+                    av.push(coerce(func, out, a as VReg, want));
+                }
+                if ret == MTy::Unit {
+                    out.push(MInst::Call { dst: None, callee: Callee::Direct(fi as FuncId), args: av });
+                } else {
+                    let tmp = func.new_reg(ret);
+                    out.push(MInst::Call { dst: Some(tmp), callee: Callee::Direct(fi as FuncId), args: av });
+                    store_into(func, out, *r, tmp, ret);
+                }
             } else {
-                let tmp = func.new_reg(ret);
-                out.push(MInst::Call { dst: Some(tmp), callee: Callee::Direct(fi as FuncId), args: av });
-                store_into(func, out, *r, tmp, ret);
+                // Word ABI: all arguments travel as I64 words; result is the destination type.
+                let av: Vec<VReg> = args.iter().map(|&a| coerce(func, out, a as VReg, MTy::I64)).collect();
+                let td = func.ty_of(*r as VReg).unwrap_or(MTy::I64);
+                if td == MTy::Unit {
+                    out.push(MInst::Call { dst: None, callee: Callee::Foreign(name.clone()), args: av });
+                } else if td == MTy::I64 {
+                    out.push(MInst::Call { dst: Some(*r as VReg), callee: Callee::Foreign(name.clone()), args: av });
+                } else {
+                    let tmp = func.new_reg(MTy::I64);
+                    out.push(MInst::Call { dst: Some(tmp), callee: Callee::Foreign(name.clone()), args: av });
+                    out.push(MInst::Cast { dst: *r as VReg, from: MTy::I64, to: td, src: tmp });
+                }
             }
         }
         I::Builtin(r, b, args) => lower_builtin(func, out, *r as VReg, *b, args, f)?,
@@ -1837,9 +1866,12 @@ fn lower_builtin(
             out.push(MInst::Select { dst: d, ty: MTy::I64, cond: lt, a, b: bv });
         }
         B::Sum => {
+            // Portable semantic `std/list/sum` via an open foreign symbol: the default runtime
+            // library implements it with a loop; a backend may override it with a native facility
+            // (e.g. CLR System.Linq.Enumerable.Sum) without the IR knowing.
             let l = a64(func, out, args[0]);
             let __t = func.new_reg(MTy::I64);
-            out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::ListSum), args: alloc::vec![l] });
+            out.push(MInst::Call { dst: Some(__t), callee: Callee::Foreign(String::from(crate::rtlib::SYM_LIST_SUM)), args: alloc::vec![l] });
             store_into(func, out, r, __t, MTy::I64);
         }
         B::Reversed => {

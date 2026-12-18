@@ -17,8 +17,22 @@ const ASSEMBLY: &str = "EasyProgram";
 
 /// Compile a MIR program to CIL `.il` text (UTF-8 bytes).
 pub fn compile_clr(p: &MProgram) -> Result<Vec<u8>, String> {
-    let asm = lower_program(p)?;
+    let asm = lower_to_clr_mir(p)?;
     Ok(asm.to_il().into_bytes())
+}
+
+/// Resolve foreign symbols: CLR overrides `std/list/sum` with LINQ; every other `std/…` symbol
+/// falls back to the portable MIR runtime library. Any remaining symbol (e.g. `ext/clr/...` that
+/// this backend doesn't implement, or an unknown target's) is rejected.
+pub fn link_for_clr(p: &MProgram) -> Result<MProgram, String> {
+    let mut m = p.clone();
+    easy_lang_mir::rtlib::resolve_foreign_default(&mut m, &[easy_lang_mir::rtlib::SYM_LIST_SUM]);
+    let left = easy_lang_mir::rtlib::unresolved_foreign_except(&m, &[easy_lang_mir::rtlib::SYM_LIST_SUM]);
+    if !left.is_empty() {
+        return Err(format!("program uses foreign symbols not supported by this target: [{}]", left.join(", ")));
+    }
+    easy_lang_mir::rtlib::link_rtlib(&mut m);
+    Ok(m)
 }
 
 fn clr_ty(t: MTy) -> &'static str {
@@ -30,12 +44,15 @@ fn clr_ty(t: MTy) -> &'static str {
 }
 
 pub fn lower_to_clr_mir(p: &MProgram) -> Result<ClrAssembly, String> {
-    lower_program(p)
+    let m = link_for_clr(p)?;
+    lower_program(&m)
 }
 
 fn lower_program(p: &MProgram) -> Result<ClrAssembly, String> {
     let mut methods: Vec<ClrMethod> = Vec::new();
+    let reach = mir_reachable(p);
     for (fi, f) in p.funcs.iter().enumerate() {
+        if fi != p.entry as usize && !reach.contains(&fi) { continue; }
         methods.push(lower_func(p, f, fi)?);
     }
     if p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, MInst::CallClosure { .. })))) {
@@ -161,8 +178,16 @@ fn lower_program(p: &MProgram) -> Result<ClrAssembly, String> {
             entry: false,
         });
     }
+    let uses_linq = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
+        MInst::Call { callee: Callee::Foreign(n), .. } if n == easy_lang_mir::rtlib::SYM_LIST_SUM))));
+    let mut cexterns = Vec::new();
+    if uses_linq {
+        methods.push(linq_helper_sum());
+        cexterns.push(String::from(".assembly extern System.Core { .publickeytoken = (B7 7A 5C 56 19 34 E0 89) .ver 4:0:0:0 }"));
+    }
     Ok(ClrAssembly {
         name: String::from(ASSEMBLY),
+        externs: cexterns,
         methods,
         static_fields,
         instance_fields,
@@ -879,6 +904,11 @@ fn lower_inst(
                     code.push(CilOp::Stloc(lname(*d)));
                 } else { code.push(CilOp::Pop); }
             }
+            Callee::Foreign(name) if name == easy_lang_mir::rtlib::SYM_LIST_SUM => {
+                push_handle(code, args[0], lname, w);
+                code.push(CilOp::Call(String::from("int64 EasyProgram::__linq_sum(int64)")));
+                if let Some(d) = dst { store_handle(code, *d, lname, w); } else { code.push(CilOp::Pop); }
+            }
             Callee::Runtime(Rt::Syscall) | Callee::Runtime(Rt::Atomic) => {
                 code.push(CilOp::LdcI8(0));
                 if let Some(d) = dst {
@@ -1119,4 +1149,81 @@ fn clr_closure_dispatcher(p: &MProgram) -> ClrMethod {
         code,
         entry: false,
     }
+}
+
+/// `int64 __linq_sum(int64 list)`: CLR's backend-specific implementation of the portable
+/// `std/list/sum` foreign symbol: copy the list block (arena `[len][cap][data]`) into a managed
+/// `int64[]` and sum it with CLR LINQ `System.Linq.Enumerable.Sum`. The IR never mentions LINQ.
+fn linq_helper_sum() -> ClrMethod {
+    use CilOp::*;
+    let code = alloc::vec![
+        // len = arena8[list >> 3]
+        Ldsfld(String::from("int64[] EasyProgram::arena8")),
+        Ldarg(0), LdcI4(3), Shr, ConvI4,
+        LdelemI8,
+        Stloc(String::from("len")),
+        // arr = new int64[(int32)len]
+        Ldloc(String::from("len")), ConvI4,
+        NewarrI8,
+        Stloc(String::from("arr")),
+        // i = 0
+        LdcI4(0), ConvI8, Stloc(String::from("i")),
+        // loop:
+        Label(String::from("lp")),
+        Ldloc(String::from("i")),
+        Ldloc(String::from("len")),
+        Clt,
+        Brfalse(String::from("done")),
+        // arr[(int)i] = arena8[ ((data>>3) + i) ]
+        Ldloc(String::from("arr")),
+        Ldloc(String::from("i")), ConvI4,
+        Ldsfld(String::from("int64[] EasyProgram::arena8")),
+        // data word index = arena8[(list>>3)+2] >> 3
+        Ldsfld(String::from("int64[] EasyProgram::arena8")),
+        Ldarg(0), LdcI4(3), Shr, ConvI4,
+        LdcI4(2), Add,
+        LdelemI8,
+        LdcI4(3), Shr, ConvI4,
+        Ldloc(String::from("i")), ConvI4,
+        Add,
+        LdelemI8,
+        StelemI8,
+        // i = i + 1
+        Ldloc(String::from("i")), LdcI8(1), Add, Stloc(String::from("i")),
+        Br(String::from("lp")),
+        Label(String::from("done")),
+        // Enumerable.Sum(arr)
+        Ldloc(String::from("arr")),
+        Call(String::from("int64 [System.Core]System.Linq.Enumerable::Sum(class [mscorlib]System.Collections.Generic.IEnumerable`1<int64>)")),
+        Ret,
+    ];
+    ClrMethod {
+        name: String::from("__linq_sum"), is_static: true,
+        params: alloc::vec![String::from("int64")],
+        ret: String::from("int64"), max_stack: 16,
+        locals: alloc::vec![
+            (String::from("len"), String::from("int64")),
+            (String::from("arr"), String::from("int64[]")),
+            (String::from("i"), String::from("int64")),
+        ],
+        code, entry: false,
+    }
+}
+
+/// Indices of MIR functions reachable from the entry (direct calls, runtime linked helpers, and
+/// closure dispatcher targets). Unreachable rtlib helpers (e.g. dict ops when a program only uses
+/// a list) must not block a target that does not implement their runtime ops.
+fn mir_reachable(p: &MProgram) -> alloc::collections::BTreeSet<usize> {
+    let mut seen = alloc::collections::BTreeSet::new();
+    let mut stack = alloc::vec![p.entry as usize];
+    while let Some(fi) = stack.pop() {
+        if fi >= p.funcs.len() || !seen.insert(fi) { continue; }
+        let f = &p.funcs[fi];
+        for b in &f.blocks {
+            for ins in &b.insts {
+                if let MInst::Call { callee: Callee::Direct(t), .. } = ins { stack.push(*t as usize); }
+            }
+        }
+    }
+    seen
 }

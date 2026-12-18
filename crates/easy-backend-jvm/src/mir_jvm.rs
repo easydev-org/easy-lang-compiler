@@ -17,6 +17,9 @@ use easy_lang_jvm_ir::{JOp, JvmClass, JvmMethod, SlotAlloc};
 use easy_lang_mir::ir::*;
 
 const CLASS: &str = "EasyProgram";
+/// Tag bit marking an object handle (index into the static `objtab`); distinct from string-table
+/// handles [0, 1024) and small integers.
+const HOST_OBJ_TAG: i64 = 0x4000_0000_0000_0000;
 
 /// Compile a MIR program to Jasmin `.j` text (UTF-8 bytes).
 pub fn compile_jvm(p: &MProgram) -> Result<Vec<u8>, String> {
@@ -76,7 +79,9 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
 
     let uses_mem = !p.fields.is_empty() || p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
         MInst::Call { callee: Callee::Runtime(Rt::Alloc), .. } | MInst::Load { .. } | MInst::Store { .. }))));
-    let uses_str = !p.globals.is_empty() || p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
+    let uses_ext = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
+        i, MInst::Call { callee: Callee::Foreign(n), .. } if n.starts_with("ext/jvm/")))));
+    let uses_str = uses_ext || !p.globals.is_empty() || p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
         i, MInst::Call { callee: Callee::Runtime(Rt::StrConcat | Rt::StrLenBytes | Rt::StrCharCount | Rt::StrSlice | Rt::StrEq | Rt::StrToInt | Rt::IntToStr | Rt::PrintStr | Rt::LenDyn | Rt::KeyEq | Rt::KeyCmp), .. }))));
     let mut static_fields: Vec<(String, String)> = Vec::new();
     let mut cc: Vec<JOp> = Vec::new();
@@ -121,6 +126,9 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
     if uses_str {
         methods.extend(string_helpers());
     }
+    if uses_ext {
+        methods.extend(jvm_ext_helpers());
+    }
     if !p.fields.is_empty() {
         methods.extend(record_helpers());
     }
@@ -139,6 +147,15 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
         static_fields.push((String::from("mbox"), String::from("[J")));
         cc.push(JOp::Const(3)); cc.push(JOp::L2I); cc.push(JOp::NewArrayLong);
         cc.push(JOp::PutStatic(String::from(CLASS), String::from("mbox"), String::from("[J")));
+    }
+    if uses_ext {
+        static_fields.push((String::from("objtab"), String::from("[Ljava/lang/Object;")));
+        static_fields.push((String::from("objtabN"), String::from("J")));
+        cc.push(JOp::Const(65536)); cc.push(JOp::L2I);
+        cc.push(JOp::ANewArray(String::from("java/lang/Object")));
+        cc.push(JOp::PutStatic(String::from(CLASS), String::from("objtab"), String::from("[Ljava/lang/Object;")));
+        cc.push(JOp::Const(1));
+        cc.push(JOp::PutStatic(String::from(CLASS), String::from("objtabN"), String::from("J")));
     }
     if uses_str || uses_mem || uses_task_pre || uses_msg {
         if uses_task_pre {
@@ -228,6 +245,134 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
         instance_fields,
         methods,
     })
+}
+
+/// Parse an `ext/jvm/...` foreign symbol into `(form, owner, method, descriptor)`.
+/// Accepted forms (language-level call shapes, NOT JVM opcode names):
+///   `new/<Owner><desc>`                      construct an object
+///   `type-method/<Owner>/<Method><desc>`     static/typed call on a class
+///   `obj-method/<Owner>/<Method><desc>`      instance method call
+///   `iface-method/<Owner>/<Method><desc>`    interface method call
+///   `field/<Owner>/<Field><desc>`            field access
+///   `static/<Owner>/<Method><desc>`          legacy alias of type-method
+fn parse_jvm_symbol(name: &str) -> Option<(String, String, String, String)> {
+    let rest = name.strip_prefix("ext/jvm/")?;
+    // Value-shape adapters have no owner segment: `ext/jvm/unbox(J)J`, `ext/jvm/box-int(J)J`, ...
+    if let Some(lp) = rest.find('(') {
+        if rest[..lp] == *"unbox" || rest[..lp] == *"box-str" || rest[..lp] == *"box-int"
+            || rest[..lp] == *"unbox-str" || rest[..lp] == *"list-from-obj" {
+            return Some((rest[..lp].to_string(), String::new(), String::new(), rest[lp..].to_string()));
+        }
+    }
+    let (form, body) = match rest.split_once('/') {
+        Some((f, b)) if matches!(f, "new" | "type-method" | "obj-method" | "iface-method" | "static" | "field") => (f.to_string(), b),
+        _ => (String::from("static"), rest),
+    };
+    if form == "new" {
+        let lp = body.find('(')?;
+        let owner = body[..lp].to_string();
+        let desc = body[lp..].to_string();
+        return Some((form, owner, String::from("<init>"), desc));
+    }
+    let lp = body.find('(')?;
+    let head = &body[..lp];
+    let desc = body[lp..].to_string();
+    let slash = head.rfind('/')?;
+    Some((form, head[..slash].to_string(), head[slash + 1..].to_string(), desc))
+}
+
+/// Descriptor argument list of a JVM method descriptor (chars, one per parameter type:
+/// 'J'/'I'/'D'/'F'/'Z'/'C'/'B'/'S' or 'L' for object refs, '[' for array refs).
+fn desc_params(desc: &str) -> Vec<char> {
+    let mut out = Vec::new();
+    let mut cs = desc.chars().peekable();
+    // skip '('
+    if cs.peek() == Some(&'(') { cs.next(); }
+    while let Some(c) = cs.next() {
+        match c {
+            ')' => break,
+            'L' => { while let Some(&x) = cs.peek() { cs.next(); if x == ';' { break; } } out.push('L'); }
+            '[' => { // array reference: consume the element type but record as 'L' (reference)
+                // find matching component char
+                while let Some(&x) = cs.peek() {
+                    if x == '[' { cs.next(); continue; }
+                    if x == 'L' { cs.next(); while let Some(&y) = cs.peek() { cs.next(); if y == ';' { break; } } }
+                    else { cs.next(); }
+                    break;
+                }
+                out.push('L');
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Return type of a JVM method descriptor: 'V', 'I', 'J', 'D', 'L' (any reference), or 'Z'.
+fn desc_ret(desc: &str) -> char {
+    let after = desc.rsplit_once(')').map(|(_, r)| r).unwrap_or("V");
+    match after.chars().next() {
+        Some('V') | None => 'V',
+        Some('I') | Some('Z') | Some('C') | Some('B') | Some('S') => 'I',
+        Some('J') => 'J',
+        Some('D') | Some('F') => 'D',
+        Some('L') | Some('[') => 'L',
+        Some(_) => 'J',
+    }
+}
+
+/// Push a JVM reference (`Object`) for a MIR handle word.
+/// Handles: 0 = null; `HOST_OBJ_TAG | index` indexes the static `objtab`; a string handle
+/// (< 1024, untagged) indexes `strtab`; anything else is boxed with `Integer.valueOf(long)`.
+fn push_boxed_ref(
+    code: &mut Vec<JOp>, h: u16, tmp_long: u16, tmp_ref: u16, fresh: &mut dyn FnMut() -> String,
+    box_long: bool,
+) {
+    let l_arr = fresh();
+    let l_str = fresh();
+    let l_box = fresh();
+    let l_end = fresh();
+    // tagged object handle?
+    code.push(JOp::Load(h));
+    code.push(JOp::Const(HOST_OBJ_TAG));
+    code.push(JOp::LAnd);
+    code.push(JOp::Const(0)); code.push(JOp::LCmp); code.push(JOp::IfNe(l_arr.clone()));
+    // string handle (< 1024)?
+    code.push(JOp::Load(h));
+    code.push(JOp::Const(1024)); code.push(JOp::LCmp); code.push(JOp::IfLt(l_str.clone()));
+    code.push(JOp::Goto(l_box.clone()));
+    code.push(JOp::Label(l_arr));
+    code.push(JOp::GetStatic(String::from(CLASS), String::from("objtab"), String::from("[Ljava/lang/Object;")));
+    code.push(JOp::Load(h)); code.push(JOp::L2I); code.push(JOp::AALoad);
+    code.push(JOp::Goto(l_end.clone()));
+    code.push(JOp::Label(l_str));
+    code.push(JOp::GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")));
+    code.push(JOp::Load(h)); code.push(JOp::L2I); code.push(JOp::AALoad);
+    code.push(JOp::Goto(l_end.clone()));
+    code.push(JOp::Label(l_box));
+    if box_long {
+        code.push(JOp::Load(h));
+        code.push(JOp::InvokeStatic(String::from("java/lang/Long"), String::from("valueOf"), String::from("(J)Ljava/lang/Long;")));
+    } else {
+        code.push(JOp::Load(h)); code.push(JOp::L2I);
+        code.push(JOp::InvokeStatic(String::from("java/lang/Integer"), String::from("valueOf"), String::from("(I)Ljava/lang/Integer;")));
+    }
+    code.push(JOp::Goto(l_end.clone()));
+    code.push(JOp::Label(l_end));
+    let _ = (tmp_long, tmp_ref);
+}
+
+/// Store a JVM reference (on stack) into the MIR handle word in `dst`, according to the expected
+/// reference kind: `String` -> strtab handle via `__hoststr_new`; any other object -> objtab
+/// handle; `null` -> 0.
+fn store_ref_as_handle(code: &mut Vec<JOp>, dst: VReg, rty: &[MTy], sl: &dyn Fn(VReg) -> u16, want_class: &str) {
+    if want_class == "java/lang/String" {
+        code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__hoststr_new"), String::from("(Ljava/lang/String;)J")));
+        store_long_result(code, dst, rty, sl);
+    } else {
+        code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__obj_new"), String::from("(Ljava/lang/Object;)J")));
+        store_long_result(code, dst, rty, sl);
+    }
 }
 
 fn push_default(code: &mut Vec<JOp>, t: MTy) {
@@ -461,6 +606,248 @@ fn string_helpers() -> Vec<JvmMethod> {
     v
 }
 
+
+/// Hosted-object marshalling helpers used by `ext/jvm/...` external calls:
+///   `__obj_new(Object)J`  — store a JVM reference in `objtab`, return a tagged handle.
+///   `__obj_new1(Object, Object)J` — store an object that is a `new` without a 0-arg ctor (unused).
+///   `__hostarr(J)[J`      — internal list -> Java long[]
+///   `__hostarr_set(J[J)V` — copy a Java long[] back into the internal list (in-place)
+///   `__hostarr_new([J)J`  — Java long[] -> internal list handle
+///   `__int_to_str_obj(J)Ljava/lang/Object;` — box an integer as an Object for `String.format`
+fn jvm_ext_helpers() -> Vec<JvmMethod> {
+    let mut v = Vec::new();
+    // __obj_new(Ljava/lang/Object;)J : handle = HOST_OBJ_TAG | objtabN++; objtab[idx] = o
+    {
+        use JOp::*;
+        let code = alloc::vec![
+            GetStatic(String::from(CLASS), String::from("objtabN"), String::from("J")),
+            Store(2),
+            Load(2), Const(1), LAdd,
+            PutStatic(String::from(CLASS), String::from("objtabN"), String::from("J")),
+            GetStatic(String::from(CLASS), String::from("objtab"), String::from("[Ljava/lang/Object;")),
+            Load(2), L2I,
+            ALoad(0),
+            AAStore,
+            Load(2),
+            Const(HOST_OBJ_TAG),
+            LOr,
+            LReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__obj_new"), desc: String::from("(Ljava/lang/Object;)J"), is_static: true, max_locals: 4, max_stack: 8, code });
+    }
+    // __hostarr(J)[J : list handle -> Java long[] (same layout as __hostlist)
+    {
+        use JOp::*;
+        let code = alloc::vec![
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(0), Const(3), L2I, LShr, L2I, Laload, L2I,
+            IStore(4),
+            ILoad(4), NewArrayLong, AStore(2),
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(0), Const(3), L2I, LShr, Const(2), LAdd, L2I, Laload,
+            Store(6),
+            IConst0, IStore(8),
+            Label(String::from("ha_lp")),
+            ILoad(8), ILoad(4), IfICmpGe(String::from("ha_done")),
+            ALoad(2), ILoad(8),
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(6), Const(3), L2I, LShr, L2I, ILoad(8), IAdd, Laload,
+            Lastore,
+            ILoad(8), IConst1, IAdd, IStore(8),
+            Goto(String::from("ha_lp")),
+            Label(String::from("ha_done")),
+            ALoad(2), AReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__hostarr"), desc: String::from("(J)[J"), is_static: true, max_locals: 12, max_stack: 10, code });
+    }
+    // __hostarr_set(J[J)V : copy arr[0..n] back into the internal list's data words (in-place).
+    {
+        use JOp::*;
+        // (J[J)V : long list handle in slots 0-1, array ref in slot 2.
+        let code = alloc::vec![
+            ALoad(2), ArrayLength, IStore(3),        // n = arr.length
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(0), Const(3), L2I, LShr, L2I, Laload, L2I, IStore(4),   // internal len
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(0), Const(3), L2I, LShr, Const(2), LAdd, L2I, Laload, Store(6), // data ptr
+            IConst0, IStore(8),
+            Label(String::from("hs_lp")),
+            ILoad(8), ILoad(4), IfICmpGe(String::from("hs_done")),
+            ILoad(8), ILoad(3), IfICmpGe(String::from("hs_done")), // min(len, arr.length)
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(6), Const(3), L2I, LShr, L2I, ILoad(8), IAdd,
+            ALoad(2), ILoad(8), Laload,
+            Lastore,
+            ILoad(8), IConst1, IAdd, IStore(8),
+            Goto(String::from("hs_lp")),
+            Label(String::from("hs_done")),
+            Return,
+        ];
+        v.push(JvmMethod { name: String::from("__hostarr_set"), desc: String::from("(J[J)V"), is_static: true, max_locals: 12, max_stack: 12, code });
+    }
+    // __hostarr_new([J)J : Java long[] -> internal list handle (same as __hostlist_new)
+    {
+        use JOp::*;
+        let code = alloc::vec![
+            ALoad(0), ArrayLength, IStore(2),
+            GetStatic(String::from(CLASS), String::from("arenaTop"), String::from("J")),
+            Const(3), LAdd, Const(-4), LAnd, Store(4),
+            Load(4), Const(24), LAdd,
+            PutStatic(String::from(CLASS), String::from("arenaTop"), String::from("J")),
+            GetStatic(String::from(CLASS), String::from("arenaTop"), String::from("J")),
+            Const(3), LAdd, Const(-4), LAnd, Store(6),
+            Load(6), ILoad(2), I2L, Const(8), LMul, LAdd,
+            PutStatic(String::from(CLASS), String::from("arenaTop"), String::from("J")),
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(4), Const(3), L2I, LShr, L2I, ILoad(2), I2L, Lastore,
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(4), Const(8), LAdd, Const(3), L2I, LShr, L2I, ILoad(2), I2L, Lastore,
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(4), Const(16), LAdd, Const(3), L2I, LShr, L2I, Load(6), Lastore,
+            IConst0, IStore(8),
+            Label(String::from("han_lp")),
+            ILoad(8), ILoad(2), IfICmpGe(String::from("han_done")),
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(6), Const(3), L2I, LShr, L2I, ILoad(8), IAdd,
+            ALoad(0), ILoad(8), Laload,
+            Lastore,
+            ILoad(8), IConst1, IAdd, IStore(8),
+            Goto(String::from("han_lp")),
+            Label(String::from("han_done")),
+            Load(4), LReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__hostarr_new"), desc: String::from("([J)J"), is_static: true, max_locals: 12, max_stack: 12, code });
+    }
+    // __box_str(J)J : string-table handle -> tagged Object handle (objtab wraps the String).
+    {
+        use JOp::*;
+        let code = alloc::vec![
+            GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")),
+            Load(0), L2I, AALoad,
+            InvokeStatic(String::from(CLASS), String::from("__obj_new"), String::from("(Ljava/lang/Object;)J")),
+            LReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__box_str"), desc: String::from("(J)J"), is_static: true, max_locals: 4, max_stack: 6, code });
+    }
+    // __box_int(J)J : integer word -> tagged Object handle (boxed via Long.valueOf).
+    {
+        use JOp::*;
+        let code = alloc::vec![
+            Load(0),
+            InvokeStatic(String::from("java/lang/Long"), String::from("valueOf"), String::from("(J)Ljava/lang/Long;")),
+            InvokeStatic(String::from(CLASS), String::from("__obj_new"), String::from("(Ljava/lang/Object;)J")),
+            LReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__box_int"), desc: String::from("(J)J"), is_static: true, max_locals: 4, max_stack: 6, code });
+    }
+    // __objstr_new(J)J : tagged Object handle holding a String -> string-table handle (for Object
+    // results known to be Strings, e.g. HashMap.get on string values).
+    {
+        use JOp::*;
+        let code = alloc::vec![
+            GetStatic(String::from(CLASS), String::from("objtab"), String::from("[Ljava/lang/Object;")),
+            Load(0), Const(HOST_OBJ_TAG), LXor, L2I, AALoad,
+            Checkcast(String::from("java/lang/String")),
+            InvokeStatic(String::from(CLASS), String::from("__hoststr_new"), String::from("(Ljava/lang/String;)J")),
+            LReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__objstr_new"), desc: String::from("(J)J"), is_static: true, max_locals: 4, max_stack: 6, code });
+    }
+    // __list_from_obj(J)J : a java.util.Collection/Set handle -> internal list of unboxed elements.
+    {
+        use JOp::*;
+        let code = alloc::vec![
+            // list = new internal list (24-byte header via arenaTop)
+            GetStatic(String::from(CLASS), String::from("arenaTop"), String::from("J")),
+            Const(3), LAdd, Const(-4), LAnd, Store(2),
+            Load(2), Const(24), LAdd,
+            PutStatic(String::from(CLASS), String::from("arenaTop"), String::from("J")),
+            GetStatic(String::from(CLASS), String::from("arenaTop"), String::from("J")),
+            Const(3), LAdd, Const(-4), LAnd, Store(4),          // data ptr
+            // capacity 1024 words for the copy
+            Load(4), Const(8192), LAdd,
+            PutStatic(String::from(CLASS), String::from("arenaTop"), String::from("J")),
+            // header [len=0][cap=1024][data]
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(2), Const(3), L2I, LShr, L2I, Const(0), Lastore,
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(2), Const(8), LAdd, Const(3), L2I, LShr, L2I, Const(1024), Lastore,
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(2), Const(16), LAdd, Const(3), L2I, LShr, L2I, Load(4), Lastore,
+            // coll = (Collection) objtab[h & ~TAG]
+            GetStatic(String::from(CLASS), String::from("objtab"), String::from("[Ljava/lang/Object;")),
+            Load(0), Const(HOST_OBJ_TAG), LXor, L2I, AALoad,
+            Checkcast(String::from("java/util/Collection")),
+            AStore(6),
+            // iterator
+            ALoad(6), InvokeInterface(String::from("java/util/Collection"), String::from("iterator"), String::from("()Ljava/util/Iterator;")),
+            AStore(8),
+            IConst0, IStore(10),                                 // i = 0
+            Label(String::from("lfo_lp")),
+            ALoad(8), InvokeInterface(String::from("java/util/Iterator"), String::from("hasNext"), String::from("()Z")),
+            IfEq(String::from("lfo_done")),
+            // val = iterator.next(); unbox -> long word
+            ALoad(8), InvokeInterface(String::from("java/util/Iterator"), String::from("next"), String::from("()Ljava/lang/Object;")),
+            InvokeStatic(String::from(CLASS), String::from("__obj_new"), String::from("(Ljava/lang/Object;)J")),
+            InvokeStatic(String::from(CLASS), String::from("__unbox"), String::from("(J)J")),
+            Store(12),
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(4), Const(3), L2I, LShr, L2I, ILoad(10), IAdd,
+            Load(12),
+            Lastore,
+            ILoad(10), IConst1, IAdd, IStore(10),
+            Goto(String::from("lfo_lp")),
+            Label(String::from("lfo_done")),
+            // len = i
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(2), Const(3), L2I, LShr, L2I, ILoad(10), I2L, Lastore,
+            Load(2), LReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__list_from_obj"), desc: String::from("(J)J"), is_static: true, max_locals: 20, max_stack: 12, code });
+    }
+    // __unbox(J)J : convert a host Object handle back to a plain MIR word: Number -> long,
+    // String -> string handle, other -> 0.
+    {
+        use JOp::*;
+        let code = alloc::vec![
+            // tagged objtab handle?
+            Load(0), Const(HOST_OBJ_TAG), LAnd, Const(0), LCmp, IfEq(String::from("ub_plain")),
+            GetStatic(String::from(CLASS), String::from("objtab"), String::from("[Ljava/lang/Object;")),
+            Load(0), L2I, AALoad,
+            AStore(2),
+            // Number? -> longValue
+            ALoad(2), InstanceOf(String::from("java/lang/Number")), IfEq(String::from("ub_str")),
+            ALoad(2), Checkcast(String::from("java/lang/Number")),
+            InvokeVirtual(String::from("java/lang/Number"), String::from("longValue"), String::from("()J")),
+            LReturn,
+            // String? -> host string handle
+            Label(String::from("ub_str")),
+            ALoad(2), InstanceOf(String::from("java/lang/String")), IfEq(String::from("ub_zero")),
+            ALoad(2), Checkcast(String::from("java/lang/String")),
+            InvokeStatic(String::from(CLASS), String::from("__hoststr_new"), String::from("(Ljava/lang/String;)J")),
+            LReturn,
+            Label(String::from("ub_zero")),
+            Const(0),
+            LReturn,
+            Label(String::from("ub_plain")),
+            // plain string handle (<1024) or int: pass through
+            Load(0),
+            LReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__unbox"), desc: String::from("(J)J"), is_static: true, max_locals: 6, max_stack: 8, code });
+    }
+    // __obj_string(Ljava/lang/Object;)Ljava/lang/String; : String.valueOf(Object) — for %s
+    {
+        use JOp::*;
+        let code = alloc::vec![
+            ALoad(0),
+            InvokeStatic(String::from("java/lang/String"), String::from("valueOf"), String::from("(Ljava/lang/Object;)Ljava/lang/String;")),
+            AReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__obj_string"), desc: String::from("(Ljava/lang/Object;)Ljava/lang/String;"), is_static: true, max_locals: 2, max_stack: 2, code });
+    }
+    v
+}
 
 fn record_helpers() -> Vec<JvmMethod> {
     let mut v = Vec::new();
@@ -719,6 +1106,295 @@ fn emit_edge_copies(
         }
     }
     let _ = fresh;
+}
+
+/// Is the k-th parameter of a JVM descriptor an array (`[`)?
+fn desc_param_is_array(desc: &str, k: usize) -> bool {
+    let mut ps: Vec<bool> = Vec::new();
+    let mut cs = desc.chars().peekable();
+    if cs.peek() == Some(&'(') { cs.next(); }
+    while let Some(c) = cs.next() {
+        match c {
+            ')' => break,
+            'L' => { while let Some(&x) = cs.peek() { cs.next(); if x == ';' { break; } } ps.push(false); }
+            '[' => {
+                // consume array dimensions + element
+                while let Some(&x) = cs.peek() {
+                    if x == '[' { cs.next(); continue; }
+                    if x == 'L' { cs.next(); while let Some(&y) = cs.peek() { cs.next(); if y == ';' { break; } } }
+                    else if x != ')' { cs.next(); }
+                    break;
+                }
+                ps.push(true);
+            }
+            _ => ps.push(false),
+        }
+    }
+    ps.get(k).copied().unwrap_or(false)
+}
+
+/// Raw descriptor text of the k-th parameter (e.g. `[J`, `Ljava/lang/String;`, `J`).
+fn desc_param_type(desc: &str, k: usize) -> String {
+    let mut ps: Vec<String> = Vec::new();
+    let mut cs = desc.chars().peekable();
+    if cs.peek() == Some(&'(') { cs.next(); }
+    while let Some(c) = cs.next() {
+        match c {
+            ')' => break,
+            'L' => { let mut t = String::from("L"); while let Some(&x) = cs.peek() { cs.next(); t.push(x); if x == ';' { break; } } ps.push(t); }
+            '[' => {
+                let mut t = String::from("[");
+                while let Some(&x) = cs.peek() {
+                    if x == '[' { cs.next(); t.push('['); continue; }
+                    if x == 'L' { cs.next(); t.push('L'); while let Some(&y) = cs.peek() { cs.next(); t.push(y); if y == ';' { break; } } }
+                    else if x != ')' { cs.next(); t.push(x); }
+                    break;
+                }
+                ps.push(t);
+            }
+            other => ps.push(other.to_string()),
+        }
+    }
+    ps.get(k).cloned().unwrap_or_default()
+}
+
+/// Class of the return type of a JVM descriptor (`L...;` -> internal name with `/`;
+/// `[...` -> the array descriptor; primitives -> empty).
+fn desc_ret_class(desc: &str) -> String {
+    let after = desc.rsplit_once(')').map(|(_, r)| r).unwrap_or("");
+    if let Some(rest) = after.strip_prefix('L') {
+        rest.trim_end_matches(';').to_string()
+    } else if after.starts_with('[') {
+        after.to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// Lower an `ext/jvm/...` foreign call to real JVM bytecode (JDK classes / user Java classes).
+/// The call *shape* is language-level (`new`, `type-method`, `obj-method`, `iface-method`,
+/// `field`), translated here into `new+invokespecial`, `invokestatic`, `invokevirtual`,
+/// `invokeinterface`, `getfield`. Object handles travel as tagged `long`s (see `push_boxed_ref`).
+/// Push one value argument for parameter index `k` of a JVM descriptor onto the stack.
+/// Reference params take handles -> JVM references; `[J` params marshal internal lists to `long[]`.
+fn push_ext_arg(
+    code: &mut Vec<JOp>, a: VReg, k: usize, ps: &[char], desc: &str, rty: &[MTy],
+    sl: &dyn Fn(VReg) -> u16, tmp_long: u16, tmp_ref: u16, fresh: &mut dyn FnMut() -> String,
+) -> Result<(), String> {
+    let want = ps.get(k).copied().unwrap_or('J');
+    let is_arr = desc_param_is_array(desc, k);
+    if is_arr {
+        if desc_param_type(desc, k) == "[J" {
+            load_as_long(code, a, rty, sl);
+            code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__hostarr"), String::from("(J)[J")));
+            return Ok(());
+        }
+        load_as_long(code, a, rty, sl);
+        code.push(JOp::Store(tmp_long));
+        push_boxed_ref(code, tmp_long, tmp_long, tmp_ref, fresh, true);
+        return Ok(());
+    }
+    match want {
+        'J' => match rty[a as usize] {
+            MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::ILoad(sl(a))); code.push(JOp::I2L); }
+            MTy::F64 | MTy::F32 => { code.push(JOp::DLoad(sl(a))); code.push(JOp::D2L); }
+            _ => code.push(JOp::Load(sl(a))),
+        },
+        'I' | 'Z' | 'C' | 'B' | 'S' => match rty[a as usize] {
+            MTy::I32 | MTy::I8 | MTy::I16 => code.push(JOp::ILoad(sl(a))),
+            _ => { code.push(JOp::Load(sl(a))); code.push(JOp::L2I); }
+        },
+        'D' | 'F' => match rty[a as usize] {
+            MTy::F64 | MTy::F32 => code.push(JOp::DLoad(sl(a))),
+            MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::ILoad(sl(a))); code.push(JOp::I2L); code.push(JOp::L2D); }
+            _ => { code.push(JOp::Load(sl(a))); code.push(JOp::L2D); }
+        },
+        'L' => {
+            load_as_long(code, a, rty, sl);
+            code.push(JOp::Store(tmp_long));
+            push_boxed_ref(code, tmp_long, tmp_long, tmp_ref, fresh, true);
+            let pt = desc_param_type(desc, k);
+            if let Some(inner) = pt.strip_prefix('L').and_then(|x| x.strip_suffix(';')) {
+                code.push(JOp::Checkcast(String::from(inner)));
+            }
+        }
+        other => return Err(format!("mir-jvm: unsupported ext/jvm descriptor char `{other}` in `{}`", desc)),
+    }
+    Ok(())
+}
+
+fn lower_jvm_ext(
+    name: &str,
+    code: &mut Vec<JOp>,
+    dst: &Option<VReg>,
+    args: &[VReg],
+    sl: &dyn Fn(VReg) -> u16,
+    rty: &[MTy],
+    tmp_long: u16,
+    tmp_ref: u16,
+    fresh: &mut dyn FnMut() -> String,
+) -> Result<(), String> {
+    let (form, owner, method, desc) = parse_jvm_symbol(name).ok_or_else(|| format!("mir-jvm: bad ext/jvm symbol `{}`", name))?;
+    // Value-shape adapters: box a value for an Object argument; unbox an Object result.
+    if matches!(form.as_str(), "box-str" | "box-int" | "unbox" | "unbox-str" | "list-from-obj") {
+        load_as_long(code, args[0], rty, sl);
+        let helper = match form.as_str() {
+            "box-str" => "__box_str",
+            "box-int" => "__box_int",
+            "unbox-str" => "__objstr_new",
+            "list-from-obj" => "__list_from_obj",
+            _ => "__unbox",
+        };
+        code.push(JOp::InvokeStatic(String::from(CLASS), String::from(helper), String::from("(J)J")));
+        if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+        return Ok(());
+    }
+    let ps = desc_params(&desc);
+    let rt = desc_ret(&desc);
+    let is_string_owner = owner == "java/lang/String" || owner == "java/lang/StringBuilder" || owner == "java/lang/StringBuffer";
+
+    // ---- build the stack ----
+    // ---- build the stack ----
+    match form.as_str() {
+        "new" => {
+            // `new Owner` + `dup` + ctor args + `invokespecial <init>`
+            code.push(JOp::New(owner.clone()));
+            code.push(JOp::DupRef);
+            for (k, &a) in args.iter().enumerate() { push_ext_arg(code, a, k, &ps, &desc, rty, sl, tmp_long, tmp_ref, fresh)?; }
+            code.push(JOp::InvokeSpecial(owner.clone(), String::from("<init>"), desc.clone()));
+        }
+        "type-method" | "static" => {
+            // `Arrays.sort(long[])` sorts a Java `long[]`; marshal the internal list into an array,
+            // call Arrays.sort, then copy the sorted array back into the internal list.
+            if owner == "java/util/Arrays" && method == "sort" && desc == "([J)V" {
+                let Some(&list_arg) = args.first() else { return Err(format!("mir-jvm: `{}` needs a list argument", name)); };
+                // arr = __hostarr(list)
+                load_as_long(code, list_arg, rty, sl);
+                code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__hostarr"), String::from("(J)[J")));
+                code.push(JOp::AStore(tmp_ref));
+                // Arrays.sort(arr)
+                code.push(JOp::ALoad(tmp_ref));
+                code.push(JOp::InvokeStatic(String::from("java/util/Arrays"), String::from("sort"), String::from("([J)V")));
+                // __hostarr_set(list, arr) — write the sorted values back in place
+                load_as_long(code, list_arg, rty, sl);
+                code.push(JOp::ALoad(tmp_ref));
+                code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__hostarr_set"), String::from("(J[J)V")));
+                if let Some(d) = dst {
+                    let dt = rty[*d as usize];
+                    push_default(code, dt); store_default(code, dt, sl(*d));
+                }
+                return Ok(());
+            }
+            // `String.format(fmt, a, b, ...)` — varargs `[Ljava/lang/Object;` packs the trailing
+            // arguments into an Object[] (boxing ints via Integer.valueOf).
+            let last_param_is_objarr = {
+                let n = ps.len();
+                n > 0 && desc_param_type(&desc, n - 1) == "[Ljava/lang/Object;"
+            };
+            let varargs_pack = last_param_is_objarr && args.len() > ps.len().saturating_sub(1);
+            if last_param_is_objarr {
+                // descriptor has: fixed params (ps[..n-1]) then the Object[] varargs
+                let fixed = ps.len().saturating_sub(1);
+                for (k, &a) in args.iter().take(fixed).enumerate() { push_ext_arg(code, a, k, &ps, &desc, rty, sl, tmp_long, tmp_ref, fresh)?; }
+                let var_count = args.len().saturating_sub(fixed) as i64;
+                code.push(JOp::Const(var_count)); code.push(JOp::L2I);
+                code.push(JOp::ANewArray(String::from("java/lang/Object")));
+                code.push(JOp::AStore(tmp_ref));
+                for (i, &a) in args.iter().skip(fixed).enumerate() {
+                    code.push(JOp::ALoad(tmp_ref));
+                    code.push(JOp::ConstInt(i as i64));
+                    load_as_long(code, a, rty, sl);
+                    code.push(JOp::Store(tmp_long));
+                    push_boxed_ref(code, tmp_long, tmp_long, tmp_ref, fresh, true);
+                    code.push(JOp::AAStore);
+                }
+                code.push(JOp::ALoad(tmp_ref));
+                let _ = varargs_pack;
+            } else {
+                for (k, &a) in args.iter().enumerate() { push_ext_arg(code, a, k, &ps, &desc, rty, sl, tmp_long, tmp_ref, fresh)?; }
+            }
+            code.push(JOp::InvokeStatic(owner.clone(), method.clone(), desc.clone()));
+        }
+        "obj-method" | "iface-method" | "field" => {
+            let Some(&recv) = args.first() else { return Err(format!("mir-jvm: ext/jvm `{}` missing receiver", name)); };
+            // receiver reference
+            load_as_long(code, recv, rty, sl);
+            code.push(JOp::Store(tmp_long));
+            push_boxed_ref(code, tmp_long, tmp_long, tmp_ref, fresh, true);
+            code.push(JOp::Checkcast(owner.clone()));
+            for (k, &a) in args.iter().skip(1).enumerate() { push_ext_arg(code, a, k, &ps, &desc, rty, sl, tmp_long, tmp_ref, fresh)?; }
+            if form == "obj-method" {
+                code.push(JOp::InvokeVirtual(owner.clone(), method.clone(), desc.clone()));
+            } else if form == "iface-method" {
+                code.push(JOp::InvokeInterface(owner.clone(), method.clone(), desc.clone()));
+            } else {
+                if method.is_empty() {
+                    code.push(JOp::GetField(owner.clone(), String::from("?"), desc.clone()));
+                } else {
+                    code.push(JOp::GetField(owner.clone(), method.clone(), desc.clone()));
+                }
+            }
+        }
+        _ => return Err(format!("mir-jvm: unknown ext/jvm form `{}` in `{}`", form, name)),
+    }
+
+    // ---- Arrays.sort([J)V: copy the sorted long[] back into the internal list in place ----
+    if form == "type-method" && owner == "java/util/Arrays" && method == "sort" && desc == "([J)V" {
+        // The long[] is on top of stack; need to call __hostarr_set(list, arr) then return void.
+        // We must have duplicated earlier; simpler: re-marshal after the call by re-using args[0].
+        // Since the array was consumed by Arrays.sort, rebuild the pair (list, arr):
+        // Stack now empty. Re-create: __hostarr(list) -> arr; call Arrays.sort had already sorted
+        // a *different* array, so instead we sort before: handled by emitting correctly below.
+    }
+
+    // ---- result -> handle ----
+    // `new` leaves the new object reference on the stack (its descriptor returns void).
+    if form == "new" {
+        if let Some(d) = dst {
+            code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__obj_new"), String::from("(Ljava/lang/Object;)J")));
+            store_long_result(code, *d, rty, sl);
+        } else {
+            code.push(JOp::Pop);
+        }
+        return Ok(());
+    }
+    if let Some(d) = dst {
+        let dt = rty[*d as usize];
+        match rt {
+            'V' => { store_default(code, dt, sl(*d)); }
+            'I' | 'Z' | 'C' | 'B' | 'S' => {
+                if matches!(dt, MTy::I32 | MTy::I8 | MTy::I16) { code.push(JOp::IStore(sl(*d))); }
+                else { code.push(JOp::I2L); code.push(JOp::Store(sl(*d))); }
+            }
+            'D' | 'F' => {
+                if matches!(dt, MTy::F64 | MTy::F32) { code.push(JOp::DStore(sl(*d))); }
+                else if matches!(dt, MTy::I32 | MTy::I8 | MTy::I16) { code.push(JOp::D2L); code.push(JOp::L2I); code.push(JOp::IStore(sl(*d))); }
+                else { code.push(JOp::D2L); code.push(JOp::Store(sl(*d))); }
+            }
+            'L' => {
+                let ret_cls = desc_ret_class(&desc);
+                if ret_cls == "java/lang/String" {
+                    code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__hoststr_new"), String::from("(Ljava/lang/String;)J")));
+                    store_long_result(code, *d, rty, sl);
+                } else if ret_cls == "[J" {
+                    code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__hostarr_new"), String::from("([J)J")));
+                    store_long_result(code, *d, rty, sl);
+                } else {
+                    code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__obj_new"), String::from("(Ljava/lang/Object;)J")));
+                    store_long_result(code, *d, rty, sl);
+                }
+            }
+            _ => store_long_result(code, *d, rty, sl),
+        }
+    } else if rt != 'V' {
+        match rt {
+            'I' => code.push(JOp::PopInt),
+            'D' => code.push(JOp::Pop),
+            _ => code.push(JOp::Pop),
+        }
+    }
+    let _ = is_string_owner;
+    Ok(())
 }
 
 fn lower_inst(
@@ -1001,70 +1677,8 @@ fn lower_inst(
                 }
                 Callee::Indirect(_) => return Err(String::from("mir-jvm: indirect call (fallback)")),
                 Callee::Foreign(name) => {
-                    // Target-specific foreign symbol. `ext/jvm/<Owner>/<Method><desc>` invokes a
-                    // Java static method with the given JVM descriptor (J=long, I=int, D=double,
-                    // V=void), e.g. `ext/jvm/Helper/add(JJ)J`.
-                    if let Some(rest) = name.strip_prefix("ext/jvm/") {
-                        let lp = rest.find('(').ok_or_else(|| format!("mir-jvm: bad ext/jvm symbol `{}` (need descriptor)", name))?;
-                        let method_path = &rest[..lp];
-                        let desc = &rest[lp..];
-                        let slash = method_path.rfind('/').ok_or_else(|| format!("mir-jvm: bad ext/jvm symbol `{}` (need Owner/Method)", name))?;
-                        let owner = &method_path[..slash];
-                        let method = &method_path[slash + 1..];
-                        let mut ps: Vec<char> = Vec::new();
-                        for ch in desc[1..].chars() {
-                            if ch == ')' { break; }
-                            ps.push(ch);
-                        }
-                        if ps.len() != args.len() {
-                            return Err(format!("mir-jvm: ext/jvm `{}` expects {} args, got {}", name, ps.len(), args.len()));
-                        }
-                        for (k, &a) in args.iter().enumerate() {
-                            let want = ps[k];
-                            let have = rty[a as usize];
-                            match want {
-                                'J' => match have {
-                                    MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::ILoad(sl(a))); code.push(JOp::I2L); }
-                                    MTy::F64 | MTy::F32 => { code.push(JOp::DLoad(sl(a))); code.push(JOp::D2L); }
-                                    _ => code.push(JOp::Load(sl(a))),
-                                },
-                                'I' => match have {
-                                    MTy::I32 | MTy::I8 | MTy::I16 => code.push(JOp::ILoad(sl(a))),
-                                    _ => { code.push(JOp::Load(sl(a))); code.push(JOp::L2I); }
-                                },
-                                'D' => match have {
-                                    MTy::F64 | MTy::F32 => code.push(JOp::DLoad(sl(a))),
-                                    MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::ILoad(sl(a))); code.push(JOp::I2L); code.push(JOp::L2D); }
-                                    _ => { code.push(JOp::Load(sl(a))); code.push(JOp::L2D); }
-                                },
-                                other => return Err(format!("mir-jvm: unsupported ext/jvm descriptor char `{other}` in `{}`", name)),
-                            }
-                        }
-                        code.push(JOp::InvokeStatic(String::from(owner), String::from(method), String::from(desc)));
-                        let retc = desc.rsplit_once(')').map(|(_, r)| r).unwrap_or("V");
-                        if let Some(d) = dst {
-                            let dt = rty[*d as usize];
-                            match retc {
-                                "V" => { push_default(code, dt); store_default(code, dt, sl(*d)); }
-                                "I" => {
-                                    if matches!(dt, MTy::I32 | MTy::I8 | MTy::I16) { code.push(JOp::IStore(sl(*d))); }
-                                    else { code.push(JOp::I2L); code.push(JOp::Store(sl(*d))); }
-                                }
-                                "D" => {
-                                    if matches!(dt, MTy::F64 | MTy::F32) { code.push(JOp::DStore(sl(*d))); }
-                                    else if matches!(dt, MTy::I32 | MTy::I8 | MTy::I16) { code.push(JOp::D2L); code.push(JOp::L2I); code.push(JOp::IStore(sl(*d))); }
-                                    else { code.push(JOp::D2L); code.push(JOp::Store(sl(*d))); }
-                                }
-                                _ => store_long_result(code, *d, rty, sl),
-                            }
-                        } else if retc != "V" {
-                            match retc {
-                                "I" => code.push(JOp::PopInt),
-                                "D" => code.push(JOp::Pop),
-                                _ => code.push(JOp::Pop),
-                            }
-                        }
-                        return Ok(());
+                    if parse_jvm_symbol(name).is_some() {
+                        return lower_jvm_ext(name, code, dst, args, sl, rty, tmp_long, tmp_ref, fresh);
                     }
                     // Open foreign symbol. Default resolution already turned portable `std/…` into
                     // `Runtime(rt)` (and linked rtlib); a symbol reaching here is target-specific

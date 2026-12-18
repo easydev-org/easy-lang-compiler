@@ -278,3 +278,55 @@ fn jamo_modern_java_syntax_vs_javac() {
         assert_eq!(mine, theirs, "jamo case {i}: our output != javac+java\nours:  {ours}\nreal:  {real}");
     }
 }
+
+
+/// jamo's Java standard-library types must be REAL JDK calls on the JVM target: the generated
+/// bytecode has to reference `java/lang/String.format`, `java/lang/StringBuilder`,
+/// `java/util/HashMap`, `java/util/Arrays.sort`, and running it on a real `java` must match
+/// `javac + java` output.
+#[test]
+fn jamo_jvm_stdlib_calls_real_jdk() {
+    if !have("jasmin") || !have("java") { eprintln!("skip: jasmin/java missing"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("String.format", "class P { static void main() { System.out.println(String.format(\"%s=%d\", \"x\", 42)); } }",
+         "class P { public static void main(String[] a) { System.out.println(String.format(\"%s=%d\", \"x\", 42)); } }"),
+        ("StringBuilder", "class P { static void main() { StringBuilder sb = new StringBuilder(); sb.append(\"ab\"); sb.append(42); System.out.println(sb.toString()); } }",
+         "class P { public static void main(String[] a) { StringBuilder sb = new StringBuilder(); sb.append(\"ab\"); sb.append(42); System.out.println(sb.toString()); } }"),
+        ("HashMap", "import java.util.*; class P { static void main() { Map<String,Integer> m = new HashMap<>(); m.put(\"a\", 41); m.put(\"b\", 1); System.out.println(m.get(\"a\") + m.get(\"b\")); } }",
+         "import java.util.*; class P { public static void main(String[] a) { Map<String,Integer> m = new HashMap<>(); m.put(\"a\", 41); m.put(\"b\", 1); System.out.println(m.get(\"a\") + m.get(\"b\")); } }"),
+        ("Arrays.sort", "import java.util.*; class P { static void main() { int[] a = {3, 1, 2}; Arrays.sort(a); System.out.println(a[0]); System.out.println(a[2]); } }",
+         "import java.util.*; class P { public static void main(String[] a) { int[] b = {3, 1, 2}; Arrays.sort(b); System.out.println(b[0]); System.out.println(b[2]); } }"),
+    ];
+    for (tag, ours, real) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("{tag} lower: {e}"));
+        let asm_bytes = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm)
+            .unwrap_or_else(|e| panic!("{tag} jvm compile: {e}"));
+        let asm = String::from_utf8_lossy(&asm_bytes).to_string();
+        let expect = match *tag {
+            "String.format" => "java/lang/String/format",
+            "StringBuilder" => "java/lang/StringBuilder",
+            "HashMap" => "java/util/HashMap",
+            _ => "java/util/Arrays/sort",
+        };
+        assert!(asm.contains(expect), "{tag}: bytecode must call real JDK `{expect}`, got:\n{asm}");
+        let dir = tmpdir("jamo_std");
+        std::fs::create_dir_all(format!("{dir}/j")).unwrap();
+        std::fs::write(format!("{dir}/j/EasyProgram.j"), &asm_bytes).unwrap();
+        let c = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(format!("{dir}/j")).output().unwrap();
+        assert!(c.status.success(), "{tag}: jasmin failed: {}", String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-cp").arg(format!("{dir}/j")).arg("EasyProgram").output().unwrap();
+        let mine = norm(&String::from_utf8_lossy(&o.stdout));
+        // reference via javac+java
+        let jf = format!("{dir}/P.java");
+        std::fs::write(&jf, real).unwrap();
+        let c2 = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+        assert!(c2.status.success(), "{tag}: javac failed: {}", String::from_utf8_lossy(&c2.stderr));
+        let o2 = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+        let theirs = norm(&String::from_utf8_lossy(&o2.stdout));
+        assert_eq!(mine, theirs, "{tag}: our JVM output != javac+java");
+        // and the interpreter agrees too
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("{tag} interp: {e}"));
+        assert_eq!(interp, theirs, "{tag}: interpreter output != javac+java");
+    }
+}

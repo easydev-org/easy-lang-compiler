@@ -167,7 +167,7 @@
         "varargs: int... xs",
         "enum with methods + Color.GREEN / ordinal()",
         "generic user classes and generic methods (erased)",
-        "String.format / StringBuilder / HashMap methods / Arrays.sort/toString",
+        "String.format / StringBuilder / HashMap methods / Arrays.sort/toString (hosted ext/jvm calls to real JDK classes on JVM)",
         "String methods: charAt/indexOf/contains/startsWith/endsWith/equalsIgnoreCase/replace/isEmpty",
         "constructor delegation this(...) / super(...)",
         "interface/abstract method dispatch on closure variables (f.apply)",
@@ -188,6 +188,7 @@
       "differential_tests": [
         "tests/diff_real_languages.rs::diff_java",
         "tests/demo_syntax_diff.rs::jamo_modern_java_syntax_vs_javac",
+        "tests/demo_syntax_diff.rs::jamo_jvm_stdlib_calls_real_jdk",
         "tests/diff_real_languages.rs::diff_jvm_target",
         "tests/diff_real_languages.rs::diff_clr_target",
         "tests/demo_syntax_diff.rs::jamo_overload_generic_list_annotation_vs_javac"

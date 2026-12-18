@@ -253,7 +253,23 @@ pub struct Interp {
     /// consumed by a handler. This is what lets an exception cross call boundaries: a raising
     /// function returns normally with the flag set, and every caller checks it after a call.
     pending_exc: Option<(SVal, String)>,
+    /// Hosted objects created/used by `ext/jvm/...` external calls (see [`HostObj`]).
+    host_objs: alloc::vec::Vec<HostObj>,
 }
+
+/// Hosted-object state for `ext/jvm/...` foreign calls in the reference interpreter: objects
+/// constructed through the hosted JVM interface (`new StringBuilder`, `new HashMap`, boxed
+/// `Integer`) live here, keyed by an opaque handle `HOST_OBJ_TAG | index`.
+#[derive(Clone, Debug)]
+pub enum HostObj {
+    StrBuilder(String),
+    HashMap(alloc::vec::Vec<(SVal, SVal)>),
+    IntBox(i64),
+    Other(String),
+}
+
+/// Tag bit marking a value as a hosted-object handle.
+pub const HOST_OBJ_TAG: i64 = 0x4000_0000_0000_0000;
 
 /// A resumable activation of an SSA function (a generator/coroutine). Running it to a
 /// `Yield` suspends here, capturing `regs` and the current block so it can resume later.
@@ -277,10 +293,322 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None }
+        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new() }
     }
     /// Recursively replace cell references with their backing values (so prints/builtins see
     /// real nested lists/dicts rather than `Cell` handles).
+    /// Hosted-object helpers for `ext/jvm/...` external calls in the reference interpreter.
+    fn host_new(&mut self, o: HostObj) -> SVal {
+        self.host_objs.push(o);
+        let idx = (self.host_objs.len() - 1) as i64;
+        SVal::Int(HOST_OBJ_TAG | idx)
+    }
+    fn host_idx(h: &SVal) -> Option<usize> {
+        match h { SVal::Int(x) if (*x & HOST_OBJ_TAG) != 0 => Some((*x & !HOST_OBJ_TAG) as usize), _ => None }
+    }
+    fn val_to_string(&self, v: &SVal) -> String {
+        let v = &self.host_value(v);
+        match v {
+            SVal::Str(s) => s.clone(),
+            SVal::Int(i) => alloc::format!("{}", i),
+            SVal::Bool(b) => String::from(if *b { "true" } else { "false" }),
+            SVal::Float(f) => alloc::format!("{}", f),
+            other => self.deep_resolve(other).show(),
+        }
+    }
+    fn jvm_split_sym(name: &str) -> (String, String, String) {
+        // returns (form, owner, member+desc)
+        let rest = name.strip_prefix("ext/jvm/").unwrap_or(name);
+        if let Some(lp) = rest.find('(') {
+            let f = &rest[..lp];
+            if matches!(f, "unbox" | "box-str" | "box-int" | "unbox-str" | "list-from-obj" | "box") {
+                return (f.to_string(), String::new(), rest.to_string());
+            }
+        }
+        let (form, rest2) = match rest.split_once('/') {
+            Some((f, r)) if matches!(f, "new" | "type-method" | "obj-method" | "iface-method" | "static" | "field") => (f.to_string(), r),
+            _ => (String::from("static"), rest),
+        };
+        if form == "new" {
+            // `new/<Owner><desc>`: the whole path before `(` is the class name.
+            if let Some(lp) = rest2.find('(') {
+                return (form, rest2[..lp].to_string(), String::from("<init>") + &rest2[lp..]);
+            }
+        }
+        let (owner, member) = match rest2.find('(') {
+            Some(lp) => {
+                let head = &rest2[..lp];
+                let desc = &rest2[lp..];
+                match head.rfind('/') {
+                    Some(sl) => (head[..sl].to_string(), alloc::format!("{}{}", &head[sl + 1..], desc)),
+                    None => (head.to_string(), desc.to_string()),
+                }
+            }
+            None => (rest2.to_string(), String::new()),
+        };
+        (form, owner, member)
+    }
+    /// Unwrap a hosted object value (`HostObj::IntBox` / `StrBuilder`) into a plain `SVal` so the
+    /// reference interpreter sees the same value the JVM backend would unbox.
+    fn host_value(&self, v: &SVal) -> SVal {
+        if let Some(idx) = Self::host_idx(v) {
+            match self.host_objs.get(idx) {
+                Some(HostObj::IntBox(x)) => return SVal::Int(*x),
+                Some(HostObj::StrBuilder(s)) => return SVal::Str(s.clone()),
+                _ => {}
+            }
+        }
+        v.clone()
+    }
+    /// Execute a hosted `ext/jvm/...` call in the reference interpreter (mirrors the JVM backend's
+    /// semantics for the JDK classes used by jamo: String.format/valueOf, StringBuilder, HashMap,
+    /// Arrays.sort/toString, Integer boxing).
+    fn jvm_extern(&mut self, name: &str, vals: &[SVal]) -> Result<SVal, SsaError> {
+        let (form, owner, member) = Self::jvm_split_sym(name);
+        if form == "box-int" || form == "box" {
+            let v = vals.first().cloned().unwrap_or(SVal::Int(0));
+            return Ok(self.host_new(HostObj::IntBox(match v { SVal::Int(x) => x, _ => 0 })));
+        }
+        if form == "unbox" || form == "unbox-str" {
+            let v = vals.first().cloned().unwrap_or(SVal::Int(0));
+            if let Some(idx) = Self::host_idx(&v) {
+                match self.host_objs.get(idx) {
+                    Some(HostObj::IntBox(x)) => return Ok(SVal::Int(*x)),
+                    Some(HostObj::StrBuilder(s)) => return Ok(SVal::Str(s.clone())),
+                    _ => {}
+                }
+            }
+            return Ok(v);
+        }
+        if form == "box-str" {
+            return Ok(vals.first().cloned().unwrap_or(SVal::Unit));
+        }
+        if form == "list-from-obj" {
+            // map keySet()/values() return a list cell in the interpreter already
+            return Ok(vals.first().cloned().unwrap_or(SVal::Unit));
+        }
+        let (mname, desc) = match member.find('(') {
+            Some(p) => (member[..p].to_string(), member[p..].to_string()),
+            None => (member.clone(), String::new()),
+        };
+        let ret_is_void = desc.rsplit_once(')').map(|(_, r)| r == "V").unwrap_or(false);
+        let short_owner = owner.rsplit('/').next().unwrap_or(owner.as_str());
+        let _ = &short_owner;
+        match form.as_str() {
+            "new" => {
+                match short_owner {
+                    "StringBuilder" | "StringBuffer" => {
+                        let init = vals.first().map(|v| self.val_to_string(v)).unwrap_or_default();
+                        Ok(self.host_new(HostObj::StrBuilder(init)))
+                    }
+                    "HashMap" | "LinkedHashMap" | "TreeMap" => Ok(self.host_new(HostObj::HashMap(Vec::new()))),
+                    "ArrayList" | "LinkedList" => {
+                        // internal list cell (engine-native list)
+                        self.cells.push(SVal::List(Vec::new()));
+                        Ok(SVal::Cell(self.cells.len() - 1))
+                    }
+                    "Integer" => {
+                        let v = match vals.first() { Some(v) => v.as_int().unwrap_or(0), None => 0 };
+                        Ok(self.host_new(HostObj::IntBox(v)))
+                    }
+                    _ => Ok(self.host_new(HostObj::Other(owner.clone()))),
+                }
+            }
+            "type-method" => {
+                match (owner.rsplit('/').next().unwrap_or(""), mname.as_str()) {
+                    (_, "format") if short_owner == "String" || owner == "java/lang/String" => {
+                        let fmt = vals.first().map(|v| self.val_to_string(v)).unwrap_or_default();
+                        let items: Vec<SVal> = vals[1..].iter().map(|v| self.host_value(v)).collect();
+                        let rest = SVal::List(items);
+                        Ok(SVal::Str(crate::format_java(&fmt, &rest)))
+                    }
+                    ("String", "valueOf") => Ok(SVal::Str(match vals.first() { Some(v) => self.val_to_string(v), None => String::new() })),
+                    ("Integer", "parseInt") | ("Long", "parseLong") => {
+                        let s = vals.first().map(|v| self.val_to_string(v)).unwrap_or_default();
+                        Ok(SVal::Int(s.trim().parse::<i64>().unwrap_or(0)))
+                    }
+                    ("Integer", "toString") => {
+                        let v = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                        Ok(SVal::Str(alloc::format!("{}", v)))
+                    }
+                    ("Integer", "valueOf") => {
+                        let v = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                        Ok(self.host_new(HostObj::IntBox(v)))
+                    }
+                    ("Arrays", "sort") => {
+                        if let Some(v) = vals.first() {
+                            if let SVal::Cell(i) = v {
+                                if let Some(SVal::List(l)) = self.cells.get_mut(*i) {
+                                    l.sort_by(|a, b| crate::cmp_vals(a, b));
+                                }
+                                return Ok(SVal::Unit);
+                            }
+                        }
+                        Ok(SVal::Unit)
+                    }
+                    ("Arrays", "toString") => {
+                        let items: Vec<SVal> = match vals.first() {
+                            Some(SVal::Cell(i)) => match self.cells.get(*i) { Some(SVal::List(l)) => l.clone(), _ => Vec::new() },
+                            Some(SVal::List(l)) => l.clone(),
+                            _ => Vec::new(),
+                        };
+                        let parts: Vec<String> = items.iter().map(|x| self.val_to_string(x)).collect();
+                        Ok(SVal::Str(alloc::format!("[{}]", parts.join(", "))))
+                    }
+                    ("Math", "max") => {
+                        let a = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                        let b = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                        Ok(SVal::Int(a.max(b)))
+                    }
+                    ("Math", "min") => {
+                        let a = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                        let b = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                        Ok(SVal::Int(a.min(b)))
+                    }
+                    ("Math", "abs") => Ok(SVal::Int(vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0).abs())),
+                    _ => Err(SsaError::Msg(alloc::format!("interp: ext/jvm type-method `{}` not implemented", name))),
+                }
+            }
+            "static" => {
+                // Legacy static form `ext/jvm/Owner/Method(desc)` (used by demo_interop helper).
+                match (short_owner, mname.as_str()) {
+                    ("Math", "max") => Ok(SVal::Int(vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0).max(vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0)))),
+                    ("Math", "min") => Ok(SVal::Int(vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0).min(vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0)))),
+                    ("Math", "abs") => Ok(SVal::Int(vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0).abs())),
+                    ("String", "format") => {
+                        let fmt = vals.first().map(|v| self.val_to_string(v)).unwrap_or_default();
+                        let items: Vec<SVal> = vals[1..].iter().map(|v| self.host_value(v)).collect();
+                        Ok(SVal::Str(crate::format_java(&fmt, &SVal::List(items))))
+                    }
+                    ("Arrays", "sort") => {
+                        if let Some(SVal::Cell(i)) = vals.first() {
+                            if let Some(SVal::List(l)) = self.cells.get_mut(*i) { l.sort_by(|a, b| crate::cmp_vals(a, b)); }
+                        }
+                        Ok(SVal::Unit)
+                    }
+                    ("Arrays", "toString") => {
+                        let items: Vec<SVal> = match vals.first() {
+                            Some(SVal::Cell(i)) => match self.cells.get(*i) { Some(SVal::List(l)) => l.clone(), _ => Vec::new() },
+                            Some(SVal::List(l)) => l.clone(),
+                            _ => Vec::new(),
+                        };
+                        let parts: Vec<String> = items.iter().map(|x| self.val_to_string(x)).collect();
+                        Ok(SVal::Str(alloc::format!("[{}]", parts.join(", "))))
+                    }
+                    ("Integer", "parseInt") | ("Long", "parseLong") => {
+                        let s = vals.first().map(|v| self.val_to_string(v)).unwrap_or_default();
+                        Ok(SVal::Int(s.trim().parse::<i64>().unwrap_or(0)))
+                    }
+                    ("String", "valueOf") => Ok(SVal::Str(match vals.first() { Some(v) => self.val_to_string(v), None => String::new() })),
+                    _ => Ok(SVal::Int(0)),
+                }
+            }
+            "obj-method" | "iface-method" => {
+                let Some(recv) = vals.first() else { return Err(SsaError::Msg(alloc::format!("interp: ext/jvm `{}` missing receiver", name))) };
+                let Some(idx) = Self::host_idx(recv) else {
+                    return Err(SsaError::Msg(alloc::format!("interp: ext/jvm `{}` receiver is not a host object", name)));
+                };
+                let args = &vals[1..];
+                match self.host_objs.get(idx).cloned() {
+                    Some(HostObj::StrBuilder(s0)) => {
+                        let mut s = s0;
+                        match mname.as_str() {
+                            "append" => {
+                                if let Some(a) = args.first() {
+                                    // appending a builder/string/int
+                                    match a {
+                                        SVal::Str(x) => s.push_str(x),
+                                        SVal::Int(x) if (*x & HOST_OBJ_TAG) != 0 => {
+                                            if let Some(j) = Self::host_idx(a) {
+                                                if let Some(HostObj::StrBuilder(t)) = self.host_objs.get(j) { s.push_str(t); }
+                                                else if let Some(HostObj::IntBox(v)) = self.host_objs.get(j) { s.push_str(&alloc::format!("{}", v)); }
+                                            }
+                                        }
+                                        other => s.push_str(&self.val_to_string(other)),
+                                    }
+                                }
+                                self.host_objs[idx] = HostObj::StrBuilder(s);
+                                Ok(recv.clone())
+                            }
+                            "toString" => Ok(SVal::Str(s)),
+                            "length" => Ok(SVal::Int(s.chars().count() as i64)),
+                            "isEmpty" => Ok(SVal::Bool(s.is_empty())),
+                            "reverse" => {
+                                let r: String = s.chars().rev().collect();
+                                self.host_objs[idx] = HostObj::StrBuilder(r);
+                                Ok(recv.clone())
+                            }
+                            "charAt" => {
+                                let i = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                                Ok(SVal::Str(s.chars().nth(i).map(|c| c.to_string()).unwrap_or_default()))
+                            }
+                            "setCharAt" => {
+                                let i = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                                let c = args.get(1).map(|v| self.val_to_string(v)).unwrap_or_default();
+                                let mut cs: Vec<char> = s.chars().collect();
+                                if i < cs.len() { if let Some(ch) = c.chars().next() { cs[i] = ch; } }
+                                self.host_objs[idx] = HostObj::StrBuilder(cs.into_iter().collect());
+                                Ok(SVal::Unit)
+                            }
+                            _ => Ok(SVal::Int(0)),
+                        }
+                    }
+                    Some(HostObj::HashMap(mut d)) => {
+                        let to_key = |it: &Self, v: &SVal| -> SVal { v.clone() };
+                        let _ = to_key;
+                        match mname.as_str() {
+                            "put" => {
+                                let k = args.first().cloned().unwrap_or(SVal::Unit);
+                                let v = args.get(1).cloned().unwrap_or(SVal::Unit);
+                                let old = d.iter().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal).map(|(_, vv)| vv.clone());
+                                if let Some(slot) = d.iter_mut().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal) { slot.1 = v; }
+                                else { d.push((k, v)); }
+                                self.host_objs[idx] = HostObj::HashMap(d);
+                                Ok(old.unwrap_or(SVal::Unit))
+                            }
+                            "get" => {
+                                let k = args.first().cloned().unwrap_or(SVal::Unit);
+                                let found = d.iter().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal).map(|(_, vv)| vv.clone());
+                                self.host_objs[idx] = HostObj::HashMap(d);
+                                Ok(found.unwrap_or(SVal::Unit))
+                            }
+                            "getOrDefault" => {
+                                let k = args.first().cloned().unwrap_or(SVal::Unit);
+                                let dflt = args.get(1).cloned().unwrap_or(SVal::Unit);
+                                let found = d.iter().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal).map(|(_, vv)| vv.clone());
+                                Ok(found.unwrap_or(dflt))
+                            }
+                            "containsKey" => {
+                                let k = args.first().cloned().unwrap_or(SVal::Unit);
+                                Ok(SVal::Bool(d.iter().any(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal)))
+                            }
+                            "remove" => {
+                                let k = args.first().cloned().unwrap_or(SVal::Unit);
+                                let pos = d.iter().position(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal);
+                                let old = pos.map(|p| d.remove(p).1);
+                                self.host_objs[idx] = HostObj::HashMap(d);
+                                Ok(old.unwrap_or(SVal::Unit))
+                            }
+                            "size" => Ok(SVal::Int(d.len() as i64)),
+                            "isEmpty" => Ok(SVal::Bool(d.is_empty())),
+                            "clear" => { self.host_objs[idx] = HostObj::HashMap(Vec::new()); Ok(SVal::Unit) }
+                            "keySet" => { let ks: Vec<SVal> = d.iter().map(|(k, _)| k.clone()).collect(); self.cells.push(SVal::List(ks)); Ok(SVal::Cell(self.cells.len() - 1)) }
+                            "values" => { let vs: Vec<SVal> = d.iter().map(|(_, v)| v.clone()).collect(); self.cells.push(SVal::List(vs)); Ok(SVal::Cell(self.cells.len() - 1)) }
+                            _ => Ok(SVal::Int(0)),
+                        }
+                    }
+                    Some(HostObj::IntBox(i)) => Ok(match mname.as_str() {
+                        "intValue" | "longValue" => SVal::Int(i),
+                        "toString" => SVal::Str(alloc::format!("{}", i)),
+                        _ => SVal::Int(i),
+                    }),
+                    Some(HostObj::Other(_)) | None => Ok(SVal::Int(0)),
+                }
+            }
+            _ => Ok(SVal::Int(0)),
+        }
+    }
+
     fn deep_resolve(&self, v: &SVal) -> SVal {
         match v {
             SVal::Cell(i) => self.cells.get(*i).map(|x| self.deep_resolve(x)).unwrap_or(SVal::Unit),
@@ -717,6 +1045,12 @@ impl Interp {
             }
             Inst::Builtin(r, b, args) => self.exec_builtin(regs, *r, b, args),
             Inst::CallExtern(r, name, args) => {
+                if name.starts_with("ext/jvm/") {
+                    let mut vals = Vec::with_capacity(args.len());
+                    for a in args { vals.push(self.get(regs, *a)?.clone()); }
+                    let out = self.jvm_extern(name, &vals)?;
+                    return self.set(regs, *r, out);
+                }
                 let fidx = prog.find(name).ok_or_else(|| SsaError::Msg(alloc::format!("unresolved extern fn `{}`", name)))?;
                 let mut vals = Vec::with_capacity(args.len());
                 for a in args { vals.push(self.get(regs, *a)?.clone()); }
@@ -1951,6 +2285,56 @@ fn eval_builtin(b: easy_lang_ir::B, args: &[SVal]) -> Result<SVal, SsaError> {
 
 /// Render a Python/Opal-style format template `"{:>5}".format(args)` where `args` is a list.
 /// Supports `{}`, `{n}`, and a simple `{:>N}`, `{:<N}`, `{:^N}`, `{:0N}`, `{:N}` alignment spec.
+/// Java `String.format` subset (`%s`, `%d`, `%i`, `%f`, `%n`, `%%`, optional width) over `SVal`
+/// arguments (used by the reference interpreter for `ext/jvm/type-method/java/lang/String/format`).
+pub(crate) fn format_java(fmt: &str, args: &SVal) -> String {
+    let items: alloc::vec::Vec<SVal> = match args { SVal::List(v) => v.clone(), other => alloc::vec![other.clone()] };
+    let mut out = String::new();
+    let chars: alloc::vec::Vec<char> = fmt.chars().collect();
+    let mut i = 0usize;
+    let mut ai = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '%' && i + 1 < chars.len() {
+            let mut j = i + 1;
+            // flags/width/precision
+            while j < chars.len() && !chars[j].is_alphabetic() && chars[j] != '%' { j += 1; }
+            if j >= chars.len() { out.push('%'); i += 1; continue; }
+            let conv = chars[j];
+            match conv {
+                '%' => { out.push('%'); i = j + 1; continue; }
+                'n' => { out.push('\n'); i = j + 1; continue; }
+                's' | 'S' | 'd' | 'i' | 'f' | 'x' | 'X' | 'b' | 'B' | 'c' => {
+                    let v = items.get(ai).cloned().unwrap_or(SVal::Unit);
+                    ai += 1;
+                    // width (digits between % and conv)
+                    let spec: String = chars[i + 1..j].iter().collect();
+                    let width: usize = spec.chars().filter(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0);
+                    let txt = match conv {
+                        'd' | 'i' | 'x' | 'X' => {
+                            let n = match &v { SVal::Int(n) => *n, SVal::Float(f) => *f as i64, SVal::Bool(b) => if *b { 1 } else { 0 }, SVal::Str(s) => s.trim().parse::<i64>().unwrap_or(0), _ => 0 };
+                            match conv { 'x' => alloc::format!("{:x}", n), 'X' => alloc::format!("{:X}", n), _ => alloc::format!("{}", n) }
+                        }
+                        'f' => { let f = match &v { SVal::Float(f) => *f, SVal::Int(n) => *n as f64, SVal::Str(s) => s.parse().unwrap_or(0.0), _ => 0.0 }; alloc::format!("{:.6}", f) }
+                        'b' | 'B' => { let b = v.truthy(); let t = if b { "true" } else { "false" }; if conv == 'B' { t.to_uppercase() } else { t.to_string() } }
+                        'c' => { let n = match &v { SVal::Int(n) => *n, SVal::Str(s) => s.chars().next().map(|c| c as i64).unwrap_or(0), _ => 0 }; char::from_u32(n as u32).map(|c| c.to_string()).unwrap_or_default() }
+                        'S' => match &v { SVal::Str(s) => s.to_uppercase(), other => other.show().to_uppercase() },
+                        _ => match &v { SVal::Str(s) => s.clone(), SVal::Int(n) => alloc::format!("{}", n), SVal::Bool(b) => String::from(if *b { "true" } else { "false" }), SVal::Float(f) => alloc::format!("{}", f), other => other.show() },
+                    };
+                    if width > txt.len() { for _ in 0..(width - txt.len()) { out.push(' '); } }
+                    out.push_str(&txt);
+                    i = j + 1;
+                    continue;
+                }
+                _ => { out.push('%'); i += 1; continue; }
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
 pub(crate) fn format_template(fmt: &str, args: &SVal) -> String {
     let items: alloc::vec::Vec<SVal> = match args { SVal::List(v) => v.clone(), other => alloc::vec![other.clone()] };
     let mut out = String::new();

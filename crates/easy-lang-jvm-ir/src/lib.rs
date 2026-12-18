@@ -172,6 +172,15 @@ pub enum JOp {
     IAdd, ISub, IMul, IDiv, IRem, IAnd, IOr, IShl, IShr, INeg,
     /// `ireturn` / `dreturn` — return an int32 / double.
     IReturn, DReturn,
+    /// `instanceof <class>` — push 1/0 int whether the reference on top is of the given type.
+    InstanceOf(String),
+    /// Branch if the reference on top of stack is null / non-null.
+    IfNull(String),
+    IfNonNull(String),
+    /// `d2i` / `i2d` — double <-> int conversion (runtime marshal helpers).
+    D2I, I2D,
+    /// `freturn` — return a float (unused for now, keeps the enum complete).
+    FReturn,
 }
 
 /// A method in the JVM-target IR.
@@ -353,6 +362,12 @@ fn jasmin_op(op: &JOp) -> String {
         JOp::INeg => "ineg".to_string(),
         JOp::IReturn => "ireturn".to_string(),
         JOp::DReturn => "dreturn".to_string(),
+        JOp::InstanceOf(c) => format!("instanceof {c}"),
+        JOp::IfNull(l) => format!("ifnull {l}"),
+        JOp::IfNonNull(l) => format!("ifnonnull {l}"),
+        JOp::D2I => "d2i".to_string(),
+        JOp::I2D => "i2d".to_string(),
+        JOp::FReturn => "freturn".to_string(),
         JOp::ConstInt(v) => {
             if *v == 0 { "iconst_0".to_string() }
             else if *v == 1 { "iconst_1".to_string() }

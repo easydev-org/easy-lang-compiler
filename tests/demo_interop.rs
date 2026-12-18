@@ -231,3 +231,91 @@ fn wasm_cimo_and_host_imports_call_each_other() {
     assert!(o.status.success(), "node wasm import: {}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(out_lines(&o).join(","), "42", "cimo calling a host wasm import");
 }
+
+// ---------------------------------------------------------------------------------------------
+// String marshalling across the boundary: host string -> handle -> our exported function -> len.
+// ---------------------------------------------------------------------------------------------
+#[test]
+fn string_marshalling_on_jvm_clr_js() {
+    // JVM
+    if have("jasmin") && have("javac") && have("java") {
+        if let Some(l) = load("jamo", "java") {
+            let src = "export int greet(string name) { return len(name); }\nint main() { print(greet(\"abcd\")); return 0; }";
+            let p = l.lower_ssa(src).expect("jamo lower");
+            let dir = tmpdir("jvm_str");
+            let bytes = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Jvm).expect("jvm compile");
+            std::fs::write(format!("{dir}/EasyProgram.j"), &bytes).unwrap();
+            let c = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&dir).output().unwrap();
+            assert!(c.status.success(), "jasmin: {}", String::from_utf8_lossy(&c.stderr));
+            std::fs::write(format!("{dir}/Host.java"),
+                "public class Host { public static void main(String[] a){ System.out.println(EasyProgram.greet(EasyProgram.__hoststr_new(\"hello\"))); } }").unwrap();
+            let c = std::process::Command::new("javac").arg("-cp").arg(&dir).arg("-d").arg(&dir).arg(format!("{dir}/Host.java")).output().unwrap();
+            assert!(c.status.success(), "javac: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("Host").output().unwrap();
+            assert_eq!(out_lines(&o).join(","), "5", "Java string marshalling");
+        }
+    }
+    // CLR
+    if have("ilasm") && have("mono") && have("mcs") {
+        if let Some(l) = load("chamo", "cs") {
+            let src = "export int greet(string name) { return name.Length; }\nclass M { static void Main() { System.Console.WriteLine(greet(\"abcd\")); } }";
+            let p = l.lower_ssa(src).expect("chamo lower");
+            let dir = tmpdir("clr_str");
+            let il = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Clr).expect("clr compile");
+            std::fs::write(format!("{dir}/EasyProgram.il"), &il).unwrap();
+            std::fs::write(format!("{dir}/Host.cs"),
+                "class Host { static void Main(){ System.Console.WriteLine(EasyProgram.greet(EasyProgram.__hoststr_new(\"hello\"))); } }").unwrap();
+            let c = std::process::Command::new("ilasm").arg(format!("/output={dir}/EasyProgram.exe")).arg(format!("{dir}/EasyProgram.il")).output().unwrap();
+            assert!(c.status.success(), "ilasm: {}", String::from_utf8_lossy(&c.stdout));
+            let c = std::process::Command::new("mcs").arg(format!("-r:{dir}/EasyProgram.exe")).arg(format!("-out:{dir}/Host.exe")).arg(format!("{dir}/Host.cs")).output().unwrap();
+            assert!(c.status.success(), "mcs: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("mono").arg(format!("{dir}/Host.exe")).output().unwrap();
+            assert_eq!(out_lines(&o).join(","), "5", "C# string marshalling");
+        }
+    }
+    // JS
+    if have("node") {
+        if let Some(l) = load("jsomo", "js") {
+            let src = "export function greet(name) { return name.length; }\nfunction main() { console.log(greet(\"abcd\")); }";
+            let p = l.lower_ssa(src).expect("jsomo lower");
+            let dir = tmpdir("js_str");
+            let js = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Js).expect("js compile");
+            std::fs::write(format!("{dir}/gen.js"), &js).unwrap();
+            std::fs::write(format!("{dir}/host.js"),
+                "const m = require(process.argv[2]); console.log(m.greet(m.__hoststr_new('hello')));").unwrap();
+            let o = std::process::Command::new("node").arg(format!("{dir}/host.js")).arg(format!("{dir}/gen.js")).output().unwrap();
+            assert_eq!(out_lines(&o).join(","), "5", "Node string marshalling");
+        }
+    }
+}
+
+// Runtime-created strings beyond the 1024-entry string table must stay correct (JVM/CLR grow).
+#[test]
+fn jvm_clr_string_table_grows() {
+    if have("jasmin") && have("java") {
+        if let Some(l) = load("jamo", "java") {
+            let src = "int main(){ int i=0; string s=\"x\"; while(i<1200){ s = s + \"y\"; i=i+1; } print(len(s)); return 0; }";
+            let p = l.lower_ssa(src).expect("lower");
+            let dir = tmpdir("jvm_grow");
+            let bytes = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Jvm).expect("compile");
+            std::fs::write(format!("{dir}/EasyProgram.j"), &bytes).unwrap();
+            let c = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&dir).output().unwrap();
+            assert!(c.status.success(), "jasmin: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("EasyProgram").output().unwrap();
+            assert_eq!(out_lines(&o).join(","), "1201", "JVM strtab growth");
+        }
+    }
+    if have("ilasm") && have("mono") {
+        if let Some(l) = load("chamo", "cs") {
+            let src = "class M { static void Main() { int i=0; string s=\"x\"; while(i<1200){ s = s + \"y\"; i=i+1; } System.Console.WriteLine(s.Length); } }";
+            let p = l.lower_ssa(src).expect("lower");
+            let dir = tmpdir("clr_grow");
+            let il = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Clr).expect("compile");
+            std::fs::write(format!("{dir}/EasyProgram.il"), &il).unwrap();
+            let c = std::process::Command::new("ilasm").arg(format!("/output={dir}/EasyProgram.exe")).arg(format!("{dir}/EasyProgram.il")).output().unwrap();
+            assert!(c.status.success(), "ilasm: {}", String::from_utf8_lossy(&c.stdout));
+            let o = std::process::Command::new("mono").arg(format!("{dir}/EasyProgram.exe")).output().unwrap();
+            assert_eq!(out_lines(&o).join(","), "1201", "CLR strtab growth");
+        }
+    }
+}

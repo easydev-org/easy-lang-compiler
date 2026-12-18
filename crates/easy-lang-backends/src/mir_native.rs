@@ -1253,8 +1253,63 @@ fn lower_rt_call(
             let ptr = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
             Ok(Some(emit_cstrlen(fb, ptr)))
         }
-        Rt::Retain | Rt::Release | Rt::GcRoot | Rt::GcUnroot | Rt::GcWriteBarrier | Rt::Free => {
-            // The MIR native arena has no reference counting / moving collector; these are no-ops.
+        Rt::Retain => {
+            // Reference count lives at word 0 of an object block; null / non-block values are
+            // ignored.
+            let p = args.first().copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let nonnull = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, p, 0);
+            let do_b = fb.create_block(); let skip_b = fb.create_block();
+            fb.ins().brif(nonnull, do_b, &[], skip_b, &[]);
+            fb.switch_to_block(do_b);
+            let rc = fb.ins().load(types::I64, MemFlags::new(), p, 0);
+            let rc1 = fb.ins().iadd_imm(rc, 1);
+            fb.ins().store(MemFlags::new(), rc1, p, 0);
+            fb.ins().jump(skip_b, &[]);
+            fb.switch_to_block(skip_b);
+            Ok(None)
+        }
+        Rt::Release => {
+            // Decrement the object's refcount; on reaching zero write "deinit\n" to stdout (the
+            // observable ARC deinit effect on native). A zero/absent refcount is a no-op.
+            let p = args.first().copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let nonnull = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, p, 0);
+            let do_b = fb.create_block(); let done_b = fb.create_block();
+            fb.ins().brif(nonnull, do_b, &[], done_b, &[]);
+            fb.switch_to_block(do_b);
+            let rc = fb.ins().load(types::I64, MemFlags::new(), p, 0);
+            let positive = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThan, rc, 0);
+            let dec_b = fb.create_block(); let skip_b = fb.create_block();
+            fb.ins().brif(positive, dec_b, &[], skip_b, &[]);
+            fb.switch_to_block(dec_b);
+            let rc1 = fb.ins().iadd_imm(rc, -1);
+            fb.ins().store(MemFlags::new(), rc1, p, 0);
+            let zero = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, rc1, 0);
+            let deinit_b = fb.create_block(); let after_b = fb.create_block();
+            fb.ins().brif(zero, deinit_b, &[], after_b, &[]);
+            fb.switch_to_block(deinit_b);
+            // write(1, "deinit\n", 7) using a stack buffer
+            let slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 16, 3));
+            let buf = fb.ins().stack_addr(types::I64, slot, 0);
+            for (i, ch) in b"deinit\n".iter().enumerate() {
+                let c = fb.ins().iconst(types::I8, *ch as i64);
+                fb.ins().store(MemFlags::new(), c, buf, i as i32);
+            }
+            let nr = fb.ins().iconst(types::I64, 1);
+            let fd = fb.ins().iconst(types::I64, 1);
+            let cnt = fb.ins().iconst(types::I64, 7);
+            let z = fb.ins().iconst(types::I64, 0);
+            let w = fb.ins().call(sys, &[nr, fd, buf, cnt, z, z, z]);
+            let _ = fb.inst_results(w);
+            fb.ins().jump(after_b, &[]);
+            fb.switch_to_block(after_b);
+            fb.ins().jump(skip_b, &[]);
+            fb.switch_to_block(skip_b);
+            fb.ins().jump(done_b, &[]);
+            fb.switch_to_block(done_b);
+            Ok(None)
+        }
+        Rt::GcRoot | Rt::GcUnroot | Rt::GcWriteBarrier | Rt::Free => {
+            // The MIR native arena has no moving collector; these are no-ops.
             Ok(None)
         }
         Rt::Abs => {

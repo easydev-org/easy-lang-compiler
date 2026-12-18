@@ -890,10 +890,15 @@ fn lower_inst(
             out.push(MInst::Cast { dst, from: MTy::Ptr, to: MTy::I64, src: base });
         }
         I::NewObj(r, fs) => {
+            // Object layout: [refcount @0][reserved @8][field_i @(16 + i*8)...]. A fresh object
+            // starts with a strong refcount of 1 (released by ObjRelease -> deinit marker).
             let n = (fields.len().max(fs.len()) + 2).max(1) as i64;
             let size = const_i64(func, out, n * 8);
             let raw = func.new_reg(MTy::I64);
             out.push(MInst::Call { dst: Some(raw), callee: Callee::Runtime(Rt::Alloc), args: alloc::vec![size] });
+            let ptr = handle_to_ptr(func, out, raw);
+            let one = const_i64(func, out, 1);
+            out.push(MInst::Store { ty: MTy::I64, addr: ptr, val: one });
             let dst = dst_reg(func, *r, MTy::I64);
             out.push(MInst::Copy { dst, src: raw });
         }

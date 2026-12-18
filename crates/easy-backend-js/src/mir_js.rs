@@ -202,7 +202,20 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
         MInst::Bin { dst, op, ty, a, b } => {
             let opstr = i32op(*op);
             let t32 = is32(*dst);
-            if t32 && matches!(op, MBin::Mul) {
+            // Division / remainder by zero is DEFINED as 0 on every AOT target (the interpreter
+            // reports an error); JS would otherwise produce NaN / Infinity.
+            if matches!(op, MBin::DivS | MBin::DivU | MBin::RemS | MBin::RemU) {
+                if t32 {
+                    out.push_str(&format!(
+                        "      r{} = (r{} === 0) ? 0 : ((r{} {} r{}) | 0);\n", dst, b, a, opstr, b
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "      r{} = (r{} === 0) ? 0 : (r{} {} r{});\n", dst, b, a, opstr, b
+                    ));
+                }
+                let _ = ty;
+            } else if t32 && matches!(op, MBin::Mul) {
                 // int32 multiply needs Math.imul: the plain JS product can exceed f64's 53-bit
                 // exact range and lose low bits (wrong for large i32 operands).
                 out.push_str(&format!("      r{} = Math.imul(r{}, r{});\n", dst, a, b));

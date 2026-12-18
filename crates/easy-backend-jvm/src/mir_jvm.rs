@@ -630,6 +630,36 @@ fn lower_inst(
         }
         MInst::Bin { dst, op, ty, a, b } => {
             let t = cty(*ty);
+            // Division/remainder by zero is DEFINED as 0 on every AOT target (matching native and
+            // the JS/wasm lowering); JVM would otherwise throw ArithmeticException.
+            if matches!(op, MBin::DivS | MBin::DivU | MBin::RemS | MBin::RemU) && !matches!(t, MTy::F64 | MTy::F32) {
+                let zn = fresh(); let done = fresh();
+                if matches!(t, MTy::I32 | MTy::I8 | MTy::I16) {
+                    code.push(JOp::ILoad(sl(*b)));
+                    code.push(JOp::IfNe(zn.clone()));
+                    code.push(JOp::IConst0);
+                    code.push(JOp::IStore(sl(*dst)));
+                    code.push(JOp::Goto(done.clone()));
+                    code.push(JOp::Label(zn.clone()));
+                    code.push(JOp::ILoad(sl(*a))); code.push(JOp::ILoad(sl(*b)));
+                    code.push(if matches!(op, MBin::DivS | MBin::DivU) { JOp::IDiv } else { JOp::IRem });
+                    code.push(JOp::IStore(sl(*dst)));
+                    code.push(JOp::Label(done));
+                } else {
+                    code.push(JOp::Load(sl(*b)));
+                    code.push(JOp::Const(0)); code.push(JOp::LCmp);
+                    code.push(JOp::IfNe(zn.clone()));
+                    code.push(JOp::Const(0));
+                    code.push(JOp::Store(sl(*dst)));
+                    code.push(JOp::Goto(done.clone()));
+                    code.push(JOp::Label(zn.clone()));
+                    code.push(JOp::Load(sl(*a))); code.push(JOp::Load(sl(*b)));
+                    code.push(if matches!(op, MBin::DivS | MBin::DivU) { JOp::LDiv } else { JOp::LRem });
+                    code.push(JOp::Store(sl(*dst)));
+                    code.push(JOp::Label(done));
+                }
+                return Ok(());
+            }
             match t {
                 MTy::I32 | MTy::I8 | MTy::I16 => {
                     code.push(JOp::ILoad(sl(*a))); code.push(JOp::ILoad(sl(*b)));

@@ -480,6 +480,37 @@ fn lower_inst(
         }
         MInst::Bin { dst, op, ty, a, b } => {
             let tw = w(*dst);
+            // Division/remainder by zero is DEFINED as 0 on every AOT target; CIL `div`/`rem`
+            // would throw DivideByZeroException.
+            if matches!(op, MBin::DivS | MBin::DivU | MBin::RemS | MBin::RemU) && tw != W::F {
+                let z = fresh(); let done = fresh();
+                if tw == W::I32 {
+                    code.push(CilOp::Ldloc(lname(*b)));
+                    code.push(CilOp::Brtrue(z.clone()));
+                    code.push(CilOp::LdcI4(0));
+                    code.push(CilOp::Stloc(lname(*dst)));
+                    code.push(CilOp::Br(done.clone()));
+                    code.push(CilOp::Label(z.clone()));
+                } else {
+                    code.push(CilOp::Ldloc(lname(*b)));
+                    code.push(CilOp::LdcI8(0));
+                    code.push(CilOp::Ceq);
+                    code.push(CilOp::Brfalse(z.clone()));
+                    code.push(CilOp::LdcI8(0));
+                    code.push(CilOp::Stloc(lname(*dst)));
+                    code.push(CilOp::Br(done.clone()));
+                    code.push(CilOp::Label(z.clone()));
+                }
+                code.push(CilOp::Ldloc(lname(*a)));
+                code.push(CilOp::Ldloc(lname(*b)));
+                code.push(match op {
+                    MBin::DivS | MBin::DivU => CilOp::Div,
+                    _ => CilOp::Rem,
+                });
+                code.push(CilOp::Stloc(lname(*dst)));
+                code.push(CilOp::Label(done.clone()));
+                return Ok(());
+            }
             code.push(CilOp::Ldloc(lname(*a)));
             code.push(CilOp::Ldloc(lname(*b)));
             if tw == W::F {

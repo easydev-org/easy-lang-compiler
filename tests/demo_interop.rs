@@ -506,3 +506,32 @@ fn record_marshalling_on_js_and_class_fields() {
     assert!(o.status.success(), "node: {}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(out_lines(&o), vec!["42", "x,y 10,32 1-2"], "Node record marshalling");
 }
+
+// ---------------------------------------------------------------------------------------------
+// WASM host list marshalling: host writes [u32 n][i64 values] into linear memory, calls
+// `__hostlist_new` to get a list handle, passes it to exported functions, and reads back via
+// `__hostlist`. Also exercises exported struct/record functions.
+// ---------------------------------------------------------------------------------------------
+#[test]
+fn wasm_cimo_host_list_marshalling() {
+    if !have("node") { return; }
+    let Some(l) = load("cimo", "ci") else { return; };
+    let src = "struct P { int x; int y; };\nexport int px() { struct P p; p.x = 3; p.y = 39; return p.x + p.y; }\nexport int sum(int[] xs) { int s=0; int i=0; while(i<len(xs)){ s=s+xs[i]; i=i+1; } return s; }\nint main() { print(px()); return 0; }";
+    let p = l.lower_ssa(src).expect("cimo lower");
+    let dir = tmpdir("wasm_hostlist");
+    let wasm = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Wasm).expect("wasm compile");
+    std::fs::write(format!("{dir}/gen.wasm"), &wasm).unwrap();
+    std::fs::write(format!("{dir}/host.js"), r#"
+const fs=require('fs');const m=new WebAssembly.Module(fs.readFileSync(process.argv[2]));
+const out=[];const i=new WebAssembly.Instance(m,{env:{print:x=>out.push(Number(x))}});
+const dv=new DataView(i.exports.memory.buffer);
+const p=0x80000; dv.setUint32(p, 3, true); dv.setBigInt64(p+4, 10n, true); dv.setBigInt64(p+12, 20n, true); dv.setBigInt64(p+20, 12n, true);
+const h=i.exports.__hostlist_new(BigInt(p));
+i.exports.main();
+const rp=Number(i.exports.__hostlist(h)); const rn=dv.getUint32(rp,true); const rv=[]; for(let k=0;k<rn;k++) rv.push(Number(dv.getBigInt64(rp+4+k*8,true)));
+console.log(out.join(','), Number(i.exports.px()), Number(i.exports.sum(h)), rn, rv.join(','));
+"#).unwrap();
+    let o = std::process::Command::new("node").arg(format!("{dir}/host.js")).arg(format!("{dir}/gen.wasm")).output().unwrap();
+    assert!(o.status.success(), "node wasm hostlist: {}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(out_lines(&o).join(","), "42 42 42 3 10,20,12", "wasm host list marshalling");
+}

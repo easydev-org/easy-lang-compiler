@@ -29,7 +29,7 @@ pub fn ssa_wasm_supported(p: &Program) -> bool {
             Inst::NewAgg(..) | Inst::AggGet(..) | Inst::AggSet(..)
             | Inst::MakeThunk(..) | Inst::Force(..)
             | Inst::ArrOp(..)
-            | Inst::NewObj(..) | Inst::ObjGet(..) | Inst::ObjSet(..) | Inst::ObjRelease(..) | Inst::ObjRetain(..) | Inst::ObjRoot(..) | Inst::Schedule(..) | Inst::SendMsg(..) | Inst::RecvMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MapOp(..)
+             | Inst::ObjRoot(..) | Inst::Schedule(..) | Inst::SendMsg(..) | Inst::RecvMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MapOp(..)
             | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::GcCompact(..)
             | Inst::Syscall(..) | Inst::MemLoad(..) | Inst::MemLoadN(..) | Inst::MemStore(..) | Inst::MemStoreN(..) | Inst::MemAlloc(..) | Inst::AtomicOp(..) | Inst::FnAddr(..) | Inst::CtxSwitch(..) | Inst::VecOp(..) | Inst::StrLenBytes(..) | Inst::StrCharCount(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..))))
     })

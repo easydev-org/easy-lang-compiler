@@ -83,6 +83,26 @@ fn div_and_mod_by_zero_is_zero_on_every_aot_target() {
     }
 }
 
+// Same list-OOB program on every target with a runnable toolchain: OOB read is guarded to 0,
+// OOB write is a no-op, in-range read/write still work. (The interpreter rejects OOB, as
+// documented in the spec; the AOT targets define it.)
+#[test]
+fn out_of_range_list_ops_are_guarded_on_jvm_clr_js() {
+    if !have("node") || !have("jasmin") || !have("java") || !have("ilasm") || !have("mono") {
+        eprintln!("skip demo_ub list guard: toolchain missing"); return;
+    }
+    let Some(l) = load("cimo", "ci") else { return; };
+    // List write past the end EXTENDS the list with zero-filled slots (the uniform rtlib contract,
+    // matching the interpreter); reading past the end yields 0.
+    let src = "int main() { int[] a = [10, 20]; a[5] = 99; print(a[5]); print(a[3]); print(a[1]); print(len(a)); print(a[9]); return 0; }";
+    let p = l.lower_ssa(src).expect("lower");
+    for out in [Output::Js, Output::Jvm, Output::Clr] {
+        let bytes = easy_lang_frontends::compile_to_for_language(&l, &p, out).expect("compile");
+        let got = run_target(out, &bytes, "ubw").unwrap_or_else(|| panic!("{out:?} failed to run"));
+        assert_eq!(got, vec!["99", "0", "20", "6", "0"], "list OOB write/read guard on {out:?}: got {got:?}");
+    }
+}
+
 #[test]
 fn out_of_range_list_index_is_guarded() {
     if !have("node") { eprintln!("skip demo_ub: node missing"); return; }

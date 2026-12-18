@@ -374,9 +374,12 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
                 ));
             }
             Callee::Runtime(Rt::LenDyn) => {
+                // Dynamic length: string handle (>= 0x40000000) -> codepoint length; JS array ->
+                // length; arena collection block pointer (>= 0x100000) -> first i64 word = length;
+                // anything else -> 0.
                 out.push_str(&format!(
-                    "      r{} = (typeof r{} === 'number' && r{} >= 0x40000000) ? [...__str(r{})].length : (Array.isArray(r{}) ? r{}.length : (r{} | 0));\n",
-                    dst.unwrap_or(0), args[0], args[0], args[0], args[0], args[0], args[0]
+                    "      {{ const __v = r{}; r{} = (typeof __v === 'number' && __v >= 0x40000000) ? [...__str(__v)].length : Array.isArray(__v) ? __v.length : (typeof __v === 'number' && __v >= 0x100000 && (__v >> 3) < __arena.length) ? __arena[__v >> 3] : 0; }}\n",
+                    args[0], dst.unwrap_or(0)
                 ));
             }
             Callee::Runtime(Rt::ValToStr) => {

@@ -777,3 +777,42 @@ fn komo_damo_classes_defaults_consts() {
         }
     }
 }
+
+/// jamo/chamo common stdlib idioms: Collections.sort / Arrays.asList / String.join / int+string
+/// concatenation, C# `$"..."` interpolation, `int.Parse`, auto-properties, `String.Join`,
+/// `List.Sort`, LINQ Where, and dictionary enumeration (foreach kv.Key/kv.Value).
+#[test]
+fn jamo_chamo_common_stdlib_idioms() {
+    if let Some(l) = load("jamo", "java") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("Collections.sort", "import java.util.*; class P { static void main() { List<Integer> xs = new ArrayList<>(); xs.add(3); xs.add(1); Collections.sort(xs); System.out.println(xs.size()); System.out.println(xs.get(0)); } }", "2\n1"),
+            ("int+string", "class P { static void main() { String s = 42 + \"\"; System.out.println(s); } }", "42"),
+            ("Arrays.asList", "import java.util.*; class P { static void main() { List<Integer> xs = Arrays.asList(1,2,3); System.out.println(xs.size()); } }", "3"),
+            ("String.join", "class P { static void main() { System.out.println(String.join(\",\", \"a\", \"b\")); } }", "a,b"),
+            ("map keySet loop", "import java.util.*; class P { static void main() { Map<String,Integer> m = new HashMap<>(); m.put(\"a\", 1); m.put(\"b\", 2); for (String k : m.keySet()) { System.out.println(k); } } }", "a\nb"),
+            ("list loop", "import java.util.*; class P { static void main() { List<Integer> xs = new ArrayList<>(); xs.add(1); xs.add(2); for (int x : xs) { System.out.println(x); } } }", "1\n2"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "jamo {tag}");
+        }
+    }
+    if let Some(l) = load("chamo", "cs") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("interp", "using System; class P { static void Main() { int x = 42; Console.WriteLine($\"v={x}\"); } }", "v=42"),
+            ("int.Parse", "using System; class P { static void Main() { Console.WriteLine(int.Parse(\"41\") + 1); } }", "42"),
+            ("auto-prop", "using System; class P { int X { get; set; } static void Main() { var p = new P(); p.X = 42; Console.WriteLine(p.X); } }", "42"),
+            ("String.Join", "using System; class P { static void Main() { Console.WriteLine(String.Join(\",\", \"a\", \"b\")); } }", "a,b"),
+            ("List.Sort", "using System; using System.Collections.Generic; class P { static void Main() { var xs = new List<int>(); xs.Add(3); xs.Add(1); xs.Sort(); Console.WriteLine(xs.Count); Console.WriteLine(xs[0]); } }", "2\n1"),
+            ("LINQ Where", "using System; using System.Linq; using System.Collections.Generic; class P { static void Main() { var xs = new List<int>(); xs.Add(1); xs.Add(2); xs.Add(3); Console.WriteLine(xs.Where(x => x > 1).Count()); } }", "2"),
+            ("dict foreach", "using System; using System.Collections.Generic; class P { static void Main() { var m = new Dictionary<string,int>(); m[\"a\"] = 1; m[\"b\"] = 2; foreach (var kv in m) { Console.WriteLine(kv.Key); Console.WriteLine(kv.Value); } } }", "a\n1\nb\n2"),
+            ("substring", "using System; class P { static void Main() { string s = \"abc\"; Console.WriteLine(s.ToUpper()); Console.WriteLine(s.Substring(1)); } }", "ABC\nbc"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("chamo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("chamo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "chamo {tag}");
+        }
+    }
+}

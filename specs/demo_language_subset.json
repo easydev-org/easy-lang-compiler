@@ -182,7 +182,8 @@
         "method references (P::sq, Integer::intValue)",
         "Stream pipelines (stream().filter().map().mapToInt().sum())",
         "anonymous classes (new F() { public int apply(int x) { ... } })",
-        "text blocks (\"\"\" ... \"\"\")"
+        "text blocks (\"\"\" ... \"\"\")",
+        "Collections.sort / Arrays.asList / String.join; int+string concatenation; keySet/list for-each loops"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -218,7 +219,8 @@
         "properties get/set (basic)",
         "properties get/set (Type Name { get {} set {} })",
         "String.Format / StringBuilder / Dictionary methods / Array.Sort (hosted ext/clr calls to real .NET on CLR)",
-        "LINQ operator methods Where/Select (+ Sum) on collections"
+        "LINQ operator methods Where/Select (+ Sum) on collections",
+        "$\"..{x}..\" string interpolation; int.Parse; auto-properties `int X { get; set; }`; String.Join; List.Sort; LINQ Where; dictionary foreach Key/Value"
       ],
       "unsupported": [
         "generic constraints / type-parameterized user types",

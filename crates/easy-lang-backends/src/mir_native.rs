@@ -1594,30 +1594,51 @@ fn emit_format_i64(fb: &mut FunctionBuilder, v: ir::Value, out: ir::Value) -> ir
 
 /// parse an i64 decimal from a NUL-terminated string (0 on invalid/empty).
 fn emit_parse_i64(fb: &mut FunctionBuilder, s: ir::Value) -> ir::Value {
+    // Strict decimal parse: optional leading '-', one or more digits, and the terminator must be
+    // the NUL byte; anything else yields 0 (matching the interpreter's strict `.to_int()`).
     let zero = fb.ins().iconst(types::I64, 0);
     let ten = fb.ins().iconst(types::I64, 10);
+    let one = fb.ins().iconst(types::I64, 1);
+    // sign
+    let c0 = fb.ins().load(types::I8, MemFlags::new(), s, 0);
+    let is_neg = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, c0, 45);
+    let s1 = fb.ins().iadd_imm(s, 1);
+    let start = fb.ins().select(is_neg, s1, s);
     let head = fb.create_block();
     let done = fb.create_block();
     fb.append_block_param(head, types::I64);
     fb.append_block_param(head, types::I64);
+    fb.append_block_param(head, types::I64);
     fb.append_block_param(done, types::I64);
-    fb.ins().jump(head, &[s, zero]);
+    fb.ins().jump(head, &[start, zero, zero]);
     fb.switch_to_block(head);
     let p = fb.block_params(head)[0];
     let acc = fb.block_params(head)[1];
+    let cnt = fb.block_params(head)[2];
     let ch = fb.ins().load(types::I8, MemFlags::new(), p, 0);
     let ch64 = fb.ins().uextend(types::I64, ch);
-    let is_digit = fb.ins().icmp_imm(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, ch64, 48);
-    let is_digit2 = fb.ins().icmp_imm(ir::condcodes::IntCC::UnsignedLessThanOrEqual, ch64, 57);
-    let ok = fb.ins().band(is_digit, is_digit2);
+    let ge48 = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThanOrEqual, ch64, 48);
+    let le57 = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedLessThanOrEqual, ch64, 57);
+    let ok = fb.ins().band(ge48, le57);
     let body = fb.create_block();
-    fb.ins().brif(ok, body, &[], done, &[acc]);
+    let chk_end = fb.create_block();
+    fb.ins().brif(ok, body, &[], chk_end, &[]);
     fb.switch_to_block(body);
     let d = fb.ins().iadd_imm(ch64, -48);
     let nacc = fb.ins().imul(acc, ten);
     let nacc2 = fb.ins().iadd(nacc, d);
+    let cnt1 = fb.ins().iadd(cnt, one);
     let p1 = fb.ins().iadd_imm(p, 1);
-    fb.ins().jump(head, &[p1, nacc2]);
+    fb.ins().jump(head, &[p1, nacc2, cnt1]);
+    fb.switch_to_block(chk_end);
+    // valid iff the terminator is NUL and at least one digit was seen
+    let is_nul = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, ch64, 0);
+    let has_digits = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, cnt, 0);
+    let valid = fb.ins().band(is_nul, has_digits);
+    let negacc = fb.ins().ineg(acc);
+    let signed = fb.ins().select(is_neg, negacc, acc);
+    let res = fb.ins().select(valid, signed, zero);
+    fb.ins().jump(done, &[res]);
     fb.switch_to_block(done);
     fb.block_params(done)[0]
 }

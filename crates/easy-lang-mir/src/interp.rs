@@ -638,7 +638,10 @@ impl Interp {
                 let n = if let Some(b) = self.strings.get(&v) { b.len() as i64 }
                     else if let Some(l) = self.lists.get(&v) { l.len() as i64 }
                     else if let Some(d) = self.dicts.get(&v) { d.len() as i64 }
-                    else { 0 };
+                    else if v >= 64 {
+                        // rtlib list/dict blocks live in the flat memory: [len/count @0]...
+                        match self.load(MTy::I64, v) { Ok(Val::Int(x)) => x, _ => 0 }
+                    } else { 0 };
                 Ok(Val::Int(n))
             }
             Rt::StrRepeat => {

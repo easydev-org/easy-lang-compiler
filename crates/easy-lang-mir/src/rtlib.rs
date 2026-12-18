@@ -1609,10 +1609,7 @@ fn dict_set_default() -> MFunc {
 fn dict_pop() -> MFunc {
     let mut b = B::new("__rt_dict_pop", &[MTy::I64, MTy::I64], MTy::I64);
     let (d, k) = (0, 1);
-    let rm = b.reg(MTy::I64);
-    b.emit(MInst::Call { dst: Some(rm), callee: Callee::Runtime(Rt::DictRemove), args: vec![d, k] });
-    // Look up before/after: DictRemove returns d; we need the removed value => scan first.
-    // Simpler: scan for the value, then remove.
+    // Scan for the value first, then remove the key and return the old value.
     let n = b.load(d, 0);
     let entries = b.load(d, 1);
     let i0 = b.c64(0);

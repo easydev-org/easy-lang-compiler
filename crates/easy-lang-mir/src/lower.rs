@@ -162,12 +162,26 @@ fn lower_func(
     // Record/struct provenance (a record value or a reference cell wrapping one), for printing.
     let ret_rec = hir::provenance::functions_returning_rec(&p_ref.funcs);
     let rec_of = hir::provenance::build_rec_slot(f, &ret_rec);
+    // String provenance: registers holding string handles (including list-of-strings elements
+    // loaded through polymorphic collection gets) so comparisons/printing dispatch at runtime.
+    let (ret_str, sp_map, ret_str_list, slp_map, slf) = hir::provenance::functions_str_ret_and_params(&p_ref.funcs);
+    let fi = p_ref.funcs.iter().position(|g| core::ptr::eq(g, f)).unwrap_or(0) as u16;
+    let my_sp = sp_map.get(&fi).cloned().unwrap_or_default();
+    let my_slp = slp_map.get(&fi).cloned().unwrap_or_default();
+    let mut sl_set: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
+    let mut str_set: alloc::collections::BTreeSet<u32> = alloc::collections::BTreeSet::new();
+    for _ in 0..8 {
+        let ss = hir::provenance::str_regs_p(f, &ret_str, &sl_set, &alloc::collections::BTreeMap::new(), &my_sp, true);
+        let sl = hir::provenance::str_list_regs_pp(f, &ss, &ret_str_list, &my_slp, &slf);
+        if ss == str_set && sl == sl_set { break; }
+        str_set = ss; sl_set = sl;
+    }
     let mut blocks: Vec<MBlock> = Vec::with_capacity(f.blocks.len());
     for b in &f.blocks {
         let params: Vec<VReg> = b.params.iter().map(|&r| r as VReg).collect();
         let mut out: Vec<MInst> = Vec::new();
         for ins in &b.insts {
-            lower_inst(&mut func, globals, fields, &mut out, ins, f, sigs, &closures, fnames, gen_twins, list_set, &rec_of)?;
+            lower_inst(&mut func, globals, fields, &mut out, ins, f, sigs, &closures, fnames, gen_twins, list_set, &rec_of, &str_set)?;
         }
         // Lower the terminator, emitting any coercion instructions its operands need (block
         // parameters have fixed MIR types; HIR edges may pass a different integer width).
@@ -369,6 +383,7 @@ fn lower_inst(
     gen_twins: &alloc::collections::BTreeMap<u16, u16>,
     list_set: &alloc::collections::BTreeSet<hir::Reg>,
     rec_of: &alloc::collections::BTreeMap<u32, (Vec<String>, bool)>,
+    str_set: &alloc::collections::BTreeSet<u32>,
 ) -> Result<(), String> {
     use hir::Inst as I;
     let ty_of = |r: hir::Reg, func: &MFunc| func.ty_of(r as VReg).unwrap_or(MTy::I64);
@@ -510,8 +525,8 @@ fn lower_inst(
             // holding a string handle); a comparison between plain I64 values stays an integer
             // compare, keeping every target's fast path (and avoiding a runtime call per loop
             // condition).
-            let a_dyn = matches!(f.types.get(*a as usize), Some(hir::Ty::Unit));
-            let b_dyn = matches!(f.types.get(*b as usize), Some(hir::Ty::Unit));
+            let a_dyn = matches!(f.types.get(*a as usize), Some(hir::Ty::Unit)) || str_set.contains(&(*a as u32));
+            let b_dyn = matches!(f.types.get(*b as usize), Some(hir::Ty::Unit)) || str_set.contains(&(*b as u32));
             if op.is_compare() && (a_dyn || b_dyn) {
                 let av = as_i64(func, out, *a);
                 let bv = as_i64(func, out, *b);
@@ -1523,12 +1538,19 @@ fn lower_collop(
             out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::DictRemove), args: alloc::vec![dd, k] });
         }
         C::Len => {
-            // `Len` is polymorphic over strings, lists and dicts. A string handle is a raw pointer
-            // (not a list header), and collection elements may be strings too; LenDyn dispatches
-            // on the value's runtime shape.
+            // `Len` is polymorphic over strings, lists and dicts. A statically-Str operand uses the
+            // string byte length; a dynamically-typed (Unit) operand uses LenDyn (runtime shape
+            // dispatch: string pointer / collection block); list/dict registers use ListLen (the
+            // rtlib helper checks the collection tag at runtime).
+            let ty = f.types.get(args[0] as usize).copied();
             let c = a64(func, out, args[0]);
             let d = a64(func, out, r);
-            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::LenDyn), args: alloc::vec![c] });
+            let rt = match ty {
+                Some(hir::Ty::Str) => Rt::StrLenBytes,
+                Some(hir::Ty::Unit) => Rt::LenDyn,
+                _ => Rt::ListLen,
+            };
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(rt), args: alloc::vec![c] });
         }
         C::Slice => {
             let s = a64(func, out, args[0]);
@@ -1779,9 +1801,14 @@ fn lower_builtin(
             store_into(func, out, r, __t, MTy::I64);
         }
         B::Str => {
+            let arg_ty = f.types.get(args[0] as usize).copied();
             let v = a64(func, out, args[0]);
             let __t = func.new_reg(MTy::I64);
-            out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::IntToStr), args: alloc::vec![v] });
+            match arg_ty {
+                Some(hir::Ty::Str) => out.push(MInst::Copy { dst: __t, src: v }),
+                Some(hir::Ty::Unit) | None => out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::ValToStr), args: alloc::vec![v] }),
+                _ => out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::IntToStr), args: alloc::vec![v] }),
+            }
             store_into(func, out, r, __t, MTy::I64);
         }
         B::StrToInt => {

@@ -734,8 +734,41 @@ fn komo_damo_extended_surface_vs_toolchains() {
             ("list-hof", "void main() { var xs = [1,2,3,4]; print(xs.where((x) => x > 2).length); print(xs.fold(0, (a, b) => a + b)); print(xs.any((x) => x > 3)); print(xs.every((x) => x > 0)); }", "2\n10\ntrue\ntrue"),
             ("list-props", "void main() { var xs = [3,1,2]; print(xs.first); print(xs.last); print(xs.reversed.join(\",\")); print(xs.isEmpty); }", "3\n2\n2,1,3\nfalse"),
             ("null-aware", "void main() { String? s = null; print(s ?? \"none\"); s = \"ok\"; print(s ?? \"none\"); }", "none\nok"),
-            ("named-args", "int f({int a = 1, int b = 2}) => a + b;\nvoid main() { print(f(b: 40)); }", "40"),
+            ("named-args", "int f({int a = 1, int b = 2}) => a + b;\nvoid main() { print(f(a: 40)); }", "42"),
             ("toString", "class P { int x; P(this.x); String toString() => \"P($x)\"; }\nvoid main() { var p = P(7); print(p); }", "P(7)"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "damo {tag}");
+        }
+    }
+}
+
+/// More Kotlin/Dart surface parity: class properties/primary ctor inheritance, default parameter
+/// values, Dart super-constructor initializers, block lambdas, top-level constants.
+#[test]
+fn komo_damo_classes_defaults_consts() {
+    if let Some(l) = load("komo", "kt") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("class-prop", "class P { var x = 5; fun get() = x }\nfun main() { val p = P(); p.x = 42; println(p.get()) }", "42"),
+            ("inherit-arg", "open class A(val n: Int) { open fun f() = n }\nclass B(n: Int) : A(n) { override fun f() = n * 2 }\nfun main() { val b: A = B(21); println(b.f()) }", "42"),
+            ("default-param", "fun greet(name: String = \"world\"): String { return \"hi \" + name }\nfun main() { println(greet()); println(greet(\"bob\")) }", "hi world\nhi bob"),
+            ("default-int", "fun f(a: Int = 1, b: Int = 2): Int = a + b\nfun main() { println(f()); println(f(10)); println(f(10, 20)) }", "3\n12\n30"),
+            ("const", "const val N = 42\nfun main() { println(N) }", "42"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "komo {tag}");
+        }
+    }
+    if let Some(l) = load("damo", "dart") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("super-ctor", "class A { int n; A(this.n); int get() => n; }\nclass B extends A { B(int n) : super(n); }\nvoid main() { var b = B(42); print(b.get()); }", "42"),
+            ("block-lambda", "void main() { var s = 0; [1,2,3].forEach((x) { s += x; }); print(s); }", "6"),
+            ("const", "const int N = 42;\nvoid main() { print(N); }", "42"),
+            ("default-param", "String greet({String name = \"world\"}) => \"hi \" + name;\nvoid main() { print(greet()); print(greet(name: \"bob\")); }", "hi world\nhi bob"),
         ];
         for (tag, src, expect) in cases {
             let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));

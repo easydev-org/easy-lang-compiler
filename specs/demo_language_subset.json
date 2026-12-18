@@ -399,7 +399,9 @@
         "repeat(n) { ... } and top-level const val",
         "vararg parameters, Pair(a,b).first/.second, enum values()",
         "mutable capture in lambdas (forEach/repeat updating outer locals)",
-        "StringBuilder (append/toString) for non-JVM targets"
+        "StringBuilder (append/toString) for non-JVM targets",
+        "primary-constructor classes `class P(val n: Int)` with `fun f() = expr` members and `class B(n: Int) : A(n)`",
+        "default parameter values `fun f(a: Int = 1)`"
       ],
       "unsupported": [
         "data class copy/componentN",
@@ -437,7 +439,10 @@
         "null-aware String? declarations and ?? operator",
         "named parameters and named arguments (positional order)",
         "user class toString() override used by print",
-        "map indexer m[k] / m[k]=v and containsKey"
+        "map indexer m[k] / m[k]=v and containsKey",
+        "class properties / getters, `B(n) : super(n)` initializer lists, block lambdas `(x) { ... }`",
+        "top-level `const int N = 42;`",
+        "default named parameter values"
       ],
       "unsupported": [
         "named constructor parameters",

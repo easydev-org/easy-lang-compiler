@@ -391,7 +391,15 @@
         "interfaces + override methods",
         "generic functions fun <T> id(x: T): T",
         "lists: listOf, sorted, sum, map, filter, joinToString",
-        "println/print, string concatenation, string equality"
+        "println/print, string concatenation, string equality",
+        "mapOf/mutableMapOf + k to v pairs, m[k] indexing, containsKey, size",
+        "lists: fold/any/all/count/forEach/first/last/take/reversed",
+        "string methods: uppercase/lowercase/contains/substring/trim/replace/toInt",
+        "when with `in a..b` ranges, subject-less `when { cond -> }`, multi-pattern arms and block arms",
+        "repeat(n) { ... } and top-level const val",
+        "vararg parameters, Pair(a,b).first/.second, enum values()",
+        "mutable capture in lambdas (forEach/repeat updating outer locals)",
+        "StringBuilder (append/toString) for non-JVM targets"
       ],
       "unsupported": [
         "data class copy/componentN",
@@ -422,7 +430,14 @@
         "string interpolation \"$x\" / \"${expr}\"",
         "lists [1,2,3] with .length, indexing, sort(), join(), map().toList()",
         "for-in loops, ternary, char literals, toString()",
-        "string methods toUpperCase/toLowerCase/length"
+        "string methods toUpperCase/toLowerCase/length",
+        "typed collection literals <int>[..] / <String,int>{}",
+        "list properties .first/.last/.isEmpty/.reversed and .where/.fold/.any/.every",
+        "String methods contains/startsWith/endsWith/substring/indexOf/trim/replaceAll",
+        "null-aware String? declarations and ?? operator",
+        "named parameters and named arguments (positional order)",
+        "user class toString() override used by print",
+        "map indexer m[k] / m[k]=v and containsKey"
       ],
       "unsupported": [
         "named constructor parameters",

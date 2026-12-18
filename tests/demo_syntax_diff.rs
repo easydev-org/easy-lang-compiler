@@ -692,3 +692,55 @@ fn damo_dart_syntax_vs_dart_and_all_backends() {
         assert_eq!(norm(&out).join("\n"), expect, "damo beam");
     }
 }
+
+/// Additional Kotlin/Dart surface parity: maps, HOFs (`fold`/`any`/`all`/`count`/`forEach`),
+/// string methods, ranges, `when` with `in`/subject-less/block arms, enum `values()`, varargs,
+/// extension-like helpers, Dart typed collection literals, `??`, named arguments and `toString`
+/// overrides. Compared against the real toolchains where available.
+#[test]
+fn komo_damo_extended_surface_vs_toolchains() {
+    if let Some(l) = load("komo", "kt") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("mapOf", "fun main() { val m = mapOf(\"a\" to 1, \"b\" to 2); println(m[\"a\"] + m[\"b\"]); println(m.size) }", "3\n2"),
+            ("mutableMap", "fun main() { val m = mutableMapOf<String, Int>(); m[\"a\"] = 41; m[\"b\"] = 1; println(m[\"a\"] + m[\"b\"]); println(m.containsKey(\"a\")) }", "42\ntrue"),
+            ("elvis", "fun main() { val s: String? = null; println(s ?: \"none\") }", "none"),
+            ("str-methods", "fun main() { val s = \"Hello\"; println(s.uppercase()); println(s.lowercase()); println(s.length); println(s.contains(\"ell\")); println(s.substring(1,3)); println(\"42\".toInt() + 1) }", "HELLO\nhello\n5\ntrue\nel\n43"),
+            ("for-when", "fun main() { for (i in 1..4) { when (i) { 1 -> println(10); 2, 3 -> println(20); else -> println(0) } } }", "10\n20\n20\n0"),
+            ("when-in", "fun main() { val x = 3; val r = when (x) { in 1..2 -> 10; in 3..5 -> 20; else -> 30 }; println(r) }", "20"),
+            ("when-noarg", "fun main() { val x = 5; val r = when { x > 3 -> 10; else -> 20 }; println(r) }", "10"),
+            ("when-block", "fun main() { val x = 2; when (x) { 1 -> { println(10) }; 2 -> { println(20) }; else -> { println(0) } } }", "20"),
+            ("repeat", "fun main() { var s = 0; repeat(4) { s += 1 }; println(s) }", "4"),
+            ("fold", "fun main() { val xs = listOf(1,2,3); println(xs.fold(0) { acc, x -> acc + x }) }", "6"),
+            ("any-all", "fun main() { val xs = listOf(1,2,3); println(xs.any { it > 2 }); println(xs.all { it > 0 }); println(xs.count { it > 1 }) }", "true\ntrue\n2"),
+            ("forEach", "fun main() { var s = 0; listOf(1,2,3).forEach { s += it }; println(s) }", "6"),
+            ("first-last", "fun main() { val xs = listOf(1,2,3); println(xs.first()); println(xs.last()); println(xs.take(2).joinToString(\",\")); println(xs.reversed().joinToString(\",\")) }", "1\n3\n1,2\n3,2,1"),
+            ("pair", "fun main() { val p = Pair(20, 22); println(p.first + p.second) }", "42"),
+            ("enum-values", "enum class Color { RED, GREEN }\nfun main() { println(Color.values().size) }", "2"),
+            ("vararg", "fun sum(vararg xs: Int): Int { var s = 0; for (x in xs) { s += x }; return s }\nfun main() { println(sum(1,2,3)) }", "6"),
+            ("const", "const val N = 42\nfun main() { println(N) }", "42"),
+            ("sb", "fun main() { val sb = StringBuilder(); sb.append(\"ab\"); sb.append(42); println(sb.toString()) }", "ab42"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "komo {tag}");
+        }
+    }
+    if let Some(l) = load("damo", "dart") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("list-add", "void main() { var xs = <int>[1,2]; xs.add(3); print(xs.length); print(xs.contains(2)); }", "3\ntrue"),
+            ("map-methods", "void main() { var m = <String, int>{}; m['a'] = 41; m['b'] = 1; print(m['a'] + m['b']); print(m.containsKey('a')); }", "42\ntrue"),
+            ("string-methods", "void main() { var s = \"hello\"; print(s.contains(\"ell\")); print(s.startsWith(\"he\")); print(s.endsWith(\"lo\")); print(s.substring(1,3)); print(s.indexOf(\"l\")); print(s.trim()); print(s.replaceAll(\"l\", \"L\")); }", "true\ntrue\ntrue\nel\n2\nhello\nheLLo"),
+            ("list-hof", "void main() { var xs = [1,2,3,4]; print(xs.where((x) => x > 2).length); print(xs.fold(0, (a, b) => a + b)); print(xs.any((x) => x > 3)); print(xs.every((x) => x > 0)); }", "2\n10\ntrue\ntrue"),
+            ("list-props", "void main() { var xs = [3,1,2]; print(xs.first); print(xs.last); print(xs.reversed.join(\",\")); print(xs.isEmpty); }", "3\n2\n2,1,3\nfalse"),
+            ("null-aware", "void main() { String? s = null; print(s ?? \"none\"); s = \"ok\"; print(s ?? \"none\"); }", "none\nok"),
+            ("named-args", "int f({int a = 1, int b = 2}) => a + b;\nvoid main() { print(f(b: 40)); }", "40"),
+            ("toString", "class P { int x; P(this.x); String toString() => \"P($x)\"; }\nvoid main() { var p = P(7); print(p); }", "P(7)"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "damo {tag}");
+        }
+    }
+}

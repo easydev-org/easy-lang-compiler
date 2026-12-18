@@ -22,7 +22,7 @@ fn jamo_syntax_parity() {
     assert_eq!(run("jamo", "java", "int main(){ int x=5; print(x > 3 ? 10 : 20); return 0; }"), "10");
     assert_eq!(run("jamo", "java", "int main(){ int x=2; switch(x){ case 1: print(10); break; case 2: print(20); break; default: print(0); } return 0; }"), "20");
     assert_eq!(run("jamo", "java", "int main(){ String a=\"x\"; String b=\"x\"; if (a.equals(b)) { print(1); } return 0; }"), "1");
-    assert_eq!(run("jamo", "java", "int main(){ String s=\"abc\"; print(s.length()); print(s.substring(1,2)); return 0; }"), "3,bc");
+    assert_eq!(run("jamo", "java", "int main(){ String s=\"abc\"; print(s.length()); print(s.substring(1,2)); return 0; }"), "3,b");
     assert_eq!(run("jamo", "java", "int main(){ print(Math.max(3, 5)); print(Math.abs(-4)); return 0; }"), "5,4");
     assert_eq!(run("jamo", "java", "int main(){ int x = Integer.parseInt(\"42\"); print(x + 1); return 0; }"), "43");
     // Java user generic class + invoked generic construction.

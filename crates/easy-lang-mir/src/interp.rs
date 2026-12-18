@@ -616,6 +616,25 @@ impl Interp {
                 };
                 Ok(Val::Int(match ord { core::cmp::Ordering::Less => -1, core::cmp::Ordering::Equal => 0, core::cmp::Ordering::Greater => 1 }))
             }
+            Rt::ValToStr => {
+                let v = ai(0);
+                if self.strings.contains_key(&v) { return Ok(Val::Int(v)); }
+                let text = format!("{}", v).into_bytes();
+                let h = self.new_handle(); self.strings.insert(h, text); Ok(Val::Int(h))
+            }
+            Rt::LenDyn => {
+                let v = ai(0);
+                let n = if let Some(b) = self.strings.get(&v) { b.len() as i64 }
+                    else if let Some(l) = self.lists.get(&v) { l.len() as i64 }
+                    else if let Some(d) = self.dicts.get(&v) { d.len() as i64 }
+                    else { 0 };
+                Ok(Val::Int(n))
+            }
+            Rt::StrRepeat => {
+                let s = String::from_utf8_lossy(self.strings.get(&ai(0)).map(|v| v.as_slice()).unwrap_or(&[])).to_string();
+                let n = ai(1).max(0) as usize;
+                let h = self.new_handle(); self.strings.insert(h, s.repeat(n).into_bytes()); Ok(Val::Int(h))
+            }
             Rt::StrIndex => {
                 let s = String::from_utf8_lossy(self.strings.get(&ai(0)).map(|v| v.as_slice()).unwrap_or(&[])).to_string();
                 let i = ai(1);

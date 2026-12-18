@@ -887,6 +887,19 @@ fn lower_rt_call(
             let s = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
             Ok(Some(emit_parse_i64(fb, s)))
         }
+        Rt::LenDyn => {
+            let v = args.first().copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            Ok(Some(emit_len_dyn(fb, v, data_va)))
+        }
+        Rt::StrRepeat => {
+            let a = args.first().copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let n = args.get(1).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            Ok(Some(emit_str_repeat(fb, a, n, data_va)))
+        }
+        Rt::ValToStr => {
+            let a = args.first().copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            Ok(Some(emit_val_to_str(fb, a, data_va)))
+        }
         Rt::StrCmp => {
             let a = args.first().copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
             let b = args.get(1).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
@@ -2062,11 +2075,36 @@ fn emit_list_contains(fb: &mut FunctionBuilder, l: ir::Value, v: ir::Value) -> i
 fn emit_str_split(fb: &mut FunctionBuilder, s0: ir::Value, sep: ir::Value, data_va: u64, sys: ir::FuncRef) -> ir::Value {
     // allocate result list header [len][cap][data] with data region = 8 words slots (dynamic list
     // struct built by hand; matches rtlib list layout).
+    // allocate header + data via the tracked arena allocator (Rt::Alloc) so LenDyn/PrintVal
+    // recognise the resulting list as an arena block (and PrintVal can recurse into it).
+    let nr9 = fb.ins().iconst(types::I64, 9);
+    let zero9 = fb.ins().iconst(types::I64, 0);
+    let neg9 = fb.ins().iconst(types::I64, -1);
+    let prot9 = fb.ins().iconst(types::I64, 3);
+    let mf9 = fb.ins().iconst(types::I64, 34);
     let hsz = fb.ins().iconst(types::I64, 24);
-    let list = emit_alloc_mmap(fb, sys, hsz);
+    let c1 = fb.ins().call(sys, &[nr9, zero9, hsz, prot9, mf9, neg9, zero9]);
+    let list = fb.inst_results(c1)[0];
+    let dsz = fb.ins().iconst(types::I64, 512);
+    let c2 = fb.ins().call(sys, &[nr9, zero9, dsz, prot9, mf9, neg9, zero9]);
+    let data = fb.inst_results(c2)[0];
     let cap = fb.ins().iconst(types::I64, 64);
-    let capbytes = fb.ins().iconst(types::I64, 512);
-    let data = emit_alloc_mmap(fb, sys, capbytes);
+    // record [list, list+24) in the arena range (lo/hi words in the data segment) so LenDyn and
+    // PrintVal treat it as an arena block.
+    let lo_addr = fb.ins().iconst(types::I64, data_va as i64);
+    let hi_addr = fb.ins().iadd_imm(lo_addr, 8);
+    let big = fb.ins().iconst(types::I64, i64::MAX);
+    let lo0 = fb.ins().load(types::I64, MemFlags::new(), lo_addr, 0);
+    let lo_z = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, lo0, 0);
+    let lo_base = fb.ins().select(lo_z, big, lo0);
+    let lo_lt = fb.ins().icmp(ir::condcodes::IntCC::UnsignedLessThan, list, lo_base);
+    let nlo = fb.ins().select(lo_lt, list, lo_base);
+    fb.ins().store(MemFlags::new(), nlo, lo_addr, 0);
+    let hi0 = fb.ins().load(types::I64, MemFlags::new(), hi_addr, 0);
+    let end = fb.ins().iadd_imm(list, 24);
+    let hi_gt = fb.ins().icmp(ir::condcodes::IntCC::UnsignedGreaterThan, end, hi0);
+    let nhi = fb.ins().select(hi_gt, end, hi0);
+    fb.ins().store(MemFlags::new(), nhi, hi_addr, 0);
     let z0 = fb.ins().iconst(types::I64, 0);
     fb.ins().store(MemFlags::new(), z0, list, 0);
     fb.ins().store(MemFlags::new(), cap, list, 8);
@@ -2238,7 +2276,9 @@ fn emit_alloc_mmap(fb: &mut FunctionBuilder, sys: ir::FuncRef, size: ir::Value) 
     let mflags = fb.ins().iconst(types::I64, 34);
     let nr = fb.ins().iconst(types::I64, 9);
     let c = fb.ins().call(sys, &[nr, zero, size, prot, mflags, neg1, zero]);
-    fb.inst_results(c)[0]
+    let p = fb.inst_results(c)[0];
+    let _ = p;
+    p
 }
 
 /// Key equality at runtime: strings are C-string pointers into the data segment (or arena string
@@ -2366,4 +2406,38 @@ fn emit_str_index(fb: &mut FunctionBuilder, s0: ir::Value, i: ir::Value, data_va
     let z8 = fb.ins().iconst(types::I8, 0);
     fb.ins().store(MemFlags::new(), z8, nul, 0);
     out
+}
+
+/// Dynamic length: string pointer in the data segment -> byte length; arena block: if tagged dict
+/// (-2 at +16) -> count at +0, else list/record-like -> word at +0; otherwise 0.
+fn emit_len_dyn(fb: &mut FunctionBuilder, v: ir::Value, data_va: u64) -> ir::Value {
+    let zero = fb.ins().iconst(types::I64, 0);
+    let seg_lo = fb.ins().iconst(types::I64, (data_va + 0x40) as i64);
+    let seg_hi = fb.ins().iconst(types::I64, (data_va + 32 * 1024 * 1024) as i64);
+    let sge = fb.ins().icmp(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, v, seg_lo);
+    let slt = fb.ins().icmp(ir::condcodes::IntCC::UnsignedLessThan, v, seg_hi);
+    let is_str = fb.ins().band(sge, slt);
+    let str_b = fb.create_block(); let not_str = fb.create_block(); let done = fb.create_block();
+    fb.append_block_param(done, types::I64);
+    fb.ins().brif(is_str, str_b, &[], not_str, &[]);
+    fb.switch_to_block(str_b);
+    let sl = emit_cstrlen(fb, v);
+    fb.ins().jump(done, &[sl]);
+    fb.switch_to_block(not_str);
+    let lo_addr = fb.ins().iconst(types::I64, data_va as i64);
+    let hi_addr = fb.ins().iadd_imm(lo_addr, 8);
+    let alo = fb.ins().load(types::I64, MemFlags::new(), lo_addr, 0);
+    let ahi = fb.ins().load(types::I64, MemFlags::new(), hi_addr, 0);
+    let age = fb.ins().icmp(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, v, alo);
+    let alt = fb.ins().icmp(ir::condcodes::IntCC::UnsignedLessThan, v, ahi);
+    let is_blk = fb.ins().band(age, alt);
+    let blk_b = fb.create_block(); let small_b = fb.create_block();
+    fb.ins().brif(is_blk, blk_b, &[], small_b, &[]);
+    fb.switch_to_block(blk_b);
+    let n = fb.ins().load(types::I64, MemFlags::new(), v, 0);
+    fb.ins().jump(done, &[n]);
+    fb.switch_to_block(small_b);
+    fb.ins().jump(done, &[zero]);
+    fb.switch_to_block(done);
+    fb.block_params(done)[0]
 }

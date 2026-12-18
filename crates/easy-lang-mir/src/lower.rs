@@ -417,11 +417,15 @@ fn lower_inst(
                 let to_str = |func: &mut MFunc, out: &mut Vec<MInst>, x: hir::Reg, t: Option<hir::Ty>| -> VReg {
                     let v = as_i64(func, out, x);
                     if t == Some(hir::Ty::Str) {
-                        return v;
+                        v
+                    } else {
+                        // Any non-Str operand may be an integer, a dynamically-typed string handle
+                        // (list-of-strings element) or a collection handle: ValToStr formats ints
+                        // and passes string handles through.
+                        let s = func.new_reg(MTy::I64);
+                        out.push(MInst::Call { dst: Some(s), callee: Callee::Runtime(Rt::ValToStr), args: alloc::vec![v] });
+                        s
                     }
-                    let s = func.new_reg(MTy::I64);
-                    out.push(MInst::Call { dst: Some(s), callee: Callee::Runtime(Rt::IntToStr), args: alloc::vec![v] });
-                    s
                 };
                 let av = to_str(func, out, *a, ta);
                 let bv = to_str(func, out, *b, tb);
@@ -443,6 +447,14 @@ fn lower_inst(
                         } else {
                             store_into(func, out, *r, tmp, MTy::I64);
                         }
+                        return Ok(());
+                    }
+                    hir::BinOp::Mul => {
+                        // string repetition: "ab" * 3
+                        let (sv, nv) = if ta == Some(hir::Ty::Str) { (av, bv) } else { (bv, av) };
+                        let tmp = func.new_reg(MTy::I64);
+                        out.push(MInst::Call { dst: Some(tmp), callee: Callee::Runtime(Rt::StrRepeat), args: alloc::vec![sv, nv] });
+                        store_into(func, out, *r, tmp, MTy::I64);
                         return Ok(());
                     }
                     hir::BinOp::Lt | hir::BinOp::Le | hir::BinOp::Gt | hir::BinOp::Ge => {
@@ -1477,14 +1489,12 @@ fn lower_collop(
             out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::DictRemove), args: alloc::vec![dd, k] });
         }
         C::Len => {
-            // `Len` is polymorphic over strings, lists and dicts. The operand's HIR type decides
-            // the string case (a string handle is a raw pointer, not a list header); lists and
-            // dicts share the tagged polymorphic collection layout (see rtlib's `dict_len`).
-            let is_str = matches!(f.types.get(args[0] as usize), Some(hir::Ty::Str));
+            // `Len` is polymorphic over strings, lists and dicts. A string handle is a raw pointer
+            // (not a list header), and collection elements may be strings too; LenDyn dispatches
+            // on the value's runtime shape.
             let c = a64(func, out, args[0]);
             let d = a64(func, out, r);
-            let rt = if is_str { Rt::StrLenBytes } else { Rt::ListLen };
-            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(rt), args: alloc::vec![c] });
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::LenDyn), args: alloc::vec![c] });
         }
         C::Slice => {
             let s = a64(func, out, args[0]);

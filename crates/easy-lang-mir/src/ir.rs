@@ -392,6 +392,12 @@ pub enum Rt {
     StrCmp,
     /// `(s, i) -> s` — one-character string at index i (empty if out of range).
     StrIndex,
+    /// `(v) -> s` — coerce a dynamic word to a string handle: string handles pass through,
+    /// integers are formatted in decimal.
+    ValToStr,
+    /// `(v) -> i64` — length of a dynamic value: string handles (data-segment pointers) yield
+    /// their byte length, collection/dict handles their element count, integers 0.
+    LenDyn,
 }
 
 impl Rt {
@@ -461,6 +467,7 @@ impl Rt {
             Rt::StrFind | Rt::StrLastIndex | Rt::StrStartsWith | Rt::StrEndsWith | Rt::StrCharAt | Rt::StrContains => (&[I64, I64], Some(I64)),
             Rt::StrReplace => (&[I64, I64, I64], Some(I64)),
             Rt::StrIndex => (&[I64, I64], Some(I64)),
+            Rt::ValToStr | Rt::LenDyn => (&[I64], Some(I64)),
             Rt::StrSplit | Rt::StrJoin => (&[I64, I64], Some(I64)),
             Rt::FloorDiv => (&[I64, I64], Some(I64)),
             Rt::KeyEq | Rt::KeyCmp | Rt::StrCmp => (&[I64, I64], Some(I64)),

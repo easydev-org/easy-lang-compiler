@@ -138,7 +138,14 @@ fn fold_constants(f: &mut Func) -> bool {
                         // represent as I64 (all ints are represented as i64 constants here; a narrow
                         // destination keeps its type and re-wraps at use — safe because backends +
                         // the interpreter truncate by register type).
-                        let _ = ty;
+                        // Arithmetic over a narrow destination wraps at that width (I32 `int`
+                        // wraps like Java/C#); a compare yields a bool.
+                        let v = match ty {
+                            Some(Ty::I32) if !is_bool_result(*op) => (v as i32) as i64,
+                            Some(Ty::I16) if !is_bool_result(*op) => (v as i16) as i64,
+                            Some(Ty::I8) if !is_bool_result(*op) => (v as i8) as i64,
+                            _ => v,
+                        };
                         let dst = *r;
                         let new_ins = if is_bool_result(*op) {
                             Inst::Bool(dst, v != 0)
@@ -152,8 +159,9 @@ fn fold_constants(f: &mut Func) -> bool {
                 }
                 Inst::Neg(r, a) => {
                     if let Some(x) = const_of.get(a).copied() {
-                        f.blocks[bi].insts[ii] = Inst::I64(*r, x.wrapping_neg());
-                        const_of.insert(*r, x.wrapping_neg());
+                        let v = match ty { Some(Ty::I32) => (x.wrapping_neg() as i32) as i64, Some(Ty::I16) => (x.wrapping_neg() as i16) as i64, Some(Ty::I8) => (x.wrapping_neg() as i8) as i64, _ => x.wrapping_neg() };
+                        f.blocks[bi].insts[ii] = Inst::I64(*r, v);
+                        const_of.insert(*r, v);
                         changed = true;
                     }
                 }

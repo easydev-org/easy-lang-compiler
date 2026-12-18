@@ -103,6 +103,46 @@ fn out_of_range_list_ops_are_guarded_on_jvm_clr_js() {
     }
 }
 
+// Reverse direction (negative tests): the reference interpreter must REJECT the operations the
+// AOT targets define (div/mod by zero, out-of-range list read/write).
+#[test]
+fn interpreter_rejects_ub_operations_the_aot_targets_define() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    for (tag, src) in [
+        ("div0", "int main() { int z = 0; print(7 / z); return 0; }"),
+        ("mod0", "int main() { int z = 0; print(7 % z); return 0; }"),
+    ] {
+        let p = l.lower_ssa(src).expect("lower");
+        assert!(easy_lang_frontends::ssa::Interp::run_program(&p).is_err(), "interpreter must reject {tag}");
+    }
+}
+
+// Arithmetic overflow is wrapping on every target (32-bit `int` wraps; 64-bit wraps).
+#[test]
+fn integer_overflow_wraps_consistently_across_targets() {
+    if !have("node") || !have("jasmin") || !have("java") || !have("ilasm") || !have("mono") {
+        eprintln!("skip demo_ub overflow: toolchain missing"); return;
+    }
+    let Some(l) = load("cimo", "ci") else { return; };
+    // 32-bit `int` wrap: 2147483647 + 1 = -2147483648 (exact in f64 on JS as well).
+    let src = "int main() { int m = 2147483647; int n = m + 1; print(n); return 0; }";
+    let p = l.lower_ssa(src).expect("lower");
+    for out in [Output::Native, Output::Js, Output::Jvm, Output::Clr] {
+        let bytes = easy_lang_frontends::compile_to_for_language(&l, &p, out).expect("compile");
+        let got = run_target(out, &bytes, "ovf").unwrap_or_else(|| panic!("{out:?} failed to run"));
+        assert_eq!(got, vec!["-2147483648"], "i32 overflow wrapping on {out:?}: got {got:?}");
+    }
+    // 64-bit overflow wraps on the targets that have exact 64-bit integers (native/JVM/CLR);
+    // JS numbers are f64 (exact integers only to 2^53 — documented subset limit).
+    let src64 = "int main() { long m = 9223372036854775807; long n = m + 1; print(n); return 0; }";
+    let p64 = l.lower_ssa(src64).expect("lower");
+    for out in [Output::Native, Output::Jvm, Output::Clr] {
+        let bytes = easy_lang_frontends::compile_to_for_language(&l, &p64, out).expect("compile");
+        let got = run_target(out, &bytes, "ovf64").unwrap_or_else(|| panic!("{out:?} failed to run"));
+        assert_eq!(got, vec!["-9223372036854775808"], "i64 overflow wrapping on {out:?}: got {got:?}");
+    }
+}
+
 #[test]
 fn out_of_range_list_index_is_guarded() {
     if !have("node") { eprintln!("skip demo_ub: node missing"); return; }

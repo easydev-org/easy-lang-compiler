@@ -535,3 +535,77 @@ console.log(out.join(','), Number(i.exports.px()), Number(i.exports.sum(h)), rn,
     assert!(o.status.success(), "node wasm hostlist: {}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(out_lines(&o).join(","), "42 42 42 3 10,20,12", "wasm host list marshalling");
 }
+
+// ---------------------------------------------------------------------------------------------
+// BEAM record marshalling: records are Erlang ordered lists; exported records round-trip and
+// hostrec/hostrec_new are identity helpers on the Erlang boundary.
+// ---------------------------------------------------------------------------------------------
+#[test]
+fn beam_record_marshalling() {
+    if !have("erl") { eprintln!("skip beam record interop: erl missing"); return; }
+    let Some(l) = load("eramo", "erl") else { return; };
+    let src = "-module(d).\n-record(p, {x = 1, y = 2}).\n-export([px/0, main/0]).\npx() -> R = #p{x = 10}, R#p.x + R#p.y.\nmain() -> io:format(\"~p\", [px()]).";
+    let p = l.lower_ssa(src).expect("eramo lower");
+    let dir = tmpdir("beam_rec");
+    let forms = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Beam).expect("beam compile");
+    std::fs::write(format!("{dir}/forms.txt"), &forms).unwrap();
+    let script = format!(
+        "{{ok,T}}=file:read_file(\"{dir}/forms.txt\"),{{ok,Ts,_}}=erl_scan:string(binary_to_list(T)),\
+         {{ok,F}}=erl_parse:parse_term(Ts),{{ok,easyprog,B}}=compile:forms(F,[binary,return_errors]),\
+         {{module,easyprog}}=code:load_binary(easyprog,\"x\",B),\
+         io:format(\"~p|~p|~p~n\",[easyprog:main(), easyprog:px(), easyprog:hostrec([10,2])]),halt()."
+    );
+    let o = std::process::Command::new("erl").args(["-noshell", "-eval", &script]).output().unwrap();
+    assert!(o.status.success(), "erl record: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let lines: Vec<String> = out_lines(&o).into_iter().filter(|l| !l.starts_with("Erlang") && !l.starts_with("Eshell")).collect();
+    assert!(lines.iter().any(|l| l == "12"), "beam record main output: {lines:?}");
+    assert!(lines.iter().any(|l| l == "0|12|[10,2]"), "beam record marshalling: {lines:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Native ABI: exported functions appear in the ELF `.symtab` (visible to `nm`), and a host C
+// program can mmap the ELF image and call the exported function by address (SysV ABI scalars).
+// ---------------------------------------------------------------------------------------------
+#[test]
+fn native_elf_exported_symbols_callable_by_host() {
+    if !have("nm") || !have("gcc") { eprintln!("skip native symbol interop"); return; }
+    let Some(l) = load("cimo", "ci") else { return; };
+    let src = "export int add(int a, int b) { return a + b; }\nint main() { print(add(20, 22)); return 0; }";
+    let p = l.lower_ssa(src).expect("cimo lower");
+    let dir = tmpdir("native_sym");
+    let elf = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Native).expect("native compile");
+    let elf_path = format!("{dir}/lib.elf");
+    std::fs::write(&elf_path, &elf).unwrap();
+    let o = std::process::Command::new("nm").arg(&elf_path).output().unwrap();
+    let text = String::from_utf8_lossy(&o.stdout);
+    let addr = text.lines().find_map(|l| {
+        let mut it = l.split_whitespace();
+        let a = it.next()?; let k = it.next()?; let n = it.next()?;
+        if n == "add" && k == "A" { Some(a.to_string()) } else { None }
+    }).unwrap_or_else(|| panic!("`add` symbol not found in ELF: {text}"));
+    // Host C program: map the ELF's first PT_LOAD (base vaddr = base + 0) and call `add` at the
+    // symbol address.
+    std::fs::write(format!("{dir}/host.c"), r#"
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+#include <fcntl.h>
+#include <unistd.h>
+int main(int argc, char** argv){
+  int fd = open(argv[1], O_RDONLY);
+  unsigned char h[4096];
+  if (read(fd, h, sizeof h) < 0) return 1;
+  uint64_t base = *(uint64_t*)(h + 64 + 16);
+  if (mmap((void*)base, 4096, PROT_READ|PROT_EXEC, MAP_PRIVATE|MAP_FIXED_NOREPLACE, fd, 0) == MAP_FAILED) { perror("mmap"); return 1; }
+  long (*add)(long,long) = (long(*)(long,long))strtoull(argv[2], NULL, 16);
+  printf("%ld\n", add(20, 22));
+  return 0;
+}
+"#).unwrap();
+    let c = std::process::Command::new("gcc").arg("-O0").arg(format!("{dir}/host.c")).arg("-o").arg(format!("{dir}/host")).output().unwrap();
+    assert!(c.status.success(), "gcc host: {}", String::from_utf8_lossy(&c.stderr));
+    let o = std::process::Command::new(format!("{dir}/host")).arg(&elf_path).arg(&addr).output().unwrap();
+    assert!(o.status.success(), "host run: {}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(out_lines(&o).join(","), "42", "native host calling exported ELF symbol");
+}

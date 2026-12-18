@@ -99,6 +99,17 @@ fn lower_program(p: &MProgram) -> Result<BeamModule, String> {
             exports.push((name.clone(), g.param_tys.len()));
         }
     }
+    // Record marshalling helpers (BEAM records are Erlang lists of field values).
+    if !p.exports.is_empty() {
+        for (hn, ar) in [("hostrec", 1usize), ("hostrec_new", 1usize), ("hostlist", 1usize), ("hostlist_new", 1usize), ("hoststr", 1usize), ("hoststr_new", 1usize)] {
+            if !funcs.iter().any(|f| f.name == hn) {
+                let pv: Vec<String> = (0..ar).map(|k| format!("A{}", k)).collect();
+                funcs.push(BeamFun { name: String::from(hn), arity: ar,
+                    clauses: alloc::vec![Clause { params: pv, guards: Vec::new(), body: alloc::vec![Form::Var(String::from("A0"))] }] });
+                if !exports.iter().any(|(n, a)| n == hn && *a == ar) { exports.push((String::from(hn), ar)); }
+            }
+        }
+    }
     Ok(BeamModule {
         name: String::from("easyprog"),
         exports,
@@ -667,6 +678,11 @@ fn lower_inst(
                 let r = Form::CallRemote(String::from("erlang"), String::from("length"), alloc::vec![a]);
                 if let Some(d) = dst { val.insert(*d, r); }
             }
+            Callee::Runtime(Rt::Retain) | Callee::Runtime(Rt::Release) | Callee::Runtime(Rt::Free) | Callee::Runtime(Rt::GcRoot) | Callee::Runtime(Rt::GcUnroot) => {
+                if let Some(d) = dst { val.insert(*d, Form::Integer(0)); }
+            }
+            // Host-facing BEAM record marshalling: records are represented as ordered lists of
+            // field values; `__hostrec`/`__hostrec_new` are the identity at the Erlang boundary.
             Callee::Runtime(Rt::Syscall) | Callee::Runtime(Rt::Atomic) => {
                 if let Some(d) = dst { val.insert(*d, Form::Integer(0)); }
             }

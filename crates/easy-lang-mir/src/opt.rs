@@ -82,6 +82,21 @@ fn fold_cmp(pred: MCmp, ty: MTy, a: i64, b: i64) -> bool {
 fn fold_consts(f: &mut MFunc) -> bool {
     let mut c: BTreeMap<VReg, i64> = BTreeMap::new();
     let mut changed = false;
+    let regty: Vec<MTy> = f.regs.clone();
+    // The constant to store into `dst` after folding an instruction whose result width is `ty`:
+    // the register slot may be WIDER than the operation (e.g. an I32 add feeding an I64 slot),
+    // in which case the 32-bit result must be sign-extended to the slot width.
+    let fit = |dst: VReg, ty: MTy, v: i64| -> (MTy, i64) {
+        let out = regty.get(dst as usize).copied().unwrap_or(ty);
+        let narrowed = wrap_int(ty, v);
+        let val = match (ty, out) {
+            (MTy::I8, MTy::I64 | MTy::Ptr) => (narrowed as i8) as i64,
+            (MTy::I16, MTy::I64 | MTy::Ptr) => (narrowed as i16) as i64,
+            (MTy::I32, MTy::I64 | MTy::Ptr) => (narrowed as i32) as i64,
+            _ => wrap_int(out, narrowed),
+        };
+        (out, val)
+    };
     for b in &mut f.blocks {
         // local scan (instructions are in order; defs before uses per SSA)
         let mut i = 0;
@@ -92,8 +107,9 @@ fn fold_consts(f: &mut MFunc) -> bool {
                 MInst::Bin { dst, op, ty, a, b: bb } => {
                     if let (Some(&va), Some(&vb)) = (c.get(a), c.get(bb)) {
                         if let Some(v) = fold_bin(*op, *ty, va, vb) {
-                            b.insts[i] = MInst::Const { dst: *dst, ty: *ty, val: v };
-                            c.insert(*dst, v);
+                            let (oty, oval) = fit(*dst, *ty, v);
+                            b.insts[i] = MInst::Const { dst: *dst, ty: oty, val: oval };
+                            c.insert(*dst, oval);
                             changed = true;
                         }
                     }
@@ -102,8 +118,9 @@ fn fold_consts(f: &mut MFunc) -> bool {
                     if let Some(&va) = c.get(a) {
                         let v = match op { MUn::Neg => wrap_int(*ty, va.wrapping_neg()), MUn::Not => (va == 0) as i64 };
                         if ty.is_int() {
-                            b.insts[i] = MInst::Const { dst: *dst, ty: *ty, val: v };
-                            c.insert(*dst, v);
+                            let (oty, oval) = fit(*dst, *ty, v);
+                            b.insts[i] = MInst::Const { dst: *dst, ty: oty, val: oval };
+                            c.insert(*dst, oval);
                             changed = true;
                         }
                     }
@@ -131,8 +148,9 @@ fn fold_consts(f: &mut MFunc) -> bool {
                     if from.is_int() && to.is_int() {
                         if let Some(&v) = c.get(src) {
                             let r = wrap_int(*to, v);
-                            b.insts[i] = MInst::Const { dst: *dst, ty: *to, val: r };
-                            c.insert(*dst, r);
+                            let (oty, oval) = fit(*dst, *to, r);
+                            b.insts[i] = MInst::Const { dst: *dst, ty: oty, val: oval };
+                            c.insert(*dst, oval);
                             changed = true;
                         }
                     }

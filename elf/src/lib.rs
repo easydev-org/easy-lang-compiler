@@ -199,6 +199,65 @@ pub fn build_for_data_bytes_at(target: Target, blob: &[u8], entry_off: u64, data
     out.extend_from_slice(data_bytes);
     out
 }
+/// Like [`build_for_data_bytes_at`] but also appends an ELF `.symtab`/`.strtab` describing
+/// exported functions `(name, code_blob_offset)`, so native-toolchain tools (`nm`, `readelf -s`)
+/// can discover them. The loader ignores section headers; this is metadata for ecosystem interop.
+pub fn build_for_data_bytes_at_with_syms(target: Target, blob: &[u8], entry_off: u64, data_bytes: &[u8], data_len: u64, data_vaddr: u64, syms: &[(&str, u64)]) -> Vec<u8> {
+    let mut out = build_for_data_bytes_at(target, blob, entry_off, data_bytes, data_len, data_vaddr);
+    if syms.is_empty() { return out; }
+    let base = target.base();
+    let hdr_off = (EHDR_SIZE as u64 + 2 * PHDR_SIZE as u64) as usize;
+    let code_va = base + hdr_off as u64;
+    // section header string table: " .symtab .strtab .shstrtab "
+    let shstr: &[u8] = b"\0.symtab\0.strtab\0.shstrtab\0";
+    let off_symtab_name = 1u32;
+    let off_strtab_name = 9u32;
+    let off_shstrtab_name = 17u32;
+    // strtab: " " + each name NUL-terminated
+    let mut strtab: Vec<u8> = alloc::vec![0u8];
+    let mut name_offs: Vec<u32> = Vec::new();
+    for (n, _) in syms { name_offs.push(strtab.len() as u32); strtab.extend_from_slice(n.as_bytes()); strtab.push(0); }
+    // symtab: null entry + one STT_FUNC GLOBAL entry per symbol (24 bytes each)
+    let mut symtab: Vec<u8> = Vec::new();
+    symtab.extend_from_slice(&[0u8; 24]);
+    for (i, (_, off)) in syms.iter().enumerate() {
+        w32(&mut symtab, name_offs[i]);            // st_name
+        symtab.push(0x12);                         // st_info: STB_GLOBAL | STT_FUNC
+        symtab.push(0);                            // st_other
+        w16(&mut symtab, 1);                       // st_shndx = section 1 (the text section)
+        w64(&mut symtab, code_va + *off);          // st_value
+        w64(&mut symtab, 0);                       // st_size
+    }
+    // Align symtab to 8 bytes
+    while out.len() % 8 != 0 { out.push(0); }
+    let symtab_off = out.len(); out.extend_from_slice(&symtab);
+    let strtab_off = out.len(); out.extend_from_slice(&strtab);
+    let shstr_off = out.len(); out.extend_from_slice(shstr);
+    while out.len() % 8 != 0 { out.push(0); }
+    let shoff = out.len();
+    // section headers: null, .symtab, .strtab, .shstrtab
+    let shnum: u16 = 4;
+    // null header
+    out.extend_from_slice(&[0u8; 64]);
+    // .symtab  (sh_link=2 -> .strtab, sh_info=1 -> first global symbol index)
+    w32(&mut out, off_symtab_name); w32(&mut out, 2); w64(&mut out, 0); w64(&mut out, 0);
+    w64(&mut out, symtab_off as u64); w64(&mut out, symtab.len() as u64);
+    w32(&mut out, 2); w32(&mut out, 1); w64(&mut out, 8); w64(&mut out, 24);
+    // .strtab (type 3 = STRTAB)
+    w32(&mut out, off_strtab_name); w32(&mut out, 3); w64(&mut out, 0); w64(&mut out, 0);
+    w64(&mut out, strtab_off as u64); w64(&mut out, strtab.len() as u64);
+    w32(&mut out, 0); w32(&mut out, 0); w64(&mut out, 1); w64(&mut out, 0);
+    // .shstrtab (type 3)
+    w32(&mut out, off_shstrtab_name); w32(&mut out, 3); w64(&mut out, 0); w64(&mut out, 0);
+    w64(&mut out, shstr_off as u64); w64(&mut out, shstr.len() as u64);
+    w32(&mut out, 0); w32(&mut out, 0); w64(&mut out, 1); w64(&mut out, 0);
+    // patch e_shoff (offset 40) and e_shnum (offset 60), e_shstrndx (offset 62)
+    out[40..48].copy_from_slice(&(shoff as u64).to_le_bytes());
+    out[60..62].copy_from_slice(&shnum.to_le_bytes());
+    out[62..64].copy_from_slice(&3u16.to_le_bytes());
+    out
+}
+
 fn code_off_align(x: usize) -> usize { (x + 0xfff) & !0xfff }
 fn data_off_aligned(code_end: usize) -> u64 { (code_end as u64 + 0xfff) & !0xfff }
 

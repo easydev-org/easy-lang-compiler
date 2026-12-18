@@ -108,7 +108,11 @@ pub fn compile_program_elf_for(p: &MProgram, target: easy_elf::Target) -> Result
     let prefix = if target == easy_elf::Target::Linux { STUB as u64 } else { 0 };
     let base = target.base() + hdr + prefix;
     let data_va = target.base() + easy_elf::DATA_OFFSET;
-    let (body, blob, entry_off) = compile_program_at(p, base, data_va)?;
+    let (body, blob, entry_off, syms) = compile_program_at(p, base, data_va)?;
+    // In the Linux layout the flat code blob is `_start` STUB followed by `body`; symbol offsets
+    // are relative to `body`, so add the stub prefix to get the true virtual address.
+    let code_prefix = if target == easy_elf::Target::Linux { STUB as u64 } else { 0 };
+    let sym_refs: Vec<(&str, u64)> = syms.iter().map(|(n, o)| (n.as_str(), *o + code_prefix)).collect();
     if target == easy_elf::Target::Linux {
         let mut code = Vec::with_capacity(STUB + body.len());
         // _start: call <entry>; mov rdi, rax; mov rax, 60; syscall   (regardless of which function
@@ -123,9 +127,12 @@ pub fn compile_program_elf_for(p: &MProgram, target: easy_elf::Target) -> Result
         code.extend_from_slice(&body);
         if has_data {
             let data_len = (blob.len() as u64 + 32 * 1024 * 1024).max(1024);
-            Ok(easy_elf::build_for_data_bytes_at(target, &code, 0, &blob, data_len, data_va))
-        } else {
+            if sym_refs.is_empty() { Ok(easy_elf::build_for_data_bytes_at(target, &code, 0, &blob, data_len, data_va)) }
+            else { Ok(easy_elf::build_for_data_bytes_at_with_syms(target, &code, 0, &blob, data_len, data_va, &sym_refs)) }
+        } else if sym_refs.is_empty() {
             Ok(easy_elf::build_for(target, &code, 0))
+        } else {
+            Ok(easy_elf::build_for_data_bytes_at_with_syms(target, &code, 0, &[], 0, data_va, &sym_refs))
         }
     } else {
         // Easyos: entry_off within the flat image (body at offset 0 of the code blob).
@@ -155,7 +162,7 @@ struct CompiledFn {
     abs_fixups: Vec<(usize, u16)>,
 }
 
-fn compile_program_at(p: &MProgram, base: u64, data_va: u64) -> Result<(Vec<u8>, Vec<u8>, usize), String> {
+fn compile_program_at(p: &MProgram, base: u64, data_va: u64) -> Result<(Vec<u8>, Vec<u8>, usize, Vec<(alloc::string::String, u64)>), String> {
     let isa = make_isa()?;
     // globals blob: offsets are absolute addresses `data_va + off`; record each global's address.
     let mut blob: Vec<u8> = Vec::new();
@@ -218,7 +225,14 @@ fn compile_program_at(p: &MProgram, base: u64, data_va: u64) -> Result<(Vec<u8>,
     }
     let _ = sys_idx;
     let entry_off = starts.get(p.entry as usize).copied().unwrap_or(0);
-    Ok((body, blob, entry_off))
+    // Exported function symbols: `export fn f` -> symbol `f` at its code offset; the default
+    // entry `main` is also exposed.
+    let mut syms: Vec<(alloc::string::String, u64)> = Vec::new();
+    for (name, fi) in &p.exports {
+        if let Some(&off) = starts.get(*fi as usize) { syms.push((name.clone(), off as u64)); }
+    }
+    if !syms.iter().any(|(n, _)| n == "main") { syms.push((String::from("main"), entry_off as u64)); }
+    Ok((body, blob, entry_off, syms))
 }
 
 fn compile_one(
@@ -482,7 +496,16 @@ fn lower_inst(
                 _ => {
                     let w = cty(*ty);
                     let x = fb.ins().iconst(types::I64, *val);
-                    if w == types::I64 { x } else { fb.ins().ireduce(w, x) }
+                    if w == types::I64 {
+                        // Cranelift's x86 encoder emits `mov r32, imm32` (zero-extend) for an I64
+                        // constant whose low 32 bits are 0x80000000 (e.g. -2147483648), corrupting
+                        // the sign. Materialise it as `-(+2147483648)`: the positive magnitude has
+                        // the same bit pattern but an I64 `movabs` encoding, then negate at runtime.
+                        if *val == i32::MIN as i64 || *val == (0x8000_0000u64 << 32) as i64 {
+                            let pos = fb.ins().iconst(types::I64, val.wrapping_neg());
+                            fb.ins().ineg(pos)
+                        } else { x }
+                    } else { fb.ins().ireduce(w, x) }
                 }
             };
             def(fb, *dst, v);

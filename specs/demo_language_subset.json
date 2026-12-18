@@ -224,7 +224,8 @@
         "Array.Sort; LINQ OrderBy/Where/Count; String.Split(char); List.Remove; (int)enum cast",
         "generic methods (id<T>) and constraint clauses (where T : IComparable<T>) with CompareTo",
         "LINQ OrderByDescending; nullable value types int?; is operator; struct types; using (...) statements",
-        "delegate type declarations (`delegate int D(int x)`) and events (`event Action E`, `E += handler`, `E()`) using real host delegates"
+        "delegate type declarations (`delegate int D(int x)`) and events (`event Action E`, `E += handler`, `E()`) using real host delegates",
+        "async/await methods returning Task<T>, Task.Run(lambda), Task.FromResult(v), Task.Delay (synchronous resolution; differential vs mcs+mono)"
       ],
       "unsupported": [
         "full async scheduling"

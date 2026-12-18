@@ -1168,3 +1168,34 @@ fn cimo_stl_containers_algorithms_and_jsomo_esm_surface() {
         }
     }
 }
+
+
+/// Round-9 parity: chamo async/await (`Task<int>`, `await`) and Task.Run / Task.FromResult
+/// (synchronously resolved in the demo subset), verified against mcs+mono where the snippet uses
+/// only supported constructs.
+#[test]
+fn chamo_async_await_and_task_helpers_vs_mcs() {
+    let Some(l) = load("chamo", "cs") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("async-await", "using System; using System.Threading.Tasks; class P { static async Task<int> f() { return 42; } static async Task Main() { var x = await f(); Console.WriteLine(x); } }", "42"),
+        ("async-sum", "using System; using System.Threading.Tasks; class P { static async Task<int> a() { return 20; } static async Task<int> b() { return 22; } static async Task Main() { var x = await a(); var y = await b(); Console.WriteLine(x + y); } }", "42"),
+        ("task-from", "using System; using System.Threading.Tasks; class P { static void Main() { var t = Task.FromResult(42); Console.WriteLine(t.Result); } }", "42"),
+        ("task-run", "using System; using System.Threading.Tasks; class P { static void Main() { var t = Task.Run(() => 42); Console.WriteLine(t.Result); } }", "42"),
+    ];
+    let mcs = have("mcs") && have("mono");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("chamo {tag}: lower: {e}"));
+        let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("chamo {tag}: interp: {e}"));
+        assert_eq!(out.join("\n"), *expect, "chamo {tag}");
+        if mcs {
+            let dir = tmpdir("async2");
+            let f = format!("{dir}/P.cs");
+            std::fs::write(&f, src).unwrap();
+            let c = std::process::Command::new("mcs").arg(format!("-out:{dir}/P.exe")).arg(&f).output().unwrap();
+            if c.status.success() {
+                let o = std::process::Command::new("mono").arg(format!("{dir}/P.exe")).output().unwrap();
+                assert_eq!(norm(&String::from_utf8_lossy(&o.stdout)).join("\n"), *expect, "chamo {tag}: mcs+mono");
+            }
+        }
+    }
+}

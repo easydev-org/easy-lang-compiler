@@ -862,6 +862,11 @@ fn js_erlang_cpp_extended_surface() {
             ("lists-foldl", "-module(d).\nmain() -> io:format(\"~p\", [lists:foldl(fun(X, A) -> X + A end, 0, [1,2,3])]).", "6"),
             ("record", "-module(d).\nmain() -> R = #p{x=20, y=22}, io:format(\"~p\", [#p.x(R) + #p.y(R)]).", "42"),
             ("join", "-module(d).\nmain() -> io:format(\"~s\", [lists:flatten(lists:join(\",\", [\"a\", \"b\"]))]).", "a,b"),
+            ("send-receive-bind", "-module(d).\nmain() -> self() ! 42, receive X -> io:format(\"~p\", [X + 1]) end.", "43"),
+            ("send-receive-tag", "-module(d).\nmain() -> self() ! hello, receive hello -> io:format(\"~p\", [1]) end.", "1"),
+            ("spawn", "-module(d).\nmain() -> spawn(fun() -> ok end), io:format(\"~p\", [1]).", "1"),
+            ("binary-pattern", "-module(d).\nf(<<A:8>>) -> A;\nf(_) -> 0.\nmain() -> io:format(\"~p\", [f(<<42:8>>)]).", "42"),
+            ("binary-pattern-2", "-module(d).\nf(<<A:8, B:8>>) -> A * 100 + B.\nmain() -> io:format(\"~p\", [f(<<1:8, 2:8>>)]).", "102"),
         ];
         for (tag, src, expect) in cases {
             let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));

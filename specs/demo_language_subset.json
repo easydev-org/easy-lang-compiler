@@ -267,11 +267,12 @@
         "receive + send (!) mailbox",
         "records (-record/#rec{}/#rec.f)",
         "fun/begin/tuples/guards (already listed)",
-        "map literals #{k => v} + maps:new/get/put/keys/values; case expressions; list patterns [H|T]; lists:seq/filter/foldl/join/flatten; records #rec{f=v} + #rec.f(R)"
+        "map literals #{k => v} + maps:new/get/put/keys/values; case expressions; list patterns [H|T]; lists:seq/filter/foldl/join/flatten; records #rec{f=v} + #rec.f(R)",
+        "send/receive with pattern binding (`self() ! E, receive X -> ...`) and tag receive",
+        "binary construction and byte patterns (`<<A:8, B:8>>`), spawn(fun() -> ... end) (synchronous subset)"
       ],
       "unsupported": [
         "real processes/concurrency",
-        "full binary patterns",
         "OTP behaviours"
       ],
       "differential_tests": [

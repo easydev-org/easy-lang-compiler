@@ -52,7 +52,7 @@ fn logical_operators_unaffected() {
     // `true || false` -> true (1). (This previously asserted 0,0, encoding the old bug where
     // the `true`/`false` literals themselves were mis-parsed as 0.)
     let src = "func main() { print(true && false); print(true || false) }";
-    assert_eq!(native(src, "logic"), "0,1");
+    assert_eq!(native(src, "logic"), "false,true");
 }
 
 

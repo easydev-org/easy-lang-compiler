@@ -39,22 +39,22 @@ fn native(src: &str, tag: &str) -> String {
 fn bool_literals() {
     let src = "func main(){ println(true); println(false) }";
     assert_eq!(interp(src), vec!["true", "false"]);
-    // native prints bools as 1/0 (family normalization)
-    assert_eq!(native(src, "lit"), "1,0");
+    // native prints bools as true/false (same as the interpreter and host languages)
+    assert_eq!(native(src, "lit"), "true,false");
 }
 
 #[test]
 fn logical_not() {
     let src = "func main(){ println(!false); println(!true) }";
     assert_eq!(interp(src), vec!["true", "false"]);
-    assert_eq!(native(src, "not"), "1,0");
+    assert_eq!(native(src, "not"), "true,false");
 }
 
 #[test]
 fn and_or_truth_tables() {
     let src = "func main(){ println(true && false); println(true || false); println(true && true); println(false || false) }";
     assert_eq!(interp(src), vec!["false", "true", "true", "false"]);
-    assert_eq!(native(src, "tt"), "0,1,1,0");
+    assert_eq!(native(src, "tt"), "false,true,true,false");
 }
 
 #[test]
@@ -71,14 +71,14 @@ fn short_circuit_after_let_does_not_swallow_next_stmt() {
     // println is not swallowed into the `&&` operand.
     let src = "func main(){ let r = true && false\nprintln(42); println(r) }";
     assert_eq!(interp(src), vec!["42", "false"]);
-    assert_eq!(native(src, "swallow"), "42,0");
+    assert_eq!(native(src, "swallow"), "42,false");
 }
 
 #[test]
 fn comparison_combined_with_and() {
     let src = "func main(){ println(3 < 5 && 2 > 1); println(3 > 5 || 2 > 1) }";
     assert_eq!(interp(src), vec!["true", "true"]);
-    assert_eq!(native(src, "cmband"), "1,1");
+    assert_eq!(native(src, "cmband"), "true,true");
 }
 
 #[test]
@@ -121,5 +121,5 @@ fn word_form_and_or_still_work() {
     // The `and`/`or` word forms (used by existing IR tests) must keep working.
     let src = "func main(){ println(1 < 2 and 2 < 3); println(1 > 2 or 2 < 3) }";
     assert_eq!(interp(src), vec!["true", "true"]);
-    assert_eq!(native(src, "word"), "1,1");
+    assert_eq!(native(src, "word"), "true,true");
 }

@@ -395,6 +395,11 @@ impl Interp {
                 let h = self.new_handle(); self.lists.insert(h, vs); Ok(Val::Int(h))
             }
             Rt::Raise => { self.pending = Some((ai(0), ai(1))); Ok(Val::Int(0)) }
+            Rt::PrintBool => {
+                let v = ai(0);
+                self.out.push(if v != 0 { String::from("true") } else { String::from("false") });
+                Ok(Val::Int(0))
+            }
             Rt::ExcPending => Ok(Val::Int(self.pending.is_some() as i64)),
             Rt::ExcTakeValue => Ok(Val::Int(self.pending.take().map(|x| x.0).unwrap_or(0))),
             Rt::ExcTakeTag => Ok(Val::Int(self.pending.as_ref().map(|x| x.1).unwrap_or(0))),

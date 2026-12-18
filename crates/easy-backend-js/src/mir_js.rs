@@ -293,6 +293,10 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
                     out.push_str(&format!("      console.log(r{});\n", v));
                 }
             }
+            Callee::Runtime(Rt::PrintBool) => {
+                out.push_str(&format!("      console.log(r{} ? \"true\" : \"false\");\n", args[0]));
+                if let Some(d) = dst { out.push_str(&format!("      r{} = 0;\n", d)); }
+            }
             Callee::Runtime(Rt::PrintStr) => {
                 out.push_str(&format!("      console.log(__str(r{}));\n", args[0]));
                 if let Some(d) = dst { out.push_str(&format!("      r{} = 0;\n", d)); }

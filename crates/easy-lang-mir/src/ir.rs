@@ -410,6 +410,8 @@ pub enum Rt {
     /// `(v) -> i64` — length of a dynamic value: string handles (data-segment pointers) yield
     /// their byte length, collection/dict handles their element count, integers 0.
     LenDyn,
+    /// `(v: I64) -> ()` — print a boolean as `true` / `false`.
+    PrintBool,
 }
 
 impl Rt {
@@ -425,6 +427,7 @@ impl Rt {
             Rt::PrintF64 => (&[F64], None),
             Rt::PrintStr => (&[I64], None),
             Rt::PrintVal => (&[I64], None),
+            Rt::PrintBool => (&[I64], None),
             Rt::PrintRec => (&[I64, I64, I64], None),
             Rt::StrLenBytes | Rt::StrCharCount => (&[I64], Some(I64)),
             Rt::StrConcat => (&[I64, I64], Some(I64)),

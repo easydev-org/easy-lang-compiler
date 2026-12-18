@@ -388,6 +388,17 @@ fn lower_inst(
                 body.push(Form::CallRemote(String::from("erlang"), String::from("display"), alloc::vec![e]));
                 if let Some(d) = dst { val.insert(*d, Form::Integer(0)); }
             }
+            Callee::Runtime(Rt::PrintBool) => {
+                let e = get(val, args[0]);
+                let pb = Form::Case(Box::new(Form::BinOp(String::from("=="), Box::new(e), Box::new(Form::Integer(0)))),
+                    alloc::vec![
+                        (Form::Atom(String::from("true")), alloc::vec![Form::Str(String::from("false"))]),
+                        (Form::Atom(String::from("false")), alloc::vec![Form::Str(String::from("true"))]),
+                    ]);
+                body.push(Form::CallRemote(String::from("io"), String::from("format"),
+                    alloc::vec![Form::Str(String::from("~s~n")), Form::List(alloc::vec![pb])]));
+                if let Some(d) = dst { val.insert(*d, Form::Integer(0)); }
+            }
             Callee::Runtime(Rt::PrintStr) => {
                 // print a string followed by a newline (io:format ~s~n, matching the legacy
                 // BEAM backend; erlang:display would quote the string as "abcd").

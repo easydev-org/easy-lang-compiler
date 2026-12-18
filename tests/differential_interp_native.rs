@@ -89,12 +89,7 @@ fn interp_native_agree_on_random_programs() {
         let i = match interp(&src) { Ok(v) => v.join(","), Err(_) => continue };
         let n = match native(&src, "r") { Ok(v) => v, Err(e) => { fails.push(format!("[seed {seed}] native err: {e} :: {src}")); continue; } };
         tested += 1;
-        // Normalize bool display: interpreter prints true/false, native prints 1/0 for the same
-        // boolean value. Treat them as equal (this is a display choice, not a semantic divergence).
-        fn norm(x: &str) -> String {
-            x.split(',').map(|t| match t.trim() { "true" => "1", "false" => "0", o => o }).collect::<Vec<_>>().join(",")
-        }
-        if norm(&i) != norm(&n) {
+        if i != n {
             fails.push(format!("[seed {seed}] interp={i} native={n} :: {src}"));
         }
         if fails.len() > 8 { break; }

@@ -450,15 +450,21 @@ fn lower_inst(
                 // matching the legacy backends and the interpreter).
                 let to_str = |func: &mut MFunc, out: &mut Vec<MInst>, x: hir::Reg, t: Option<hir::Ty>| -> VReg {
                     let v = as_i64(func, out, x);
-                    if t == Some(hir::Ty::Str) {
-                        v
-                    } else {
-                        // Any non-Str operand may be an integer, a dynamically-typed string handle
-                        // (list-of-strings element) or a collection handle: ValToStr formats ints
-                        // and passes string handles through.
-                        let s = func.new_reg(MTy::I64);
-                        out.push(MInst::Call { dst: Some(s), callee: Callee::Runtime(Rt::ValToStr), args: alloc::vec![v] });
-                        s
+                    match t {
+                        Some(hir::Ty::Str) => v,
+                        // A dynamically-typed (Unit) operand may hold either a string handle (a
+                        // list-of-strings element) or an integer: ValToStr dispatches at runtime.
+                        Some(hir::Ty::Unit) | None => {
+                            let s = func.new_reg(MTy::I64);
+                            out.push(MInst::Call { dst: Some(s), callee: Callee::Runtime(Rt::ValToStr), args: alloc::vec![v] });
+                            s
+                        }
+                        // A statically numeric operand is an integer to format.
+                        _ => {
+                            let s = func.new_reg(MTy::I64);
+                            out.push(MInst::Call { dst: Some(s), callee: Callee::Runtime(Rt::IntToStr), args: alloc::vec![v] });
+                            s
+                        }
                     }
                 };
                 let av = to_str(func, out, *a, ta);
@@ -751,10 +757,10 @@ fn lower_inst(
                     out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::PrintStr), args: alloc::vec![v] });
                 }
                 hir::Ty::Bool => {
-                    // Booleans print as 1/0 (the family normalization across the AOT targets,
-                    // matching the reference interpreter's numeric view on printed bools).
+                    // Print booleans as the words `true`/`false`, matching the reference
+                    // interpreter and every host language (Java/C#/JS/Erlang/Python).
                     let v = coerce(func, out, *reg as VReg, MTy::I64);
-                    out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::PrintI64), args: alloc::vec![v] });
+                    out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::PrintBool), args: alloc::vec![v] });
                 }
                 // Scalar I64 values print as integers unless a provenance analysis says they hold
                 // a string/list/dict/record (e.g. a list-of-strings element or a str record field);
@@ -1011,17 +1017,24 @@ fn lower_inst(
             let tt = as_i64(func, out, *tag);
             out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::Raise), args: alloc::vec![vv, tt] });
         }
-        I::ExcPending(r) => {
-            let dst = dst_reg(func, *r, MTy::I64);
-            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::ExcPending), args: Vec::new() });
-        }
-        I::ExcTakeValue(r) => {
-            let dst = dst_reg(func, *r, MTy::I64);
-            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::ExcTakeValue), args: Vec::new() });
-        }
-        I::ExcTakeTag(r) => {
-            let dst = dst_reg(func, *r, MTy::I64);
-            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::ExcTakeTag), args: Vec::new() });
+        I::ExcPending(r) | I::ExcTakeValue(r) | I::ExcTakeTag(r) => {
+            let rt = match ins {
+                I::ExcPending(_) => Rt::ExcPending,
+                I::ExcTakeValue(_) => Rt::ExcTakeValue,
+                _ => Rt::ExcTakeTag,
+            };
+            let d = *r as VReg;
+            let dty = func.ty_of(d).unwrap_or(MTy::I64);
+            if dty == MTy::I64 {
+                out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(rt), args: Vec::new() });
+            } else {
+                // A narrower HIR slot (e.g. `ExcPending` yields `Ty::Bool` -> MTy::I8): the
+                // runtime produces an I64 word; cast it into the slot so every use of the HIR
+                // register sees a defined value.
+                let tmp = func.new_reg(MTy::I64);
+                out.push(MInst::Call { dst: Some(tmp), callee: Callee::Runtime(rt), args: Vec::new() });
+                out.push(MInst::Cast { dst: d, from: MTy::I64, to: dty, src: tmp });
+            }
         }
 
         // ---- concurrency (structured coroutine primitives -> runtime) ----

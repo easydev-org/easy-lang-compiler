@@ -95,7 +95,7 @@ fn lower_program(p: &MProgram) -> Result<ClrAssembly, String> {
         MInst::Load { .. } | MInst::Store { .. } | MInst::Gep { .. }
         | MInst::Call { callee: Callee::Runtime(Rt::Alloc), .. }))));
     let uses_str = !p.globals.is_empty() || p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
-        i, MInst::Call { callee: Callee::Runtime(Rt::StrConcat | Rt::StrLenBytes | Rt::StrCharCount | Rt::StrSlice | Rt::StrEq | Rt::StrToInt | Rt::IntToStr | Rt::PrintStr), .. }))));
+        i, MInst::Call { callee: Callee::Runtime(Rt::StrConcat | Rt::StrLenBytes | Rt::StrCharCount | Rt::StrSlice | Rt::StrEq | Rt::StrToInt | Rt::IntToStr | Rt::PrintStr | Rt::LenDyn | Rt::KeyEq | Rt::KeyCmp), .. }))));
     let mut static_fields: Vec<(String, String)> = Vec::new();
     let mut cc: Vec<CilOp> = Vec::new();
     if uses_mem {
@@ -128,6 +128,11 @@ fn lower_program(p: &MProgram) -> Result<ClrAssembly, String> {
             cc.push(CilOp::Ldstr(text));
             cc.push(CilOp::StelemRef);
         }
+    }
+    let uses_printbool = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
+        MInst::Call { callee: Callee::Runtime(Rt::PrintBool), .. }))));
+    if uses_printbool {
+        methods.push(clr_printbool_helper());
     }
     if uses_str {
         // helper methods operating on the string table (signatures use int64 handles)
@@ -666,6 +671,12 @@ fn lower_inst(
                 code.push(CilOp::Call(String::from("void [mscorlib]System.Console::WriteLine(int64)")));
                 if let Some(d) = dst { code.push(CilOp::LdcI8(0)); code.push(CilOp::Stloc(lname(*d))); }
             }
+            Callee::Runtime(Rt::PrintBool) => {
+                // Console.WriteLine(v != 0 ? "true" : "false") via a helper.
+                push_handle(code, args[0], lname, w);
+                code.push(CilOp::Call(String::from("int64 EasyProgram::__printbool(int64)")));
+                if let Some(d) = dst { code.push(CilOp::LdcI8(0)); if w(*d) == W::I32 { code.push(CilOp::ConvI4); } code.push(CilOp::Stloc(lname(*d))); } else { code.push(CilOp::Pop); }
+            }
             Callee::Runtime(Rt::PrintStr) => {
                 code.push(CilOp::Ldsfld(String::from("string[] EasyProgram::strtab")));
                 code.push(CilOp::Ldloc(lname(args[0])));
@@ -719,6 +730,98 @@ fn lower_inst(
                 push_handle(code, args[2], lname, w);
                 code.push(CilOp::Call(String::from("int64 EasyProgram::__strslice(int64, int64, int64)")));
                 if let Some(d) = dst { store_handle(code, *d, lname, w); } else { code.push(CilOp::Pop); }
+            }
+            Callee::Runtime(Rt::LenDyn) => {
+                // value < 1024 -> string handle (strtab[v] UTF-8 byte length); otherwise an arena
+                // collection block whose first word is its length/count.
+                let ls = fresh(); let done = fresh();
+                code.push(CilOp::Ldloc(lname(args[0])));
+                if w(args[0]) == W::I32 { code.push(CilOp::ConvI8); }
+                code.push(CilOp::LdcI8(1024));
+                code.push(CilOp::Clt);
+                code.push(CilOp::Brtrue(ls.clone()));
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::arena8")));
+                code.push(CilOp::Ldloc(lname(args[0])));
+                if w(args[0]) == W::I32 { code.push(CilOp::ConvI8); }
+                code.push(CilOp::LdcI4(3)); code.push(CilOp::Shr); code.push(CilOp::ConvI4);
+                code.push(CilOp::LdelemI8);
+                code.push(CilOp::Stloc(String::from("TMPH")));
+                code.push(CilOp::Br(done.clone()));
+                code.push(CilOp::Label(ls.clone()));
+                code.push(CilOp::Call(String::from("class [mscorlib]System.Text.Encoding [mscorlib]System.Text.Encoding::get_UTF8()")));
+                code.push(CilOp::Ldsfld(String::from("string[] EasyProgram::strtab")));
+                code.push(CilOp::Ldloc(lname(args[0])));
+                if w(args[0]) == W::I32 { code.push(CilOp::ConvI8); }
+                code.push(CilOp::ConvI4); code.push(CilOp::LdelemRef);
+                code.push(CilOp::Callvirt(String::from("int32 [mscorlib]System.Text.Encoding::GetByteCount(string)")));
+                code.push(CilOp::ConvI8);
+                code.push(CilOp::Stloc(String::from("TMPH")));
+                code.push(CilOp::Label(done.clone()));
+                code.push(CilOp::Ldloc(String::from("TMPH")));
+                if let Some(d) = dst {
+                    if w(*d) == W::I32 { code.push(CilOp::ConvI4); }
+                    code.push(CilOp::Stloc(lname(*d)));
+                } else { code.push(CilOp::Pop); }
+            }
+            Callee::Runtime(Rt::KeyEq) => {
+                // both string handles (< 1024) -> string equality; otherwise numeric equality.
+                let num = fresh(); let done = fresh();
+                code.push(CilOp::Ldloc(lname(args[0])));
+                if w(args[0]) == W::I32 { code.push(CilOp::ConvI8); }
+                code.push(CilOp::LdcI8(1024)); code.push(CilOp::Clt);
+                code.push(CilOp::Brfalse(num.clone()));
+                code.push(CilOp::Ldloc(lname(args[1])));
+                if w(args[1]) == W::I32 { code.push(CilOp::ConvI8); }
+                code.push(CilOp::LdcI8(1024)); code.push(CilOp::Clt);
+                code.push(CilOp::Brfalse(num.clone()));
+                push_handle(code, args[0], lname, w);
+                push_handle(code, args[1], lname, w);
+                code.push(CilOp::Call(String::from("int64 EasyProgram::__streq(int64, int64)")));
+                code.push(CilOp::Stloc(String::from("TMPH")));
+                code.push(CilOp::Br(done.clone()));
+                code.push(CilOp::Label(num.clone()));
+                code.push(CilOp::Ldloc(lname(args[0])));
+                if w(args[0]) == W::I32 { code.push(CilOp::ConvI8); }
+                code.push(CilOp::Ldloc(lname(args[1])));
+                if w(args[1]) == W::I32 { code.push(CilOp::ConvI8); }
+                code.push(CilOp::Ceq);
+                let isone = fresh();
+                code.push(CilOp::Brtrue(isone.clone()));
+                code.push(CilOp::LdcI8(0)); code.push(CilOp::Stloc(String::from("TMPH")));
+                code.push(CilOp::Br(done.clone()));
+                code.push(CilOp::Label(isone));
+                code.push(CilOp::LdcI8(1)); code.push(CilOp::Stloc(String::from("TMPH")));
+                code.push(CilOp::Label(done.clone()));
+                code.push(CilOp::Ldloc(String::from("TMPH")));
+                if let Some(d) = dst { store_handle(code, *d, lname, w); } else { code.push(CilOp::Pop); }
+            }
+            Callee::Runtime(Rt::KeyCmp) => {
+                let lt = fresh(); let gt = fresh(); let done = fresh();
+                code.push(CilOp::Ldloc(lname(args[0])));
+                if w(args[0]) == W::I32 { code.push(CilOp::ConvI8); }
+                code.push(CilOp::Ldloc(lname(args[1])));
+                if w(args[1]) == W::I32 { code.push(CilOp::ConvI8); }
+                code.push(CilOp::Clt);
+                code.push(CilOp::Brtrue(lt.clone()));
+                code.push(CilOp::Ldloc(lname(args[0])));
+                if w(args[0]) == W::I32 { code.push(CilOp::ConvI8); }
+                code.push(CilOp::Ldloc(lname(args[1])));
+                if w(args[1]) == W::I32 { code.push(CilOp::ConvI8); }
+                code.push(CilOp::Cgt);
+                code.push(CilOp::Brtrue(gt.clone()));
+                code.push(CilOp::LdcI8(0)); code.push(CilOp::Stloc(String::from("TMPH")));
+                code.push(CilOp::Br(done.clone()));
+                code.push(CilOp::Label(lt.clone()));
+                code.push(CilOp::LdcI8(-1)); code.push(CilOp::Stloc(String::from("TMPH")));
+                code.push(CilOp::Br(done.clone()));
+                code.push(CilOp::Label(gt.clone()));
+                code.push(CilOp::LdcI8(1)); code.push(CilOp::Stloc(String::from("TMPH")));
+                code.push(CilOp::Label(done.clone()));
+                code.push(CilOp::Ldloc(String::from("TMPH")));
+                if let Some(d) = dst {
+                    if w(*d) == W::I32 { code.push(CilOp::ConvI4); }
+                    code.push(CilOp::Stloc(lname(*d)));
+                } else { code.push(CilOp::Pop); }
             }
             Callee::Runtime(Rt::StrEq) => {
                 push_handle(code, args[0], lname, w);
@@ -807,14 +910,20 @@ fn lower_inst(
                 code.push(CilOp::StelemI8);
             }
             Callee::Runtime(Rt::ExcPending) => {
-                let zn = fresh(); let done = format!("{}_d", zn);
+                // pending when either the value word or the tag word is non-zero
+                let one = fresh(); let done = format!("{}_d", one);
                 code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::exc")));
                 code.push(CilOp::LdcI8(0)); code.push(CilOp::ConvI4); code.push(CilOp::LdelemI8);
-                code.push(CilOp::LdcI8(0)); code.push(CilOp::Ceq); code.push(CilOp::Brtrue(zn.clone()));
-                code.push(CilOp::LdcI8(1)); code.push(CilOp::Stloc(String::from("TMPH")));
-                code.push(CilOp::Br(done.clone()));
-                code.push(CilOp::Label(zn.clone()));
+                code.push(CilOp::LdcI8(0)); code.push(CilOp::Ceq);
+                code.push(CilOp::Brfalse(one.clone()));
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::exc")));
+                code.push(CilOp::LdcI8(1)); code.push(CilOp::ConvI4); code.push(CilOp::LdelemI8);
+                code.push(CilOp::LdcI8(0)); code.push(CilOp::Ceq);
+                code.push(CilOp::Brfalse(one.clone()));
                 code.push(CilOp::LdcI8(0)); code.push(CilOp::Stloc(String::from("TMPH")));
+                code.push(CilOp::Br(done.clone()));
+                code.push(CilOp::Label(one.clone()));
+                code.push(CilOp::LdcI8(1)); code.push(CilOp::Stloc(String::from("TMPH")));
                 code.push(CilOp::Label(done.clone()));
                 code.push(CilOp::Ldloc(String::from("TMPH")));
                 if let Some(d) = dst {
@@ -828,6 +937,8 @@ fn lower_inst(
                 code.push(CilOp::Stloc(String::from("TMPH")));
                 code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::exc")));
                 code.push(CilOp::LdcI8(0)); code.push(CilOp::ConvI4); code.push(CilOp::LdcI8(0)); code.push(CilOp::StelemI8);
+                code.push(CilOp::Ldsfld(String::from("int64[] EasyProgram::exc")));
+                code.push(CilOp::LdcI8(1)); code.push(CilOp::ConvI4); code.push(CilOp::LdcI8(0)); code.push(CilOp::StelemI8);
                 code.push(CilOp::Ldloc(String::from("TMPH")));
                 if let Some(d) = dst {
                     if w(*d) == W::I32 { code.push(CilOp::ConvI4); }
@@ -927,6 +1038,30 @@ fn lower_inst(
     Ok(())
 }
 
+fn clr_printbool_helper() -> ClrMethod {
+    use CilOp::*;
+    let code = alloc::vec![
+        Ldarg(0),
+        LdcI8(0),
+        Ceq,
+        Brtrue(String::from("f")),
+        Ldstr(String::from("true")),
+        Call(String::from("void [mscorlib]System.Console::WriteLine(string)")),
+        Br(String::from("d")),
+        Label(String::from("f")),
+        Ldstr(String::from("false")),
+        Call(String::from("void [mscorlib]System.Console::WriteLine(string)")),
+        Label(String::from("d")),
+        LdcI8(0),
+        Ret,
+    ];
+    ClrMethod {
+        name: String::from("__printbool"), is_static: true,
+        params: alloc::vec![String::from("int64")],
+        ret: String::from("int64"), max_stack: 8,
+        locals: Vec::new(), code, entry: false,
+    }
+}
 fn str_helper_cat() -> ClrMethod {
     use CilOp::*;
     let code = alloc::vec![
@@ -1221,7 +1356,11 @@ fn mir_reachable(p: &MProgram) -> alloc::collections::BTreeSet<usize> {
         let f = &p.funcs[fi];
         for b in &f.blocks {
             for ins in &b.insts {
-                if let MInst::Call { callee: Callee::Direct(t), .. } = ins { stack.push(*t as usize); }
+                match ins {
+                    MInst::Call { callee: Callee::Direct(t), .. } => stack.push(*t as usize),
+                    MInst::FuncAddr { func, .. } => stack.push(*func as usize),
+                    _ => {}
+                }
             }
         }
     }

@@ -77,7 +77,7 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
     let uses_mem = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
         MInst::Call { callee: Callee::Runtime(Rt::Alloc), .. } | MInst::Load { .. } | MInst::Store { .. }))));
     let uses_str = !p.globals.is_empty() || p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
-        i, MInst::Call { callee: Callee::Runtime(Rt::StrConcat | Rt::StrLenBytes | Rt::StrCharCount | Rt::StrSlice | Rt::StrEq | Rt::StrToInt | Rt::IntToStr | Rt::PrintStr), .. }))));
+        i, MInst::Call { callee: Callee::Runtime(Rt::StrConcat | Rt::StrLenBytes | Rt::StrCharCount | Rt::StrSlice | Rt::StrEq | Rt::StrToInt | Rt::IntToStr | Rt::PrintStr | Rt::LenDyn | Rt::KeyEq | Rt::KeyCmp), .. }))));
     let mut static_fields: Vec<(String, String)> = Vec::new();
     let mut cc: Vec<JOp> = Vec::new();
     if uses_mem {
@@ -88,7 +88,9 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
         cc.push(JOp::PutStatic(String::from(CLASS), String::from("arena"), String::from("[I")));
         cc.push(JOp::Const(4 * 1024 * 1024)); cc.push(JOp::L2I); cc.push(JOp::NewArrayLong);
         cc.push(JOp::PutStatic(String::from(CLASS), String::from("arena8"), String::from("[J")));
-        cc.push(JOp::Const(16));
+        // Start the arena well above the string-handle range [0, 1024) so a runtime value's low
+        // range unambiguously means a string-table handle in LenDyn/KeyEq/KeyCmp.
+        cc.push(JOp::Const(1_048_576));
         cc.push(JOp::PutStatic(String::from(CLASS), String::from("arenaTop"), String::from("J")));
     }
     if uses_str {
@@ -756,53 +758,38 @@ fn lower_inst(
         MInst::CallClosure { dst, clo, args } => {
             // Closure block in the arena (word index = byte addr >> 3 in arena8):
             //   arena8[clo>>3] = code (function index), arena8[(clo>>3)+1] = ncaps,
-            //   caps at arena8[(clo>>3)+2+i]. Build long[] args = [caps..., explicit args...]
-            //   and call the static dispatcher `__clo_call(J[J)J`.
-            let cp = tmp_long; // holds clo handle
+            //   caps at arena8[(clo>>3)+2+i]. Build long[] arr = [caps..., explicit args...]
+            //   and call the static dispatcher `__clo_call(code, arr)`.
+            let cp = tmp_long;
             load_as_long(code, *clo, rty, sl);
             code.push(JOp::Store(cp));
-            // ncaps -> tmp_ref slot (use as int)
-            code.push(JOp::GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")));
-            code.push(JOp::Load(cp));
-            code.push(JOp::Const(3)); code.push(JOp::L2I); code.push(JOp::LShr); code.push(JOp::L2I);
-            code.push(JOp::Const(1)); code.push(JOp::L2I); code.push(JOp::LAdd);
+            // base word index = (int)(clo >> 3) kept in tmp_int (reuse tmp_ref? no, use slot)
+            // We compute indices inline with long arithmetic then narrow to int once.
+            let base_long = |code: &mut Vec<JOp>| {
+                code.push(JOp::GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")));
+                code.push(JOp::Load(cp));
+                code.push(JOp::Const(3)); code.push(JOp::L2I); code.push(JOp::LShr);
+            };
+            // ncaps = (int) arena8[base+1]
+            base_long(code);
+            code.push(JOp::Const(1)); code.push(JOp::LAdd); code.push(JOp::L2I);
             code.push(JOp::Laload);
             code.push(JOp::L2I);
-            // + explicit nargs -> total
-            let total = 1 + args.len() as i64;
-            code.push(JOp::Const(total)); code.push(JOp::L2I); code.push(JOp::IAdd);
-            // allocate long[total] -> stored in a fresh ref local
-            let arr = fresh();
-            // We need a JVM local slot to hold the reference; use tmp_ref via int[]? For simplicity
-            // we allocate a static scratch: reuse tmp_ref (reference slot) which is a single slot.
+            code.push(JOp::Const(args.len() as i64)); code.push(JOp::L2I); code.push(JOp::IAdd);
             code.push(JOp::NewArrayLong);
             code.push(JOp::AStore(tmp_ref));
-            // fill caps: for i in 0..ncaps (runtime loop) and explicit args (static)
-            // caps loop: index i in tmp_int slot; use a stack-local approach with labels.
-            let lp = fresh(); let ldone = fresh();
-            // i (int) stored to a scratch int slot: we don't have a dedicated int slot; use int[]
-            // trick: keep i on the stack is awkward across instructions; instead store i in the
-            // low bits of another long slot — allocate a dedicated local by using JOp IStore on a
-            // reserved slot. We reserve 2 extra int locals by using slot numbers `sl_max + 0/1`.
-            // Simpler: unroll up to 16 captures with runtime guards.
-            let _ = (lp, ldone);
-            // unrolled fills for caps 0..16:
+            // unrolled cap copies up to 16 with runtime guard (ncaps > k)
             for k in 0..16usize {
-                // if (ncaps > k) arr[3+k] = arena8[(clo>>3)+2+k]
                 let skip = fresh();
-                code.push(JOp::GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")));
-                code.push(JOp::Load(cp));
-                code.push(JOp::Const(3)); code.push(JOp::L2I); code.push(JOp::LShr); code.push(JOp::L2I);
-                code.push(JOp::Const(1)); code.push(JOp::L2I); code.push(JOp::LAdd);
+                base_long(code);
+                code.push(JOp::Const(1)); code.push(JOp::LAdd); code.push(JOp::L2I);
                 code.push(JOp::Laload);
-                code.push(JOp::Const(k as i64)); code.push(JOp::L2I); code.push(JOp::LCmp);
+                code.push(JOp::Const(k as i64)); code.push(JOp::LCmp);
                 code.push(JOp::IfLe(skip.clone())); // ncaps <= k -> skip
                 code.push(JOp::ALoad(tmp_ref));
-                code.push(JOp::Const(k as i64)); code.push(JOp::L2I);
-                code.push(JOp::GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")));
-                code.push(JOp::Load(cp));
-                code.push(JOp::Const(3)); code.push(JOp::L2I); code.push(JOp::LShr); code.push(JOp::L2I);
-                code.push(JOp::Const(2 + k as i64)); code.push(JOp::L2I); code.push(JOp::LAdd);
+                code.push(JOp::ConstInt(k as i64));
+                base_long(code);
+                code.push(JOp::Const(2 + k as i64)); code.push(JOp::LAdd); code.push(JOp::L2I);
                 code.push(JOp::Laload);
                 code.push(JOp::Lastore);
                 code.push(JOp::Label(skip));
@@ -810,26 +797,22 @@ fn lower_inst(
             // explicit args after ncaps: arr[ncaps + j] = args[j]
             for (j, &a) in args.iter().enumerate() {
                 code.push(JOp::ALoad(tmp_ref));
-                code.push(JOp::GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")));
-                code.push(JOp::Load(cp));
-                code.push(JOp::Const(3)); code.push(JOp::L2I); code.push(JOp::LShr); code.push(JOp::L2I);
-                code.push(JOp::Const(1)); code.push(JOp::L2I); code.push(JOp::LAdd);
+                base_long(code);
+                code.push(JOp::Const(1)); code.push(JOp::LAdd); code.push(JOp::L2I);
                 code.push(JOp::Laload);
                 code.push(JOp::L2I);
                 if j > 0 { code.push(JOp::Const(j as i64)); code.push(JOp::L2I); code.push(JOp::IAdd); }
                 load_as_long(code, a, rty, sl);
                 code.push(JOp::Lastore);
             }
-            // call __clo_call(code, arr)
-            code.push(JOp::GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")));
-            code.push(JOp::Load(cp));
-            code.push(JOp::Const(3)); code.push(JOp::L2I); code.push(JOp::LShr); code.push(JOp::L2I);
+            // call __clo_call(arena8[base], arr)
+            base_long(code);
+            code.push(JOp::L2I);
             code.push(JOp::Laload);
             code.push(JOp::ALoad(tmp_ref));
             code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__clo_call"), String::from("(J[J)J")));
             if let Some(d) = dst {
-                let dt = rty[*d as usize];
-                match dt {
+                match rty[*d as usize] {
                     MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::L2I); code.push(JOp::IStore(sl(*d))); }
                     _ => code.push(JOp::Store(sl(*d))),
                 }
@@ -942,6 +925,20 @@ fn lower_rt(
             if let Some(d) = dst { call_push_result_zero(code, *d, rty, sl); }
             Ok(())
         }
+        Rt::PrintBool => {
+            let lbl = fresh(); let done = format!("{}_d", lbl);
+            code.push(JOp::GetStatic(String::from("java/lang/System"), String::from("out"), String::from("Ljava/io/PrintStream;")));
+            code.push(JOp::Load(sl(args[0])));
+            code.push(JOp::Const(0)); code.push(JOp::LCmp); code.push(JOp::IfEq(lbl.clone()));
+            code.push(JOp::ConstStr(String::from("true")));
+            code.push(JOp::Goto(done.clone()));
+            code.push(JOp::Label(lbl));
+            code.push(JOp::ConstStr(String::from("false")));
+            code.push(JOp::Label(done));
+            code.push(JOp::InvokeVirtual(String::from("java/io/PrintStream"), String::from("println"), String::from("(Ljava/lang/String;)V")));
+            if let Some(d) = dst { call_push_result_zero(code, *d, rty, sl); }
+            Ok(())
+        }
         Rt::PrintStr => {
             // System.out.println(strtab[(int) h])
             code.push(JOp::GetStatic(String::from("java/lang/System"), String::from("out"), String::from("Ljava/io/PrintStream;")));
@@ -998,10 +995,10 @@ fn lower_rt(
             if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
             Ok(())
         }
-        Rt::KeyEq | Rt::KeyCmp | Rt::StrCmp | Rt::StrContains | Rt::StrFind | Rt::StrLastIndex
+        Rt::StrCmp | Rt::StrContains | Rt::StrFind | Rt::StrLastIndex
         | Rt::StrStartsWith | Rt::StrEndsWith | Rt::StrUpper | Rt::StrLower | Rt::StrTrim
         | Rt::StrReplace | Rt::StrSplit | Rt::StrJoin | Rt::StrCharAt | Rt::StrRepeat | Rt::StrIndex
-        | Rt::LenDyn | Rt::ValToStr | Rt::FloorDiv | Rt::ListLastIndex | Rt::ListCount | Rt::ListAny
+        | Rt::ValToStr | Rt::FloorDiv | Rt::ListLastIndex | Rt::ListCount | Rt::ListAny
         | Rt::ListAll | Rt::ListMin | Rt::ListMax | Rt::ListDistinct | Rt::ListSetAdd | Rt::ListSetUnion
         | Rt::ListSetInter | Rt::ListSetDiff | Rt::ListPop | Rt::ListZip | Rt::DictKeys | Rt::DictValues
         | Rt::DictSetDefault | Rt::DictPop | Rt::DictMerge | Rt::ResNew | Rt::ListConcat | Rt::ListGet
@@ -1022,6 +1019,87 @@ fn lower_rt(
         Rt::StrToInt => {
             load_as_long(code, args[0], rty, sl);
             code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__strtoint"), String::from("(J)J")));
+            if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+            Ok(())
+        }
+        Rt::LenDyn => {
+            // value < 1024 -> string handle (strtab[v] UTF-8 byte length); otherwise an arena
+            // collection block whose first word is its length/count.
+            let ls = fresh(); let lb = fresh(); let done = fresh();
+            code.push(JOp::Load(sl(args[0])));
+            code.push(JOp::Const(1024));
+            code.push(JOp::LCmp);
+            code.push(JOp::IfLt(ls.clone()));
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")));
+            code.push(JOp::Load(sl(args[0])));
+            code.push(JOp::Const(3)); code.push(JOp::L2I); code.push(JOp::LShr); code.push(JOp::L2I);
+            code.push(JOp::Laload);
+            code.push(JOp::Store(tmp_long));
+            code.push(JOp::Goto(done.clone()));
+            code.push(JOp::Label(ls));
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")));
+            code.push(JOp::Load(sl(args[0])));
+            code.push(JOp::L2I);
+            code.push(JOp::AALoad);
+            code.push(JOp::ConstStr(String::from("UTF-8")));
+            code.push(JOp::InvokeVirtual(String::from("java/lang/String"), String::from("getBytes"), String::from("(Ljava/lang/String;)[B")));
+            code.push(JOp::ArrayLength);
+            code.push(JOp::I2L);
+            code.push(JOp::Store(tmp_long));
+            code.push(JOp::Label(done));
+            code.push(JOp::Load(tmp_long));
+            if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+            Ok(())
+        }
+        Rt::KeyEq => {
+            // both string handles (< 1024) -> string equality; otherwise numeric equality.
+            let true_l = fresh(); let num = fresh(); let done = fresh();
+            code.push(JOp::Load(sl(args[0]))); code.push(JOp::Const(1024)); code.push(JOp::LCmp);
+            code.push(JOp::IfGe(num.clone()));
+            code.push(JOp::Load(sl(args[1]))); code.push(JOp::Const(1024)); code.push(JOp::LCmp);
+            code.push(JOp::IfGe(num.clone()));
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")));
+            code.push(JOp::Load(sl(args[0]))); code.push(JOp::L2I); code.push(JOp::AALoad);
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")));
+            code.push(JOp::Load(sl(args[1]))); code.push(JOp::L2I); code.push(JOp::AALoad);
+            code.push(JOp::InvokeVirtual(String::from("java/lang/String"), String::from("equals"), String::from("(Ljava/lang/Object;)Z")));
+            code.push(JOp::IfNe(true_l.clone()));
+            code.push(JOp::Const(0)); code.push(JOp::Store(tmp_long));
+            code.push(JOp::Goto(done.clone()));
+            code.push(JOp::Label(true_l.clone()));
+            code.push(JOp::Const(1)); code.push(JOp::Store(tmp_long));
+            code.push(JOp::Goto(done.clone()));
+            code.push(JOp::Label(num));
+            code.push(JOp::Load(sl(args[0]))); code.push(JOp::Load(sl(args[1]))); code.push(JOp::LCmp);
+            code.push(JOp::IfEq(true_l.clone()));
+            code.push(JOp::Const(0)); code.push(JOp::Store(tmp_long));
+            code.push(JOp::Goto(done.clone()));
+            code.push(JOp::Label(done));
+            code.push(JOp::Load(tmp_long));
+            if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+            Ok(())
+        }
+        Rt::KeyCmp => {
+            // string ordering (String.compareTo) vs signed numeric (lcmp), result -1/0/1.
+            let strb = fresh(); let done = fresh();
+            code.push(JOp::Load(sl(args[0]))); code.push(JOp::Const(1024)); code.push(JOp::LCmp);
+            code.push(JOp::IfLt(strb.clone()));
+            code.push(JOp::Load(sl(args[1]))); code.push(JOp::Const(1024)); code.push(JOp::LCmp);
+            code.push(JOp::IfLt(strb.clone()));
+            code.push(JOp::Load(sl(args[0]))); code.push(JOp::Load(sl(args[1]))); code.push(JOp::LCmp);
+            code.push(JOp::I2L);
+            code.push(JOp::Store(tmp_long));
+            code.push(JOp::Goto(done.clone()));
+            code.push(JOp::Label(strb));
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")));
+            code.push(JOp::Load(sl(args[0]))); code.push(JOp::L2I); code.push(JOp::AALoad);
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")));
+            code.push(JOp::Load(sl(args[1]))); code.push(JOp::L2I); code.push(JOp::AALoad);
+            code.push(JOp::InvokeVirtual(String::from("java/lang/String"), String::from("compareTo"), String::from("(Ljava/lang/String;)I")));
+            code.push(JOp::I2L);
+            code.push(JOp::Store(tmp_long));
+            code.push(JOp::Label(done));
+            code.push(JOp::Load(tmp_long));
             if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
             Ok(())
         }
@@ -1128,27 +1206,35 @@ fn lower_rt(
             Ok(())
         }
         Rt::ExcPending => {
-            // 1 if exc[0] != 0 (or tag set); we treat pending when tag != 0 or val != 0; use val != 0
+            // pending when either the value word or the tag word is non-zero (a thrown unit value
+            // is 0, but its tag is still a string handle).
+            let zn = fresh(); let done = format!("{}_d", zn);
             code.push(JOp::GetStatic(String::from(CLASS), String::from("exc"), String::from("[J")));
             code.push(JOp::Const(0)); code.push(JOp::L2I); code.push(JOp::Laload);
-            let zn = fresh(); let done = format!("{}_d", zn);
             code.push(JOp::Const(0)); code.push(JOp::LCmp);
-            code.push(JOp::IfEq(zn.clone()));
-            code.push(JOp::Const(1)); code.push(JOp::Store(tmp_long));
+            code.push(JOp::IfNe(zn.clone()));
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("exc"), String::from("[J")));
+            code.push(JOp::Const(1)); code.push(JOp::L2I); code.push(JOp::Laload);
+            code.push(JOp::Const(0)); code.push(JOp::LCmp);
+            code.push(JOp::IfNe(zn.clone()));
+            code.push(JOp::Const(0)); code.push(JOp::Store(tmp_long));
             code.push(JOp::Goto(done.clone()));
             code.push(JOp::Label(zn.clone()));
-            code.push(JOp::Const(0)); code.push(JOp::Store(tmp_long));
+            code.push(JOp::Const(1)); code.push(JOp::Store(tmp_long));
             code.push(JOp::Label(done.clone()));
             code.push(JOp::Load(tmp_long));
             if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
             Ok(())
         }
         Rt::ExcTakeValue => {
+            // Consume both the value and the tag (clears pending).
             code.push(JOp::GetStatic(String::from(CLASS), String::from("exc"), String::from("[J")));
             code.push(JOp::Const(0)); code.push(JOp::L2I); code.push(JOp::Laload);
             code.push(JOp::Store(tmp_long));
             code.push(JOp::GetStatic(String::from(CLASS), String::from("exc"), String::from("[J")));
             code.push(JOp::Const(0)); code.push(JOp::L2I); code.push(JOp::Const(0)); code.push(JOp::Lastore);
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("exc"), String::from("[J")));
+            code.push(JOp::Const(1)); code.push(JOp::L2I); code.push(JOp::Const(0)); code.push(JOp::Lastore);
             code.push(JOp::Load(tmp_long));
             if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
             Ok(())
@@ -1342,7 +1428,11 @@ fn mir_reachable(p: &MProgram) -> alloc::collections::BTreeSet<usize> {
         let f = &p.funcs[fi];
         for b in &f.blocks {
             for ins in &b.insts {
-                if let MInst::Call { callee: Callee::Direct(t), .. } = ins { stack.push(*t as usize); }
+                match ins {
+                    MInst::Call { callee: Callee::Direct(t), .. } => stack.push(*t as usize),
+                    MInst::FuncAddr { func, .. } => stack.push(*func as usize),
+                    _ => {}
+                }
             }
         }
     }

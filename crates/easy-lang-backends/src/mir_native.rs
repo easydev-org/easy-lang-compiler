@@ -1034,6 +1034,21 @@ fn lower_rt_call(
             let _ = fb.ins().call(pv, &[v, one, dep]);
             Ok(None)
         }
+        Rt::PrintBool => {
+            let v = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let one_b = fb.create_block(); let false_b = fb.create_block(); let done_b = fb.create_block();
+            fb.ins().brif(v, one_b, &[], false_b, &[]);
+            fb.switch_to_block(one_b);
+            for ch in b"true" { emit_putc(fb, sys, *ch as i64); }
+            emit_putc(fb, sys, 10);
+            fb.ins().jump(done_b, &[]);
+            fb.switch_to_block(false_b);
+            for ch in b"false" { emit_putc(fb, sys, *ch as i64); }
+            emit_putc(fb, sys, 10);
+            fb.ins().jump(done_b, &[]);
+            fb.switch_to_block(done_b);
+            Ok(None)
+        }
         Rt::PrintStr => {
             let ptr = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
             let len = emit_cstrlen(fb, ptr);

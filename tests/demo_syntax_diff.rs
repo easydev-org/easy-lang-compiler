@@ -1004,3 +1004,39 @@ fn chamo_cimo_generics_templates_and_mi() {
         }
     }
 }
+
+/// Round-4 parity: cimo stringize `#x` / token-paste `a##b` macros, vector insert, string empty;
+/// jsomo object-literal methods (`this`), array concat/indexOf/some/every/find, Set has, static
+/// class methods, Promise.reject().catch()/then, async function + await (synchronous subset).
+#[test]
+fn jsomo_objects_promises_and_cimo_macros() {
+    if let Some(l) = load("cimo", "ci") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("stringize", "#include <iostream>\n#define STR(x) #x\nint main() { std::cout << STR(hello) << std::endl; return 0; }", "hello"),
+            ("token-paste", "#include <iostream>\n#define CAT(a,b) a##b\nint main() { int xy = 42; std::cout << CAT(x, y) << std::endl; return 0; }", "42"),
+            ("vector-insert", "#include <vector>\n#include <iostream>\nint main() { std::vector<int> v = {1,3}; v.insert(1, 2); std::cout << v[1] << std::endl; return 0; }", "2"),
+            ("string-empty", "#include <string>\n#include <iostream>\nint main() { std::string s = \"\"; std::cout << s.empty() << std::endl; return 0; }", "true"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "cimo {tag}");
+        }
+    }
+    if let Some(l) = load("jsomo", "js") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("static-method", "class P { static make(x) { return new P(x); } constructor(x) { this.x = x; } } function main() { const p = P.make(42); console.log(p.x); }", "42"),
+            ("object-method", "function main() { const o = {a: 1, f() { return this.a + 1; }}; console.log(o.f()); }", "2"),
+            ("array-concat", "function main() { const a = [1]; const b = a.concat([2,3]); console.log(b.length); }", "3"),
+            ("array-search", "function main() { const xs = [1,2,3]; console.log(xs.indexOf(2)); console.log(xs.some(x => x > 2)); console.log(xs.every(x => x > 0)); console.log(xs.find(x => x > 1)); }", "1\ntrue\ntrue\n2"),
+            ("promise-catch", "function main() { Promise.reject('x').catch(e => console.log('caught ' + e)); }", "caught x"),
+            ("promise-then", "function main() { Promise.resolve(42).then(v => console.log(v)); }", "42"),
+            ("async-await", "async function f() { return 42; } async function main() { console.log(await f()); } main();", "42"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("jsomo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jsomo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "jsomo {tag}");
+        }
+    }
+}

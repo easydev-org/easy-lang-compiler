@@ -312,11 +312,11 @@
         "ESM import syntax (module binding skipped)",
         "object literals {a: 1} with field access; Array.reduce; String.includes; Math.pow; JSON.parse for flat objects",
         "destructuring declarations (array/object/rename/default/rest), destructuring params and for-of destructuring",
-        "spread in array literals, object literals and call arguments"
+        "spread in array literals, object literals and call arguments",
+        "object literal methods with `this`, static class methods, array concat/indexOf/some/every/find, Promise.reject().catch() / then, async function + await (synchronous subset)"
       ],
       "unsupported": [
         "real ESM module linking / circular imports",
-        "Promise rejection/catch chains",
         "prototype manipulation"
       ],
       "differential_tests": [
@@ -365,11 +365,11 @@
         "std::map/std::set with indexer/insert/size; constructors with initializer lists; lambdas [](int x){...}; switch/case; string find + string::npos; std::to_string",
         "template classes (template<typename T> class Box) with Box<int> b(42)",
         "multiple inheritance (class C : public A, public B) and virtual/override dispatch",
-        "vector pop_back; map count(key); new Type(args); pointer locals A *p = new B()"
+        "vector pop_back; map count(key); new Type(args); pointer locals A *p = new B()",
+        "function-like macro stringize (#x) and token paste (a##b); vector insert; string empty()"
       ],
       "unsupported": [
         "partial template specialization",
-        "stringize/token-paste macros (##)",
         "full STL"
       ],
       "differential_tests": [

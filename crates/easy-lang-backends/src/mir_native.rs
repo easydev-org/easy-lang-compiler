@@ -50,6 +50,8 @@ const GOROUTINE_STUB: &[u8] = &[
 const MAILBOX_BASE: u64 = 2 * 1024 * 1024;
 /// Magic word of a received-message descriptor block: [MAGIC][tag][val] (val=0 => miss / none).
 const MSG_MAGIC: i64 = 0x4D53_4731; // "MSG1"
+/// Magic word of a self-describing record block: [REC_MAGIC][meta_ptr][field0]...
+const REC_MAGIC: i64 = 0x5245_4331; // "REC1"
 /// Data-segment offset of the string-heap bump cursor and the first heap byte.
 const STR_CURSOR: u64 = 3 * 1024 * 1024;
 const STR_HEAP: u64 = 3 * 1024 * 1024 + 16;
@@ -1008,6 +1010,15 @@ fn lower_rt_call(
             let b = args.get(1).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
             Ok(Some(emit_list_contains(fb, a, b)))
         }
+        Rt::PrintRec => {
+            // (v, names, cell): print {name: value, ...} using the NUL-separated field names.
+            let v = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let names = args.get(1).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let cell = args.get(2).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let one_n = fb.ins().iconst(types::I64, 1);
+            emit_print_rec_impl(fb, v, names, cell, sys, pv, data_va, one_n);
+            Ok(None)
+        }
         Rt::PrintVal => {
             // Dynamic value printer: inspect the block at v (if it is a valid arena pointer) to
             // decide list / dict / string / record vs plain integer. The arena is one big mmap at
@@ -1674,9 +1685,51 @@ fn emit_print_val_body(fb: &mut FunctionBuilder, v: ir::Value, nl: ir::Value, de
         fb.switch_to_block(print_int_b);
         emit_print_int_maybe_nl(fb, v, nl, sys);
         fb.ins().jump(after_b, &[]);
-        // ptr_b: message descriptor (magic at +0), then dict (tag -2 at +16), then list-like, else int
+        // ptr_b: record (magic REC1), message descriptor (MSG1), dict (tag -2 at +16), list, else int
         fb.switch_to_block(ptr_b);
         let w0 = fb.ins().load(types::I64, MemFlags::new(), v, 0);
+        let is_rec = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, w0, REC_MAGIC);
+        let rec_b = fb.create_block();
+        let not_rec_b = fb.create_block();
+        fb.ins().brif(is_rec, rec_b, &[], not_rec_b, &[]);
+        fb.switch_to_block(rec_b);
+        {
+            let meta = fb.ins().load(types::I64, MemFlags::new(), v, 8);
+            let base = fb.ins().iadd_imm(v, 16);
+            emit_print_rec_impl(fb, base, meta, zero, sys, pv, data_va, nl);
+            fb.ins().jump(after_b, &[]);
+        }
+        fb.switch_to_block(not_rec_b);
+        // Reference cell wrapping a record: w0 points into the arena and *w0 == REC_MAGIC.
+        let lo_a2 = fb.ins().iconst(types::I64, data_va as i64);
+        let hi_a2 = fb.ins().iadd_imm(lo_a2, 8);
+        let alo2 = fb.ins().load(types::I64, MemFlags::new(), lo_a2, 0);
+        let ahi2 = fb.ins().load(types::I64, MemFlags::new(), hi_a2, 0);
+        let w0_ge = fb.ins().icmp(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, w0, alo2);
+        let w0_lt = fb.ins().icmp(ir::condcodes::IntCC::UnsignedLessThan, w0, ahi2);
+        let w0_ptr = fb.ins().band(w0_ge, w0_lt);
+        // Only dereference w0 when it truly is inside the arena range (a list's first word is its
+        // length, a small integer).
+        let probe_b = fb.create_block();
+        let not_cell_b = fb.create_block();
+        fb.ins().brif(w0_ptr, probe_b, &[], not_cell_b, &[]);
+        fb.switch_to_block(probe_b);
+        let w0_tag = fb.ins().load(types::I64, MemFlags::new(), w0, 0);
+        let w0_rec = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, w0_tag, REC_MAGIC);
+        let cell_b = fb.create_block();
+        let not_cell_b2 = fb.create_block();
+        fb.ins().brif(w0_rec, cell_b, &[], not_cell_b2, &[]);
+        fb.switch_to_block(not_cell_b2);
+        fb.ins().jump(not_cell_b, &[]);
+        fb.switch_to_block(cell_b);
+        {
+            // reprint as the wrapped record (keep newline flag)
+            let meta2 = fb.ins().load(types::I64, MemFlags::new(), w0, 8);
+            let base2 = fb.ins().iadd_imm(w0, 16);
+            emit_print_rec_impl(fb, base2, meta2, zero, sys, pv, data_va, nl);
+            fb.ins().jump(after_b, &[]);
+        }
+        fb.switch_to_block(not_cell_b);
         let is_msg = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, w0, MSG_MAGIC);
         let msg_b = fb.create_block();
         let not_msg_b = fb.create_block();
@@ -2740,4 +2793,83 @@ fn emit_len_dyn(fb: &mut FunctionBuilder, v: ir::Value, data_va: u64) -> ir::Val
     fb.ins().jump(done, &[zero]);
     fb.switch_to_block(done);
     fb.block_params(done)[0]
+}
+
+fn emit_print_rec_impl(fb: &mut FunctionBuilder, v: ir::Value, meta: ir::Value, cell: ir::Value, sys: ir::FuncRef, pv: ir::FuncRef, data_va: u64, nlflag: ir::Value) {
+    let zero = fb.ins().iconst(types::I64, 0);
+    let one = fb.ins().iconst(types::I64, 1);
+    let nr = fb.ins().iconst(types::I64, 1);
+    let z = fb.ins().iconst(types::I64, 0);
+    let is_cell = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, cell, 0);
+    let recv_b = fb.create_block(); let have_b = fb.create_block(); let fin = fb.create_block();
+    fb.append_block_param(have_b, types::I64);
+    fb.ins().brif(is_cell, recv_b, &[], have_b, &[v]);
+    fb.switch_to_block(recv_b);
+    let ptrv = fb.ins().load(types::I64, MemFlags::new(), v, 0);
+    fb.ins().jump(have_b, &[ptrv]);
+    fb.switch_to_block(have_b);
+    let rec = fb.block_params(have_b)[0];
+    emit_putc(fb, sys, b'{' as i64);
+    // lp(cur, first): cur walks the metadata blob [name\0][8-byte slot index]..., ends at a lone \0.
+    let lp = fb.create_block();
+    fb.append_block_param(lp, types::I64);
+    fb.append_block_param(lp, types::I64);
+    fb.ins().jump(lp, &[zero, one]);
+    fb.switch_to_block(lp);
+    let cur = fb.block_params(lp)[0];
+    let first = fb.block_params(lp)[1];
+    let mptr = fb.ins().iadd(meta, cur);
+    let c0 = fb.ins().load(types::I8, MemFlags::new(), mptr, 0);
+    let term = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, c0, 0);
+    let body_b = fb.create_block(); let done_b = fb.create_block();
+    fb.ins().brif(term, done_b, &[], body_b, &[]);
+    fb.switch_to_block(body_b);
+    let sep = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, first, 0);
+    let sep_b = fb.create_block(); let nosep_b = fb.create_block();
+    fb.ins().brif(sep, sep_b, &[], nosep_b, &[]);
+    fb.switch_to_block(sep_b);
+    emit_putc(fb, sys, b',' as i64);
+    emit_putc(fb, sys, b' ' as i64);
+    fb.ins().jump(nosep_b, &[]);
+    fb.switch_to_block(nosep_b);
+    // scan name length: sl(ni) -> sdone(len)
+    let sl = fb.create_block(); let sbody = fb.create_block(); let sdone = fb.create_block();
+    fb.append_block_param(sl, types::I64);
+    fb.append_block_param(sdone, types::I64);
+    fb.ins().jump(sl, &[zero]);
+    fb.switch_to_block(sl);
+    let ni = fb.block_params(sl)[0];
+    let np = fb.ins().iadd(mptr, ni);
+    let nc = fb.ins().load(types::I8, MemFlags::new(), np, 0);
+    let nterm = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, nc, 0);
+    fb.ins().brif(nterm, sdone, &[ni], sbody, &[]);
+    fb.switch_to_block(sbody);
+    let ni1 = fb.ins().iadd(ni, one);
+    fb.ins().jump(sl, &[ni1]);
+    fb.switch_to_block(sdone);
+    let nlen = fb.block_params(sdone)[0];
+    let c = fb.ins().call(sys, &[nr, one, mptr, nlen, z, z, z]);
+    let _ = fb.inst_results(c);
+    emit_putc(fb, sys, b':' as i64);
+    emit_putc(fb, sys, b' ' as i64);
+    let ipos = fb.ins().iadd(mptr, nlen);
+    let ipos1 = fb.ins().iadd_imm(ipos, 1);
+    let fidx = fb.ins().load(types::I64, MemFlags::new(), ipos1, 0);
+    let off = fb.ins().imul_imm(fidx, 8);
+    let faddr = fb.ins().iadd(rec, off);
+    let fv = fb.ins().load(types::I64, MemFlags::new(), faddr, 0);
+    let nl0 = fb.ins().iconst(types::I64, 0);
+    let _ = fb.ins().call(pv, &[fv, nl0, nl0]);
+    let coff = fb.ins().iadd(cur, nlen);
+    let nxt = fb.ins().iadd_imm(coff, 9);
+    fb.ins().jump(lp, &[nxt, zero]);
+    fb.switch_to_block(done_b);
+    emit_putc(fb, sys, b'}' as i64);
+    let nz = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, nlflag, 0);
+    let put_b = fb.create_block();
+    fb.ins().brif(nz, put_b, &[], fin, &[]);
+    fb.switch_to_block(put_b);
+    emit_putc(fb, sys, 10);
+    fb.ins().jump(fin, &[]);
+    fb.switch_to_block(fin);
 }

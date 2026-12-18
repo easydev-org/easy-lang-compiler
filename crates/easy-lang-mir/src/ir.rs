@@ -169,6 +169,10 @@ pub enum Rt {
     /// `(v: I64) -> ()` — print a dynamically typed value (list/dict/object/record via the
     /// runtime's structural printer; strings are handles to C strings; ints print in decimal).
     PrintVal,
+    /// `(v: I64, names: Ptr, cell: I64) -> ()` — print a record/struct value: `{name: value, ...}`
+    /// using the NUL-separated field names at `names` (empty string terminates). When `cell` is
+    /// non-zero, `v` is a reference cell holding the record pointer.
+    PrintRec,
 
     // ---- strings (a string value is a `Ptr` to a length-prefixed byte sequence) ----
     /// `(s: Ptr) -> I64` — byte length.
@@ -415,6 +419,7 @@ impl Rt {
             Rt::PrintF64 => (&[F64], None),
             Rt::PrintStr => (&[I64], None),
             Rt::PrintVal => (&[I64], None),
+            Rt::PrintRec => (&[I64, I64, I64], None),
             Rt::StrLenBytes | Rt::StrCharCount => (&[I64], Some(I64)),
             Rt::StrConcat => (&[I64, I64], Some(I64)),
             Rt::StrSlice => (&[I64, I64, I64], Some(I64)),

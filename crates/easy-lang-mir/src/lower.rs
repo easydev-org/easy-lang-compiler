@@ -75,12 +75,12 @@ pub fn lower_program(p: &hir::Program) -> Result<MProgram, String> {
     let mut funcs: Vec<MFunc> = Vec::new();
     for f in &p.funcs {
         let ls = list_set_for(p, f);
-        let mf = lower_func(f, &mut globals, &field_index, &all_sigs, &all_fnames, &gen_twins, &ls)?;
+        let mf = lower_func(f, p, &mut globals, &field_index, &all_sigs, &all_fnames, &gen_twins, &ls)?;
         funcs.push(mf);
     }
     for ex in &extra_funcs {
         let ls = list_set_for(p, ex);
-        let mf = lower_func(ex, &mut globals, &field_index, &all_sigs, &all_fnames, &gen_twins, &ls)?;
+        let mf = lower_func(ex, p, &mut globals, &field_index, &all_sigs, &all_fnames, &gen_twins, &ls)?;
         funcs.push(mf);
     }
     let entry = p.funcs.iter().position(|f| f.name == "main").unwrap_or(0) as FuncId;
@@ -128,6 +128,7 @@ fn hir_sig(f: &hir::Func) -> (Vec<MTy>, MTy) {
 
 fn lower_func(
     f: &hir::Func,
+    p_ref: &hir::Program,
     globals: &mut Vec<Global>,
     fields: &[String],
     sigs: &[(Vec<MTy>, MTy)],
@@ -158,12 +159,15 @@ fn lower_func(
             }
         }
     }
+    // Record/struct provenance (a record value or a reference cell wrapping one), for printing.
+    let ret_rec = hir::provenance::functions_returning_rec(&p_ref.funcs);
+    let rec_of = hir::provenance::build_rec_slot(f, &ret_rec);
     let mut blocks: Vec<MBlock> = Vec::with_capacity(f.blocks.len());
     for b in &f.blocks {
         let params: Vec<VReg> = b.params.iter().map(|&r| r as VReg).collect();
         let mut out: Vec<MInst> = Vec::new();
         for ins in &b.insts {
-            lower_inst(&mut func, globals, fields, &mut out, ins, f, sigs, &closures, fnames, gen_twins, list_set)?;
+            lower_inst(&mut func, globals, fields, &mut out, ins, f, sigs, &closures, fnames, gen_twins, list_set, &rec_of)?;
         }
         // Lower the terminator, emitting any coercion instructions its operands need (block
         // parameters have fixed MIR types; HIR edges may pass a different integer width).
@@ -364,6 +368,7 @@ fn lower_inst(
     fnames: &alloc::collections::BTreeMap<String, u16>,
     gen_twins: &alloc::collections::BTreeMap<u16, u16>,
     list_set: &alloc::collections::BTreeSet<hir::Reg>,
+    rec_of: &alloc::collections::BTreeMap<u32, (Vec<String>, bool)>,
 ) -> Result<(), String> {
     use hir::Inst as I;
     let ty_of = |r: hir::Reg, func: &MFunc| func.ty_of(r as VReg).unwrap_or(MTy::I64);
@@ -801,17 +806,42 @@ fn lower_inst(
             store_into(func, out, *r, tmp, MTy::I64);
         }
         I::NewRec(r, fs) => {
-            // Records share the program-wide field layout (FieldGet/FieldSet index by the global
-            // field table), so each record allocates the full union size and stores its fields at
-            // their global indices.
-            let n = fields.len().max(1) as i64;
+            // Self-describing record block: [magic @0][meta_ptr @8][field0 @16][field1 @24]...
+            // fields are placed at their global field-table index (16 + fi*8). The metadata blob
+            // encodes the sorted display order: repeated `name\0` + 8-byte field index, then `\0`.
+            let mut entries: Vec<(String, u32)> = Vec::new();
+            for (slot, (name, _)) in fs.iter().enumerate() {
+                let gi = fields.iter().position(|fname| fname == name).unwrap_or(slot) as u32;
+                entries.push((name.clone(), gi));
+            }
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut meta: Vec<u8> = Vec::new();
+            for (n, idx) in &entries {
+                meta.extend_from_slice(n.as_bytes());
+                meta.push(0);
+                meta.extend_from_slice(&(*idx as u64).to_le_bytes());
+            }
+            meta.push(0);
+            let gid = globals.len() as GlobalId;
+            globals.push(Global { name: format!("__recmeta_{}", gid), bytes: meta, is_str: false });
+            let n = (fields.len() + 2).max(1) as i64;
             let size = const_i64(func, out, n * 8);
             let raw = func.new_reg(MTy::I64);
             out.push(MInst::Call { dst: Some(raw), callee: Callee::Runtime(Rt::Alloc), args: alloc::vec![size] });
             let ptr = handle_to_ptr(func, out, raw);
+            let magic = const_i64(func, out, 0x5245_4331);
+            out.push(MInst::Store { ty: MTy::I64, addr: ptr, val: magic });
+            let mptr = func.new_reg(MTy::Ptr);
+            out.push(MInst::AddrOf { dst: mptr, global: gid });
+            let mph = func.new_reg(MTy::I64);
+            out.push(MInst::Cast { dst: mph, from: MTy::Ptr, to: MTy::I64, src: mptr });
+            let off1 = const_i64(func, out, 1);
+            let maddr = func.new_reg(MTy::Ptr);
+            out.push(MInst::Gep { dst: maddr, base: ptr, idx: off1, scale: 8 });
+            out.push(MInst::Store { ty: MTy::I64, addr: maddr, val: mph });
             for (name, v) in fs.iter() {
                 let fi = field_idx(fields, name)?;
-                let off = const_i64(func, out, fi as i64);
+                let off = const_i64(func, out, (fi + 2) as i64);
                 let addr = func.new_reg(MTy::Ptr);
                 out.push(MInst::Gep { dst: addr, base: ptr, idx: off, scale: 8 });
                 let vv = as_i64(func, out, *v);
@@ -823,7 +853,7 @@ fn lower_inst(
         I::FieldGet(r, rec, name) => {
             let idx = field_idx(fields, name)?;
             let base = { let h = as_i64(func, out, *rec); handle_to_ptr(func, out, h) };
-            let off = const_i64(func, out, idx as i64);
+            let off = const_i64(func, out, (idx + 2) as i64);
             let addr = func.new_reg(MTy::Ptr);
             out.push(MInst::Gep { dst: addr, base, idx: off, scale: 8 });
             let v = func.new_reg(MTy::I64);
@@ -836,7 +866,7 @@ fn lower_inst(
         I::FieldSet(r, rec, name, val) => {
             let idx = field_idx(fields, name)?;
             let base = { let h = as_i64(func, out, *rec); handle_to_ptr(func, out, h) };
-            let off = const_i64(func, out, idx as i64);
+            let off = const_i64(func, out, (idx + 2) as i64);
             let addr = func.new_reg(MTy::Ptr);
             out.push(MInst::Gep { dst: addr, base, idx: off, scale: 8 });
             let vv = as_i64(func, out, *val);
@@ -845,7 +875,7 @@ fn lower_inst(
             out.push(MInst::Cast { dst, from: MTy::Ptr, to: MTy::I64, src: base });
         }
         I::NewObj(r, fs) => {
-            let n = fields.len().max(fs.len()).max(1) as i64;
+            let n = (fields.len().max(fs.len()) + 2).max(1) as i64;
             let size = const_i64(func, out, n * 8);
             let raw = func.new_reg(MTy::I64);
             out.push(MInst::Call { dst: Some(raw), callee: Callee::Runtime(Rt::Alloc), args: alloc::vec![size] });
@@ -855,7 +885,7 @@ fn lower_inst(
         I::ObjGet(r, obj, name) => {
             let idx = field_idx(fields, name)?;
             let base = { let h = as_i64(func, out, *obj); handle_to_ptr(func, out, h) };
-            let off = const_i64(func, out, idx as i64);
+            let off = const_i64(func, out, (idx + 2) as i64);
             let addr = func.new_reg(MTy::Ptr);
             out.push(MInst::Gep { dst: addr, base, idx: off, scale: 8 });
             let v = func.new_reg(MTy::I64);
@@ -868,7 +898,7 @@ fn lower_inst(
         I::ObjSet(obj, name, val) => {
             let idx = field_idx(fields, name)?;
             let base = { let h = as_i64(func, out, *obj); handle_to_ptr(func, out, h) };
-            let off = const_i64(func, out, idx as i64);
+            let off = const_i64(func, out, (idx + 2) as i64);
             let addr = func.new_reg(MTy::Ptr);
             out.push(MInst::Gep { dst: addr, base, idx: off, scale: 8 });
             let vv = as_i64(func, out, *val);

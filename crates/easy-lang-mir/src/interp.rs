@@ -305,6 +305,11 @@ impl Interp {
             }
             Rt::PrintI64 => { self.out.push(format!("{}", ai(0))); Ok(Val::Int(0)) }
             Rt::PrintF64 => { self.out.push(format!("{}", match args.first() { Some(Val::Float(f)) => *f, _ => 0.0 })); Ok(Val::Int(0)) }
+            Rt::PrintRec => {
+                // MIR interp has no record map; print as `{}` for now (native implements fully).
+                self.out.push(String::from("{...}"));
+                Ok(Val::Int(0))
+            }
             Rt::PrintVal => {
                 let v = ai(0);
                 // interpret: string handle if present in the strings map, else list/dict, else int

@@ -68,6 +68,14 @@ fn lower_program(p: &MProgram) -> Result<BeamModule, String> {
         funcs.push(beam_closure_dispatcher(p));
         funcs.push(beam_closure_caps_helper());
     }
+    // String-join helpers (only when StrJoin appears): convert elements to char lists and read
+    // an arena list block into an Erlang list.
+    let uses_join = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
+        MInst::Call { callee: Callee::Runtime(Rt::StrJoin), .. }))));
+    if uses_join {
+        funcs.push(beam_join_norm());
+        funcs.push(beam_join_arena());
+    }
     // Exported functions: emit a wrapper `Name(A0..An-1)` that builds the initial state list with
     // the entry block's params filled from the arguments (the rest zero) and calls `fN__b0`.
     let mut exports: Vec<(String, usize)> = alloc::vec![(String::from("main"), 0)];
@@ -504,6 +512,37 @@ fn lower_inst(
                 ]);
                 if let Some(d) = dst { val.insert(*d, r); }
             }
+            Callee::Runtime(Rt::StrJoin) => {
+                // sep (char list), list: BEAM list values may be either a real Erlang list
+                // (host-facing) or an arena block [len][cap][data]. Use lists:join on the
+                // elements, converting integer elements via integer_to_list.
+                let sep = get(val, args[0]);
+                let lst = get(val, args[1]);
+                let is_list = Form::CallRemote(String::from("erlang"), String::from("is_list"), alloc::vec![lst.clone()]);
+                // arena path: read [len][cap][data] from the process-dictionary arena map.
+                let len = {
+                    let a = get(val, args[1]);
+                    let w = Form::BinOp(String::from("div"), Box::new(a), Box::new(Form::Integer(8)));
+                    let map = Form::CallRemote(String::from("erlang"), String::from("get"), alloc::vec![Form::Atom(String::from("'arena'"))]);
+                    Form::CallRemote(String::from("maps"), String::from("get"), alloc::vec![w, map, Form::Integer(0)])
+                };
+                let data = {
+                    let a = get(val, args[1]);
+                    let w = Form::BinOp(String::from("div"), Box::new(Form::BinOp(String::from("+"), Box::new(a), Box::new(Form::Integer(16)))), Box::new(Form::Integer(8)));
+                    let map = Form::CallRemote(String::from("erlang"), String::from("get"), alloc::vec![Form::Atom(String::from("'arena'"))]);
+                    Form::CallRemote(String::from("maps"), String::from("get"), alloc::vec![w, map, Form::Integer(0)])
+                };
+                // Build the element list from the arena with a helper: join_arena(Data, N, Arena) -> [chars]
+                let arena = Form::CallRemote(String::from("erlang"), String::from("get"), alloc::vec![Form::Atom(String::from("'arena'"))]);
+                let elems = Form::CallLocal(String::from("join_arena"), alloc::vec![data, len, arena]);
+                let joined = Form::CallRemote(String::from("lists"), String::from("flatten"),
+                    alloc::vec![Form::CallRemote(String::from("lists"), String::from("join"), alloc::vec![sep.clone(), Form::CallLocal(String::from("join_norm"), alloc::vec![elems])])]);
+                let r = Form::Case(Box::new(is_list), alloc::vec![
+                    (Form::Atom(String::from("true")), alloc::vec![Form::CallRemote(String::from("lists"), String::from("flatten"), alloc::vec![Form::CallRemote(String::from("lists"), String::from("join"), alloc::vec![sep, Form::CallLocal(String::from("join_norm"), alloc::vec![lst])])])]),
+                    (Form::Var(String::from("_")), alloc::vec![joined]),
+                ]);
+                if let Some(d) = dst { val.insert(*d, r); }
+            }
             Callee::Runtime(Rt::StrSlice) => {
                 let e = get(val, args[0]);
                 let st = get(val, args[1]);
@@ -653,11 +692,18 @@ fn lower_inst(
             // Dynamic length: BEAM strings are lists of codepoints and our lists are lists too,
             // so `length/1` works for both; integers fall back to 0.
             Callee::Runtime(Rt::LenDyn) => {
+                // Real Erlang list -> length/1; arena block ([len][cap][data]) -> word at
+                // address/8 in the process-dictionary arena map.
                 let a = get(val, args[0]);
                 let is_list = Form::CallRemote(String::from("erlang"), String::from("is_list"), alloc::vec![a.clone()]);
+                let w = Form::BinOp(String::from("div"), Box::new(a.clone()), Box::new(Form::Integer(8)));
+                let map = Form::CallRemote(String::from("erlang"), String::from("get"),
+                    alloc::vec![Form::Atom(String::from("'arena'"))]);
+                let arena_len = Form::CallRemote(String::from("maps"), String::from("get"),
+                    alloc::vec![w, map, Form::Integer(0)]);
                 let r = Form::Case(Box::new(is_list), alloc::vec![
                     (Form::Atom(String::from("true")), alloc::vec![Form::CallRemote(String::from("erlang"), String::from("length"), alloc::vec![a.clone()])]),
-                    (Form::Var(String::from("_")), alloc::vec![Form::Integer(0)]),
+                    (Form::Var(String::from("_")), alloc::vec![arena_len]),
                 ]);
                 if let Some(d) = dst { val.insert(*d, r); }
             }
@@ -888,4 +934,56 @@ fn beam_closure_caps_helper() -> BeamFun {
         body: alloc::vec![Form::BinOp(String::from("++"), Box::new(Form::List(alloc::vec![v])), Box::new(rest))],
     };
     BeamFun { name: String::from("closure_caps"), arity: 4, clauses: alloc::vec![end_clause, rec_clause] }
+}
+
+/// `join_norm(L)`: map each element to a char list (`integer_to_list` for integers).
+fn beam_join_norm() -> BeamFun {
+    // join_norm(L) -> case L of [H|T] -> [norm(H) | join_norm(T)]; [] -> [] end
+    let norm_h = Form::Case(
+        Box::new(Form::CallRemote(String::from("erlang"), String::from("is_integer"), alloc::vec![Form::Var(String::from("H"))])),
+        alloc::vec![
+            (Form::Atom(String::from("true")), alloc::vec![Form::CallRemote(String::from("erlang"), String::from("integer_to_list"), alloc::vec![Form::Var(String::from("H"))])]),
+            (Form::Var(String::from("_")), alloc::vec![Form::Var(String::from("H"))]),
+        ],
+    );
+    let cons_body = Form::Cons(
+        Box::new(norm_h),
+        Box::new(Form::CallLocal(String::from("join_norm"), alloc::vec![Form::Var(String::from("T"))])),
+    );
+    let body = Form::Case(
+        Box::new(Form::Var(String::from("L"))),
+        alloc::vec![
+            (Form::Cons(Box::new(Form::Var(String::from("H"))), Box::new(Form::Var(String::from("T")))), alloc::vec![cons_body]),
+            (Form::Nil, alloc::vec![Form::Nil]),
+        ],
+    );
+    BeamFun {
+        name: String::from("join_norm"),
+        arity: 1,
+        clauses: alloc::vec![Clause { params: alloc::vec![String::from("L")], guards: Vec::new(), body: alloc::vec![body] }],
+    }
+}
+
+/// `join_arena(Data, N, Arena)`: read words `Data/8 + i` (i in 0..N) from the arena map.
+fn beam_join_arena() -> BeamFun {
+    let rec = Clause {
+        params: alloc::vec![String::from("D"), String::from("N"), String::from("A")],
+        guards: alloc::vec![Form::BinOp(String::from(">"), Box::new(Form::Var(String::from("N"))), Box::new(Form::Integer(0)))],
+        body: alloc::vec![Form::Cons(
+            Box::new(Form::CallRemote(String::from("maps"), String::from("get"),
+                alloc::vec![
+                    Form::BinOp(String::from("div"), Box::new(Form::Var(String::from("D"))), Box::new(Form::Integer(8))),
+                    Form::Var(String::from("A")), Form::Integer(0)])),
+            Box::new(Form::CallLocal(String::from("join_arena"), alloc::vec![
+                Form::BinOp(String::from("+"), Box::new(Form::Var(String::from("D"))), Box::new(Form::Integer(8))),
+                Form::BinOp(String::from("-"), Box::new(Form::Var(String::from("N"))), Box::new(Form::Integer(1))),
+                Form::Var(String::from("A"))])),
+        )],
+    };
+    let end = Clause {
+        params: alloc::vec![String::from("_D"), String::from("_N"), String::from("_A")],
+        guards: Vec::new(),
+        body: alloc::vec![Form::Nil],
+    };
+    BeamFun { name: String::from("join_arena"), arity: 3, clauses: alloc::vec![rec, end] }
 }

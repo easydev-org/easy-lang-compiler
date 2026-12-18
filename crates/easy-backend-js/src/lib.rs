@@ -49,7 +49,7 @@ impl Backend for JsBackend {
             Feature::ScalarArith, Feature::ControlFlow, Feature::Call, Feature::Print,
             Feature::Strings, Feature::Lists, Feature::Dicts, Feature::Records,
             Feature::Arrays, Feature::Vectors, Feature::Maps, Feature::TypeTags, Feature::StringLength,
-            Feature::Coroutines, Feature::Floats, Feature::ExternLink,
+            Feature::Coroutines, Feature::Floats, Feature::ExternLink, Feature::Closures,
         ].into_iter().collect()
     }
     fn compile(&self, program: &Program) -> Result<Vec<u8>, String> {

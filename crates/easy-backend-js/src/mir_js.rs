@@ -464,7 +464,7 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
             }
             Callee::Runtime(Rt::StrJoin) => {
                 out.push_str(&format!(
-                    "      {{ const __a = r{}; const __arr = (typeof __a === 'number' && __a >= 0x100000) ? Array.from({{length: __arena[__a >> 3]}}, (_, i) => __jsv(__arena[(__a >> 3) + 1 + (__arena[__a >> 3] ? 0 : 0) + i])) : (Array.isArray(__a) ? __a.map(__jsv) : []); const __h = __strNext++; __strs.set(__h, __arr.join(__str(r{}))); r{} = __h; }}\n",
+                    "      {{ const __a = r{}; const __arr = (typeof __a === 'number' && __a >= 0x100000) ? (() => {{ const __n = __arena[__a >> 3]; const __d = __arena[(__a >> 3) + 2] >> 3; return Array.from({{length: __n}}, (_, i) => __jsv(__arena[__d + i])); }})() : (Array.isArray(__a) ? __a.map(__jsv) : []); const __h = __strNext++; __strs.set(__h, __arr.join(__str(r{}))); r{} = __h; }}\n",
                     args[1], args[0], dst.unwrap_or(0)
                 ));
             }

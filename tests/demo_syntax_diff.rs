@@ -467,3 +467,228 @@ fn erlang_cpp_stdlib_vs_toolchains() {
         }
     }
 }
+
+/// komo (Kotlin surface) end-to-end: Kotlin-style syntax (`when` expression, trailing-lambda
+/// `xs.map { it * 2 }`, string templates, ranges, extension functions, expression-bodied
+/// functions, companion objects, enum class, interfaces) matches real `kotlinc` + `java`, and the
+/// same program produces identical output on the interpreter and every backend (native, wasm, JS,
+/// JVM, CLR, BEAM).
+#[test]
+fn komo_kotlin_syntax_vs_kotlinc_and_all_backends() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str, &str)] = &[
+        ("when",
+         "fun main() { val x = 2; val r = when (x) { 1 -> 10; 2 -> 20; else -> 30 }; println(r) }",
+         "fun main() { val x = 2; val r = when (x) { 1 -> 10; 2 -> 20; else -> 30 }; println(r) }",
+         "20"),
+        ("trailing-lambda",
+         "fun main() { val xs = listOf(1,2,3); println(xs.map { it * 2 }.filter { it > 2 }.joinToString(\",\")) }",
+         "fun main() { val xs = listOf(1,2,3); println(xs.map { it * 2 }.filter { it > 2 }.joinToString(\",\")) }",
+         "4,6"),
+        ("template",
+         "fun main() { val x = 42; println(\"v=$x\") }",
+         "fun main() { val x = 42; println(\"v=$x\") }",
+         "v=42"),
+        ("range",
+         "fun main() { var s = 0; for (i in 1..5) { s += i }; println(s) }",
+         "fun main() { var s = 0; for (i in 1..5) { s += i }; println(s) }",
+         "15"),
+        ("expr-body-ext",
+         "fun sq(x: Int): Int = x * x\nfun Int.twice(): Int { return this * 2 }\nfun main() { println(sq(7)); println(21.twice()) }",
+         "fun sq(x: Int): Int = x * x\nfun Int.twice(): Int { return this * 2 }\nfun main() { println(sq(7)); println(21.twice()) }",
+         "49\n42"),
+        ("companion-enum",
+         "class C { companion object { fun v(): Int { return 40 } } }\nenum class Color { RED, GREEN }\nfun main() { println(C.v()) }",
+         "class C { companion object { fun v(): Int { return 40 } } }\nenum class Color { RED, GREEN }\nfun main() { println(C.v()) }",
+         "40"),
+        ("interface",
+         "interface I { fun f(): Int }\nclass A : I { override fun f() = 41 }\nfun main() { val i: I = A(); println(i.f() + 1) }",
+         "interface I { fun f(): Int }\nclass A : I { override fun f() = 41 }\nfun main() { val i: I = A(); println(i.f() + 1) }",
+         "42"),
+        ("generic",
+         "fun <T> id(x: T): T = x\nfun main() { println(id(42)) }",
+         "fun <T> id(x: T): T = x\nfun main() { println(id(42)) }",
+         "42"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, ours, real, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        assert_eq!(interp.join("\n"), *expect, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("kotlinc");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, real).unwrap();
+            let jar = format!("{dir}/main.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            if c.status.success() {
+                let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+                let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+                assert_eq!(interp, theirs, "komo {tag}: our output != kotlinc+java");
+            } else {
+                eprintln!("skip kotlinc {tag}: {}", String::from_utf8_lossy(&c.stderr).lines().take(2).collect::<Vec<_>>().join(" | "));
+            }
+        }
+    }
+    // Multi-backend parity on one combined Kotlin program: interpreter and native/wasm/JS/JVM/CLR/BEAM.
+    let src = "fun main() { val x = 2; val r = when (x) { 1 -> 10; 2 -> 20; else -> 30 }; println(r); val xs = listOf(1,2,3); println(xs.map { it * 2 }.filter { it > 2 }.joinToString(\",\")); println(\"v=${x*3}\") }";
+    let p = l.lower_ssa(src).expect("komo combined lower");
+    let expect = easy_lang_frontends::ssa::Interp::run_program(&p).expect("interp").join("\n");
+    assert_eq!(expect, "20\n4,6\nv=6");
+    let dir = tmpdir("komo_all");
+    // native
+    let elf = easy_lang_backends::ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("native");
+    let ep = format!("{dir}/a.elf"); std::fs::write(&ep, &elf).unwrap();
+    let _ = std::process::Command::new("chmod").arg("+x").arg(&ep).status();
+    let o = std::process::Command::new(&ep).output().unwrap();
+    assert_eq!(norm(&String::from_utf8_lossy(&o.stdout)).join("\n"), expect, "komo native");
+    // wasm (node, with env.print + env.printstr)
+    let w = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Wasm).expect("wasm");
+    let wf = format!("{dir}/a.wasm"); std::fs::write(&wf, &w).unwrap();
+    let js = "const fs=require('fs');const b=fs.readFileSync(process.argv[2]);let out=[];let inst;\nconst mod=new WebAssembly.Module(b);inst=new WebAssembly.Instance(mod,{env:{print:(x)=>out.push(x.toString()),printstr:(p,l)=>{const m=new Uint8Array(inst.exports.memory.buffer);out.push(Buffer.from(m.slice(Number(p),Number(p)+Number(l))).toString());}}});\ninst.exports.main();console.log(out.join('\\n'));";
+    let jf = format!("{dir}/a_wasm.js"); std::fs::write(&jf, js).unwrap();
+    let o = std::process::Command::new("node").arg(&jf).arg(&wf).output().unwrap();
+    assert_eq!(norm(&String::from_utf8_lossy(&o.stdout)).join("\n"), expect, "komo wasm");
+    // js
+    let jsrc = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Js).expect("js");
+    let jsf = format!("{dir}/a.js"); std::fs::write(&jsf, &jsrc).unwrap();
+    let o = std::process::Command::new("node").arg(&jsf).output().unwrap();
+    assert_eq!(norm(&String::from_utf8_lossy(&o.stdout)).join("\n"), expect, "komo js");
+    // jvm
+    if have("jasmin") && have("java") {
+        let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm).expect("jvm");
+        let jd = format!("{dir}/jvm"); std::fs::create_dir_all(&jd).unwrap();
+        std::fs::write(format!("{jd}/EasyProgram.j"), &asm).unwrap();
+        let c = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&jd).output().unwrap();
+        assert!(c.status.success(), "komo jvm jasmin: {}", String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-cp").arg(&jd).arg("EasyProgram").output().unwrap();
+        assert_eq!(norm(&String::from_utf8_lossy(&o.stdout)).join("\n"), expect, "komo jvm");
+    }
+    // clr
+    if have("ilasm") && have("mono") {
+        let il = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Clr).expect("clr");
+        let cd = format!("{dir}/clr"); std::fs::create_dir_all(&cd).unwrap();
+        std::fs::write(format!("{cd}/EasyProgram.il"), &il).unwrap();
+        let c = std::process::Command::new("ilasm").arg(format!("/output={cd}/EasyProgram.exe")).arg(format!("{cd}/EasyProgram.il")).output().unwrap();
+        assert!(c.status.success(), "komo clr ilasm: {}", String::from_utf8_lossy(&c.stdout));
+        let o = std::process::Command::new("mono").arg(format!("{cd}/EasyProgram.exe")).output().unwrap();
+        assert_eq!(norm(&String::from_utf8_lossy(&o.stdout)).join("\n"), expect, "komo clr");
+    }
+    // beam
+    if have("erl") {
+        let m = easy_lang_frontends::backend_beam::lower_to_beam(&p).expect("beam");
+        let bf = format!("{dir}/forms.txt"); std::fs::write(&bf, m.to_abstract_text()).unwrap();
+        let script = format!("{{ok,T}}=file:read_file(\"{bf}\"), {{ok,Ts,_}}=erl_scan:string(binary_to_list(T)), {{ok,F}}=erl_parse:parse_term(Ts), {{ok,easyprog,B}}=compile:forms(F,[binary,return_errors]), {{module,easyprog}}=code:load_binary(easyprog,\"x\",B), easyprog:main(), halt().");
+        let o = std::process::Command::new("erl").arg("-noshell").arg("-eval").arg(&script).output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n");
+        assert_eq!(norm(&out).join("\n"), expect, "komo beam");
+    }
+}
+
+/// damo (Dart surface) end-to-end: arrow function bodies `=> expr`, `P(this.x)` constructor
+/// field initializers, `$x` string interpolation, `List.map`/`join`/`sort`, and `toString()`
+/// match real `dart run`, and the combined program is identical on the interpreter and every
+/// backend (native, wasm, JS, JVM, CLR, BEAM).
+#[test]
+fn damo_dart_syntax_vs_dart_and_all_backends() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str, &str)] = &[
+        ("arrow",
+         "int add(int a, int b) => a + b;\nvoid main() { print(add(20, 22)); }",
+         "int add(int a, int b) => a + b;\nvoid main() { print(add(20, 22)); }",
+         "42"),
+        ("ctor-this",
+         "class P { int x; P(this.x); int twice() => x * 2; }\nvoid main() { var p = P(21); print(p.twice()); }",
+         "class P { int x; P(this.x); int twice() => x * 2; }\nvoid main() { var p = P(21); print(p.twice()); }",
+         "42"),
+        ("interp",
+         "void main() { var x = 42; print(\"v=$x\"); }",
+         "void main() { var x = 42; print(\"v=$x\"); }",
+         "v=42"),
+        ("interp-expr",
+         "void main() { var x = 2; print(\"v=${x * 3}\"); }",
+         "void main() { var x = 2; print(\"v=${x * 3}\"); }",
+         "v=6"),
+        ("map-join",
+         "void main() { var xs = [1,2,3]; print(xs.map((x) => x * 2).join(\",\")); }",
+         "void main() { var xs = [1,2,3]; print(xs.map((x) => x * 2).join(\",\")); }",
+         "2,4,6"),
+        ("list-sort",
+         "void main() { var xs = [3,1,2]; xs.sort(); print(xs[0]); print(xs.join(\",\")); }",
+         "void main() { var xs = [3,1,2]; xs.sort(); print(xs[0]); print(xs.join(\",\")); }",
+         "1\n1,2,3"),
+        ("tostring",
+         "void main() { print(42.toString()); }",
+         "void main() { print(42.toString()); }",
+         "42"),
+        ("fib",
+         "int fib(int n) { if (n < 2) { return n; } return fib(n - 1) + fib(n - 2); }\nvoid main() { print(fib(10)); }",
+         "int fib(int n) { if (n < 2) { return n; } return fib(n - 1) + fib(n - 2); }\nvoid main() { print(fib(10)); }",
+         "55"),
+    ];
+    let dart = have("dart");
+    for (tag, ours, real, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        assert_eq!(interp.join("\n"), *expect, "damo {tag}: interpreter");
+        if dart {
+            let dir = tmpdir("dart");
+            let df = format!("{dir}/a.dart");
+            std::fs::write(&df, real).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+            if o.status.success() {
+                let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+                assert_eq!(interp, theirs, "damo {tag}: our output != dart run");
+            } else {
+                eprintln!("skip dart {tag}: {}", String::from_utf8_lossy(&o.stderr).lines().take(2).collect::<Vec<_>>().join(" | "));
+            }
+        }
+    }
+    // Multi-backend parity on one combined Dart program.
+    let src = "class P { int x; P(this.x); int twice() => x * 2; }\nint add(int a, int b) => a + b;\nvoid main() { var p = P(20); print(add(p.twice(), 2)); var xs = [1,2,3]; print(xs.map((x) => x * 2).join(\",\")); print(\"v=${p.twice()}\"); }";
+    let p = l.lower_ssa(src).expect("damo combined lower");
+    let expect = easy_lang_frontends::ssa::Interp::run_program(&p).expect("interp").join("\n");
+    assert_eq!(expect, "42\n2,4,6\nv=40");
+    let dir = tmpdir("damo_all");
+    let elf = easy_lang_backends::ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("native");
+    let ep = format!("{dir}/a.elf"); std::fs::write(&ep, &elf).unwrap();
+    let _ = std::process::Command::new("chmod").arg("+x").arg(&ep).status();
+    let o = std::process::Command::new(&ep).output().unwrap();
+    assert_eq!(norm(&String::from_utf8_lossy(&o.stdout)).join("\n"), expect, "damo native");
+    let w = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Wasm).expect("wasm");
+    let wf = format!("{dir}/a.wasm"); std::fs::write(&wf, &w).unwrap();
+    let js = "const fs=require('fs');const b=fs.readFileSync(process.argv[2]);let out=[];let inst;\nconst mod=new WebAssembly.Module(b);inst=new WebAssembly.Instance(mod,{env:{print:(x)=>out.push(x.toString()),printstr:(p,l)=>{const m=new Uint8Array(inst.exports.memory.buffer);out.push(Buffer.from(m.slice(Number(p),Number(p)+Number(l))).toString());}}});\ninst.exports.main();console.log(out.join('\\n'));";
+    let jf = format!("{dir}/a_wasm.js"); std::fs::write(&jf, js).unwrap();
+    let o = std::process::Command::new("node").arg(&jf).arg(&wf).output().unwrap();
+    assert_eq!(norm(&String::from_utf8_lossy(&o.stdout)).join("\n"), expect, "damo wasm");
+    let jsrc = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Js).expect("js");
+    let jsf = format!("{dir}/a.js"); std::fs::write(&jsf, &jsrc).unwrap();
+    let o = std::process::Command::new("node").arg(&jsf).output().unwrap();
+    assert_eq!(norm(&String::from_utf8_lossy(&o.stdout)).join("\n"), expect, "damo js");
+    if have("jasmin") && have("java") {
+        let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm).expect("jvm");
+        let jd = format!("{dir}/jvm"); std::fs::create_dir_all(&jd).unwrap();
+        std::fs::write(format!("{jd}/EasyProgram.j"), &asm).unwrap();
+        let c = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&jd).output().unwrap();
+        assert!(c.status.success(), "damo jvm jasmin: {}", String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-cp").arg(&jd).arg("EasyProgram").output().unwrap();
+        assert_eq!(norm(&String::from_utf8_lossy(&o.stdout)).join("\n"), expect, "damo jvm");
+    }
+    if have("ilasm") && have("mono") {
+        let il = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Clr).expect("clr");
+        let cd = format!("{dir}/clr"); std::fs::create_dir_all(&cd).unwrap();
+        std::fs::write(format!("{cd}/EasyProgram.il"), &il).unwrap();
+        let c = std::process::Command::new("ilasm").arg(format!("/output={cd}/EasyProgram.exe")).arg(format!("{cd}/EasyProgram.il")).output().unwrap();
+        assert!(c.status.success(), "damo clr ilasm: {}", String::from_utf8_lossy(&c.stdout));
+        let o = std::process::Command::new("mono").arg(format!("{cd}/EasyProgram.exe")).output().unwrap();
+        assert_eq!(norm(&String::from_utf8_lossy(&o.stdout)).join("\n"), expect, "damo clr");
+    }
+    if have("erl") {
+        let m = easy_lang_frontends::backend_beam::lower_to_beam(&p).expect("beam");
+        let bf = format!("{dir}/forms.txt"); std::fs::write(&bf, m.to_abstract_text()).unwrap();
+        let script = format!("{{ok,T}}=file:read_file(\"{bf}\"), {{ok,Ts,_}}=erl_scan:string(binary_to_list(T)), {{ok,F}}=erl_parse:parse_term(Ts), {{ok,easyprog,B}}=compile:forms(F,[binary,return_errors]), {{module,easyprog}}=code:load_binary(easyprog,\"x\",B), easyprog:main(), halt().");
+        let o = std::process::Command::new("erl").arg("-noshell").arg("-eval").arg(&script).output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n");
+        assert_eq!(norm(&out).join("\n"), expect, "damo beam");
+    }
+}

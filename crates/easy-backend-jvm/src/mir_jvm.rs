@@ -497,6 +497,21 @@ fn string_helpers() -> Vec<JvmMethod> {
         ];
         v.push(JvmMethod { name: String::from("__hoststr"), desc: String::from("(J)Ljava/lang/String;"), is_static: true, max_locals: 2, max_stack: 4, code });
     }
+    // __isstr(J)I : 1 iff h is a string handle in strtab (0 <= h < strtabN and strtab[h] != null).
+    {
+        use JOp::*;
+        let code = alloc::vec![
+            Load(0), Const(0), LCmp, IfLt(String::from("is_no")),
+            Load(0), GetStatic(String::from(CLASS), String::from("strtabN"), String::from("J")), LCmp, IfGe(String::from("is_no")),
+            GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")),
+            Load(0), L2I, AALoad,
+            IfNull(String::from("is_no")),
+            IConst1, IReturn,
+            Label(String::from("is_no")),
+            IConst0, IReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__isstr"), desc: String::from("(J)I"), is_static: true, max_locals: 2, max_stack: 4, code });
+    }
     // __hoststr_new(Ljava/lang/String;)J : host-facing marshalling — Java String -> string handle.
     {
         use JOp::*;
@@ -573,6 +588,53 @@ fn string_helpers() -> Vec<JvmMethod> {
             Load(4), LReturn,
         ];
         v.push(JvmMethod { name: String::from("__hostlist_new"), desc: String::from("([J)J"), is_static: true, max_locals: 12, max_stack: 12, code });
+    }
+    // __strjoin(JJ)J : join list elements (string handles or integers) with sep (string handle).
+    {
+        use JOp::*;
+        // locals: 0 sep(J), 2 list(J), 4 sb, 5 len(int), 6 i(int), 7 data(J), 9 v(J)
+        let code = alloc::vec![
+            New(String::from("java/lang/StringBuilder")), DupRef,
+            InvokeSpecial(String::from("java/lang/StringBuilder"), String::from("<init>"), String::from("()V")),
+            AStore(4),
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(2), Const(3), L2I, LShr, L2I, Laload, L2I, IStore(5),
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(2), Const(16), LAdd, Const(3), L2I, LShr, L2I, Laload, Store(7),
+            IConst0, IStore(6),
+            Label(String::from("sj_lp")),
+            ILoad(6), ILoad(5), IfICmpGe(String::from("sj_done")),
+            ILoad(6), IfEq(String::from("sj_nosep")),
+            ALoad(4),
+            GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")),
+            Load(0), L2I, AALoad,
+            InvokeVirtual(String::from("java/lang/StringBuilder"), String::from("append"), String::from("(Ljava/lang/String;)Ljava/lang/StringBuilder;")),
+            PopInt,
+            Label(String::from("sj_nosep")),
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(7), Const(3), L2I, LShr, L2I, ILoad(6), IAdd, Laload, Store(9),
+            Load(9), InvokeStatic(String::from(CLASS), String::from("__isstr"), String::from("(J)I")),
+            IfEq(String::from("sj_num")),
+            ALoad(4),
+            GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")),
+            Load(9), L2I, AALoad,
+            InvokeVirtual(String::from("java/lang/StringBuilder"), String::from("append"), String::from("(Ljava/lang/String;)Ljava/lang/StringBuilder;")),
+            PopInt,
+            Goto(String::from("sj_next")),
+            Label(String::from("sj_num")),
+            ALoad(4), Load(9),
+            InvokeVirtual(String::from("java/lang/StringBuilder"), String::from("append"), String::from("(J)Ljava/lang/StringBuilder;")),
+            PopInt,
+            Label(String::from("sj_next")),
+            ILoad(6), IConst1, IAdd, IStore(6),
+            Goto(String::from("sj_lp")),
+            Label(String::from("sj_done")),
+            ALoad(4),
+            InvokeVirtual(String::from("java/lang/StringBuilder"), String::from("toString"), String::from("()Ljava/lang/String;")),
+            InvokeStatic(String::from(CLASS), String::from("__hoststr_new"), String::from("(Ljava/lang/String;)J")),
+            LReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__strjoin"), desc: String::from("(JJ)J"), is_static: true, max_locals: 12, max_stack: 10, code });
     }
     // __inttostr(J)J : h = strtabN++; strtab[h] = String.valueOf(v); return h
     {
@@ -1927,8 +1989,15 @@ fn lower_rt(
             if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
             Ok(())
         }
+        Rt::StrJoin => {
+            load_as_long(code, args[0], rty, sl);
+            load_as_long(code, args[1], rty, sl);
+            code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__strjoin"), String::from("(JJ)J")));
+            if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+            Ok(())
+        }
         // String ops are implemented below by calling the real `java.lang.String` methods.
-        Rt::StrSplit | Rt::StrJoin
+        Rt::StrSplit
         | Rt::FloorDiv | Rt::ListLastIndex | Rt::ListCount | Rt::ListAny
         | Rt::ListAll | Rt::ListMin | Rt::ListMax | Rt::ListDistinct | Rt::ListSetAdd | Rt::ListSetUnion
         | Rt::ListSetInter | Rt::ListSetDiff | Rt::ListPop | Rt::ListZip | Rt::DictKeys | Rt::DictValues
@@ -2013,8 +2082,9 @@ fn lower_rt(
             // If the operand already is a string handle (< 1024) pass it through; otherwise
             // String.valueOf(long) -> strtab handle.
             let s_lbl = fresh(); let done = fresh();
-            code.push(JOp::Load(sl(args[0])));
-            code.push(JOp::Const(1024)); code.push(JOp::LCmp); code.push(JOp::IfLt(s_lbl.clone()));
+            load_as_long(code, args[0], rty, sl);
+            code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__isstr"), String::from("(J)I")));
+            code.push(JOp::IfNe(s_lbl.clone()));
             load_as_long(code, args[0], rty, sl);
             code.push(JOp::InvokeStatic(String::from("java/lang/String"), String::from("valueOf"), String::from("(J)Ljava/lang/String;")));
             code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__hoststr_new"), String::from("(Ljava/lang/String;)J")));
@@ -2040,13 +2110,12 @@ fn lower_rt(
             Ok(())
         }
         Rt::LenDyn => {
-            // value < 1024 -> string handle (strtab[v] UTF-8 byte length); otherwise an arena
+            // a string-table handle (valid slot) -> strtab[v].length(); otherwise an arena
             // collection block whose first word is its length/count.
             let ls = fresh(); let lb = fresh(); let done = fresh();
-            code.push(JOp::Load(sl(args[0])));
-            code.push(JOp::Const(1024));
-            code.push(JOp::LCmp);
-            code.push(JOp::IfLt(ls.clone()));
+            load_as_long(code, args[0], rty, sl);
+            code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__isstr"), String::from("(J)I")));
+            code.push(JOp::IfNe(ls.clone()));
             code.push(JOp::GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")));
             code.push(JOp::Load(sl(args[0])));
             code.push(JOp::Const(3)); code.push(JOp::L2I); code.push(JOp::LShr); code.push(JOp::L2I);
@@ -2069,12 +2138,14 @@ fn lower_rt(
             Ok(())
         }
         Rt::KeyEq => {
-            // both string handles (< 1024) -> string equality; otherwise numeric equality.
+            // both string handles (valid strtab slots) -> string equality; otherwise numeric equality.
             let true_l = fresh(); let num = fresh(); let done = fresh();
-            code.push(JOp::Load(sl(args[0]))); code.push(JOp::Const(1024)); code.push(JOp::LCmp);
-            code.push(JOp::IfGe(num.clone()));
-            code.push(JOp::Load(sl(args[1]))); code.push(JOp::Const(1024)); code.push(JOp::LCmp);
-            code.push(JOp::IfGe(num.clone()));
+            load_as_long(code, args[0], rty, sl);
+            code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__isstr"), String::from("(J)I")));
+            code.push(JOp::IfEq(num.clone()));
+            load_as_long(code, args[1], rty, sl);
+            code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__isstr"), String::from("(J)I")));
+            code.push(JOp::IfEq(num.clone()));
             code.push(JOp::GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")));
             code.push(JOp::Load(sl(args[0]))); code.push(JOp::L2I); code.push(JOp::AALoad);
             code.push(JOp::GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")));
@@ -2098,11 +2169,15 @@ fn lower_rt(
         }
         Rt::KeyCmp => {
             // string ordering (String.compareTo) vs signed numeric (lcmp), result -1/0/1.
-            let strb = fresh(); let done = fresh();
-            code.push(JOp::Load(sl(args[0]))); code.push(JOp::Const(1024)); code.push(JOp::LCmp);
-            code.push(JOp::IfLt(strb.clone()));
-            code.push(JOp::Load(sl(args[1]))); code.push(JOp::Const(1024)); code.push(JOp::LCmp);
-            code.push(JOp::IfLt(strb.clone()));
+            let strb = fresh(); let num = fresh(); let done = fresh();
+            load_as_long(code, args[0], rty, sl);
+            code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__isstr"), String::from("(J)I")));
+            code.push(JOp::IfEq(num.clone()));
+            load_as_long(code, args[1], rty, sl);
+            code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__isstr"), String::from("(J)I")));
+            code.push(JOp::IfEq(num.clone()));
+            code.push(JOp::Goto(strb.clone()));
+            code.push(JOp::Label(num));
             code.push(JOp::Load(sl(args[0]))); code.push(JOp::Load(sl(args[1]))); code.push(JOp::LCmp);
             code.push(JOp::I2L);
             code.push(JOp::Store(tmp_long));
@@ -2448,6 +2523,11 @@ fn mir_reachable(p: &MProgram) -> alloc::collections::BTreeSet<usize> {
                 match ins {
                     MInst::Call { callee: Callee::Direct(t), .. } => stack.push(*t as usize),
                     MInst::FuncAddr { func, .. } => stack.push(*func as usize),
+                    // A closure block's code word is a function index; any function may be called
+                    // through the closure dispatcher, so keep all of them reachable.
+                    MInst::CallClosure { .. } => {
+                        for k in 0..p.funcs.len() { stack.push(k); }
+                    }
                     _ => {}
                 }
             }

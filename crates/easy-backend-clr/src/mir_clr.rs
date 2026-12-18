@@ -195,7 +195,7 @@ fn lower_program(p: &MProgram) -> Result<ClrAssembly, String> {
     let uses_ext = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
         i, MInst::Call { callee: Callee::Foreign(n), .. } if n.starts_with("ext/clr/")))));
     let uses_str = uses_ext || !p.globals.is_empty() || p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
-        i, MInst::Call { callee: Callee::Runtime(Rt::StrConcat | Rt::StrLenBytes | Rt::StrCharCount | Rt::StrSlice | Rt::StrEq | Rt::StrToInt | Rt::IntToStr | Rt::PrintStr | Rt::LenDyn | Rt::KeyEq | Rt::KeyCmp), .. }))));
+        i, MInst::Call { callee: Callee::Runtime(Rt::StrConcat | Rt::StrLenBytes | Rt::StrCharCount | Rt::StrSlice | Rt::StrEq | Rt::StrToInt | Rt::IntToStr | Rt::StrJoin | Rt::PrintStr | Rt::LenDyn | Rt::KeyEq | Rt::KeyCmp), .. }))));
     let mut static_fields: Vec<(String, String)> = Vec::new();
     let mut cc: Vec<CilOp> = Vec::new();
     if uses_mem {
@@ -274,6 +274,8 @@ fn lower_program(p: &MProgram) -> Result<ClrAssembly, String> {
         methods.push(str_helper_eq());
         methods.push(str_helper_int2str());
         methods.push(str_helper_str2int());
+        methods.push(str_helper_strjoin());
+        methods.push(str_helper_isstr());
         methods.push(str_helper_grow());
         methods.push(str_helper_hoststr());
         methods.push(str_helper_hoststr_new());
@@ -939,6 +941,12 @@ fn lower_inst(
                 push_handle(code, args[0], lname, w);
                 push_handle(code, args[1], lname, w);
                 code.push(CilOp::Call(String::from("int64 EasyProgram::__strcat(int64, int64)")));
+                if let Some(d) = dst { store_handle(code, *d, lname, w); } else { code.push(CilOp::Pop); }
+            }
+            Callee::Runtime(Rt::StrJoin) => {
+                push_handle(code, args[0], lname, w);
+                push_handle(code, args[1], lname, w);
+                code.push(CilOp::Call(String::from("int64 EasyProgram::__strjoin(int64, int64)")));
                 if let Some(d) = dst { store_handle(code, *d, lname, w); } else { code.push(CilOp::Pop); }
             }
             Callee::Runtime(Rt::StrSlice) => {
@@ -1750,6 +1758,98 @@ fn list_helper_hostlist_new() -> ClrMethod {
         code, entry: false,
     }
 }
+fn str_helper_strjoin() -> ClrMethod {
+    use CilOp::*;
+    // __strjoin(int64 sep, int64 list) -> int64: join elements of internal list block
+    // [len][cap][data] in arena8, converting integer elements with Convert::ToString.
+    let code = alloc::vec![
+        // locals: sb (StringBuilder), n (int32), i (int32), data (int64), v (int64)
+        Newobj(String::from("[mscorlib]System.Text.StringBuilder::.ctor()")),
+        Stloc(String::from("sb")),
+        Ldsfld(String::from("int64[] EasyProgram::arena8")),
+        Ldarg(1), LdcI4(3), Shr, ConvI4, LdelemI8, ConvI4,
+        Stloc(String::from("n")),
+        Ldsfld(String::from("int64[] EasyProgram::arena8")),
+        Ldarg(1), LdcI8(16), Add, LdcI4(3), Shr, ConvI4, LdelemI8,
+        Stloc(String::from("data")),
+        LdcI4(0), Stloc(String::from("i")),
+        Label(String::from("sj_lp")),
+        Ldloc(String::from("i")), Ldloc(String::from("n")),
+        BneUn(String::from("sj_body")),
+        Br(String::from("sj_done")),
+        Label(String::from("sj_body")),
+        Ldloc(String::from("i")), LdcI4(0), Ceq,
+        Brtrue(String::from("sj_nosep")),
+        Ldloc(String::from("sb")),
+        Ldsfld(String::from("string[] EasyProgram::strtab")),
+        Ldarg(0), ConvI4, LdelemRef,
+        Callvirt(String::from("class [mscorlib]System.Text.StringBuilder [mscorlib]System.Text.StringBuilder::Append(string)")),
+        Pop,
+        Label(String::from("sj_nosep")),
+        Ldsfld(String::from("int64[] EasyProgram::arena8")),
+        Ldloc(String::from("data")), LdcI4(3), Shr, ConvI4, Ldloc(String::from("i")), Add, LdelemI8,
+        Stloc(String::from("v")),
+        Ldloc(String::from("v")),
+        Call(String::from("int64 EasyProgram::__isstr(int64)")),
+        LdcI8(0), Ceq,
+        Brtrue(String::from("sj_num")),
+        Ldloc(String::from("sb")),
+        Ldsfld(String::from("string[] EasyProgram::strtab")),
+        Ldloc(String::from("v")), ConvI4, LdelemRef,
+        Callvirt(String::from("class [mscorlib]System.Text.StringBuilder [mscorlib]System.Text.StringBuilder::Append(string)")),
+        Pop,
+        Br(String::from("sj_next")),
+        Label(String::from("sj_num")),
+        Ldloc(String::from("sb")),
+        Ldloc(String::from("v")),
+        Call(String::from("string [mscorlib]System.Convert::ToString(int64)")),
+        Callvirt(String::from("class [mscorlib]System.Text.StringBuilder [mscorlib]System.Text.StringBuilder::Append(string)")),
+        Pop,
+        Label(String::from("sj_next")),
+        Ldloc(String::from("i")), LdcI4(1), Add, Stloc(String::from("i")),
+        Br(String::from("sj_lp")),
+        Label(String::from("sj_done")),
+        Ldloc(String::from("sb")),
+        Callvirt(String::from("string [mscorlib]System.Text.StringBuilder::ToString()")),
+        Call(String::from("int64 EasyProgram::__hoststr_new(string)")),
+        Ret,
+    ];
+    ClrMethod {
+        name: String::from("__strjoin"), is_static: true,
+        params: alloc::vec![String::from("int64"), String::from("int64")],
+        ret: String::from("int64"), max_stack: 12,
+        locals: alloc::vec![
+            (String::from("sb"), String::from("class [mscorlib]System.Text.StringBuilder")),
+            (String::from("n"), String::from("int32")), (String::from("i"), String::from("int32")),
+            (String::from("data"), String::from("int64")), (String::from("v"), String::from("int64")),
+        ],
+        code, entry: false,
+    }
+}
+fn str_helper_isstr() -> ClrMethod {
+    use CilOp::*;
+    // __isstr(int64 h) -> int64: 1 iff h is a valid strtab slot (0 <= h < len && strtab[h] != null).
+    let code = alloc::vec![
+        Ldarg(0), LdcI8(0), Clt,
+        Brtrue(String::from("is_no")),
+        Ldarg(0), LdcI8(1024), Clt,
+        Brtrue(String::from("is_chk")),
+        Br(String::from("is_no")),
+        Label(String::from("is_chk")),
+        Ldsfld(String::from("string[] EasyProgram::strtab")),
+        Ldarg(0), ConvI4, LdelemRef,
+        Brfalse(String::from("is_no")),
+        LdcI8(1), Ret,
+        Label(String::from("is_no")),
+        LdcI8(0), Ret,
+    ];
+    ClrMethod {
+        name: String::from("__isstr"), is_static: true,
+        params: alloc::vec![String::from("int64")],
+        ret: String::from("int64"), max_stack: 6,
+        locals: alloc::vec![], code, entry: false,
+    }
+}
 fn str_helper_grow() -> ClrMethod {
     use CilOp::*;
     // __growstr(int64 need) -> int64: ensure strtab has room for index `need` (doubles if needed).
@@ -2174,6 +2274,11 @@ fn mir_reachable(p: &MProgram) -> alloc::collections::BTreeSet<usize> {
                 match ins {
                     MInst::Call { callee: Callee::Direct(t), .. } => stack.push(*t as usize),
                     MInst::FuncAddr { func, .. } => stack.push(*func as usize),
+                    // A closure block's code word is a function index; any function may be called
+                    // through the closure dispatcher, so keep all of them reachable.
+                    MInst::CallClosure { .. } => {
+                        for k in 0..p.funcs.len() { stack.push(k); }
+                    }
                     _ => {}
                 }
             }

@@ -352,7 +352,7 @@
         "class inheritance (single, methods inherited/overridden)",
         "template full specialization (template<> T f<int>(...))",
         "#define object-like macros",
-        "function-like #define macros \u2014 MAX(a,b), SQ(x) textually expanded"
+        "function-like #define macros — MAX(a,b), SQ(x) textually expanded"
       ],
       "unsupported": [
         "partial template specialization",
@@ -364,6 +364,75 @@
         "tests/diff_real_languages.rs::diff_cpp_methods",
         "tests/diff_real_languages.rs::diff_c",
         "tests/demo_syntax_diff.rs::cpp_namespace_enum_vector_vs_gpp"
+      ]
+    },
+    "komo": {
+      "reference": "Kotlin (kotlinc + java)",
+      "declared_targets": [
+        "native",
+        "wasm",
+        "js",
+        "jvm",
+        "clr",
+        "beam"
+      ],
+      "supported": [
+        "fun declarations, val/var, C-style for, while, if/else",
+        "string templates \"$x\" / \"${expr}\"",
+        "trailing-lambda calls xs.map { it * 2 } / xs.filter { it > 2 } / joinToString",
+        "brace lambdas { x -> ... } / { x: Int -> ... }",
+        "expression-bodied functions fun f() = expr",
+        "when expression when (x) { 1 -> a; else -> b }",
+        "ranges 1..5 in for (i in 1..5)",
+        "safe calls ?. and nullable types T?",
+        "extension functions fun Int.twice()",
+        "companion object",
+        "enum class with ordinal",
+        "interfaces + override methods",
+        "generic functions fun <T> id(x: T): T",
+        "lists: listOf, sorted, sum, map, filter, joinToString",
+        "println/print, string concatenation, string equality"
+      ],
+      "unsupported": [
+        "data class copy/componentN",
+        "sealed classes",
+        "coroutines/async",
+        "operator overloading"
+      ],
+      "differential_tests": [
+        "tests/demo_syntax_diff.rs::komo_kotlin_syntax_vs_kotlinc_and_all_backends",
+        "tests/diff_real_languages.rs::diff_kotlin"
+      ]
+    },
+    "damo": {
+      "reference": "Dart (dart run)",
+      "declared_targets": [
+        "native",
+        "wasm",
+        "js",
+        "jvm",
+        "clr",
+        "beam"
+      ],
+      "supported": [
+        "void/int functions, var/final declarations, C-style for, while, if/else",
+        "arrow function bodies int add(int a, int b) => a + b;",
+        "classes with field initializers and P(this.x) constructors",
+        "arrow methods int twice() => x * 2;",
+        "string interpolation \"$x\" / \"${expr}\"",
+        "lists [1,2,3] with .length, indexing, sort(), join(), map().toList()",
+        "for-in loops, ternary, char literals, toString()",
+        "string methods toUpperCase/toLowerCase/length"
+      ],
+      "unsupported": [
+        "named constructor parameters",
+        "async/await and Futures",
+        "mixins/extensions",
+        "named arguments"
+      ],
+      "differential_tests": [
+        "tests/demo_syntax_diff.rs::damo_dart_syntax_vs_dart_and_all_backends",
+        "tests/diff_real_languages.rs::diff_dart"
       ]
     }
   }

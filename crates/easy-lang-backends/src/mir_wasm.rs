@@ -24,16 +24,19 @@ const OP_BR_IF: u8 = 0x0d;
 const OP_BR_TABLE: u8 = 0x0e;
 const OP_RETURN: u8 = 0x0f;
 const OP_CALL: u8 = 0x10;
+const OP_CALL_INDIRECT: u8 = 0x11;
 const OP_DROP: u8 = 0x1a;
 const OP_GLOBAL_GET: u8 = 0x23;
 const OP_GLOBAL_SET: u8 = 0x24;
 const OP_LOCAL_GET: u8 = 0x20;
 const OP_LOCAL_SET: u8 = 0x21;
+const OP_LOCAL_TEE: u8 = 0x22;
 const OP_I32_CONST: u8 = 0x41;
 const OP_I64_CONST: u8 = 0x42;
 const OP_I32_LOAD: u8 = 0x28;
 const OP_I64_LOAD: u8 = 0x29;
 const OP_I32_LOAD8_S: u8 = 0x2c;
+const OP_I32_LOAD8_U: u8 = 0x2d;
 const OP_I32_LOAD16_S: u8 = 0x2e;
 const OP_I32_STORE: u8 = 0x36;
 const OP_I64_STORE: u8 = 0x37;
@@ -43,9 +46,11 @@ const OP_I32_EQZ: u8 = 0x45;
 const OP_I32_EQ: u8 = 0x46;
 const OP_I32_NE: u8 = 0x47;
 const OP_I32_LT_S: u8 = 0x48;
+const OP_I32_LT_U: u8 = 0x49;
 const OP_I32_GT_S: u8 = 0x4a;
 const OP_I32_LE_S: u8 = 0x4c;
 const OP_I32_GE_S: u8 = 0x4e;
+const OP_I64_LT_U: u8 = 0x54;
 const OP_I64_EQZ: u8 = 0x50;
 const OP_I64_EQ: u8 = 0x51;
 const OP_I64_NE: u8 = 0x52;
@@ -63,6 +68,7 @@ const OP_I32_OR: u8 = 0x72;
 const OP_I32_XOR: u8 = 0x73;
 const OP_I32_SHL: u8 = 0x74;
 const OP_I32_SHR_S: u8 = 0x75;
+const OP_I32_AND_I: u8 = 0x71;
 const OP_I64_ADD: u8 = 0x7c;
 const OP_I64_SUB: u8 = 0x7d;
 const OP_I64_MUL: u8 = 0x7e;
@@ -166,8 +172,44 @@ pub fn compile_wasm(p: &MProgram) -> Result<Vec<u8>, String> {
             }
         }
     }
+    let need_printstr = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
+        MInst::Call { callee: Callee::Runtime(Rt::PrintStr | Rt::PrintBool), .. }))));
+    let base_imports: u32 = if need_printstr { 2 } else { 1 };
+    let str_base = base_imports + foreign.len() as u32 + p.funcs.len() as u32 + 6;
+    let wrap_base = p.funcs.len() as u32 + 6 + 8; // compiled index of first closure wrapper (== table slot)
+    let str_sigs: Vec<Vec<u8>> = alloc::vec![
+        sig1(), sig2(), sig2(), sig3(), sig1(), sig2(), sig1(), sig2(),
+    ];
+    let mut types_extra: Vec<Vec<u8>> = alloc::vec![types_for_printstr()];
+    for (_, _, sig) in &foreign {
+        if !types_extra.iter().any(|x| x == sig) {
+            types_extra.push(sig.clone());
+        }
+    }
+    for sig in &str_sigs {
+        if !types_extra.iter().any(|x| x == sig) {
+            types_extra.push(sig.clone());
+        }
+    }
+    for m in 0..=24usize {
+        let sig = sig_n(m);
+        if !types_extra.iter().any(|x| x == &sig) {
+            types_extra.push(sig);
+        }
+    }
+    // Compute where the "true"/"false" string blocks will live in the data segment.
+    let mut dlen: u64 = 0;
+    for g in p.globals.iter() {
+        let mut bytes = g.bytes.clone();
+        if bytes.last() == Some(&0) { bytes.pop(); }
+        let mut n = 4 + bytes.len();
+        while n % 4 != 0 { n += 1; }
+        dlen += n as u64;
+    }
+    let true_off = (0x100 + dlen) as u32;
+    let false_off = (true_off + 8) as u32;
     for (fi, f) in p.funcs.iter().enumerate() {
-        compiled.push(compile_func(p, f, fi, &str_off, doff, &foreign, 1 + fi as u32)?);
+        compiled.push(compile_func(p, f, fi, &str_off, doff, &foreign, 1 + fi as u32, str_base, true_off, false_off, &types_extra, wrap_base, need_printstr)?);
     }
     // Host marshalling helpers: six `(i64) -> i64` wasm functions appended after the user
     // functions, exported as `__hoststr*`, `__hostlist*`, `__hostrec*`.
@@ -177,6 +219,33 @@ pub fn compile_wasm(p: &MProgram) -> Result<Vec<u8>, String> {
         compiled.push((decl.clone(), body.clone()));
     }
     let n_user = p.funcs.len();
+    // String runtime helpers (all functions of the module): inttostr, strconcat, streq,
+    // strslice, strtoint, strjoin, intlen, writeint.
+    let str_helpers = build_str_helpers(str_base);
+    for (decl, body) in &str_helpers {
+        compiled.push((decl.clone(), body.clone()));
+    }
+    let n_str = str_helpers.len();
+    // Uniform closure-call wrappers: one per MIR function, signature (i64...)->i64, so the
+    // indirect-call table has a single consistent type family per arity.
+    let n_wrap_base = compiled.len();
+    for (fi, f) in p.funcs.iter().enumerate() {
+        let mut w = Vec::new();
+        for (k, t) in f.param_tys.iter().enumerate() {
+            lget(&mut w, k as u32);
+            if is32(*t) { w.push(OP_I32_WRAP_I64); }
+        }
+        w.push(OP_CALL);
+        uleb(&mut w, base_imports as u64 + foreign.len() as u64 + fi as u64);
+        if f.ret_ty == MTy::Unit {
+            i64c(&mut w, 0);
+        } else if is32(f.ret_ty) {
+            w.push(OP_I64_EXTEND_I32_S);
+        }
+        w.push(OP_RETURN);
+        compiled.push((Vec::new(), w));
+    }
+    let n_total = compiled.len();
     // types
     let mut types = Vec::new();
     uleb(&mut types, 1 + p.funcs.len() as u64 + 1);
@@ -200,12 +269,6 @@ pub fn compile_wasm(p: &MProgram) -> Result<Vec<u8>, String> {
     }
     // Foreign imports: `ext/wasm/<module>.<name>` becomes a wasm import of the same function
     // type as the calling MIR function's ABI. Imports are indexed after `env.print`.
-    let mut types_extra: Vec<Vec<u8>> = Vec::new();
-    for (_, _, sig) in &foreign {
-        if !types_extra.iter().any(|x| x == sig) {
-            types_extra.push(sig.clone());
-        }
-    }
     // type index for a foreign signature: 0 = env.print, 1..=p.funcs.len() = MIR funcs,
     // then appended extras.
     let foreign_ty_idx = |sig: &[u8]| -> u64 {
@@ -227,13 +290,22 @@ pub fn compile_wasm(p: &MProgram) -> Result<Vec<u8>, String> {
         for t in &types_extra { types.extend_from_slice(t); }
     }
     let mut imports = Vec::new();
-    uleb(&mut imports, 1 + foreign.len() as u64);
+    uleb(&mut imports, base_imports as u64 + foreign.len() as u64);
     uleb(&mut imports, 3);
     imports.extend_from_slice(b"env");
     uleb(&mut imports, 5);
     imports.extend_from_slice(b"print");
     imports.push(0x00);
     uleb(&mut imports, 0);
+    if need_printstr {
+        // env.printstr(i32 ptr, i32 len) — index 1, type appended as the last extra type.
+        uleb(&mut imports, 3);
+        imports.extend_from_slice(b"env");
+        uleb(&mut imports, 8);
+        imports.extend_from_slice(b"printstr");
+        imports.push(0x00);
+        uleb(&mut imports, foreign_ty_idx(&types_for_printstr()));
+    }
     for (m, n, sig) in &foreign {
         uleb(&mut imports, m.len() as u64);
         imports.extend_from_slice(m.as_bytes());
@@ -245,13 +317,25 @@ pub fn compile_wasm(p: &MProgram) -> Result<Vec<u8>, String> {
 
     let mut funct = Vec::new();
     uleb(&mut funct, compiled.len() as u64);
+    let n_host = host_helpers.len();
     for i in 0..compiled.len() {
-        let ty = if i < n_user { 1 + i as u64 } else { helper_ty_idx };
+        let ty = if i < n_user {
+            1 + i as u64
+        } else if i < n_user + n_host {
+            helper_ty_idx
+        } else if i < n_wrap_base {
+            let k = i - n_user - n_host;
+            let sig = &str_sigs[k];
+            foreign_ty_idx(sig)
+        } else {
+            let k = i - n_wrap_base;
+            foreign_ty_idx(&sig_n(p.funcs[k].param_tys.len()))
+        };
         uleb(&mut funct, ty);
     }
 
     // Exports: `main` (the default entry) + every source-level exported function under its name.
-    let num_imports = 1 + foreign.len() as u64;
+    let num_imports = base_imports as u64 + foreign.len() as u64;
     let mut exp_entries: Vec<(String, u64)> = alloc::vec![(String::from("main"), num_imports + p.entry as u64)];
     for (name, fi) in &p.exports {
         if exp_entries.iter().any(|(n, _)| n == name) { continue; }
@@ -305,6 +389,12 @@ pub fn compile_wasm(p: &MProgram) -> Result<Vec<u8>, String> {
             dataseg.extend_from_slice(&bytes);
             while dataseg.len() % 4 != 0 { dataseg.push(0); }
         }
+        // "true" / "false" blocks for PrintBool.
+        dataseg.extend_from_slice(&4u32.to_le_bytes());
+        dataseg.extend_from_slice(b"true");
+        dataseg.extend_from_slice(&5u32.to_le_bytes());
+        dataseg.extend_from_slice(b"false");
+        dataseg.extend_from_slice(&[0, 0, 0]);
     }
     let mut mem = Vec::new();
     uleb(&mut mem, 1);
@@ -333,11 +423,30 @@ pub fn compile_wasm(p: &MProgram) -> Result<Vec<u8>, String> {
     section(&mut out, 1, &types);
     section(&mut out, 2, &imports);
     section(&mut out, 3, &funct);
+    // Table (id 4): funcref table with one slot per compiled function; entry i -> wasm func 2+i.
+    {
+        let mut tbl = Vec::new();
+        uleb(&mut tbl, 1);
+        tbl.push(0x70);
+        tbl.push(0x00);
+        uleb(&mut tbl, n_total as u64);
+        section(&mut out, 4, &tbl);
+    }
     section(&mut out, 5, &mem);
     if uses_alloc {
         section(&mut out, 6, &glob);
     }
     section(&mut out, 7, &exports);
+    // Element segment (id 9): active, table 0, offset 0, all functions.
+    {
+        let mut el = Vec::new();
+        uleb(&mut el, 1);
+        uleb(&mut el, 0);
+        el.push(OP_I32_CONST); sleb(&mut el, 0); el.push(OP_END);
+        uleb(&mut el, n_total as u64);
+        for i in 0..n_total { uleb(&mut el, base_imports as u64 + i as u64); }
+        section(&mut out, 9, &el);
+    }
     section(&mut out, 10, &code);
     if !dataseg.is_empty() {
         // data section: one active segment (memidx 0) at offset 0x100.
@@ -354,8 +463,404 @@ pub fn compile_wasm(p: &MProgram) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+fn sig_n(m: usize) -> Vec<u8> {
+    let mut v = alloc::vec![0x60];
+    uleb(&mut v, m as u64);
+    for _ in 0..m { v.push(T_I64); }
+    v.push(1); v.push(T_I64);
+    v
+}
+fn sig1() -> Vec<u8> { alloc::vec![0x60, 1, T_I64, 1, T_I64] }
+fn sig2() -> Vec<u8> { alloc::vec![0x60, 2, T_I64, T_I64, 1, T_I64] }
+fn sig3() -> Vec<u8> { alloc::vec![0x60, 3, T_I64, T_I64, T_I64, 1, T_I64] }
+
+struct WB { b: Vec<u8> }
+impl WB {
+    fn new() -> Self { WB { b: Vec::new() } }
+    fn op(&mut self, o: u8) { self.b.push(o); }
+    fn lg(&mut self, i: u32) { self.b.push(OP_LOCAL_GET); uleb(&mut self.b, i as u64); }
+    fn ls(&mut self, i: u32) { self.b.push(OP_LOCAL_SET); uleb(&mut self.b, i as u64); }
+    fn lt(&mut self, i: u32) { self.b.push(OP_LOCAL_TEE); uleb(&mut self.b, i as u64); }
+    fn i32(&mut self, v: i32) { i32c(&mut self.b, v); }
+    fn i64(&mut self, v: i64) { i64c(&mut self.b, v); }
+    fn call(&mut self, idx: u32) { self.b.push(OP_CALL); uleb(&mut self.b, idx as u64); }
+    fn block(&mut self) { self.b.push(OP_BLOCK); self.b.push(BLOCK_EMPTY); }
+    fn loop_(&mut self) { self.b.push(OP_LOOP); self.b.push(BLOCK_EMPTY); }
+    fn if_(&mut self) { self.b.push(OP_IF); self.b.push(BLOCK_EMPTY); }
+    fn else_(&mut self) { self.b.push(OP_ELSE); }
+    fn end(&mut self) { self.b.push(OP_END); }
+    fn br(&mut self, d: u32) { self.b.push(OP_BR); uleb(&mut self.b, d as u64); }
+    fn br_if(&mut self, d: u32) { self.b.push(OP_BR_IF); uleb(&mut self.b, d as u64); }
+    fn ret(&mut self) { self.b.push(OP_RETURN); }
+    fn drop_(&mut self) { self.b.push(OP_DROP); }
+    fn add(&mut self) { self.b.push(OP_I32_ADD); }
+    fn sub(&mut self) { self.b.push(OP_I32_SUB); }
+    fn mul(&mut self) { self.b.push(OP_I32_MUL); }
+    fn i32wrap(&mut self) { self.b.push(OP_I32_WRAP_I64); }
+    fn i64ext(&mut self) { self.b.push(OP_I64_EXTEND_I32_S); }
+    fn l32(&mut self, off: u32) { self.b.push(OP_I32_LOAD); uleb(&mut self.b, 2); uleb(&mut self.b, off as u64); }
+    fn s32(&mut self, off: u32) { self.b.push(OP_I32_STORE); uleb(&mut self.b, 2); uleb(&mut self.b, off as u64); }
+    fn l8(&mut self, off: u32) { self.b.push(OP_I32_LOAD8_U); uleb(&mut self.b, 0); uleb(&mut self.b, off as u64); }
+    fn s8(&mut self, off: u32) { self.b.push(OP_I32_STORE8); uleb(&mut self.b, 0); uleb(&mut self.b, off as u64); }
+    fn l64(&mut self, off: u32) { self.b.push(OP_I64_LOAD); uleb(&mut self.b, 3); uleb(&mut self.b, off as u64); }
+    fn gget(&mut self) { self.b.push(OP_GLOBAL_GET); uleb(&mut self.b, 0); }
+    fn gset(&mut self) { self.b.push(OP_GLOBAL_SET); uleb(&mut self.b, 0); }
+    /// dst = arenaTop; arenaTop += size_local (both i32 locals).
+    fn alloc(&mut self, size_local: u32, dst_local: u32) {
+        self.gget(); self.ls(dst_local);
+        self.gget(); self.lg(size_local); self.add(); self.gset();
+    }
+}
+
+fn mk_locals(types: &[u8]) -> Vec<u8> {
+    let mut v = Vec::new();
+    uleb(&mut v, types.len() as u64);
+    for t in types { uleb(&mut v, 1); v.push(*t); }
+    v
+}
+
+/// Wasm runtime string helpers. All operate on [u32 byte-length][bytes...] blocks in linear
+/// memory; allocation uses the module's bump pointer global (arenaTop).
+/// Indices (relative to `base`): 0 inttostr, 1 strconcat, 2 streq, 3 strslice, 4 strtoint,
+/// 5 strjoin, 6 intlen, 7 writeint.
+fn build_str_helpers(base: u32) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    // 0: __w_inttostr(v: i64) -> i64
+    {
+        let mut w = WB::new();
+        // locals: 1 v(i64), 2 neg(i32), 3 buf(i32), 4 pos(i32), 5 len(i32), 6 size(i32),
+        //         7 out(i32), 8 k(i32)
+        w.lg(0); w.ls(1);
+        w.i32(32); w.ls(6); w.alloc(6, 3);
+        w.i32(32); w.ls(4);
+        w.lg(1); w.i64(0); w.op(OP_I64_LT_S); w.ls(2);
+        w.lg(2); w.if_();
+        w.i64(0); w.lg(1); w.op(OP_I64_SUB); w.ls(1);
+        w.end();
+        w.lg(1); w.i64(0); w.op(OP_I64_EQ); w.if_();
+        w.lg(4); w.i32(1); w.sub(); w.ls(4);
+        w.lg(3); w.lg(4); w.add(); w.i32(48); w.s8(0);
+        w.else_();
+        w.block(); w.loop_();
+        w.lg(1); w.i64(0); w.op(OP_I64_LE_S); w.br_if(1);
+        w.lg(4); w.i32(1); w.sub(); w.ls(4);
+        w.lg(3); w.lg(4); w.add();
+        w.lg(1); w.i64(10); w.op(OP_I64_REM_S); w.i32wrap(); w.i32(48); w.add();
+        w.s8(0);
+        w.lg(1); w.i64(10); w.op(OP_I64_DIV_S); w.ls(1);
+        w.br(0);
+        w.end(); w.end();
+        w.end();
+        w.lg(2); w.if_();
+        w.lg(4); w.i32(1); w.sub(); w.ls(4);
+        w.lg(3); w.lg(4); w.add(); w.i32(45); w.s8(0);
+        w.end();
+        w.i32(32); w.lg(4); w.sub(); w.ls(5);
+        w.lg(5); w.i32(7); w.add(); w.i32(-4); w.op(OP_I32_AND_I); w.ls(6);
+        w.alloc(6, 7);
+        w.lg(7); w.lg(5); w.s32(0);
+        w.i32(0); w.ls(8);
+        w.block(); w.loop_();
+        w.lg(8); w.lg(5); w.op(OP_I32_GE_S); w.br_if(1);
+        w.lg(7); w.i32(4); w.add(); w.lg(8); w.add();
+        w.lg(3); w.lg(4); w.add(); w.lg(8); w.add(); w.l8(0);
+        w.s8(0);
+        w.lg(8); w.i32(1); w.add(); w.ls(8);
+        w.br(0);
+        w.end(); w.end();
+        w.lg(7); w.i64ext(); w.ret();
+        let decl = mk_locals(&[T_I64, T_I32, T_I32, T_I32, T_I32, T_I32, T_I32, T_I32]);
+        out.push((decl, w.b));
+    }
+    // 1: __w_strconcat(a: i64, b: i64) -> i64
+    {
+        let mut w = WB::new();
+        // locals: 2 pa,3 pb,4 la,5 lb,6 n,7 size,8 out,9 k (all i32)
+        w.lg(0); w.i32wrap(); w.ls(2);
+        w.lg(1); w.i32wrap(); w.ls(3);
+        w.lg(2); w.l32(0); w.ls(4);
+        w.lg(3); w.l32(0); w.ls(5);
+        w.lg(4); w.lg(5); w.add(); w.ls(6);
+        w.lg(6); w.i32(7); w.add(); w.i32(-4); w.op(OP_I32_AND_I); w.ls(7);
+        w.alloc(7, 8);
+        w.lg(8); w.lg(6); w.s32(0);
+        w.i32(0); w.ls(9);
+        w.block(); w.loop_();
+        w.lg(9); w.lg(4); w.op(OP_I32_GE_S); w.br_if(1);
+        w.lg(8); w.i32(4); w.add(); w.lg(9); w.add();
+        w.lg(2); w.i32(4); w.add(); w.lg(9); w.add(); w.l8(0);
+        w.s8(0);
+        w.lg(9); w.i32(1); w.add(); w.ls(9);
+        w.br(0);
+        w.end(); w.end();
+        w.i32(0); w.ls(9);
+        w.block(); w.loop_();
+        w.lg(9); w.lg(5); w.op(OP_I32_GE_S); w.br_if(1);
+        w.lg(8); w.i32(4); w.add(); w.lg(4); w.add(); w.lg(9); w.add();
+        w.lg(3); w.i32(4); w.add(); w.lg(9); w.add(); w.l8(0);
+        w.s8(0);
+        w.lg(9); w.i32(1); w.add(); w.ls(9);
+        w.br(0);
+        w.end(); w.end();
+        w.lg(8); w.i64ext(); w.ret();
+        let decl = mk_locals(&[T_I32, T_I32, T_I32, T_I32, T_I32, T_I32, T_I32, T_I32]);
+        out.push((decl, w.b));
+    }
+    // 2: __w_streq(a: i64, b: i64) -> i64
+    {
+        let mut w = WB::new();
+        // locals: 2 pa,3 pb,4 la,5 lb,6 res,7 k (i32)
+        w.lg(0); w.i32wrap(); w.ls(2);
+        w.lg(1); w.i32wrap(); w.ls(3);
+        w.lg(2); w.l32(0); w.ls(4);
+        w.lg(3); w.l32(0); w.ls(5);
+        w.i32(1); w.ls(6);
+        w.lg(4); w.lg(5); w.op(OP_I32_NE); w.if_();
+        w.i32(0); w.ls(6);
+        w.else_();
+        w.i32(0); w.ls(7);
+        w.block(); w.loop_();
+        w.lg(7); w.lg(4); w.op(OP_I32_GE_S); w.br_if(1);
+        w.lg(2); w.i32(4); w.add(); w.lg(7); w.add(); w.l8(0);
+        w.lg(3); w.i32(4); w.add(); w.lg(7); w.add(); w.l8(0);
+        w.op(OP_I32_NE); w.if_();
+        w.i32(0); w.ls(6);
+        w.br(3);
+        w.end();
+        w.lg(7); w.i32(1); w.add(); w.ls(7);
+        w.br(0);
+        w.end(); w.end();
+        w.end();
+        w.lg(6); w.i64ext(); w.ret();
+        let decl = mk_locals(&[T_I32, T_I32, T_I32, T_I32, T_I32, T_I32]);
+        out.push((decl, w.b));
+    }
+    // 3: __w_strslice(s, st, en) -> i64
+    {
+        let mut w = WB::new();
+        // locals: 3 pa,4 len,5 st,6 en,7 n,8 size,9 out,10 k (i32)
+        w.lg(0); w.i32wrap(); w.ls(3);
+        w.lg(3); w.l32(0); w.ls(4);
+        w.lg(1); w.i32wrap(); w.ls(5);
+        w.lg(2); w.i32wrap(); w.ls(6);
+        w.lg(5); w.i32(0); w.op(OP_I32_LT_S); w.if_(); w.i32(0); w.ls(5); w.end();
+        w.lg(5); w.lg(4); w.op(OP_I32_GT_S); w.if_(); w.lg(4); w.ls(5); w.end();
+        w.lg(6); w.lg(5); w.op(OP_I32_LT_S); w.if_(); w.lg(5); w.ls(6); w.end();
+        w.lg(6); w.lg(4); w.op(OP_I32_GT_S); w.if_(); w.lg(4); w.ls(6); w.end();
+        w.lg(6); w.lg(5); w.sub(); w.ls(7);
+        w.lg(7); w.i32(7); w.add(); w.i32(-4); w.op(OP_I32_AND_I); w.ls(8);
+        w.alloc(8, 9);
+        w.lg(9); w.lg(7); w.s32(0);
+        w.i32(0); w.ls(10);
+        w.block(); w.loop_();
+        w.lg(10); w.lg(7); w.op(OP_I32_GE_S); w.br_if(1);
+        w.lg(9); w.i32(4); w.add(); w.lg(10); w.add();
+        w.lg(3); w.i32(4); w.add(); w.lg(5); w.add(); w.lg(10); w.add(); w.l8(0);
+        w.s8(0);
+        w.lg(10); w.i32(1); w.add(); w.ls(10);
+        w.br(0);
+        w.end(); w.end();
+        w.lg(9); w.i64ext(); w.ret();
+        let decl = mk_locals(&[T_I32, T_I32, T_I32, T_I32, T_I32, T_I32, T_I32, T_I32]);
+        out.push((decl, w.b));
+    }
+    // 4: __w_strtoint(s) -> i64
+    {
+        let mut w = WB::new();
+        // locals: 1 pa,2 len,3 k,4 neg,5 ch (i32), 6 res (i64)
+        w.lg(0); w.i32wrap(); w.ls(1);
+        w.lg(1); w.l32(0); w.ls(2);
+        w.i32(0); w.ls(3);
+        w.i32(0); w.ls(4);
+        w.i64(0); w.ls(6);
+        w.lg(2); w.i32(0); w.op(OP_I32_GT_S); w.if_();
+        w.lg(1); w.i32(4); w.add(); w.l8(0); w.i32(45); w.op(OP_I32_EQ); w.if_();
+        w.i32(1); w.ls(4);
+        w.i32(1); w.ls(3);
+        w.end();
+        w.end();
+        w.block(); w.loop_();
+        w.lg(3); w.lg(2); w.op(OP_I32_GE_S); w.br_if(1);
+        w.lg(1); w.i32(4); w.add(); w.lg(3); w.add(); w.l8(0); w.ls(5);
+        w.lg(5); w.i32(48); w.op(OP_I32_LT_S); w.br_if(1);
+        w.lg(5); w.i32(57); w.op(OP_I32_GT_S); w.br_if(1);
+        w.lg(6); w.i64(10); w.op(OP_I64_MUL);
+        w.lg(5); w.i32(48); w.sub(); w.i64ext(); w.op(OP_I64_ADD); w.ls(6);
+        w.lg(3); w.i32(1); w.add(); w.ls(3);
+        w.br(0);
+        w.end(); w.end();
+        w.lg(4); w.if_(); w.i64(0); w.lg(6); w.op(OP_I64_SUB); w.ls(6); w.end();
+        w.lg(6); w.ret();
+        let decl = mk_locals(&[T_I32, T_I32, T_I32, T_I32, T_I32, T_I64]);
+        out.push((decl, w.b));
+    }
+    // 5: __w_strjoin(sep, list) -> i64
+    {
+        let mut w = WB::new();
+        // locals: 2 sep_ptr,3 sep_len,4 n(i64),5 data,6 total(i64),7 i(i64),8 v(i64),
+        // 9 slen(i64),10 size,11 out,12 pos,13 k,14 len,15 isstr
+        w.lg(0); w.i32wrap(); w.ls(2);
+        w.lg(2); w.l32(0); w.ls(3);
+        w.lg(1); w.i32wrap(); w.l64(0); w.ls(4);
+        w.lg(1); w.i32wrap(); w.l64(16); w.i32wrap(); w.ls(5);
+        w.i64(0); w.ls(6);
+        w.i64(0); w.ls(7);
+        // pass 1: total length
+        w.block(); w.loop_();
+        w.lg(7); w.lg(4); w.op(OP_I64_GE_S); w.br_if(1);
+        w.lg(5); w.lg(7); w.i32wrap(); w.i32(8); w.mul(); w.add(); w.l64(0); w.ls(8);
+        w.lg(7); w.i64(0); w.op(OP_I64_GT_S); w.if_(); w.lg(6); w.lg(3); w.i64ext(); w.op(OP_I64_ADD); w.ls(6); w.end();
+        w.i32(0); w.ls(15);
+        w.lg(8); w.i64(256); w.op(OP_I64_GE_S); w.if_();
+        w.lg(8); w.i32wrap(); w.gget(); w.op(OP_I32_LT_U); w.if_(); w.i32(1); w.ls(15); w.end();
+        w.end();
+        w.lg(15); w.if_();
+        w.lg(8); w.i32wrap(); w.l32(0); w.i64ext(); w.ls(9);
+        w.else_();
+        w.lg(8); w.call(base + 6); w.ls(9);
+        w.end();
+        w.lg(6); w.lg(9); w.op(OP_I64_ADD); w.ls(6);
+        w.lg(7); w.i64(1); w.op(OP_I64_ADD); w.ls(7);
+        w.br(0);
+        w.end(); w.end();
+        w.lg(6); w.i32wrap(); w.i32(7); w.add(); w.i32(-4); w.op(OP_I32_AND_I); w.ls(10);
+        w.alloc(10, 11);
+        w.lg(11); w.lg(6); w.i32wrap(); w.s32(0);
+        w.i32(0); w.ls(12);
+        // pass 2: fill
+        w.i64(0); w.ls(7);
+        w.block(); w.loop_();
+        w.lg(7); w.lg(4); w.op(OP_I64_GE_S); w.br_if(1);
+        w.lg(7); w.i64(0); w.op(OP_I64_GT_S); w.if_();
+        w.i32(0); w.ls(13);
+        w.block(); w.loop_();
+        w.lg(13); w.lg(3); w.op(OP_I32_GE_S); w.br_if(1);
+        w.lg(11); w.i32(4); w.add(); w.lg(12); w.add();
+        w.lg(2); w.i32(4); w.add(); w.lg(13); w.add(); w.l8(0);
+        w.s8(0);
+        w.lg(12); w.i32(1); w.add(); w.ls(12);
+        w.lg(13); w.i32(1); w.add(); w.ls(13);
+        w.br(0);
+        w.end(); w.end();
+        w.end();
+        w.lg(5); w.lg(7); w.i32wrap(); w.i32(8); w.mul(); w.add(); w.l64(0); w.ls(8);
+        w.i32(0); w.ls(15);
+        w.lg(8); w.i64(256); w.op(OP_I64_GE_S); w.if_();
+        w.lg(8); w.i32wrap(); w.gget(); w.op(OP_I32_LT_U); w.if_(); w.i32(1); w.ls(15); w.end();
+        w.end();
+        w.lg(15); w.if_();
+        w.lg(8); w.i32wrap(); w.l32(0); w.ls(14);
+        w.i32(0); w.ls(13);
+        w.block(); w.loop_();
+        w.lg(13); w.lg(14); w.op(OP_I32_GE_S); w.br_if(1);
+        w.lg(11); w.i32(4); w.add(); w.lg(12); w.add();
+        w.lg(8); w.i32wrap(); w.i32(4); w.add(); w.lg(13); w.add(); w.l8(0);
+        w.s8(0);
+        w.lg(12); w.i32(1); w.add(); w.ls(12);
+        w.lg(13); w.i32(1); w.add(); w.ls(13);
+        w.br(0);
+        w.end(); w.end();
+        w.else_();
+        w.lg(11); w.i32(4); w.add(); w.lg(12); w.add(); w.i64ext();
+        w.lg(8);
+        w.call(base + 7);
+        w.i32wrap(); w.ls(14);
+        w.lg(12); w.lg(14); w.add(); w.ls(12);
+        w.end();
+        w.lg(7); w.i64(1); w.op(OP_I64_ADD); w.ls(7);
+        w.br(0);
+        w.end(); w.end();
+        w.lg(11); w.i64ext(); w.ret();
+        let decl = mk_locals(&[
+            T_I32, T_I32, T_I64, T_I32, T_I64, T_I64, T_I64, T_I64,
+            T_I32, T_I32, T_I32, T_I32, T_I32, T_I32,
+        ]);
+        out.push((decl, w.b));
+    }
+    // 6: __w_intlen(v) -> i64
+    {
+        let mut w = WB::new();
+        // locals: 1 v(i64), 2 n(i32), 3 neg(i32)
+        w.i32(0); w.ls(2);
+        w.lg(0); w.i64(0); w.op(OP_I64_LT_S); w.ls(3);
+        w.lg(3); w.if_();
+        w.i32(1); w.ls(2);
+        w.i64(0); w.lg(0); w.op(OP_I64_SUB); w.ls(1);
+        w.else_();
+        w.lg(0); w.ls(1);
+        w.end();
+        w.lg(1); w.i64(0); w.op(OP_I64_EQ); w.if_();
+        w.lg(2); w.i32(1); w.add(); w.ls(2);
+        w.lg(2); w.i64ext(); w.ret();
+        w.end();
+        w.block(); w.loop_();
+        w.lg(1); w.i64(0); w.op(OP_I64_LE_S); w.br_if(1);
+        w.lg(2); w.i32(1); w.add(); w.ls(2);
+        w.lg(1); w.i64(10); w.op(OP_I64_DIV_S); w.ls(1);
+        w.br(0);
+        w.end(); w.end();
+        w.lg(2); w.i64ext(); w.ret();
+        let decl = mk_locals(&[T_I64, T_I32, T_I32]);
+        out.push((decl, w.b));
+    }
+    // 7: __w_writeint(buf: i64, v: i64) -> i64
+    {
+        let mut w = WB::new();
+        // locals: 2 ptr,3 v(i64),4 neg,5 tmp,6 len,7 k (i32)
+        w.lg(0); w.i32wrap(); w.ls(2);
+        w.lg(1); w.ls(3);
+        w.i32(0); w.ls(4);
+        w.i32(0); w.ls(6);
+        w.lg(3); w.i64(0); w.op(OP_I64_LT_S); w.if_();
+        w.i32(1); w.ls(4);
+        w.i64(0); w.lg(3); w.op(OP_I64_SUB); w.ls(3);
+        w.end();
+        w.lg(3); w.i64(0); w.op(OP_I64_EQ); w.if_();
+        w.lg(2); w.i32(48); w.s8(0);
+        w.i32(1); w.ls(6);
+        w.else_();
+        w.block(); w.loop_();
+        w.lg(3); w.i64(0); w.op(OP_I64_LE_S); w.br_if(1);
+        w.lg(2); w.lg(6); w.add();
+        w.lg(3); w.i64(10); w.op(OP_I64_REM_S); w.i32wrap(); w.i32(48); w.add();
+        w.s8(0);
+        w.lg(6); w.i32(1); w.add(); w.ls(6);
+        w.lg(3); w.i64(10); w.op(OP_I64_DIV_S); w.ls(3);
+        w.br(0);
+        w.end(); w.end();
+        w.lg(4); w.if_();
+        w.lg(2); w.lg(6); w.add(); w.i32(45); w.s8(0);
+        w.lg(6); w.i32(1); w.add(); w.ls(6);
+        w.end();
+        w.i32(0); w.ls(7);
+        w.block(); w.loop_();
+        w.lg(7); w.i32(2); w.mul(); w.i32(1); w.add();
+        w.lg(6); w.op(OP_I32_GE_S); w.br_if(1);
+        // tmp = buf[k]
+        w.lg(2); w.lg(7); w.add(); w.l8(0); w.ls(5);
+        // buf[k] = buf[len-1-k]
+        w.lg(2); w.lg(7); w.add();
+        w.lg(2); w.lg(6); w.i32(1); w.sub(); w.lg(7); w.sub(); w.add(); w.l8(0);
+        w.s8(0);
+        // buf[len-1-k] = tmp
+        w.lg(2); w.lg(6); w.i32(1); w.sub(); w.lg(7); w.sub(); w.add();
+        w.lg(5); w.s8(0);
+        w.lg(7); w.i32(1); w.add(); w.ls(7);
+        w.br(0);
+        w.end(); w.end();
+        w.end();
+        w.lg(6); w.i64ext(); w.ret();
+        let decl = mk_locals(&[T_I32, T_I64, T_I32, T_I32, T_I32, T_I32]);
+        out.push((decl, w.b));
+    }
+    out
+}
+
 fn types_for_print() -> Vec<u8> {
     let mut v = Vec::new(); v.extend_from_slice(&[0x60, 0x01, T_I64, 0x00]); v
+}
+fn types_for_printstr() -> Vec<u8> {
+    let mut v = Vec::new(); v.extend_from_slice(&[0x60, 0x02, T_I32, T_I32, 0x00]); v
 }
 fn uleb_len(b: &[u8]) -> usize {
     let mut i = 0;
@@ -371,13 +876,25 @@ struct Ctx<'a> {
     f: &'a MFunc,
     loc: BTreeMap<VReg, u32>,
     pc_local: u32,
+    scratch: u32,
     str_off: &'a BTreeMap<u32, u64>,
     arena_base: u64,
     foreign: &'a Vec<(String, String, Vec<u8>)>,
     func_ty: u32,
+    str_base: u32,
+    clo_res: u32,
+    scratch2: u32,
+    true_off: u32,
+    false_off: u32,
+    extra: &'a Vec<Vec<u8>>,
+    wrap_base: u32,
+    base_imports: u32,
 }
 
 impl<'a> Ctx<'a> {
+    fn extra_ty_idx(&self, sig: &[u8]) -> u64 {
+        1 + self.p.funcs.len() as u64 + 1 + self.extra.iter().position(|x| x.as_slice() == sig).unwrap_or(0) as u64
+    }
     fn lt(&self, r: VReg) -> u8 {
         if is32(self.f.regs.get(r as usize).copied().unwrap_or(MTy::I64)) {
             T_I32
@@ -495,7 +1012,8 @@ fn build_host_helpers(nf: i32) -> Vec<(Vec<u8>, Vec<u8>)> {
     out
 }
 
-fn compile_func(p: &MProgram, f: &MFunc, _fi: usize, str_off: &BTreeMap<u32, u64>, doff: u64, foreign: &Vec<(String, String, Vec<u8>)>, func_ty: u32) -> Result<(Vec<u8>, Vec<u8>), String> {
+fn compile_func(p: &MProgram, f: &MFunc, _fi: usize, str_off: &BTreeMap<u32, u64>, doff: u64, foreign: &Vec<(String, String, Vec<u8>)>, func_ty: u32, str_base: u32, true_off: u32, false_off: u32, extra: &Vec<Vec<u8>>, wrap_base: u32, need_printstr: bool) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let base_imports: u32 = if need_printstr { 2 } else { 1 };
     let nparams = f.param_tys.len() as VReg;
     let entry_params: Vec<VReg> = f.blocks.first().map(|b| b.params.clone()).unwrap_or_default();
     // local layout: entry params 0..nparams; then all other registers; then pc (i32).
@@ -511,7 +1029,10 @@ fn compile_func(p: &MProgram, f: &MFunc, _fi: usize, str_off: &BTreeMap<u32, u64
         }
     }
     let pc_local = next;
-    let ctx = Ctx { p, f, loc, pc_local, str_off, arena_base: doff.max(0x1000 + 0x1000), foreign, func_ty };
+    let scratch = next + 1;
+    let clo_res = next + 2;
+    let scratch2 = next + 3;
+    let ctx = Ctx { p, f, loc, pc_local, scratch, str_off, arena_base: doff.max(0x1000 + 0x1000), foreign, func_ty, str_base, clo_res, scratch2, true_off, false_off, extra, wrap_base, base_imports };
     // locals declaration: non-param regs grouped by type, then pc i32.
     let mut decl: Vec<(u32, u8)> = Vec::new();
     let push_run = |decl: &mut Vec<(u32, u8)>, t: u8| {
@@ -526,6 +1047,9 @@ fn compile_func(p: &MProgram, f: &MFunc, _fi: usize, str_off: &BTreeMap<u32, u64
     for r in nparams..f.regs.len() as VReg {
         push_run(&mut decl, if is32(f.regs[r as usize]) { T_I32 } else { T_I64 });
     }
+    push_run(&mut decl, T_I32);
+    push_run(&mut decl, T_I32);
+    push_run(&mut decl, T_I64);
     push_run(&mut decl, T_I32);
     let mut locals = Vec::new();
     uleb(&mut locals, decl.len() as u64);
@@ -788,10 +1312,54 @@ fn emit_inst(o: &mut Vec<u8>, ins: &MInst, ctx: &Ctx) -> Result<(), String> {
             lset(o, ctx.l(*dst));
         }
         MInst::CallClosure { dst, clo, args } => {
-            // closure block in linear memory: [code @0][ncaps @8][cap_i @16+8i] (byte addresses);
-            // build the flattened args in a scratch buffer and call the static dispatcher __clo_call.
-            let _ = (dst, clo, args);
-            return Err(String::from("mir-wasm: CallClosure unsupported"));
+            // closure block: [code(i64 table index) @0][ncaps(i64) @8][cap_i(i64) @16+8i].
+            // Dispatch on ncaps 0..=16 via call_indirect on the uniform function table.
+            let nargs = args.len();
+            // store closure handle (i32 ptr) in scratch; ncaps in a local? use scratch for ptr.
+            ctx.push_as(o, *clo, T_I64);
+            o.push(OP_I32_WRAP_I64);
+            o.push(OP_LOCAL_SET); uleb(o, ctx.scratch as u64);
+            i64c(o, 0); lset(o, ctx.clo_res);
+            o.push(OP_BLOCK); o.push(BLOCK_EMPTY); // $done
+            for k in 0..=16usize {
+                // if (ncaps == k)
+                o.push(OP_LOCAL_GET); uleb(o, ctx.scratch as u64);
+                o.push(OP_I64_LOAD); uleb(o, 3); uleb(o, 8);
+                i64c(o, k as i64);
+                o.push(OP_I64_EQ);
+                o.push(OP_IF); o.push(BLOCK_EMPTY);
+                // captures
+                for i in 0..k {
+                    o.push(OP_LOCAL_GET); uleb(o, ctx.scratch as u64);
+                    o.push(OP_I64_LOAD); uleb(o, 3); uleb(o, (16 + 8 * i) as u64);
+                }
+                // explicit args
+                for &a in args.iter() { ctx.push_as(o, a, T_I64); }
+                // table index = wrap_base + code (i64 -> i32)
+                o.push(OP_LOCAL_GET); uleb(o, ctx.scratch as u64);
+                o.push(OP_I64_LOAD); uleb(o, 3); uleb(o, 0);
+                o.push(OP_I32_WRAP_I64);
+                i32c(o, ctx.wrap_base as i32);
+                o.push(OP_I32_ADD);
+                o.push(OP_CALL_INDIRECT);
+                let sig = sig_n(k + nargs);
+                uleb(o, ctx.extra_ty_idx(&sig));
+                uleb(o, 0);
+                lset(o, ctx.clo_res);
+                o.push(OP_BR); uleb(o, 1); // br $done
+                o.push(OP_END);
+            }
+            o.push(OP_END);
+            if let Some(d) = dst {
+                if ctx.lt(*d) == T_I32 {
+                    o.push(OP_LOCAL_GET); uleb(o, ctx.clo_res as u64);
+                    o.push(OP_I32_WRAP_I64);
+                    lset(o, ctx.l(*d));
+                } else {
+                    o.push(OP_LOCAL_GET); uleb(o, ctx.clo_res as u64);
+                    lset(o, ctx.l(*d));
+                }
+            }
         }
         MInst::Call { dst, callee, args } => match callee {
             Callee::Direct(fi) => {
@@ -801,7 +1369,7 @@ fn emit_inst(o: &mut Vec<u8>, ins: &MInst, ctx: &Ctx) -> Result<(), String> {
                     ctx.push_as(o, a, if is32(want) { T_I32 } else { T_I64 });
                 }
                 o.push(OP_CALL);
-                uleb(o, 1 + *fi as u64);
+                uleb(o, ctx.base_imports as u64 + ctx.foreign.len() as u64 + *fi as u64);
                 if let Some(d) = dst {
                     if g.ret_ty == MTy::Unit {
                         if ctx.lt(*d) == T_I32 { i32c(o, 0); } else { i64c(o, 0); }
@@ -843,6 +1411,29 @@ fn emit_inst(o: &mut Vec<u8>, ins: &MInst, ctx: &Ctx) -> Result<(), String> {
                     lset(o, ctx.l(*d));
                 }
             }
+            Callee::Runtime(Rt::PrintBool) => {
+                // env.printstr(ptr, len) for "true"/"false".
+                ctx.push_as(o, args[0], T_I64);
+                i64c(o, 0); o.push(OP_I64_EQ);
+                o.push(OP_IF); o.push(BLOCK_EMPTY);
+                i32c(o, ctx.false_off as i32 + 4);
+                o.push(OP_LOCAL_SET); uleb(o, ctx.scratch as u64);
+                i32c(o, 5);
+                o.push(OP_LOCAL_SET); uleb(o, ctx.scratch2 as u64);
+                o.push(OP_ELSE);
+                i32c(o, ctx.true_off as i32 + 4);
+                o.push(OP_LOCAL_SET); uleb(o, ctx.scratch as u64);
+                i32c(o, 4);
+                o.push(OP_LOCAL_SET); uleb(o, ctx.scratch2 as u64);
+                o.push(OP_END);
+                o.push(OP_LOCAL_GET); uleb(o, ctx.scratch as u64);
+                o.push(OP_LOCAL_GET); uleb(o, ctx.scratch2 as u64);
+                o.push(OP_CALL); uleb(o, 1);
+                if let Some(d) = dst {
+                    if ctx.lt(*d) == T_I32 { i32c(o, 0); } else { i64c(o, 0); }
+                    lset(o, ctx.l(*d));
+                }
+            }
             Callee::Runtime(Rt::PrintVal) => {
                 let env_print = 0u32;
                 ctx.push_as(o, args[0], T_I64);
@@ -853,11 +1444,20 @@ fn emit_inst(o: &mut Vec<u8>, ins: &MInst, ctx: &Ctx) -> Result<(), String> {
                 }
             }
             Callee::Runtime(Rt::PrintStr) => {
-                // print the string via env.print of its length? env.print takes i64; the wasm
-                // host import prints numbers only. Emit the byte length as a stand-in is wrong;
-                // so wasm string *printing* is outside the subset. Error so the gate falls back.
-                let _ = dst;
-                return Err(String::from("mir-wasm: PrintStr unsupported"));
+                // string handle is a pointer to [u32 byte-length][bytes...]; call env.printstr.
+                ctx.push_as(o, args[0], T_I64);
+                o.push(OP_I32_WRAP_I64);
+                o.push(OP_LOCAL_SET); uleb(o, ctx.scratch as u64);
+                o.push(OP_LOCAL_GET); uleb(o, ctx.scratch as u64);
+                i32c(o, 4);
+                o.push(OP_I32_ADD);
+                o.push(OP_LOCAL_GET); uleb(o, ctx.scratch as u64);
+                o.push(OP_I32_LOAD); uleb(o, 2); uleb(o, 0);
+                o.push(OP_CALL); uleb(o, 1);
+                if let Some(d) = dst {
+                    if ctx.lt(*d) == T_I32 { i32c(o, 0); } else { i64c(o, 0); }
+                    lset(o, ctx.l(*d));
+                }
             }
             Callee::Runtime(Rt::StrLenBytes) | Callee::Runtime(Rt::StrCharCount) => {
                 // length prefix: u32 at ptr
@@ -874,15 +1474,55 @@ fn emit_inst(o: &mut Vec<u8>, ins: &MInst, ctx: &Ctx) -> Result<(), String> {
                 }
             }
             Callee::Runtime(Rt::StrEq) => {
-                // pointer equality is wrong; strings are compiled globals — compare literals by
-                // content would need a loop. Not in the wasm subset → error (gate must agree).
-                return Err(String::from("mir-wasm: StrEq unsupported"));
+                ctx.push_as(o, args[0], T_I64);
+                ctx.push_as(o, args[1], T_I64);
+                o.push(OP_CALL); uleb(o, (ctx.str_base + 2) as u64);
+                if let Some(d) = dst {
+                    if ctx.lt(*d) == T_I32 { o.push(OP_I32_WRAP_I64); }
+                    lset(o, ctx.l(*d));
+                } else { o.push(OP_DROP); }
             }
             Callee::Runtime(Rt::StrConcat) => {
-                return Err(String::from("mir-wasm: StrConcat unsupported"));
+                ctx.push_as(o, args[0], T_I64);
+                ctx.push_as(o, args[1], T_I64);
+                o.push(OP_CALL); uleb(o, (ctx.str_base + 1) as u64);
+                if let Some(d) = dst {
+                    if ctx.lt(*d) == T_I32 { o.push(OP_I32_WRAP_I64); }
+                    lset(o, ctx.l(*d));
+                } else { o.push(OP_DROP); }
             }
-            Callee::Runtime(Rt::StrSlice) | Callee::Runtime(Rt::IntToStr) | Callee::Runtime(Rt::StrToInt) => {
-                return Err(String::from("mir-wasm: runtime string op unsupported"));
+            Callee::Runtime(Rt::StrSlice) => {
+                for &a in args.iter().take(3) { ctx.push_as(o, a, T_I64); }
+                o.push(OP_CALL); uleb(o, (ctx.str_base + 3) as u64);
+                if let Some(d) = dst {
+                    if ctx.lt(*d) == T_I32 { o.push(OP_I32_WRAP_I64); }
+                    lset(o, ctx.l(*d));
+                } else { o.push(OP_DROP); }
+            }
+            Callee::Runtime(Rt::IntToStr) => {
+                ctx.push_as(o, args[0], T_I64);
+                o.push(OP_CALL); uleb(o, ctx.str_base as u64);
+                if let Some(d) = dst {
+                    if ctx.lt(*d) == T_I32 { o.push(OP_I32_WRAP_I64); }
+                    lset(o, ctx.l(*d));
+                } else { o.push(OP_DROP); }
+            }
+            Callee::Runtime(Rt::StrToInt) => {
+                ctx.push_as(o, args[0], T_I64);
+                o.push(OP_CALL); uleb(o, (ctx.str_base + 4) as u64);
+                if let Some(d) = dst {
+                    if ctx.lt(*d) == T_I32 { o.push(OP_I32_WRAP_I64); }
+                    lset(o, ctx.l(*d));
+                } else { o.push(OP_DROP); }
+            }
+            Callee::Runtime(Rt::StrJoin) => {
+                ctx.push_as(o, args[0], T_I64);
+                ctx.push_as(o, args[1], T_I64);
+                o.push(OP_CALL); uleb(o, (ctx.str_base + 5) as u64);
+                if let Some(d) = dst {
+                    if ctx.lt(*d) == T_I32 { o.push(OP_I32_WRAP_I64); }
+                    lset(o, ctx.l(*d));
+                } else { o.push(OP_DROP); }
             }
             // Numeric key equality/comparison (JS-like wasm values are words): equality is
             // bitwise word equality; strings compare equal only when they are the same pointer
@@ -898,25 +1538,26 @@ fn emit_inst(o: &mut Vec<u8>, ins: &MInst, ctx: &Ctx) -> Result<(), String> {
                 } else { o.push(OP_DROP); }
             }
             Callee::Runtime(Rt::KeyCmp) => {
+                // -1 if a < b else 1 if a > b else 0, result in the destination register type.
                 let (a, b) = if args.len() >= 2 { (args[0], args[1]) } else { (args[0], args[0]) };
+                let dt = dst.map(|d| ctx.lt(d)).unwrap_or(T_I64);
+                let c = |o: &mut Vec<u8>, v: i64| { if dt == T_I32 { i32c(o, v as i32); } else { i64c(o, v); } };
                 ctx.push_as(o, a, T_I64);
                 ctx.push_as(o, b, T_I64);
-                // -1 if a < b else 1 if a > b else 0
                 o.push(OP_I64_LT_S);
-                o.push(OP_IF); o.push(BLOCK_EMPTY);
-                i64c(o, -1);
+                o.push(OP_IF); o.push(if dt == T_I32 { T_I32 } else { T_I64 });
+                c(o, -1);
                 o.push(OP_ELSE);
                 ctx.push_as(o, a, T_I64);
                 ctx.push_as(o, b, T_I64);
                 o.push(OP_I64_GT_S);
-                o.push(OP_IF); o.push(BLOCK_EMPTY);
-                i64c(o, 1);
+                o.push(OP_IF); o.push(if dt == T_I32 { T_I32 } else { T_I64 });
+                c(o, 1);
                 o.push(OP_ELSE);
-                i64c(o, 0);
+                c(o, 0);
                 o.push(OP_END);
                 o.push(OP_END);
                 if let Some(d) = dst {
-                    if ctx.lt(*d) == T_I32 { o.push(OP_I32_WRAP_I64); }
                     lset(o, ctx.l(*d));
                 } else { o.push(OP_DROP); }
             }
@@ -963,8 +1604,8 @@ fn emit_inst(o: &mut Vec<u8>, ins: &MInst, ctx: &Ctx) -> Result<(), String> {
                 if let Some(rest) = name.strip_prefix("ext/wasm/") {
                     if let Some((m, n)) = rest.split_once('.') {
                         if let Some(pos) = ctx.foreign.iter().position(|(fm, fn_, _)| fm == m && fn_ == n) {
-                            // Wasm import function index: env.print is 0, foreign imports follow.
-                            let idx = 1 + pos as u64;
+                            // Wasm import function index: env.print=0, optional env.printstr=1, foreign follow.
+                            let idx = ctx.base_imports as u64 + pos as u64;
                             for &a in args {
                                 let t = ctx.lt(a);
                                 ctx.push_as(o, a, t);

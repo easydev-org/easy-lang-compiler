@@ -319,3 +319,57 @@ fn jvm_clr_string_table_grows() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// List marshalling: host array -> list handle -> our exported function -> element sum/roundtrip.
+// ---------------------------------------------------------------------------------------------
+#[test]
+fn list_marshalling_on_jvm_clr_js() {
+    if have("jasmin") && have("javac") && have("java") {
+        if let Some(l) = load("jamo", "java") {
+            let src = "export int sum(int[] xs) { int s=0; int i=0; while(i<len(xs)){ s=s+xs[i]; i=i+1; } return s; }\nint main() { int[] a=[1,2,3]; print(sum(a)); return 0; }";
+            let p = l.lower_ssa(src).expect("jamo lower");
+            let dir = tmpdir("jvm_list");
+            let bytes = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Jvm).expect("jvm compile");
+            std::fs::write(format!("{dir}/EasyProgram.j"), &bytes).unwrap();
+            let c = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&dir).output().unwrap();
+            assert!(c.status.success(), "jasmin: {}", String::from_utf8_lossy(&c.stderr));
+            std::fs::write(format!("{dir}/Host.java"),
+                "public class Host { public static void main(String[] a){ long[] xs = {10,20,12}; System.out.println(EasyProgram.sum(EasyProgram.__hostlist_new(xs))); System.out.println(java.util.Arrays.toString(EasyProgram.__hostlist(EasyProgram.__hostlist_new(xs)))); } }").unwrap();
+            let c = std::process::Command::new("javac").arg("-cp").arg(&dir).arg("-d").arg(&dir).arg(format!("{dir}/Host.java")).output().unwrap();
+            assert!(c.status.success(), "javac: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("Host").output().unwrap();
+            assert_eq!(out_lines(&o), vec!["42", "[10, 20, 12]"], "Java list marshalling");
+        }
+    }
+    if have("ilasm") && have("mono") && have("mcs") {
+        if let Some(l) = load("chamo", "cs") {
+            let src = "export int sum(int[] xs) { int s=0; int i=0; while(i<xs.Length){ s=s+xs[i]; i=i+1; } return s; }\nclass M { static void Main() { int[] a = {1,2,3}; System.Console.WriteLine(sum(a)); } }";
+            let p = l.lower_ssa(src).expect("chamo lower");
+            let dir = tmpdir("clr_list");
+            let il = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Clr).expect("clr compile");
+            std::fs::write(format!("{dir}/EasyProgram.il"), &il).unwrap();
+            std::fs::write(format!("{dir}/Host.cs"),
+                "class Host { static void Main(){ long[] xs = {10,20,12}; System.Console.WriteLine(EasyProgram.sum(EasyProgram.__hostlist_new(xs))); System.Console.WriteLine(string.Join(\",\", EasyProgram.__hostlist(EasyProgram.__hostlist_new(xs)))); } }").unwrap();
+            let c = std::process::Command::new("ilasm").arg(format!("/output={dir}/EasyProgram.exe")).arg(format!("{dir}/EasyProgram.il")).output().unwrap();
+            assert!(c.status.success(), "ilasm: {}", String::from_utf8_lossy(&c.stdout));
+            let c = std::process::Command::new("mcs").arg(format!("-r:{dir}/EasyProgram.exe")).arg(format!("-out:{dir}/Host.exe")).arg(format!("{dir}/Host.cs")).output().unwrap();
+            assert!(c.status.success(), "mcs: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("mono").arg(format!("{dir}/Host.exe")).output().unwrap();
+            assert_eq!(out_lines(&o), vec!["42", "10,20,12"], "C# list marshalling");
+        }
+    }
+    if have("node") {
+        if let Some(l) = load("jsomo", "js") {
+            let src = "export function sum(xs) { let s = 0; let i = 0; while (i < xs.length) { s = s + xs[i]; i = i + 1; } return s; }\nfunction main() { console.log(sum([1,2,3])); }";
+            let p = l.lower_ssa(src).expect("jsomo lower");
+            let dir = tmpdir("js_list");
+            let js = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Js).expect("js compile");
+            std::fs::write(format!("{dir}/gen.js"), &js).unwrap();
+            std::fs::write(format!("{dir}/host.js"),
+                "const m = require(process.argv[2]); console.log(m.sum(m.__hostlist_new([10,20,12]))); console.log(m.__hostlist(m.__hostlist_new([5,6])).join(','));").unwrap();
+            let o = std::process::Command::new("node").arg(format!("{dir}/host.js")).arg(format!("{dir}/gen.js")).output().unwrap();
+            assert_eq!(out_lines(&o), vec!["42", "5,6"], "Node list marshalling");
+        }
+    }
+}

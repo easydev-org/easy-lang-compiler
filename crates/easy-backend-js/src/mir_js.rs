@@ -115,7 +115,7 @@ fn lower_program(p: &MProgram) -> Result<String, String> {
             .map(|(n, fi)| format!("{n:?}: f{fi}"))
             .collect();
         out.push_str(&format!(
-            "const __hoststr = (h) => __str(h);\nconst __hoststr_new = (s) => {{ const h = __strNext++; __strs.set(h, String(s)); return h; }};\nif (typeof module !== 'undefined' && module.exports) module.exports = {{ {} , __hoststr, __hoststr_new }};\n",
+            "const __hoststr = (h) => __str(h);\nconst __hoststr_new = (s) => {{ const h = __strNext++; __strs.set(h, String(s)); return h; }};\nconst __hostlist = (h) => {{ const o = []; if (h) {{ const idx = h >> 3; const n = __arena[idx]; const d = __arena[idx + 2]; for (let i = 0; i < n; i++) o.push(__arena[(d >> 3) + i]); }} return o; }};\nconst __hostlist_new = (a) => {{ const n = a.length; const h = (__arenaTop + 7) & ~7; __arenaTop = h + 24; const d = (__arenaTop + 7) & ~7; __arenaTop = d + n * 8; __arena[h >> 3] = n; __arena[(h >> 3) + 1] = n; __arena[(h >> 3) + 2] = d; for (let i = 0; i < n; i++) __arena[(d >> 3) + i] = Number(a[i]); return h; }};\nif (typeof module !== 'undefined' && module.exports) module.exports = {{ {} , __hoststr, __hoststr_new, __hostlist, __hostlist_new }};\n",
             entries.join(", ")
         ));
     }

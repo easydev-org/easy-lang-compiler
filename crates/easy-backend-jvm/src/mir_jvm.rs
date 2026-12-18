@@ -359,6 +359,66 @@ fn string_helpers() -> Vec<JvmMethod> {
         ];
         v.push(JvmMethod { name: String::from("__hoststr_new"), desc: String::from("(Ljava/lang/String;)J"), is_static: true, max_locals: 4, max_stack: 6, code });
     }
+    // __hostlist(J)[J : host-facing list marshalling — internal list block -> Java long[].
+    // List block layout: [len @0][cap @8][data_ptr @16]; data is `cap` 8-byte words in arena8.
+    {
+        use JOp::*;
+        let code = alloc::vec![
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(0), Const(3), L2I, LShr, L2I, Laload, L2I,
+            IStore(4),                       // int len = arena8[arg>>3]
+            ILoad(4), NewArrayLong, AStore(2), // long[] arr = new long[len]
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(0), Const(3), L2I, LShr, Const(2), LAdd, L2I, Laload,
+            Store(6),                        // long data = arena8[(arg>>3)+2]
+            IConst0, IStore(8),              // i = 0
+            Label(String::from("hl_lp")),
+            ILoad(8), ILoad(4), IfICmpGe(String::from("hl_done")),
+            ALoad(2), ILoad(8),
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(6), Const(3), L2I, LShr, L2I, ILoad(8), IAdd, Laload,
+            Lastore,
+            ILoad(8), IConst1, IAdd, IStore(8),
+            Goto(String::from("hl_lp")),
+            Label(String::from("hl_done")),
+            ALoad(2), AReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__hostlist"), desc: String::from("(J)[J"), is_static: true, max_locals: 12, max_stack: 10, code });
+    }
+    // __hostlist_new([J)J : host-facing list marshalling — Java long[] -> internal list handle.
+    {
+        use JOp::*;
+        let code = alloc::vec![
+            ALoad(0), ArrayLength, IStore(2), // int n = arr.length
+            GetStatic(String::from(CLASS), String::from("arenaTop"), String::from("J")),
+            Const(3), LAdd, Const(-4), LAnd, Store(4), // long top
+            Load(4), Const(24), LAdd,
+            PutStatic(String::from(CLASS), String::from("arenaTop"), String::from("J")),
+            GetStatic(String::from(CLASS), String::from("arenaTop"), String::from("J")),
+            Const(3), LAdd, Const(-4), LAnd, Store(6), // long data
+            Load(6), ILoad(2), I2L, Const(8), LMul, LAdd,
+            PutStatic(String::from(CLASS), String::from("arenaTop"), String::from("J")),
+            // header: len @0, cap @8, data @16
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(4), Const(3), L2I, LShr, L2I, ILoad(2), I2L, Lastore,
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(4), Const(8), LAdd, Const(3), L2I, LShr, L2I, ILoad(2), I2L, Lastore,
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(4), Const(16), LAdd, Const(3), L2I, LShr, L2I, Load(6), Lastore,
+            IConst0, IStore(8), // i = 0
+            Label(String::from("hln_lp")),
+            ILoad(8), ILoad(2), IfICmpGe(String::from("hln_done")),
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            Load(6), Const(3), L2I, LShr, L2I, ILoad(8), IAdd,
+            ALoad(0), ILoad(8), Laload,
+            Lastore,
+            ILoad(8), IConst1, IAdd, IStore(8),
+            Goto(String::from("hln_lp")),
+            Label(String::from("hln_done")),
+            Load(4), LReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__hostlist_new"), desc: String::from("([J)J"), is_static: true, max_locals: 12, max_stack: 12, code });
+    }
     // __inttostr(J)J : h = strtabN++; strtab[h] = String.valueOf(v); return h
     {
         use JOp::*;

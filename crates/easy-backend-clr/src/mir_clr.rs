@@ -186,6 +186,8 @@ fn lower_program(p: &MProgram) -> Result<ClrAssembly, String> {
         methods.push(str_helper_grow());
         methods.push(str_helper_hoststr());
         methods.push(str_helper_hoststr_new());
+        methods.push(list_helper_hostlist());
+        methods.push(list_helper_hostlist_new());
     }
     let uses_exc = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
         MInst::Call { callee: Callee::Runtime(Rt::Raise | Rt::ExcPending | Rt::ExcTakeValue | Rt::ExcTakeTag), .. }))));
@@ -1372,6 +1374,81 @@ fn str_helper_hoststr_new() -> ClrMethod {
         params: alloc::vec![String::from("string")],
         ret: String::from("int64"), max_stack: 6,
         locals: alloc::vec![(String::from("h"), String::from("int64"))],
+        code, entry: false,
+    }
+}
+fn list_helper_hostlist() -> ClrMethod {
+    use CilOp::*;
+    // __hostlist(int64 list) -> int64[]: list block [len][cap][data]; data are 8-byte words in arena8.
+    let code = alloc::vec![
+        Ldsfld(String::from("int64[] EasyProgram::arena8")),
+        Ldarg(0), LdcI4(3), Shr, ConvI4, LdelemI8,
+        ConvI4, Stloc(String::from("nn")),
+        Ldloc(String::from("nn")), NewarrI8, Stloc(String::from("dstarr")),
+        Ldsfld(String::from("int64[] EasyProgram::arena8")),
+        Ldarg(0), LdcI4(3), Shr, ConvI4, LdcI8(2), ConvI4, Add,
+        LdelemI8, Stloc(String::from("dptr")),
+        LdcI4(0), Stloc(String::from("ix")),
+        Label(String::from("hl_lp")),
+        Ldloc(String::from("ix")), Ldloc(String::from("nn")), BneUn(String::from("hl_body")),
+        Br(String::from("hl_done")),
+        Label(String::from("hl_body")),
+        Ldloc(String::from("dstarr")), Ldloc(String::from("ix")),
+        Ldsfld(String::from("int64[] EasyProgram::arena8")),
+        Ldloc(String::from("dptr")), LdcI4(3), Shr, ConvI4, Ldloc(String::from("ix")), Add,
+        LdelemI8,
+        StelemI8,
+        Ldloc(String::from("ix")), LdcI4(1), Add, Stloc(String::from("ix")),
+        Br(String::from("hl_lp")),
+        Label(String::from("hl_done")),
+        Ldloc(String::from("dstarr")), Ret,
+    ];
+    ClrMethod {
+        name: String::from("__hostlist"), is_static: true,
+        params: alloc::vec![String::from("int64")],
+        ret: String::from("int64[]"), max_stack: 10,
+        locals: alloc::vec![(String::from("nn"), String::from("int32")), (String::from("dstarr"), String::from("int64[]")), (String::from("dptr"), String::from("int64")), (String::from("ix"), String::from("int32"))],
+        code, entry: false,
+    }
+}
+fn list_helper_hostlist_new() -> ClrMethod {
+    use CilOp::*;
+    // __hostlist_new(int64[] arr) -> int64: allocate [len][cap][data] block + data words in arena8.
+    let code = alloc::vec![
+        Ldarg(0), Ldlen, ConvI4, Stloc(String::from("nn")),
+        Ldsfld(String::from("int64 EasyProgram::arenaTop")), LdcI8(7), Add, LdcI8(-8), And, Stloc(String::from("topp")),
+        Ldloc(String::from("topp")), LdcI8(24), Add, Stsfld(String::from("int64 EasyProgram::arenaTop")),
+        Ldloc(String::from("topp")), LdcI8(24), Add, LdcI8(7), Add, LdcI8(-8), And, Stloc(String::from("dptr")),
+        Ldloc(String::from("dptr")), Ldloc(String::from("nn")), ConvI8, LdcI8(8), Mul, Add,
+        Stsfld(String::from("int64 EasyProgram::arenaTop")),
+        Ldsfld(String::from("int64[] EasyProgram::arena8")),
+        Ldloc(String::from("topp")), LdcI4(3), Shr, ConvI4,
+        Ldloc(String::from("nn")), ConvI8, StelemI8,
+        Ldsfld(String::from("int64[] EasyProgram::arena8")),
+        Ldloc(String::from("topp")), LdcI8(8), Add, LdcI4(3), Shr, ConvI4,
+        Ldloc(String::from("nn")), ConvI8, StelemI8,
+        Ldsfld(String::from("int64[] EasyProgram::arena8")),
+        Ldloc(String::from("topp")), LdcI8(16), Add, LdcI4(3), Shr, ConvI4,
+        Ldloc(String::from("dptr")), StelemI8,
+        LdcI4(0), Stloc(String::from("ix")),
+        Label(String::from("hln_lp")),
+        Ldloc(String::from("ix")), Ldloc(String::from("nn")), BneUn(String::from("hln_body")),
+        Br(String::from("hln_done")),
+        Label(String::from("hln_body")),
+        Ldsfld(String::from("int64[] EasyProgram::arena8")),
+        Ldloc(String::from("dptr")), LdcI4(3), Shr, ConvI4, Ldloc(String::from("ix")), Add,
+        Ldarg(0), Ldloc(String::from("ix")), LdelemI8,
+        StelemI8,
+        Ldloc(String::from("ix")), LdcI4(1), Add, Stloc(String::from("ix")),
+        Br(String::from("hln_lp")),
+        Label(String::from("hln_done")),
+        Ldloc(String::from("topp")), Ret,
+    ];
+    ClrMethod {
+        name: String::from("__hostlist_new"), is_static: true,
+        params: alloc::vec![String::from("int64[]")],
+        ret: String::from("int64"), max_stack: 12,
+        locals: alloc::vec![(String::from("nn"), String::from("int32")), (String::from("topp"), String::from("int64")), (String::from("dptr"), String::from("int64")), (String::from("ix"), String::from("int32"))],
         code, entry: false,
     }
 }

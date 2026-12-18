@@ -958,3 +958,44 @@ fn jsomo_destructuring_spread_and_komo_damo_modern_surface() {
         }
     }
 }
+
+/// Round-3 parity: C# generic methods (`id<T>`), generic constraint clause (`where T : IComparable<T>`
+/// with `CompareTo`), LINQ `OrderByDescending`, nullable value types (`int?`), `is`, structs,
+/// `using (...)` statements; C++ template classes (`template<typename T> class Box`), multiple
+/// inheritance (`class C : public A, public B`), virtual/override, vector pop_back, map count,
+/// `new Type(args)`, pointer locals `A *p = new B()`.
+#[test]
+fn chamo_cimo_generics_templates_and_mi() {
+    if let Some(l) = load("chamo", "cs") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("generic-method", "using System; class P { static T id<T>(T x) { return x; } static void Main() { Console.WriteLine(id<int>(42)); } }", "42"),
+            ("constraint", "using System; class P { static T max<T>(T a, T b) where T : IComparable<T> { return a.CompareTo(b) > 0 ? a : b; } static void Main() { Console.WriteLine(max<int>(3, 5)); } }", "5"),
+            ("linq-orderbydesc", "using System; using System.Linq; using System.Collections.Generic; class P { static void Main() { var xs = new List<int>(); xs.Add(1); xs.Add(3); xs.Add(2); Console.WriteLine(xs.OrderByDescending(x => x).First()); } }", "3"),
+            ("nullable-int", "using System; class P { static void Main() { int? x = null; Console.WriteLine(x ?? 42); } }", "42"),
+            ("is-operator", "using System; class A {} class B : A {} class P { static void Main() { A x = new B(); Console.WriteLine(x is B); } }", "true"),
+            ("struct", "using System; struct Pt { public int x; public int y; } class P { static void Main() { var p = new Pt(); p.x = 20; p.y = 22; Console.WriteLine(p.x + p.y); } }", "42"),
+            ("using-stmt", "using System; class P { static void Main() { using (var d = new System.IO.MemoryStream()) { Console.WriteLine(1); } } }", "1"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("chamo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("chamo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "chamo {tag}");
+        }
+    }
+    if let Some(l) = load("cimo", "ci") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("template-class", "#include <iostream>\ntemplate<typename T> class Box { public: T v; Box(T v) : v(v) {} T get() { return v; } };\nint main() { Box<int> b(42); std::cout << b.get() << std::endl; return 0; }", "42"),
+            ("multi-inherit", "#include <iostream>\nclass A { public: int a() { return 20; } };\nclass B { public: int b() { return 22; } };\nclass C : public A, public B {};\nint main() { C c; std::cout << c.a() + c.b() << std::endl; return 0; }", "42"),
+            ("virtual-override", "#include <iostream>\nclass A { public: virtual int f() { return 1; } };\nclass B : public A { public: int f() override { return 2; } };\nint main() { A *p = new B(); std::cout << p->f() << std::endl; return 0; }", "2"),
+            ("vector-pop-back", "#include <vector>\n#include <iostream>\nint main() { std::vector<int> v = {1,2,3}; v.pop_back(); std::cout << v.size() << std::endl; return 0; }", "2"),
+            ("map-count", "#include <map>\n#include <iostream>\nint main() { std::map<int,int> m; m[1] = 10; std::cout << m.count(1) << std::endl; return 0; }", "1"),
+            ("macro-fn", "#define SQ(x) ((x) * (x))\n#include <iostream>\nint main() { std::cout << SQ(6) << std::endl; return 0; }", "36"),
+            ("template-fn", "#include <iostream>\ntemplate<typename T> T id(T x) { return x; }\nint main() { std::cout << id<int>(42) << std::endl; return 0; }", "42"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "cimo {tag}");
+        }
+    }
+}

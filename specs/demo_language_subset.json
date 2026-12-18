@@ -221,10 +221,11 @@
         "String.Format / StringBuilder / Dictionary methods / Array.Sort (hosted ext/clr calls to real .NET on CLR)",
         "LINQ operator methods Where/Select (+ Sum) on collections",
         "$\"..{x}..\" string interpolation; int.Parse; auto-properties `int X { get; set; }`; String.Join; List.Sort; LINQ Where; dictionary foreach Key/Value",
-        "Array.Sort; LINQ OrderBy/Where/Count; String.Split(char); List.Remove; (int)enum cast"
+        "Array.Sort; LINQ OrderBy/Where/Count; String.Split(char); List.Remove; (int)enum cast",
+        "generic methods (id<T>) and constraint clauses (where T : IComparable<T>) with CompareTo",
+        "LINQ OrderByDescending; nullable value types int?; is operator; struct types; using (...) statements"
       ],
       "unsupported": [
-        "generic constraints / type-parameterized user types",
         "full async scheduling",
         "events/delegates beyond Func<>"
       ],
@@ -360,12 +361,14 @@
         "template full specialization (template<> T f<int>(...))",
         "#define object-like macros",
         "function-like #define macros — MAX(a,b), SQ(x) textually expanded",
-        "std::map/std::set with indexer/insert/size; constructors with initializer lists; lambdas [](int x){...}; switch/case; string find + string::npos; std::to_string"
+        "std::map/std::set with indexer/insert/size; constructors with initializer lists; lambdas [](int x){...}; switch/case; string find + string::npos; std::to_string",
+        "template classes (template<typename T> class Box) with Box<int> b(42)",
+        "multiple inheritance (class C : public A, public B) and virtual/override dispatch",
+        "vector pop_back; map count(key); new Type(args); pointer locals A *p = new B()"
       ],
       "unsupported": [
         "partial template specialization",
         "stringize/token-paste macros (##)",
-        "multiple inheritance",
         "full STL"
       ],
       "differential_tests": [

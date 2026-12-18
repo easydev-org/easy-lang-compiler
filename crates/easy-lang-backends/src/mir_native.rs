@@ -928,7 +928,8 @@ fn lower_rt_call(
         Rt::StrStartsWith | Rt::StrEndsWith | Rt::StrContains => {
             let hay = args.first().copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
             let needle = args.get(1).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
-            Ok(Some(emit_str_pred(fb, hay, needle, rt)))
+            let b = emit_str_pred(fb, hay, needle, rt);
+            Ok(Some(fb.ins().uextend(types::I64, b)))
         }
         Rt::StrReplace => {
             let s0 = args.first().copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));

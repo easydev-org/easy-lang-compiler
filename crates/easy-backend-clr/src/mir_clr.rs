@@ -27,7 +27,8 @@ pub fn compile_clr(p: &MProgram) -> Result<Vec<u8>, String> {
 pub fn link_for_clr(p: &MProgram) -> Result<MProgram, String> {
     let mut m = p.clone();
     easy_lang_mir::rtlib::resolve_foreign_default(&mut m, &[easy_lang_mir::rtlib::SYM_LIST_SUM]);
-    let left = easy_lang_mir::rtlib::unresolved_foreign_except(&m, &[easy_lang_mir::rtlib::SYM_LIST_SUM]);
+    let mut left = easy_lang_mir::rtlib::unresolved_foreign_except(&m, &[easy_lang_mir::rtlib::SYM_LIST_SUM]);
+    left.retain(|n| !n.starts_with("ext/clr/"));
     if !left.is_empty() {
         return Err(format!("program uses foreign symbols not supported by this target: [{}]", left.join(", ")));
     }
@@ -46,6 +47,47 @@ fn clr_ty(t: MTy) -> &'static str {
 pub fn lower_to_clr_mir(p: &MProgram) -> Result<ClrAssembly, String> {
     let m = link_for_clr(p)?;
     lower_program(&m)
+}
+
+
+/// Parse a simple CLR foreign-ABI type name (`i64`, `i32`, `f64`, `str`, `void`) or pass through
+/// an already-qualified CLR type name.
+fn clr_abi_type(t: &str) -> Result<String, String> {
+    Ok(match t.trim() {
+        "i64" | "long" | "int64" => String::from("int64"),
+        "i32" | "int" | "int32" => String::from("int32"),
+        "i16" | "int16" => String::from("int16"),
+        "i8" | "int8" => String::from("int8"),
+        "f64" | "double" | "float64" => String::from("float64"),
+        "f32" | "float" | "float32" => String::from("float32"),
+        "str" | "string" => String::from("string"),
+        "void" => String::from("void"),
+        "bool" | "boolean" => String::from("bool"),
+        other if other.is_empty() => return Err(String::from("mir-clr: empty foreign type")),
+        other => {
+            if other.contains('.') || other.contains('[') || other == "object" {
+                String::from(other)
+            } else {
+                return Err(format!("mir-clr: unknown foreign type `{}`", other));
+            }
+        }
+    })
+}
+
+/// Parse a CLR foreign symbol `ext/clr/TYPE::METHOD(argtypes)ret` into (type, method, args, ret).
+fn parse_clr_foreign(name: &str) -> Result<(String, String, Vec<String>, String), String> {
+    let rest = name.strip_prefix("ext/clr/").ok_or_else(|| format!("mir-clr: bad foreign symbol `{}`", name))?;
+    let lp = rest.find('(').ok_or_else(|| String::from("mir-clr: bad ext/clr symbol"))?;
+    let head = &rest[..lp];
+    let rp = rest[lp..].find(')').map(|k| lp + k).ok_or_else(|| String::from("mir-clr: missing right paren"))?;
+    let (ty, meth) = head.split_once("::").ok_or_else(|| format!("mir-clr: bad ext/clr symbol `{}` (need Type::Method)", name))?;
+    let mut args = Vec::new();
+    let inside = &rest[lp + 1..rp];
+    if !inside.trim().is_empty() {
+        for a in inside.split(',') { args.push(clr_abi_type(a)?); }
+    }
+    let ret = clr_abi_type(&rest[rp + 1..])?;
+    Ok((String::from(ty), String::from(meth), args, ret))
 }
 
 fn lower_program(p: &MProgram) -> Result<ClrAssembly, String> {
@@ -189,6 +231,53 @@ fn lower_program(p: &MProgram) -> Result<ClrAssembly, String> {
     if uses_linq {
         methods.push(linq_helper_sum());
         cexterns.push(String::from(".assembly extern System.Core { .publickeytoken = (B7 7A 5C 56 19 34 E0 89) .ver 4:0:0:0 }"));
+    }
+    // Exports: public static methods named after exported functions so C# callers can invoke
+    // `EasyProgram.fN` by its source name. Externally referenced assemblies `[Asm]` are added as
+    // `.assembly extern` references (default version 0:0:0:0, no public key token).
+    for f in &p.funcs {
+        for b in &f.blocks {
+            for ins in &b.insts {
+                if let MInst::Call { callee: Callee::Foreign(n), .. } = ins {
+                    if let Ok((ty, _, _, _)) = parse_clr_foreign(n) {
+                        if let Some(r) = ty.strip_prefix('[') {
+                            if let Some(end) = r.find(']') {
+                                let asm = &r[..end];
+                                if asm != "mscorlib" {
+                                    let decl = format!(".assembly extern {} {{ .ver 0:0:0:0 }}", asm);
+                                    if !cexterns.iter().any(|x| x == &decl) { cexterns.push(decl); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (name, fi) in &p.exports {
+        if name == "main" || name == "Main" || methods.iter().any(|m| m.name == *name) { continue; }
+        let g = match p.funcs.get(*fi as usize) { Some(g) => g, None => continue };
+        let ps: Vec<String> = g.param_tys.iter().map(|t| String::from(clr_ty(*t))).collect();
+        let ret = String::from(clr_ty(g.ret_ty));
+        let mut code: Vec<CilOp> = Vec::new();
+        for (k, _t) in g.param_tys.iter().enumerate() {
+            code.push(CilOp::Ldarg(k as u16));
+        }
+        code.push(CilOp::Call(format!("{} {}::f{}({})", ret, ASSEMBLY, fi, ps.join(", "))));
+        code.push(CilOp::Ret);
+        // `add` is a CIL instruction, so quote the method name as `'add'` — ilasm accepts it and
+        // C# callers still see `EasyProgram.add(...)`.
+        let mname = if clr_reserved_word(name) { format!("'{}'", name) } else { name.clone() };
+        methods.push(ClrMethod {
+            name: mname,
+            is_static: true,
+            params: ps,
+            ret,
+            max_stack: 32,
+            locals: Vec::new(),
+            code,
+            entry: false,
+        });
     }
     Ok(ClrAssembly {
         name: String::from(ASSEMBLY),
@@ -1020,6 +1109,49 @@ fn lower_inst(
                 code.push(CilOp::Call(String::from("int64 EasyProgram::__linq_sum(int64)")));
                 if let Some(d) = dst { store_handle(code, *d, lname, w); } else { code.push(CilOp::Pop); }
             }
+            Callee::Foreign(name) if name.starts_with("ext/clr/") => {
+                let (ty, meth, fargs, fret) = parse_clr_foreign(name)?;
+                if fargs.len() != args.len() {
+                    return Err(format!("mir-clr: ext/clr `{}` expects {} args, got {}", name, fargs.len(), args.len()));
+                }
+                for (k, &a) in args.iter().enumerate() {
+                    code.push(CilOp::Ldloc(lname(a)));
+                    let want = fargs[k].as_str();
+                    let have = match w(a) { W::I32 => "int32", W::I64 => "int64", W::F => "float64" };
+                    if have != want {
+                        let wi = want == "int32" || want == "int64";
+                        if wi && have == "float64" { code.push(CilOp::ConvI8FromR8); }
+                        if want == "int64" && have == "int32" { code.push(CilOp::ConvI8); }
+                        if want == "int32" && have == "int64" { code.push(CilOp::ConvI4); }
+                        if want == "float64" && have == "int32" { code.push(CilOp::ConvI8); code.push(CilOp::ConvR8); }
+                        if want == "float64" && have == "int64" { code.push(CilOp::ConvR8); }
+                    }
+                }
+                code.push(CilOp::Call(format!("{} {}::{}({})", fret, ty, meth, fargs.join(", "))));
+                if let Some(d) = dst {
+                    match fret.as_str() {
+                        "void" => { code.push(CilOp::LdcI8(0)); if w(*d) == W::I32 { code.push(CilOp::ConvI4); } code.push(CilOp::Stloc(lname(*d))); }
+                        "int32" => {
+                            if w(*d) == W::I32 { code.push(CilOp::Stloc(lname(*d))); }
+                            else if w(*d) == W::I64 { code.push(CilOp::ConvI8); code.push(CilOp::Stloc(lname(*d))); }
+                            else { code.push(CilOp::ConvI8); code.push(CilOp::ConvR8); code.push(CilOp::Stloc(lname(*d))); }
+                        }
+                        "int64" => {
+                            if w(*d) == W::I64 { code.push(CilOp::Stloc(lname(*d))); }
+                            else if w(*d) == W::I32 { code.push(CilOp::ConvI4); code.push(CilOp::Stloc(lname(*d))); }
+                            else { code.push(CilOp::ConvR8); code.push(CilOp::Stloc(lname(*d))); }
+                        }
+                        "float64" => {
+                            if w(*d) == W::F { code.push(CilOp::Stloc(lname(*d))); }
+                            else if w(*d) == W::I64 { code.push(CilOp::ConvI8FromR8); code.push(CilOp::Stloc(lname(*d))); }
+                            else { code.push(CilOp::ConvI8FromR8); code.push(CilOp::ConvI4); code.push(CilOp::Stloc(lname(*d))); }
+                        }
+                        _ => code.push(CilOp::Pop),
+                    }
+                } else if fret != "void" {
+                    code.push(CilOp::Pop);
+                }
+            }
             Callee::Runtime(Rt::Syscall) | Callee::Runtime(Rt::Atomic) => {
                 code.push(CilOp::LdcI8(0));
                 if let Some(d) = dst {
@@ -1036,6 +1168,22 @@ fn lower_inst(
         MInst::Safepoint { .. } => {}
     }
     Ok(())
+}
+
+fn clr_reserved_word(name: &str) -> bool {
+    matches!(name,
+        "add" | "sub" | "mul" | "div" | "rem" | "and" | "or" | "xor" | "not" | "neg" | "shl" | "shr"
+        | "ceq" | "cgt" | "clt" | "call" | "callvirt" | "newobj" | "ldarg" | "ldloc" | "stloc"
+        | "ldfld" | "stfld" | "ldsfld" | "stsfld" | "ldstr" | "ret" | "pop" | "dup" | "box"
+        | "unbox" | "castclass" | "isinst" | "conv" | "nop" | "br" | "brtrue" | "brfalse"
+        | "newarr" | "ldlen" | "ldelem" | "stelem" | "field" | "method" | "class" | "string"
+        | "int32" | "int64" | "float64" | "void" | "bool" | "object" | "public" | "private"
+        | "static" | "assembly" | "module" | "namespace" | "value" | "type" | "default" | "this"
+        | "base" | "true" | "false" | "null" | "else" | "end" | "finally" | "try" | "catch"
+        | "switch" | "return" | "if" | "for" | "while" | "do" | "goto" | "leave" | "throw"
+        | "new" | "sizeof" | "initobj" | "readonly" | "volatile" | "constrained" | "unaligned"
+        | "tail" | "cpobj" | "cpblk" | "initblk" | "localloc" | "endfilter" | "endfinally"
+    )
 }
 
 fn clr_printbool_helper() -> ClrMethod {

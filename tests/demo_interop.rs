@@ -1,0 +1,233 @@
+//! Ecosystem interoperability tests for the 5 demo languages.
+//!
+//! For every target we build the compiled artifact with the *real* toolchain and then:
+//!   1. call our exported function from the host ecosystem (Java class / C# exe / Node module /
+//!      Erlang module / wasm host / C program against our shared library), and
+//!   2. call a host-ecosystem function from our code through an `extern ... from "ext/<target>/…"`
+//!      declaration, which lowers to `CallExtern` -> `Callee::Foreign`.
+//!
+//! Both directions must produce the exact expected value.
+use easy_lang_frontends::plugin::Language;
+use easy_lang_frontends::target::Output;
+
+fn load(name: &str, ext: &str) -> Option<easy_lang_frontends::wasm::WasmLangPlugin> {
+    let p = format!("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/{}.wasm", name);
+    let bytes = std::fs::read(p).ok()?;
+    easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, name, ext, easy_lang_frontends::managed::GcPolicy::MarkSweep).ok()
+}
+
+fn have(cmd: &str) -> bool {
+    std::process::Command::new("sh").arg("-c").arg(format!("command -v {} >/dev/null 2>&1", cmd))
+        .status().map(|s| s.success()).unwrap_or(false)
+}
+
+fn tmpdir(tag: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let d = format!("/tmp/demo_iop_{tag}_{}_{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn out_lines(o: &std::process::Output) -> Vec<String> {
+    String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// JVM: jamo <-> Java
+// ---------------------------------------------------------------------------------------------
+#[test]
+fn jvm_jamo_and_java_call_each_other() {
+    if !have("jasmin") || !have("javac") || !have("java") { eprintln!("skip jvm interop: toolchain missing"); return; }
+    let Some(l) = load("jamo", "java") else { eprintln!("skip jvm interop: jamo.wasm missing"); return; };
+
+    // Direction 1: Java calls our exported function (jamo `export int add`).
+    let src = "export int add(int a, int b) { return a + b; }\nint main() { print(add(1, 2)); return 0; }";
+    let p = l.lower_ssa(src).expect("jamo export lower");
+    let dir = tmpdir("jvm_export");
+    let bytes = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Jvm).expect("jvm compile");
+    std::fs::write(format!("{dir}/EasyProgram.j"), &bytes).unwrap();
+    let j = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&dir).output().unwrap();
+    assert!(j.status.success(), "jasmin: {}", String::from_utf8_lossy(&j.stderr));
+    std::fs::write(format!("{dir}/Host.java"),
+        "public class Host { public static void main(String[] a){ System.out.println(EasyProgram.add(20, 22)); } }").unwrap();
+    let c = std::process::Command::new("javac").arg("-cp").arg(&dir).arg("-d").arg(&dir).arg(format!("{dir}/Host.java")).output().unwrap();
+    assert!(c.status.success(), "javac: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+    let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("Host").output().unwrap();
+    assert!(o.status.success(), "java Host: {}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(out_lines(&o).join(","), "42", "Java host calling exported jamo function");
+
+    // Direction 2: jamo calls a Java static method (ext/jvm/Helper/triple(J)J).
+    let src2 = "extern int helper(int x) from \"ext/jvm/Helper/triple(J)J\";\nint main() { print(helper(14)); return 0; }";
+    let p2 = l.lower_ssa(src2).expect("jamo extern lower");
+    let dir2 = tmpdir("jvm_import");
+    let bytes2 = easy_lang_frontends::compile_to_for_language(&l, &p2, Output::Jvm).expect("jvm compile 2");
+    std::fs::write(format!("{dir2}/EasyProgram.j"), &bytes2).unwrap();
+    let j = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&dir2).output().unwrap();
+    assert!(j.status.success(), "jasmin 2: {}", String::from_utf8_lossy(&j.stderr));
+    std::fs::write(format!("{dir2}/Helper.java"),
+        "public class Helper { public static long triple(long x){ return x * 3; } public static void main(String[] a){} }").unwrap();
+    let c = std::process::Command::new("javac").arg("-d").arg(&dir2).arg(format!("{dir2}/Helper.java")).output().unwrap();
+    assert!(c.status.success(), "javac Helper: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+    let o = std::process::Command::new("java").arg("-cp").arg(&dir2).arg("EasyProgram").output().unwrap();
+    assert!(o.status.success(), "java run: {}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(out_lines(&o).join(","), "42", "jamo calling a Java host method");
+}
+
+// ---------------------------------------------------------------------------------------------
+// CLR: chamo <-> C#
+// ---------------------------------------------------------------------------------------------
+#[test]
+fn clr_chamo_and_csharp_call_each_other() {
+    if !have("ilasm") || !have("mono") || !have("mcs") { eprintln!("skip clr interop: toolchain missing"); return; }
+    let Some(l) = load("chamo", "cs") else { eprintln!("skip clr interop: chamo.wasm missing"); return; };
+
+    // Direction 1: C# calls our exported function.
+    let src = "export int add(int a, int b) { return a + b; }\nclass M { static void Main() { System.Console.WriteLine(add(1, 2)); } }";
+    let p = l.lower_ssa(src).expect("chamo export lower");
+    let dir = tmpdir("clr_export");
+    let il = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Clr).expect("clr compile");
+    std::fs::write(format!("{dir}/EasyProgram.il"), &il).unwrap();
+    let a = std::process::Command::new("ilasm").arg(format!("/output={dir}/EasyProgram.exe")).arg(format!("{dir}/EasyProgram.il")).output().unwrap();
+    assert!(a.status.success(), "ilasm: {}", String::from_utf8_lossy(&a.stdout));
+    std::fs::write(format!("{dir}/Host.cs"),
+        "class Host { static void Main(){ System.Console.WriteLine(EasyProgram.add(20, 22)); } }").unwrap();
+    let c = std::process::Command::new("mcs").arg(format!("-r:{dir}/EasyProgram.exe")).arg(format!("-out:{dir}/Host.exe")).arg(format!("{dir}/Host.cs")).output().unwrap();
+    assert!(c.status.success(), "mcs: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+    let o = std::process::Command::new("mono").arg(format!("{dir}/Host.exe")).output().unwrap();
+    assert!(o.status.success(), "mono Host: {}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(out_lines(&o).join(","), "42", "C# host calling exported chamo function");
+
+    // Direction 2: chamo calls a C# static method in another assembly (`[Helper]Helper::triple`).
+    let src2 = "extern int helper(int x) from \"ext/clr/[Helper]Helper::triple(i64)i64\";\nclass M { static void Main() { System.Console.WriteLine(helper(14)); } }";
+    let p2 = l.lower_ssa(src2).expect("chamo extern lower");
+    let dir2 = tmpdir("clr_import");
+    let il2 = easy_lang_frontends::compile_to_for_language(&l, &p2, Output::Clr).expect("clr compile 2");
+    std::fs::write(format!("{dir2}/EasyProgram.il"), &il2).unwrap();
+    std::fs::write(format!("{dir2}/Helper.cs"),
+        "public class Helper { public static long triple(long x){ return x * 3; } }").unwrap();
+    let c = std::process::Command::new("mcs").arg("-target:library").arg(format!("-out:{dir2}/Helper.dll")).arg(format!("{dir2}/Helper.cs")).output().unwrap();
+    assert!(c.status.success(), "mcs Helper: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+    let a = std::process::Command::new("ilasm").arg(format!("/output={dir2}/EasyProgram.exe")).arg(format!("{dir2}/EasyProgram.il")).output().unwrap();
+    assert!(a.status.success(), "ilasm 2: {}", String::from_utf8_lossy(&a.stdout));
+    let o = std::process::Command::new("mono").arg(format!("{dir2}/EasyProgram.exe")).output().unwrap();
+    assert!(o.status.success(), "mono run 2: {}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(out_lines(&o).join(","), "42", "chamo calling a C# host method");
+}
+
+// ---------------------------------------------------------------------------------------------
+// JS: jsomo <-> Node modules
+// ---------------------------------------------------------------------------------------------
+#[test]
+fn js_jsomo_and_node_modules_call_each_other() {
+    if !have("node") { eprintln!("skip js interop: node missing"); return; }
+    let Some(l) = load("jsomo", "js") else { eprintln!("skip js interop: jsomo.wasm missing"); return; };
+
+    // Direction 1: Node `require`s our generated module and calls `exports.add`.
+    let src = "export function add(a, b) { return a + b; }\nfunction main() { console.log(add(1, 2)); }";
+    let p = l.lower_ssa(src).expect("jsomo export lower");
+    let dir = tmpdir("js_export");
+    let js = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Js).expect("js compile");
+    std::fs::write(format!("{dir}/gen.js"), &js).unwrap();
+    std::fs::write(format!("{dir}/host.js"), "const m = require(process.argv[2]); console.log(m.add(20, 22));").unwrap();
+    let o = std::process::Command::new("node").arg(format!("{dir}/host.js")).arg(format!("{dir}/gen.js")).output().unwrap();
+    assert!(o.status.success(), "node host: {}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(out_lines(&o).join(","), "42", "Node module calling exported jsomo function");
+
+    // Direction 2: jsomo calls a host JS function (`Math.max`).
+    let src2 = "extern int max(int a, int b) from \"ext/js/Math.max\";\nfunction main() { console.log(max(14, 42)); }";
+    let p2 = l.lower_ssa(src2).expect("jsomo extern lower");
+    let dir2 = tmpdir("js_import");
+    let js2 = easy_lang_frontends::compile_to_for_language(&l, &p2, Output::Js).expect("js compile 2");
+    std::fs::write(format!("{dir2}/gen.js"), &js2).unwrap();
+    let o = std::process::Command::new("node").arg(format!("{dir2}/gen.js")).output().unwrap();
+    assert!(o.status.success(), "node run 2: {}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(out_lines(&o).join(","), "42", "jsomo calling a host JS function");
+}
+
+// ---------------------------------------------------------------------------------------------
+// BEAM: eramo <-> Erlang modules
+// ---------------------------------------------------------------------------------------------
+#[test]
+fn beam_eramo_and_erlang_modules_call_each_other() {
+    if !have("erl") { eprintln!("skip beam interop: erl missing"); return; }
+    let Some(l) = load("eramo", "erl") else { eprintln!("skip beam interop: eramo.wasm missing"); return; };
+
+    // Direction 1: Erlang code calls our exported `add/2`.
+    let src = "-module(d).\n-export([add/2, main/0]).\nadd(A, B) -> A + B.\nmain() -> io:format(\"~p\", [add(1, 2)]).";
+    let p = l.lower_ssa(src).expect("eramo export lower");
+    let dir = tmpdir("beam_export");
+    let forms = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Beam).expect("beam compile");
+    std::fs::write(format!("{dir}/forms.txt"), &forms).unwrap();
+    let script = format!(
+        "{{ok,T}}=file:read_file(\"{dir}/forms.txt\"),{{ok,Ts,_}}=erl_scan:string(binary_to_list(T)),\
+         {{ok,F}}=erl_parse:parse_term(Ts),{{ok,easyprog,B}}=compile:forms(F,[binary,return_errors]),\
+         {{module,easyprog}}=code:load_binary(easyprog,\"x\",B),\
+         io:format(\"~p~n\",[easyprog:add(20,22)]),halt()."
+    );
+    let o = std::process::Command::new("erl").args(["-noshell", "-eval", &script]).output().unwrap();
+    assert!(o.status.success(), "erl host: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let lines: Vec<String> = out_lines(&o).into_iter().filter(|l| !l.starts_with("Erlang") && !l.starts_with("Eshell")).collect();
+    assert_eq!(lines.join(","), "42", "Erlang calling exported eramo function");
+
+    // Direction 2: eramo calls an Erlang module function via a foreign symbol
+    // `ext/beam/<module>:<function>/<arity>` (the demo parser accepts `extern` in the brace
+    // frontends; the EBK body uses the same CallExtern path).
+    let p2 = {
+        // Build the HIR by declaring an extern through the cimo brace frontend (same CallExtern
+        // lowering path) and compiling to BEAM, then executing the Erlang function call.
+        let ext = load("cimo", "ci").expect("cimo");
+        let src2 = "extern int mx(int a, int b) from \"ext/beam/erlang:max/2\";\nint main() { print(mx(10, 42)); return 0; }";
+        ext.lower_ssa(src2).expect("extern lower")
+    };
+    let dir2 = tmpdir("beam_import");
+    let forms2 = easy_lang_frontends::backend_beam::lower_to_beam(&p2).expect("beam extern compile");
+    std::fs::write(format!("{dir2}/forms.txt"), forms2.to_abstract_text()).unwrap();
+    let script2 = format!(
+        "{{ok,T}}=file:read_file(\"{dir2}/forms.txt\"),{{ok,Ts,_}}=erl_scan:string(binary_to_list(T)),\
+         {{ok,F}}=erl_parse:parse_term(Ts),{{ok,easyprog,B}}=compile:forms(F,[binary,return_errors]),\
+         {{module,easyprog}}=code:load_binary(easyprog,\"x\",B),easyprog:main(),halt()."
+    );
+    let o2 = std::process::Command::new("erl").args(["-noshell", "-eval", &script2]).output().unwrap();
+    assert!(o2.status.success(), "erl extern: {}{}", String::from_utf8_lossy(&o2.stdout), String::from_utf8_lossy(&o2.stderr));
+    let l2: Vec<String> = out_lines(&o2).into_iter().filter(|l| !l.starts_with("Erlang") && !l.starts_with("Eshell")).collect();
+    assert_eq!(l2.join(","), "42", "eramo calling an Erlang module function");
+}
+
+// ---------------------------------------------------------------------------------------------
+// WASM: cimo <-> wasm host
+// ---------------------------------------------------------------------------------------------
+#[test]
+fn wasm_cimo_and_host_imports_call_each_other() {
+    if !have("node") { eprintln!("skip wasm interop: node missing"); return; }
+    let Some(l) = load("cimo", "ci") else { eprintln!("skip wasm interop: cimo.wasm missing"); return; };
+
+    // Direction 1: host calls our exported `add` function (i64 ABI in JS is BigInt).
+    let src = "export int add(int a, int b) { return a + b; }\nint main() { print(add(1, 2)); return 0; }";
+    let p = l.lower_ssa(src).expect("cimo export lower");
+    let dir = tmpdir("wasm_export");
+    let wasm = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Wasm).expect("wasm compile");
+    std::fs::write(format!("{dir}/gen.wasm"), &wasm).unwrap();
+    std::fs::write(format!("{dir}/host.js"),
+        "const fs=require('fs');const m=new WebAssembly.Module(fs.readFileSync(process.argv[2]));\
+         const out=[];const i=new WebAssembly.Instance(m,{env:{print:x=>out.push(Number(x))}});\
+         i.exports.main();console.log(out.join(','),i.exports.add(20n,22n).toString());").unwrap();
+    let o = std::process::Command::new("node").arg(format!("{dir}/host.js")).arg(format!("{dir}/gen.wasm")).output().unwrap();
+    assert!(o.status.success(), "node wasm host: {}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(out_lines(&o).join(","), "3 42", "wasm host calling exported cimo function");
+
+    // Direction 2: cimo calls a wasm import (`env.dbl`) provided by the host.
+    let src2 = "extern int dbl(int x) from \"ext/wasm/env.dbl\";\nint main() { print(dbl(21)); return 0; }";
+    let p2 = l.lower_ssa(src2).expect("cimo extern lower");
+    let dir2 = tmpdir("wasm_import");
+    let wasm2 = easy_lang_frontends::compile_to_for_language(&l, &p2, Output::Wasm).expect("wasm compile 2");
+    std::fs::write(format!("{dir2}/gen.wasm"), &wasm2).unwrap();
+    std::fs::write(format!("{dir2}/host.js"),
+        "const fs=require('fs');const m=new WebAssembly.Module(fs.readFileSync(process.argv[2]));\
+         const out=[];const i=new WebAssembly.Instance(m,{env:{print:x=>out.push(Number(x)),dbl:x=>x*2n}});\
+         i.exports.main();console.log(out.join(','));").unwrap();
+    let o = std::process::Command::new("node").arg(format!("{dir2}/host.js")).arg(format!("{dir2}/gen.wasm")).output().unwrap();
+    assert!(o.status.success(), "node wasm import: {}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(out_lines(&o).join(","), "42", "cimo calling a host wasm import");
+}

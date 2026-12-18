@@ -68,12 +68,47 @@ fn lower_program(p: &MProgram) -> Result<BeamModule, String> {
         funcs.push(beam_closure_dispatcher(p));
         funcs.push(beam_closure_caps_helper());
     }
+    // Exported functions: emit a wrapper `Name(A0..An-1)` that builds the initial state list with
+    // the entry block's params filled from the arguments (the rest zero) and calls `fN__b0`.
+    let mut exports: Vec<(String, usize)> = alloc::vec![(String::from("main"), 0)];
+    for (name, fi) in &p.exports {
+        if name == "main" || name.is_empty() { continue; }
+        if funcs.iter().any(|f| f.name == *name) { continue; }
+        let g = match p.funcs.get(*fi as usize) { Some(g) => g, None => continue };
+        let nregs = g.regs.len();
+        let b0_params: Vec<VReg> = g.blocks.first().map(|b| b.params.clone()).unwrap_or_default();
+        let mut elems: Vec<Form> = Vec::with_capacity(nregs);
+        for r in 0..nregs {
+            let rr = r as VReg;
+            if let Some(k) = b0_params.iter().position(|&pr| pr == rr) {
+                if k < g.param_tys.len() && is_ident_args(k) {
+                    elems.push(Form::Var(format!("A{}", k)));
+                    continue;
+                }
+            }
+            elems.push(Form::Integer(0));
+        }
+        let call = Form::CallLocal(format!("f{}__b0", *fi), alloc::vec![Form::List(elems)]);
+        let params: Vec<String> = (0..g.param_tys.len()).map(|k| format!("A{}", k)).collect();
+        funcs.push(BeamFun {
+            name: name.clone(),
+            arity: g.param_tys.len(),
+            clauses: alloc::vec![Clause { params, guards: Vec::new(), body: alloc::vec![call] }],
+        });
+        if !exports.iter().any(|(n, a)| n == name && *a == g.param_tys.len()) {
+            exports.push((name.clone(), g.param_tys.len()));
+        }
+    }
     Ok(BeamModule {
         name: String::from("easyprog"),
-        exports: alloc::vec![(String::from("main"), 0)],
+        exports,
         funcs,
     })
 }
+
+/// Wrapper parameter identifiers must be valid Erlang variables (uppercase start). Our emitted
+/// wrapper uses `A0`, `A1`, ... which are valid; the helper documents this invariant.
+fn is_ident_args(_k: usize) -> bool { true }
 
 fn lower_func(p: &MProgram, f: &MFunc, fi: usize, out: &mut Vec<BeamFun>) -> Result<(), String> {
     let nregs = f.regs.len();
@@ -549,6 +584,23 @@ fn lower_inst(
                 if let Some(d) = dst { val.insert(*d, Form::Integer(0)); }
             }
             Callee::Foreign(name) => {
+                // Target-specific foreign symbol for Erlang/BEAM interop:
+                // `ext/beam/<module>:<function>/<arity>` calls `module:function(args...)`.
+                if let Some(rest) = name.strip_prefix("ext/beam/") {
+                    let (mf, _arity) = rest.rsplit_once('/').unwrap_or((rest, ""));
+                    let (m, f) = mf.split_once(':').ok_or_else(|| format!("mir-beam: bad ext/beam symbol `{}` (need module:function/arity)", name))?;
+                    let mut cargs = Vec::new();
+                    for a in args { cargs.push(get(val, *a)); }
+                    let call = Form::CallRemote(String::from(m), String::from(f), cargs);
+                    if let Some(d) = dst {
+                        let nm = format!("__ext_{}", d);
+                        body.push(Form::Match(Box::new(Form::Var(nm.clone())), Box::new(call)));
+                        val.insert(*d, Form::Var(nm));
+                    } else {
+                        body.push(Form::Match(Box::new(Form::Var(String::from("_"))), Box::new(call)));
+                    }
+                    return Ok(());
+                }
                 return Err(format!("mir-beam: foreign symbol `{}` is not supported by this target", name));
             }
             other => {

@@ -177,6 +177,39 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
         });
         methods.push(jvm_task_run(p));
     }
+    // Exported functions: add a public static alias named after the source function so Java code
+    // can call `EasyProgram.fN` by its declared name (`ext/jvm/...` calls and host Java callers).
+    for (name, fi) in &p.exports {
+        let f = match p.funcs.get(*fi as usize) { Some(f) => f, None => continue };
+        let mut d = String::from("(");
+        for t in &f.param_tys { d.push_str(desc_of(cty(*t))); }
+        d.push(')');
+        d.push_str(desc_of(cty(f.ret_ty)));
+        let mut code: Vec<JOp> = Vec::new();
+        let mut slot = 0u16;
+        for t in &f.param_tys {
+            match cty(*t) {
+                MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::ILoad(slot)); slot += 1; }
+                MTy::F64 | MTy::F32 => { code.push(JOp::DLoad(slot)); slot += 2; }
+                _ => { code.push(JOp::Load(slot)); slot += 2; }
+            }
+        }
+        code.push(JOp::InvokeStatic(String::from(CLASS), format!("f{}", fi), d.clone()));
+        match cty(f.ret_ty) {
+            MTy::I32 | MTy::I8 | MTy::I16 => code.push(JOp::IReturn),
+            MTy::F64 | MTy::F32 => code.push(JOp::DReturn),
+            MTy::Unit => code.push(JOp::Return),
+            _ => code.push(JOp::LReturn),
+        }
+        methods.push(JvmMethod {
+            name: name.clone(),
+            desc: d,
+            is_static: true,
+            max_locals: slot + 2,
+            max_stack: 64,
+            code,
+        });
+    }
     Ok(JvmClass {
         name: String::from(CLASS),
         super_name: String::from("java/lang/Object"),
@@ -748,6 +781,71 @@ fn lower_inst(
                 }
                 Callee::Indirect(_) => return Err(String::from("mir-jvm: indirect call (fallback)")),
                 Callee::Foreign(name) => {
+                    // Target-specific foreign symbol. `ext/jvm/<Owner>/<Method><desc>` invokes a
+                    // Java static method with the given JVM descriptor (J=long, I=int, D=double,
+                    // V=void), e.g. `ext/jvm/Helper/add(JJ)J`.
+                    if let Some(rest) = name.strip_prefix("ext/jvm/") {
+                        let lp = rest.find('(').ok_or_else(|| format!("mir-jvm: bad ext/jvm symbol `{}` (need descriptor)", name))?;
+                        let method_path = &rest[..lp];
+                        let desc = &rest[lp..];
+                        let slash = method_path.rfind('/').ok_or_else(|| format!("mir-jvm: bad ext/jvm symbol `{}` (need Owner/Method)", name))?;
+                        let owner = &method_path[..slash];
+                        let method = &method_path[slash + 1..];
+                        let mut ps: Vec<char> = Vec::new();
+                        for ch in desc[1..].chars() {
+                            if ch == ')' { break; }
+                            ps.push(ch);
+                        }
+                        if ps.len() != args.len() {
+                            return Err(format!("mir-jvm: ext/jvm `{}` expects {} args, got {}", name, ps.len(), args.len()));
+                        }
+                        for (k, &a) in args.iter().enumerate() {
+                            let want = ps[k];
+                            let have = rty[a as usize];
+                            match want {
+                                'J' => match have {
+                                    MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::ILoad(sl(a))); code.push(JOp::I2L); }
+                                    MTy::F64 | MTy::F32 => { code.push(JOp::DLoad(sl(a))); code.push(JOp::D2L); }
+                                    _ => code.push(JOp::Load(sl(a))),
+                                },
+                                'I' => match have {
+                                    MTy::I32 | MTy::I8 | MTy::I16 => code.push(JOp::ILoad(sl(a))),
+                                    _ => { code.push(JOp::Load(sl(a))); code.push(JOp::L2I); }
+                                },
+                                'D' => match have {
+                                    MTy::F64 | MTy::F32 => code.push(JOp::DLoad(sl(a))),
+                                    MTy::I32 | MTy::I8 | MTy::I16 => { code.push(JOp::ILoad(sl(a))); code.push(JOp::I2L); code.push(JOp::L2D); }
+                                    _ => { code.push(JOp::Load(sl(a))); code.push(JOp::L2D); }
+                                },
+                                other => return Err(format!("mir-jvm: unsupported ext/jvm descriptor char `{other}` in `{}`", name)),
+                            }
+                        }
+                        code.push(JOp::InvokeStatic(String::from(owner), String::from(method), String::from(desc)));
+                        let retc = desc.rsplit_once(')').map(|(_, r)| r).unwrap_or("V");
+                        if let Some(d) = dst {
+                            let dt = rty[*d as usize];
+                            match retc {
+                                "V" => { push_default(code, dt); store_default(code, dt, sl(*d)); }
+                                "I" => {
+                                    if matches!(dt, MTy::I32 | MTy::I8 | MTy::I16) { code.push(JOp::IStore(sl(*d))); }
+                                    else { code.push(JOp::I2L); code.push(JOp::Store(sl(*d))); }
+                                }
+                                "D" => {
+                                    if matches!(dt, MTy::F64 | MTy::F32) { code.push(JOp::DStore(sl(*d))); }
+                                    else if matches!(dt, MTy::I32 | MTy::I8 | MTy::I16) { code.push(JOp::D2L); code.push(JOp::L2I); code.push(JOp::IStore(sl(*d))); }
+                                    else { code.push(JOp::D2L); code.push(JOp::Store(sl(*d))); }
+                                }
+                                _ => store_long_result(code, *d, rty, sl),
+                            }
+                        } else if retc != "V" {
+                            match retc {
+                                "I" => code.push(JOp::PopInt),
+                                "D" => code.push(JOp::Pop),
+                                _ => code.push(JOp::Pop),
+                            }
+                        }
+                        return Ok(());
+                    }
                     // Open foreign symbol. Default resolution already turned portable `std/…` into
                     // `Runtime(rt)` (and linked rtlib); a symbol reaching here is target-specific
                     // and not implemented by this backend.

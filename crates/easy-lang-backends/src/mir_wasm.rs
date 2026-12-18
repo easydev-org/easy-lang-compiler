@@ -140,8 +140,34 @@ pub fn compile_wasm(p: &MProgram) -> Result<Vec<u8>, String> {
         while n % 4 != 0 { n += 1; }
         doff += n as u64;
     }
+    // Collect foreign imports first (so compile_func can resolve their wasm function indices).
+    // Each import's wasm type is derived from the call site: argument registers' MIR types and
+    // the destination register's type (or Unit for a discarded result).
+    let mut foreign: Vec<(String, String, Vec<u8>)> = Vec::new();
+    for f in &p.funcs {
+        for b in &f.blocks {
+            for ins in &b.insts {
+                if let MInst::Call { dst, callee: Callee::Foreign(name), args } = ins {
+                    if let Some(rest) = name.strip_prefix("ext/wasm/") {
+                        if let Some((m, n)) = rest.split_once('.') {
+                            if !foreign.iter().any(|(fm, fn_, _)| fm == m && fn_ == n) {
+                                let ty_of = |r: VReg| f.regs.get(r as usize).copied().unwrap_or(MTy::I64);
+                                let ret = dst.map(|d| ty_of(d)).unwrap_or(MTy::Unit);
+                                let mut t = Vec::new();
+                                t.push(0x60);
+                                uleb(&mut t, args.len() as u64);
+                                for &a in args { t.push(if is32(ty_of(a)) { T_I32 } else { T_I64 }); }
+                                if ret == MTy::Unit { uleb(&mut t, 0); } else { uleb(&mut t, 1); t.push(if is32(ret) { T_I32 } else { T_I64 }); }
+                                foreign.push((String::from(m), String::from(n), t));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     for (fi, f) in p.funcs.iter().enumerate() {
-        compiled.push(compile_func(p, f, fi, &str_off, doff)?);
+        compiled.push(compile_func(p, f, fi, &str_off, doff, &foreign, 1 + fi as u32)?);
     }
     // types
     let mut types = Vec::new();
@@ -164,14 +190,43 @@ pub fn compile_wasm(p: &MProgram) -> Result<Vec<u8>, String> {
             types.push(if is32(f.ret_ty) { T_I32 } else { T_I64 });
         }
     }
+    // Foreign imports: `ext/wasm/<module>.<name>` becomes a wasm import of the same function
+    // type as the calling MIR function's ABI. Imports are indexed after `env.print`.
+    let mut types_extra: Vec<Vec<u8>> = Vec::new();
+    for (_, _, sig) in &foreign {
+        if !types_extra.iter().any(|x| x == sig) {
+            types_extra.push(sig.clone());
+        }
+    }
+    // type index for a foreign signature: 0 = env.print, 1..=p.funcs.len() = MIR funcs,
+    // then appended extras.
+    let foreign_ty_idx = |sig: &[u8]| -> u64 {
+        if sig == &types_for_print() { 0 } else { 1 + p.funcs.len() as u64 + types_extra.iter().position(|x| x == sig).unwrap_or(0) as u64 }
+    };
+    // Append the extra types to `types` (which already declared `1 + p.funcs.len()` types).
+    {
+        let new_count = 1 + p.funcs.len() as u64 + types_extra.len() as u64;
+        let mut prefix = Vec::new();
+        uleb(&mut prefix, new_count);
+        types.splice(0..uleb_len(&types), prefix);
+        for t in &types_extra { types.extend_from_slice(t); }
+    }
     let mut imports = Vec::new();
-    uleb(&mut imports, 1);
+    uleb(&mut imports, 1 + foreign.len() as u64);
     uleb(&mut imports, 3);
     imports.extend_from_slice(b"env");
     uleb(&mut imports, 5);
     imports.extend_from_slice(b"print");
     imports.push(0x00);
     uleb(&mut imports, 0);
+    for (m, n, sig) in &foreign {
+        uleb(&mut imports, m.len() as u64);
+        imports.extend_from_slice(m.as_bytes());
+        uleb(&mut imports, n.len() as u64);
+        imports.extend_from_slice(n.as_bytes());
+        imports.push(0x00);
+        uleb(&mut imports, foreign_ty_idx(sig));
+    }
 
     let mut funct = Vec::new();
     uleb(&mut funct, compiled.len() as u64);
@@ -179,12 +234,21 @@ pub fn compile_wasm(p: &MProgram) -> Result<Vec<u8>, String> {
         uleb(&mut funct, 1 + i as u64);
     }
 
+    // Exports: `main` (the default entry) + every source-level exported function under its name.
+    let num_imports = 1 + foreign.len() as u64;
+    let mut exp_entries: Vec<(String, u64)> = alloc::vec![(String::from("main"), num_imports + p.entry as u64)];
+    for (name, fi) in &p.exports {
+        if exp_entries.iter().any(|(n, _)| n == name) { continue; }
+        exp_entries.push((name.clone(), num_imports + *fi as u64));
+    }
     let mut exports = Vec::new();
-    uleb(&mut exports, 1);
-    uleb(&mut exports, 4);
-    exports.extend_from_slice(b"main");
-    exports.push(0x00);
-    uleb(&mut exports, 1 + p.entry as u64);
+    uleb(&mut exports, exp_entries.len() as u64);
+    for (name, idx) in &exp_entries {
+        uleb(&mut exports, name.len() as u64);
+        exports.extend_from_slice(name.as_bytes());
+        exports.push(0x00);
+        uleb(&mut exports, *idx);
+    }
 
     let mut code = Vec::new();
     uleb(&mut code, compiled.len() as u64);
@@ -259,6 +323,18 @@ pub fn compile_wasm(p: &MProgram) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+fn types_for_print() -> Vec<u8> {
+    let mut v = Vec::new(); v.extend_from_slice(&[0x60, 0x01, T_I64, 0x00]); v
+}
+fn uleb_len(b: &[u8]) -> usize {
+    let mut i = 0;
+    while i < b.len() {
+        let x = b[i]; i += 1;
+        if x & 0x80 == 0 { break; }
+    }
+    i
+}
+
 struct Ctx<'a> {
     p: &'a MProgram,
     f: &'a MFunc,
@@ -266,6 +342,8 @@ struct Ctx<'a> {
     pc_local: u32,
     str_off: &'a BTreeMap<u32, u64>,
     arena_base: u64,
+    foreign: &'a Vec<(String, String, Vec<u8>)>,
+    func_ty: u32,
 }
 
 impl<'a> Ctx<'a> {
@@ -289,7 +367,7 @@ impl<'a> Ctx<'a> {
     }
 }
 
-fn compile_func(p: &MProgram, f: &MFunc, _fi: usize, str_off: &BTreeMap<u32, u64>, doff: u64) -> Result<(Vec<u8>, Vec<u8>), String> {
+fn compile_func(p: &MProgram, f: &MFunc, _fi: usize, str_off: &BTreeMap<u32, u64>, doff: u64, foreign: &Vec<(String, String, Vec<u8>)>, func_ty: u32) -> Result<(Vec<u8>, Vec<u8>), String> {
     let nparams = f.param_tys.len() as VReg;
     let entry_params: Vec<VReg> = f.blocks.first().map(|b| b.params.clone()).unwrap_or_default();
     // local layout: entry params 0..nparams; then all other registers; then pc (i32).
@@ -305,7 +383,7 @@ fn compile_func(p: &MProgram, f: &MFunc, _fi: usize, str_off: &BTreeMap<u32, u64
         }
     }
     let pc_local = next;
-    let ctx = Ctx { p, f, loc, pc_local, str_off, arena_base: doff.max(0x1000 + 0x1000) };
+    let ctx = Ctx { p, f, loc, pc_local, str_off, arena_base: doff.max(0x1000 + 0x1000), foreign, func_ty };
     // locals declaration: non-param regs grouped by type, then pc i32.
     let mut decl: Vec<(u32, u8)> = Vec::new();
     let push_run = |decl: &mut Vec<(u32, u8)>, t: u8| {
@@ -682,6 +760,29 @@ fn emit_inst(o: &mut Vec<u8>, ins: &MInst, ctx: &Ctx) -> Result<(), String> {
                 return Err(format!("mir-wasm: runtime {:?} not implemented (fallback)", other));
             }
             Callee::Foreign(name) => {
+                // Target-specific foreign symbol: `ext/wasm/<module>.<name>` calls the named wasm
+                // import declared on this module (imports are indexed after `env.print`).
+                if let Some(rest) = name.strip_prefix("ext/wasm/") {
+                    if let Some((m, n)) = rest.split_once('.') {
+                        if let Some(pos) = ctx.foreign.iter().position(|(fm, fn_, _)| fm == m && fn_ == n) {
+                            // Wasm import function index: env.print is 0, foreign imports follow.
+                            let idx = 1 + pos as u64;
+                            for &a in args {
+                                let t = ctx.lt(a);
+                                ctx.push_as(o, a, t);
+                            }
+                            o.push(OP_CALL);
+                            uleb(o, idx);
+                            if let Some(d) = dst {
+                                lset(o, ctx.l(*d));
+                            } else {
+                                // The import's result type follows the destination register; with no
+                                // destination it is declared as no result, so nothing to drop.
+                            }
+                            return Ok(());
+                        }
+                    }
+                }
                 return Err(format!("mir-wasm: foreign symbol `{}` is not supported by this target", name));
             }
             Callee::Indirect(_) => {

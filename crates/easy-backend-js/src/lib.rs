@@ -49,7 +49,7 @@ impl Backend for JsBackend {
             Feature::ScalarArith, Feature::ControlFlow, Feature::Call, Feature::Print,
             Feature::Strings, Feature::Lists, Feature::Dicts, Feature::Records,
             Feature::Arrays, Feature::Vectors, Feature::Maps, Feature::TypeTags, Feature::StringLength,
-            Feature::Coroutines, Feature::Floats,
+            Feature::Coroutines, Feature::Floats, Feature::ExternLink,
         ].into_iter().collect()
     }
     fn compile(&self, program: &Program) -> Result<Vec<u8>, String> {
@@ -519,7 +519,7 @@ mod feature_gate_tests;
 fn resolve_foreign(p: &easy_lang_mir::MProgram) -> Result<easy_lang_mir::MProgram, String> {
     let mut m = p.clone();
     easy_lang_mir::rtlib::resolve_foreign_default(&mut m, &[]);
-    let left = easy_lang_mir::rtlib::unresolved_foreign(&m);
+    let left = easy_lang_mir::rtlib::unresolved_foreign_for_target(&m, "js");
     if !left.is_empty() {
         return Err(alloc::format!("program uses foreign symbols not supported by this target: [{}]", left.join(", ")));
     }

@@ -273,7 +273,7 @@ mod gen_tests {
 fn resolve_foreign(p: &easy_lang_mir::MProgram) -> Result<easy_lang_mir::MProgram, String> {
     let mut m = p.clone();
     easy_lang_mir::rtlib::resolve_foreign_default(&mut m, &[]);
-    let left = easy_lang_mir::rtlib::unresolved_foreign(&m);
+    let left = easy_lang_mir::rtlib::unresolved_foreign_for_target(&m, "jvm");
     if !left.is_empty() {
         return Err(alloc::format!("program uses foreign symbols not supported by this target: [{}]", left.join(", ")));
     }

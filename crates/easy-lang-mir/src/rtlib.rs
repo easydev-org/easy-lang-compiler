@@ -99,6 +99,24 @@ pub fn resolve_foreign_default(p: &mut MProgram, skip: &[&str]) {
 /// Names of foreign symbols still unresolved in the program (each would be an extension symbol
 /// only a specific target could implement, or a typo), excluding symbols the calling target
 /// implements itself (`handled`).
+/// Names of foreign symbols still unresolved, ignoring symbols a backend implements itself under
+/// its own target namespace `ext/<target>/…`.
+pub fn unresolved_foreign_for_target(p: &MProgram, target: &str) -> Vec<String> {
+    let prefix = alloc::format!("ext/{}/", target);
+    let mut out: Vec<String> = Vec::new();
+    for f in &p.funcs {
+        for b in &f.blocks {
+            for i in &b.insts {
+                if let MInst::Call { callee: Callee::Foreign(name), .. } = i {
+                    if name.starts_with(&prefix) { continue; }
+                    if !out.contains(name) { out.push(name.clone()); }
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn unresolved_foreign(p: &MProgram) -> Vec<String> {
     unresolved_foreign_except(p, &[])
 }

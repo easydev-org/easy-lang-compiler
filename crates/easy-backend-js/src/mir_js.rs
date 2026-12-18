@@ -99,18 +99,36 @@ fn lower_program(p: &MProgram) -> Result<String, String> {
             out.push_str(&format!("__fns[{}] = f{};\n", fi, fi));
         }
     }
-    // entry
+    // exports: expose exported functions on `module.exports` so other Node modules can import
+    // them (`const m = require("./gen.js"); m.add(20, 22)`); `main` remains the default entry.
+    let mut exports: Vec<(String, usize)> = p.exports.iter().map(|(n, fi)| (n.clone(), *fi as usize)).collect();
+    if exports.is_empty() {
+        // Always expose `main` as well when it is callable (0-arg entry convention).
+        let e = &p.funcs[p.entry as usize];
+        exports.push((e.name.clone(), p.entry as usize));
+    }
+    if !exports.is_empty() {
+        let entries: Vec<String> = exports
+            .iter()
+            .map(|(n, fi)| format!("{n:?}: f{fi}"))
+            .collect();
+        out.push_str(&format!("if (typeof module !== 'undefined' && module.exports) module.exports = {{ {} }};\n", entries.join(", ")));
+    }
+    // entry: only auto-run `main` when this file is executed directly (not when `require`d).
     let e = &p.funcs[p.entry as usize];
     let defargs: Vec<&str> = e
         .param_tys
         .iter()
         .map(|t| if matches!(t, MTy::I32 | MTy::I8 | MTy::I16) { "0" } else { "0" })
         .collect();
-    if fn_is_async(&p.funcs[p.entry as usize]) {
-        out.push_str(&format!("f{}({}).catch((e) => {{ console.error(e); process.exitCode = 1; }});\n", p.entry, defargs.join(", ")));
+    let run_main = if fn_is_async(&p.funcs[p.entry as usize]) {
+        format!("f{}({}).catch((e) => {{ console.error(e); process.exitCode = 1; }});", p.entry, defargs.join(", "))
     } else {
-        out.push_str(&format!("f{}({});\n", p.entry, defargs.join(", ")));
-    }
+        format!("f{}({});", p.entry, defargs.join(", "))
+    };
+    out.push_str(&format!(
+        "if (typeof require === 'undefined' || require.main === module) {{ {run_main} }}\n"
+    ));
     Ok(out)
 }
 
@@ -381,7 +399,21 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
                 out.push_str(&format!("      {{ let __t = (__arenaTop + 3) & ~3; __arenaTop = __t + r{}; r{} = __t; }}\n", a, dst.unwrap_or(0)));
             }
             Callee::Foreign(name) => {
-                return Err(format!("mir-js: foreign symbol `{}` is not supported by this target", name));
+                // Target-specific foreign symbol for JS interop: `ext/js/<callee-expr>` invokes a
+                // JavaScript function/expression (e.g. `ext/js/Math.max`, `ext/js/require("helper").add`).
+                if let Some(callee) = name.strip_prefix("ext/js/") {
+                    if callee.is_empty() || callee.contains('\n') {
+                        return Err(format!("mir-js: bad ext/js symbol `{}`", name));
+                    }
+                    let av: Vec<String> = args.iter().map(|a| format!("r{}", a)).collect();
+                    let call = format!("{}({})", callee, av.join(", "));
+                    match dst {
+                        Some(d) => out.push_str(&format!("      r{} = {};\n", d, call)),
+                        None => out.push_str(&format!("      {};\n", call)),
+                    }
+                } else {
+                    return Err(format!("mir-js: foreign symbol `{}` is not supported by this target", name));
+                }
             }
             other => {
                 return Err(format!(

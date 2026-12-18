@@ -408,7 +408,8 @@
         "StringBuilder (append/toString) for non-JVM targets",
         "primary-constructor classes `class P(val n: Int)` with `fun f() = expr` members and `class B(n: Int) : A(n)`",
         "default parameter values `fun f(a: Int = 1)`",
-        "map keys/values/size properties and iteration over map.values"
+        "map keys/values/size properties and iteration over map.values",
+        "scope functions let/run/apply/also and with; null assertion !!; ranges step/downTo/until; sumOf; forEachIndexed"
       ],
       "unsupported": [
         "data class copy/componentN",

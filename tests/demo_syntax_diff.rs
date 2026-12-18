@@ -758,6 +758,13 @@ fn komo_damo_classes_defaults_consts() {
             ("const", "const val N = 42\nfun main() { println(N) }", "42"),
             ("map-keys", "fun main() { val m = mapOf(\"a\" to 1, \"b\" to 2); println(m.keys.joinToString(\",\")); println(m.values.sum()); println(m.size) }", "a,b\n3\n2"),
             ("for-in-map", "fun main() { val m = mapOf(\"a\" to 1, \"b\" to 2); var s = 0; for (v in m.values) { s += v }; println(s) }", "3"),
+            ("scope-let", "fun main() { val x = 5; val y = x.let { it * 2 }; println(y) }", "10"),
+            ("null-assert", "fun main() { val s: String? = \"abc\"; println(s!!.length) }", "3"),
+            ("range-step", "fun main() { var s = 0; for (i in 1..10 step 2) { s += i }; println(s) }", "25"),
+            ("downTo", "fun main() { var s = 0; for (i in 5 downTo 1) { s += i }; println(s) }", "15"),
+            ("until", "fun main() { var s = 0; for (i in 1 until 5) { s += i }; println(s) }", "10"),
+            ("sumOf", "fun main() { val xs = listOf(1,2,3); println(xs.sumOf { it * 2 }) }", "12"),
+            ("forEachIndexed", "fun main() { val xs = listOf(10,20); xs.forEachIndexed { i, x -> println(\"$i:$x\") } }", "0:10\n1:20"),
         ];
         for (tag, src, expect) in cases {
             let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));

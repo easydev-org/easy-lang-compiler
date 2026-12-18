@@ -125,7 +125,8 @@
         "verified_by": [
           "tests/demo_interop.rs::native_elf_exported_symbols_callable_by_host",
           "tests/demo_interop.rs::native_string_abi_callable_by_host",
-          "tests/demo_interop.rs::native_list_abi_callable_by_host"
+          "tests/demo_interop.rs::native_list_abi_callable_by_host",
+          "tests/demo_interop.rs::native_record_abi_callable_by_host"
         ]
       }
     },
@@ -196,7 +197,9 @@
         "LINQ query syntax (from..in..where..select -> filter/map)",
         "lambdas (x => e)",
         "async Task<T> methods + .Result",
-        "properties get/set (basic)"
+        "properties get/set (basic)",
+        "properties get/set (Type Name { get {} set {} })",
+        "LINQ operator methods Where/Select (+ Sum) on collections"
       ],
       "unsupported": [
         "generic constraints / type-parameterized user types",
@@ -207,7 +210,8 @@
         "tests/diff_real_languages.rs::diff_csharp",
         "tests/diff_real_languages.rs::diff_clr_target",
         "tests/demo_syntax_diff.rs::chamo_linq_query_vs_mcs",
-        "tests/demo_syntax_diff.rs::chamo_async_task_vs_mcs"
+        "tests/demo_syntax_diff.rs::chamo_async_task_vs_mcs",
+        "tests/demo_syntax_diff.rs::chamo_property_and_linq_operators_vs_mcs"
       ]
     },
     "eramo": {
@@ -324,11 +328,12 @@
         "int[] params/decls",
         "class inheritance (single, methods inherited/overridden)",
         "template full specialization (template<> T f<int>(...))",
-        "#define object-like macros"
+        "#define object-like macros",
+        "function-like #define macros \u2014 MAX(a,b), SQ(x) textually expanded"
       ],
       "unsupported": [
         "partial template specialization",
-        "function-like macros with args/##",
+        "stringize/token-paste macros (##)",
         "multiple inheritance",
         "full STL"
       ],

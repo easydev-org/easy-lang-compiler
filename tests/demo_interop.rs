@@ -735,3 +735,66 @@ int main(int argc, char** argv){
     assert!(o.status.success(), "host run: {}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(out_lines(&o).join(","), "42", "native list ABI");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Native record marshalling: an exported function taking a struct/record parameter reads the
+// host-built object block `[refcount][reserved][field0][field1]...` (8-byte words).
+// ---------------------------------------------------------------------------------------------
+#[test]
+fn native_record_abi_callable_by_host() {
+    if !have("nm") || !have("gcc") { eprintln!("skip native record interop"); return; }
+    let Some(l) = load("cimo", "ci") else { return; };
+    let src = "struct P { int x; int y; };\nexport int px(struct P p) { return p.x + p.y; }\nint main() { struct P p; p.x=3; p.y=39; print(px(p)); return 0; }";
+    let p = l.lower_ssa(src).expect("cimo lower");
+    let dir = tmpdir("native_rec");
+    let elf = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Native).expect("native compile");
+    let elf_path = format!("{dir}/lib.elf");
+    std::fs::write(&elf_path, &elf).unwrap();
+    let o = std::process::Command::new("nm").arg(&elf_path).output().unwrap();
+    let syms = String::from_utf8_lossy(&o.stdout).to_string();
+    let addr = |name: &str| syms.lines().find_map(|l| {
+        let mut it = l.split_whitespace();
+        let a = it.next()?; let k = it.next()?; let n = it.next()?;
+        if n == name && k == "A" { Some(a.to_string()) } else { None }
+    }).unwrap_or_else(|| panic!("symbol {name} not in ELF: {syms}"));
+    std::fs::write(format!("{dir}/host.c"), r#"
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <fcntl.h>
+#include <unistd.h>
+static void map_elf(const char* path){
+  int fd = open(path, O_RDONLY);
+  unsigned char h[4096];
+  if (pread(fd, h, sizeof h, 0) < 0) exit(1);
+  uint64_t phoff = *(uint64_t*)(h + 32); uint16_t phnum = *(uint16_t*)(h + 56);
+  for (int i = 0; i < phnum; i++) {
+    unsigned char* p = h + phoff + i * 56;
+    if (*(uint32_t*)p != 1) continue;
+    uint64_t off = *(uint64_t*)(p + 8), vaddr = *(uint64_t*)(p + 16), filesz = *(uint64_t*)(p + 32), memsz = *(uint64_t*)(p + 40);
+    uint32_t flags = *(uint32_t*)(p + 4);
+    int prot = ((flags & 4) ? PROT_READ : 0) | ((flags & 2) ? PROT_WRITE : 0) | ((flags & 1) ? PROT_EXEC : 0);
+    if (mmap((void*)vaddr, memsz, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE, -1, 0) == MAP_FAILED) { perror("mmap"); exit(1); }
+    void* tmp = malloc(filesz);
+    if (pread(fd, tmp, filesz, off) != (ssize_t)filesz) exit(1);
+    memcpy((void*)vaddr, tmp, filesz); free(tmp);
+    mprotect((void*)vaddr, memsz, prot);
+  }
+}
+int main(int argc, char** argv){
+  map_elf(argv[1]);
+  long (*px)(void*) = (long(*)(void*))strtoull(argv[2], NULL, 16);
+  /* object block: [refcount=1][reserved=0][x=3][y=39] — fields at byte offset 16 */
+  int64_t blk[4] = {1, 0, 3, 39};
+  printf("%ld\n", px(blk));
+  return 0;
+}
+"#).unwrap();
+    let c = std::process::Command::new("gcc").arg("-O0").arg(format!("{dir}/host.c")).arg("-o").arg(format!("{dir}/host")).output().unwrap();
+    assert!(c.status.success(), "gcc host: {}", String::from_utf8_lossy(&c.stderr));
+    let o = std::process::Command::new(format!("{dir}/host")).arg(&elf_path).arg(addr("px")).output().unwrap();
+    assert!(o.status.success(), "host run: {}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(out_lines(&o).join(","), "42", "native record ABI");
+}

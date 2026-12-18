@@ -114,6 +114,9 @@ fn cpp_namespace_enum_vector_vs_gpp() {
         // C++ inheritance: derived method calls base method.
         ("class A { public: int v() { return 1; } };\nclass B : public A { public: int w() { return v() + 1; } };\nint main() { B b; print(b.w()); return 0; }",
          "#include <cstdio>\nclass A { public: int v() { return 1; } };\nclass B : public A { public: int w() { return v() + 1; } };\nint main() { B b; printf(\"%d\\n\", b.w()); return 0; }"),
+        // C++ function-like macro `#define MAX(a,b) ...`.
+        ("#define MAX(a,b) ((a) > (b) ? (a) : (b))\nint main() { print(MAX(3, 7)); return 0; }",
+         "#include <cstdio>\n#define MAX(a,b) ((a) > (b) ? (a) : (b))\nint main() { printf(\"%d\\n\", MAX(3, 7)); return 0; }"),
         // C++ preprocessor `#define` object-like macros.
         ("#define N 42\nint main() { print(N); return 0; }",
          "#include <cstdio>\n#define N 42\nint main() { printf(\"%d\\n\", N); return 0; }"),
@@ -191,4 +194,27 @@ fn chamo_async_task_vs_mcs() {
     let o = std::process::Command::new("mono").arg(format!("{dir}/P.exe")).output().unwrap();
     let theirs = norm(&String::from_utf8_lossy(&o.stdout));
     assert_eq!(mine, theirs, "async/Task: our output != mcs+mono");
+}
+
+#[test]
+fn chamo_property_and_linq_operators_vs_mcs() {
+    if !have("mcs") || !have("mono") { eprintln!("skip chamo prop diff: no mcs/mono"); return; }
+    let Some(l) = load("chamo", "cs") else { return; };
+    let cases: &[&str] = &[
+        "class P { int v; int V { get { return v; } set { v = value; } } static void Main() { P p = new P(); p.V = 42; System.Console.WriteLine(p.V); } }",
+        "using System; using System.Linq; class P { static void Main() { int[] xs = {1,2,3,4}; var q = from x in xs where x > 1 select x * 2; System.Console.WriteLine(q.Sum()); } }",
+        "using System; using System.Linq; class P { static void Main() { int[] xs = {1,2,3,4}; var ys = xs.Where(x => x > 2).Select(x => x + 10); System.Console.WriteLine(ys.Sum()); } }",
+    ];
+    for (i, src) in cases.iter().enumerate() {
+        let p = l.lower_ssa(src).expect("chamo lower");
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).expect("interp");
+        let dir = tmpdir("prop");
+        let f = format!("{dir}/P.cs");
+        std::fs::write(&f, src).unwrap();
+        let c = std::process::Command::new("mcs").arg(format!("-out:{dir}/P.exe")).arg(&f).output().unwrap();
+        if !c.status.success() { eprintln!("skip chamo prop case {i}: mcs failed: {}", String::from_utf8_lossy(&c.stderr)); continue; }
+        let o = std::process::Command::new("mono").arg(format!("{dir}/P.exe")).output().unwrap();
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "chamo prop/linq case {i}: our output != mcs+mono");
+    }
 }

@@ -765,6 +765,12 @@ fn komo_damo_classes_defaults_consts() {
             ("until", "fun main() { var s = 0; for (i in 1 until 5) { s += i }; println(s) }", "10"),
             ("sumOf", "fun main() { val xs = listOf(1,2,3); println(xs.sumOf { it * 2 }) }", "12"),
             ("forEachIndexed", "fun main() { val xs = listOf(10,20); xs.forEachIndexed { i, x -> println(\"$i:$x\") } }", "0:10\n1:20"),
+            ("operator-plus", "class V(val x: Int) { operator fun plus(o: V): V = V(x + o.x) }\nfun main() { val a = V(20) + V(22); println(a.x) }", "42"),
+            ("operator-get", "class B { operator fun get(i: Int): Int = i * 2 }\nfun main() { val b = B(); println(b[21]) }", "42"),
+            ("property-getter-setter", "class P { var x = 0 get() = field set(v) { field = v * 2 } }\nfun main() { val p = P(); p.x = 21; println(p.x) }", "42"),
+            ("property-custom-get", "class P { val y get() = 42 }\nfun main() { println(P().y) }", "42"),
+            ("lateinit", "class P { lateinit var x: Int; fun set() { x = 42 }; fun get() = x }\nfun main() { val p = P(); p.set(); println(p.get()) }", "42"),
+            ("try-expr", "fun main() { val r = try { 42 } catch (e: Exception) { 0 }; println(r) }", "42"),
         ];
         for (tag, src, expect) in cases {
             let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));

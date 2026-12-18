@@ -419,11 +419,12 @@
         "data class copy(x = ...) with named args and destructuring val (a, b) = p",
         "sealed class hierarchy with when (s) { is A -> ... }",
         "object expressions { val x = 42 }; class init blocks; companion object constants C.N",
-        "with/apply/run inline scope blocks with bare receiver method calls"
+        "with/apply/run inline scope blocks with bare receiver method calls",
+        "operator overloading (plus, get via operator fun)",
+        "property get()/set() accessors with backing field; lateinit; try as an expression"
       ],
       "unsupported": [
-        "coroutines/async",
-        "operator overloading"
+        "coroutines/async"
       ],
       "differential_tests": [
         "tests/demo_syntax_diff.rs::komo_kotlin_syntax_vs_kotlinc_and_all_backends",

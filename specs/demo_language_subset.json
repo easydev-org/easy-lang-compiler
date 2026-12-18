@@ -161,13 +161,30 @@
         "overloads by arity",
         "generic collection types (List<Integer>/ArrayList)",
         "annotations skipped",
-        "generic user classes (type params erased): class Box<T> + new Box<Integer>()"
+        "generic user classes (type params erased): class Box<T> + new Box<Integer>()",
+        "records: record P(int x, int y) { int sum() {...} } with canonical ctor + accessors",
+        "switch expressions: switch (x) { case 1 -> 10; default -> 30; }",
+        "varargs: int... xs",
+        "enum with methods + Color.GREEN / ordinal()",
+        "generic user classes and generic methods (erased)",
+        "String.format / StringBuilder / HashMap methods / Arrays.sort/toString",
+        "String methods: charAt/indexOf/contains/startsWith/endsWith/equalsIgnoreCase/replace/isEmpty",
+        "constructor delegation this(...) / super(...)",
+        "interface/abstract method dispatch on closure variables (f.apply)",
+        "annotations skipped (@Override)",
+        "null literal, char literals/types, (int) casts",
+        "for (;;), unbraced single-statement bodies, throws clauses"
       ],
       "unsupported": [
-        "type-parameterized generic methods with constraints",
-        "full annotation semantics",
-        "full exception hierarchy",
-        "streams"
+        "method references (P::sq)",
+        "Streams pipeline (stream/filter/map/mapToInt)",
+        "anonymous classes",
+        "labeled break/continue",
+        "try-with-resources",
+        "instanceof pattern matching",
+        "static initializer blocks",
+        "text blocks",
+        "multi-dimensional arrays"
       ],
       "differential_tests": [
         "tests/diff_real_languages.rs::diff_java",

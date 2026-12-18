@@ -111,6 +111,15 @@ fn cpp_namespace_enum_vector_vs_gpp() {
          "#include <cstdio>\nenum Color { RED, GREEN, BLUE };\nint main() { printf(\"%d\\n\", GREEN); return 0; }"),
         ("namespace ns { int add(int a, int b) { return a + b; } }\nint main() { print(ns::add(20, 22)); return 0; }",
          "#include <cstdio>\nnamespace ns { int add(int a, int b) { return a + b; } }\nint main() { printf(\"%d\\n\", ns::add(20, 22)); return 0; }"),
+        // C++ inheritance: derived method calls base method.
+        ("class A { public: int v() { return 1; } };\nclass B : public A { public: int w() { return v() + 1; } };\nint main() { B b; print(b.w()); return 0; }",
+         "#include <cstdio>\nclass A { public: int v() { return 1; } };\nclass B : public A { public: int w() { return v() + 1; } };\nint main() { B b; printf(\"%d\\n\", b.w()); return 0; }"),
+        // C++ preprocessor `#define` object-like macros.
+        ("#define N 42\nint main() { print(N); return 0; }",
+         "#include <cstdio>\n#define N 42\nint main() { printf(\"%d\\n\", N); return 0; }"),
+        // C++ full template specialization: id<int> overrides the generic template.
+        ("template<typename T> T id(T a) { return a; }\ntemplate<> int id<int>(int a) { return a + 1; }\nint main() { print(id<int>(41)); return 0; }",
+         "#include <cstdio>\ntemplate<typename T> T id(T a) { return a; }\ntemplate<> int id<int>(int a) { return a + 1; }\nint main() { printf(\"%d\\n\", id<int>(41)); return 0; }"),
     ];
     for (i, (ours, real)) in cases.iter().enumerate() {
         let p = l.lower_ssa(ours).expect("cimo lower");
@@ -125,4 +134,61 @@ fn cpp_namespace_enum_vector_vs_gpp() {
         let theirs = norm(&String::from_utf8_lossy(&o.stdout));
         assert_eq!(mine, theirs, "cimo case {i}: our output != g++");
     }
+}
+
+#[test]
+fn chamo_linq_query_vs_mcs() {
+    if !have("mcs") || !have("mono") { eprintln!("skip chamo diff: no mcs/mono"); return; }
+    let Some(l) = load("chamo", "cs") else { return; };
+    let src = "using System; using System.Linq; class P { static void Main() { int[] xs = {1,2,3}; var q = from x in xs where x > 1 select x * 2; System.Console.WriteLine(q.Sum()); } }";
+    let p = l.lower_ssa(src).expect("chamo lower");
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).expect("interp");
+    let dir = tmpdir("linq");
+    let f = format!("{dir}/P.cs");
+    std::fs::write(&f, src).unwrap();
+    let c = std::process::Command::new("mcs").arg(format!("-out:{dir}/P.exe")).arg(&f).output().unwrap();
+    if !c.status.success() { eprintln!("skip chamo linq: mcs failed: {}", String::from_utf8_lossy(&c.stderr)); return; }
+    let o = std::process::Command::new("mono").arg(format!("{dir}/P.exe")).output().unwrap();
+    let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+    assert_eq!(mine, theirs, "LINQ query: our output != mcs+mono");
+}
+
+#[test]
+fn js_promise_then_await_vs_node() {
+    if !have("node") { return; }
+    let Some(l) = load("jsomo", "js") else { return; };
+    // Promise.resolve(v).then(...) and async/await on resolved promises.
+    let cases: &[(&str, &str)] = &[
+        ("function main() { Promise.resolve(21).then(x => console.log(x * 2)); }",
+         "Promise.resolve(21).then(x => console.log(x * 2));"),
+        ("async function main() { const x = await Promise.resolve(42); console.log(x); }",
+         "(async () => { const x = await Promise.resolve(42); console.log(x); })();"),
+    ];
+    for (i, (ours, real)) in cases.iter().enumerate() {
+        let p = l.lower_ssa(ours).expect("jsomo lower");
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).expect("interp");
+        let dir = tmpdir("promise");
+        let f = format!("{dir}/a.js");
+        std::fs::write(&f, real).unwrap();
+        let o = std::process::Command::new("node").arg(&f).output().unwrap();
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "js promise case {i}: our output != node");
+    }
+}
+
+#[test]
+fn chamo_async_task_vs_mcs() {
+    if !have("mcs") || !have("mono") { eprintln!("skip chamo async diff: no mcs/mono"); return; }
+    let Some(l) = load("chamo", "cs") else { return; };
+    let src = "using System.Threading.Tasks; class P { static async Task<int> f() { return 42; } static void Main() { System.Console.WriteLine(f().Result); } }";
+    let p = l.lower_ssa(src).expect("chamo lower");
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).expect("interp");
+    let dir = tmpdir("async");
+    let f = format!("{dir}/P.cs");
+    std::fs::write(&f, src).unwrap();
+    let c = std::process::Command::new("mcs").arg(format!("-out:{dir}/P.exe")).arg(&f).output().unwrap();
+    if !c.status.success() { eprintln!("skip chamo async: mcs failed: {}", String::from_utf8_lossy(&c.stderr)); return; }
+    let o = std::process::Command::new("mono").arg(format!("{dir}/P.exe")).output().unwrap();
+    let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+    assert_eq!(mine, theirs, "async/Task: our output != mcs+mono");
 }

@@ -2894,13 +2894,12 @@ fn emit_len_dyn(fb: &mut FunctionBuilder, v: ir::Value, data_va: u64) -> ir::Val
     let sl = emit_cstrlen(fb, v);
     fb.ins().jump(done, &[sl]);
     fb.switch_to_block(not_str);
-    let lo_addr = fb.ins().iconst(types::I64, data_va as i64);
-    let hi_addr = fb.ins().iadd_imm(lo_addr, 8);
-    let alo = fb.ins().load(types::I64, MemFlags::new(), lo_addr, 0);
-    let ahi = fb.ins().load(types::I64, MemFlags::new(), hi_addr, 0);
-    let age = fb.ins().icmp(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, v, alo);
-    let alt = fb.ins().icmp(ir::condcodes::IntCC::UnsignedLessThan, v, ahi);
-    let is_blk = fb.ins().band(age, alt);
+    // Any non-string pointer-sized value (>= 4096: a heap block, a host-provided block such as a
+    // C `malloc` list, or an arena handle) is treated as a collection block: its first word is
+    // the length. Small integers (0, 1, 42, -1) fail the unsigned check and yield 0.
+    let _ = data_va;
+    let floor = fb.ins().iconst(types::I64, 4096);
+    let is_blk = fb.ins().icmp(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, v, floor);
     let blk_b = fb.create_block(); let small_b = fb.create_block();
     fb.ins().brif(is_blk, blk_b, &[], small_b, &[]);
     fb.switch_to_block(blk_b);

@@ -25,6 +25,10 @@ fn jamo_syntax_parity() {
     assert_eq!(run("jamo", "java", "int main(){ String s=\"abc\"; print(s.length()); print(s.substring(1,2)); return 0; }"), "3,bc");
     assert_eq!(run("jamo", "java", "int main(){ print(Math.max(3, 5)); print(Math.abs(-4)); return 0; }"), "5,4");
     assert_eq!(run("jamo", "java", "int main(){ int x = Integer.parseInt(\"42\"); print(x + 1); return 0; }"), "43");
+    // Java user generic class + invoked generic construction.
+    assert_eq!(run("jamo", "java", "class Box<T> { T v; }\nint main() { Box<Integer> b = new Box<Integer>(); b.v = 42; print(b.v); return 0; }"), "42");
+    // Overloaded static methods by arity.
+    assert_eq!(run("jamo", "java", "class P { static int f(int a) { return a; } static int f(int a, int b) { return a+b; } static void main() { System.out.println(f(1) + f(2,3)); } }"), "6");
 }
 
 #[test]
@@ -33,6 +37,9 @@ fn chamo_syntax_parity() {
     assert_eq!(run("chamo", "cs", "class P { static void Main() { int[] n = {1,2,3}; int s = 0; foreach (int x in n) { s = s + x; } System.Console.WriteLine(s); } }"), "6");
     assert_eq!(run("chamo", "cs", "class P { static void Main() { System.Console.WriteLine(System.Math.Max(3, 5)); } }"), "5");
     assert_eq!(run("chamo", "cs", "class P { static void Main() { string s = \"abc\"; System.Console.WriteLine(s.Length); System.Console.WriteLine(s.ToUpper()); } }"), "3,ABC");
+    // C# LINQ query expression + lambda; async Task<int> + .Result.
+    assert_eq!(run("chamo", "cs", "using System; using System.Linq; class P { static void Main() { int[] xs = {1,2,3}; var q = from x in xs where x > 1 select x * 2; System.Console.WriteLine(q.Sum()); } }"), "10");
+    assert_eq!(run("chamo", "cs", "using System.Threading.Tasks; class P { static async Task<int> f() { return 42; } static void Main() { System.Console.WriteLine(f().Result); } }"), "42");
 }
 
 #[test]
@@ -43,6 +50,9 @@ fn jsomo_syntax_parity() {
     assert_eq!(run("jsomo", "js", "function main() { const add = (a, b) => a + b; console.log(add(1, 2)); }"), "3");
     assert_eq!(run("jsomo", "js", "function main() { const x = 5; console.log(`x=${x}`); }"), "x=5");
     assert_eq!(run("jsomo", "js", "function main() { const xs = [1,2]; xs.push(3); console.log(xs.length); console.log(xs[2]); }"), "3,3");
+    // Promise / async-await subset.
+    assert_eq!(run("jsomo", "js", "async function main() { const x = await Promise.resolve(42); console.log(x); }"), "42");
+    assert_eq!(run("jsomo", "js", "function main() { Promise.resolve(21).then(x => console.log(x * 2)); }"), "42");
 }
 
 #[test]
@@ -55,6 +65,10 @@ fn cimo_syntax_parity() {
     assert_eq!(run("cimo", "ci", "int main() { std::string s = \"hi\"; print(s); return 0; }"), "hi");
     assert_eq!(run("cimo", "ci", "int main() { int a[3]; a[0]=1; a[1]=2; a[2]=3; print(a[0]+a[1]+a[2]); return 0; }"), "6");
     assert_eq!(run("cimo", "ci", "int main() { int x = 5; int* p = &x; print(*p); return 0; }"), "5");
+    // C++ #define macro, inheritance, full template specialization.
+    assert_eq!(run("cimo", "ci", "#define N 42\nint main() { print(N); return 0; }"), "42");
+    assert_eq!(run("cimo", "ci", "class A { public: int v() { return 1; } };\nclass B : public A { public: int w() { return v() + 1; } };\nint main() { B b; print(b.w()); return 0; }"), "2");
+    assert_eq!(run("cimo", "ci", "template<typename T> T id(T a) { return a; }\ntemplate<> int id<int>(int a) { return a + 1; }\nint main() { print(id<int>(41)); return 0; }"), "42");
 }
 
 #[test]

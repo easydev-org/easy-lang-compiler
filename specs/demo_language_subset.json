@@ -119,11 +119,13 @@
         "lists": true,
         "records": true,
         "helpers": [
-          "ELF .symtab entries for export fn (nm/readelf)",
-          "SysV ABI: scalars by value, arena handles/pointers by word (host mmap)"
+          "ELF .symtab entries for export fn + main (nm/readelf)",
+          "SysV ABI: i64 scalars by value; strings are NUL-terminated char* (literal or heap); lists are [len][cap][data_ptr] 8-byte word blocks; records [refcount][reserved][fields...]"
         ],
         "verified_by": [
-          "tests/demo_interop.rs::native_elf_exported_symbols_callable_by_host"
+          "tests/demo_interop.rs::native_elf_exported_symbols_callable_by_host",
+          "tests/demo_interop.rs::native_string_abi_callable_by_host",
+          "tests/demo_interop.rs::native_list_abi_callable_by_host"
         ]
       }
     },
@@ -157,10 +159,11 @@
         "double",
         "overloads by arity",
         "generic collection types (List<Integer>/ArrayList)",
-        "annotations skipped"
+        "annotations skipped",
+        "generic user classes (type params erased): class Box<T> + new Box<Integer>()"
       ],
       "unsupported": [
-        "type-parameterized user generics",
+        "type-parameterized generic methods with constraints",
         "full annotation semantics",
         "full exception hierarchy",
         "streams"
@@ -189,18 +192,22 @@
         "System.Math.*",
         "xs.Sum() via LINQ",
         "double",
-        "try/catch"
+        "try/catch",
+        "LINQ query syntax (from..in..where..select -> filter/map)",
+        "lambdas (x => e)",
+        "async Task<T> methods + .Result",
+        "properties get/set (basic)"
       ],
       "unsupported": [
-        "LINQ query syntax",
-        "lambdas",
-        "async/await",
-        "properties/events",
-        "full generic constraints"
+        "generic constraints / type-parameterized user types",
+        "full async scheduling",
+        "events/delegates beyond Func<>"
       ],
       "differential_tests": [
         "tests/diff_real_languages.rs::diff_csharp",
-        "tests/diff_real_languages.rs::diff_clr_target"
+        "tests/diff_real_languages.rs::diff_clr_target",
+        "tests/demo_syntax_diff.rs::chamo_linq_query_vs_mcs",
+        "tests/demo_syntax_diff.rs::chamo_async_task_vs_mcs"
       ]
     },
     "eramo": {
@@ -227,7 +234,10 @@
         "io:format",
         "-export",
         "receive + send (!)",
-        "records (-record/#rec{}/#rec.f)"
+        "records (-record/#rec{}/#rec.f)",
+        "receive + send (!) mailbox",
+        "records (-record/#rec{}/#rec.f)",
+        "fun/begin/tuples/guards (already listed)"
       ],
       "unsupported": [
         "real processes/concurrency",
@@ -265,18 +275,21 @@
         "string methods",
         "classes with field initializers + extends",
         "export function",
-        "module.exports"
+        "module.exports",
+        "Promise.resolve(v).then(cb)",
+        "async functions + await on resolved promises",
+        "ESM import syntax (module binding skipped)"
       ],
       "unsupported": [
-        "ESM import/export",
-        "class inheritance under all targets",
-        "Promise/async",
-        "prototypes"
+        "real ESM module linking / circular imports",
+        "Promise rejection/catch chains",
+        "prototype manipulation"
       ],
       "differential_tests": [
         "tests/diff_real_languages.rs::diff_javascript",
         "tests/diff_real_languages.rs::diff_typescript",
-        "tests/demo_syntax_diff.rs::js_array_methods_vs_node"
+        "tests/demo_syntax_diff.rs::js_array_methods_vs_node",
+        "tests/demo_syntax_diff.rs::js_promise_then_await_vs_node"
       ]
     },
     "cimo": {
@@ -308,12 +321,15 @@
         "std::string",
         "pointers/nullptr",
         "arrays + array params",
-        "int[] params/decls"
+        "int[] params/decls",
+        "class inheritance (single, methods inherited/overridden)",
+        "template full specialization (template<> T f<int>(...))",
+        "#define object-like macros"
       ],
       "unsupported": [
-        "template specializations",
-        "macros",
-        "class inheritance",
+        "partial template specialization",
+        "function-like macros with args/##",
+        "multiple inheritance",
         "full STL"
       ],
       "differential_tests": [

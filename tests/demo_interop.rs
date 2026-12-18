@@ -609,3 +609,129 @@ int main(int argc, char** argv){
     assert!(o.status.success(), "host run: {}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(out_lines(&o).join(","), "42", "native host calling exported ELF symbol");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Native string marshalling: exported `string`-parameter/return functions use the C ABI
+// (NUL-terminated char* literals are readable in the mapped image; returned strings are
+// NUL-terminated words in the string heap).
+// ---------------------------------------------------------------------------------------------
+#[test]
+fn native_string_abi_callable_by_host() {
+    if !have("nm") || !have("gcc") { eprintln!("skip native string interop"); return; }
+    let Some(l) = load("cimo", "ci") else { return; };
+    let src = "export int slen(string s) { return len(s); }\nexport string greet(string s) { return \"hi \" + s; }\nint main() { print(slen(\"abc\")); return 0; }";
+    let p = l.lower_ssa(src).expect("cimo lower");
+    let dir = tmpdir("native_str");
+    let elf = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Native).expect("native compile");
+    let elf_path = format!("{dir}/lib.elf");
+    std::fs::write(&elf_path, &elf).unwrap();
+    let o = std::process::Command::new("nm").arg(&elf_path).output().unwrap();
+    let syms = String::from_utf8_lossy(&o.stdout).to_string();
+    let addr = |name: &str| syms.lines().find_map(|l| {
+        let mut it = l.split_whitespace();
+        let a = it.next()?; let k = it.next()?; let n = it.next()?;
+        if n == name && k == "A" { Some(a.to_string()) } else { None }
+    }).unwrap_or_else(|| panic!("symbol {name} not in ELF: {syms}"));
+    std::fs::write(format!("{dir}/host.c"), r#"
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <fcntl.h>
+#include <unistd.h>
+static void map_elf(const char* path){
+  int fd = open(path, O_RDONLY);
+  unsigned char h[4096];
+  if (pread(fd, h, sizeof h, 0) < 0) exit(1);
+  uint64_t phoff = *(uint64_t*)(h + 32); uint16_t phnum = *(uint16_t*)(h + 56);
+  for (int i = 0; i < phnum; i++) {
+    unsigned char* p = h + phoff + i * 56;
+    if (*(uint32_t*)p != 1) continue;
+    uint64_t off = *(uint64_t*)(p + 8), vaddr = *(uint64_t*)(p + 16), filesz = *(uint64_t*)(p + 32), memsz = *(uint64_t*)(p + 40);
+    uint32_t flags = *(uint32_t*)(p + 4);
+    int prot = ((flags & 4) ? PROT_READ : 0) | ((flags & 2) ? PROT_WRITE : 0) | ((flags & 1) ? PROT_EXEC : 0);
+    if (mmap((void*)vaddr, memsz, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE, -1, 0) == MAP_FAILED) { perror("mmap"); exit(1); }
+    void* tmp = malloc(filesz);
+    if (pread(fd, tmp, filesz, off) != (ssize_t)filesz) exit(1);
+    memcpy((void*)vaddr, tmp, filesz); free(tmp);
+    mprotect((void*)vaddr, memsz, prot);
+  }
+}
+int main(int argc, char** argv){
+  map_elf(argv[1]);
+  long (*slen)(const char*) = (long(*)(const char*))strtoull(argv[2], NULL, 16);
+  const char* (*greet)(const char*) = (const char*(*)(const char*))strtoull(argv[3], NULL, 16);
+  printf("%ld|%s\n", slen("abcde"), greet("bob"));
+  return 0;
+}
+"#).unwrap();
+    let c = std::process::Command::new("gcc").arg("-O0").arg(format!("{dir}/host.c")).arg("-o").arg(format!("{dir}/host")).output().unwrap();
+    assert!(c.status.success(), "gcc host: {}", String::from_utf8_lossy(&c.stderr));
+    let o = std::process::Command::new(format!("{dir}/host")).arg(&elf_path).arg(addr("slen")).arg(addr("greet")).output().unwrap();
+    assert!(o.status.success(), "host run: {}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(out_lines(&o).join(","), "5|hi bob", "native string ABI");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Native list marshalling: a host-built list block `[len][cap][data_ptr]` (8-byte words) is
+// accepted by an exported function taking `int[]`; `len` and indexing read it directly.
+// ---------------------------------------------------------------------------------------------
+#[test]
+fn native_list_abi_callable_by_host() {
+    if !have("nm") || !have("gcc") { eprintln!("skip native list interop"); return; }
+    let Some(l) = load("cimo", "ci") else { return; };
+    let src = "export int sum(int[] xs) { int s=0; int i=0; while(i<len(xs)){ s=s+xs[i]; i=i+1; } return s; }\nint main() { int[] a = [1,2,3]; print(sum(a)); return 0; }";
+    let p = l.lower_ssa(src).expect("cimo lower");
+    let dir = tmpdir("native_list");
+    let elf = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Native).expect("native compile");
+    let elf_path = format!("{dir}/lib.elf");
+    std::fs::write(&elf_path, &elf).unwrap();
+    let o = std::process::Command::new("nm").arg(&elf_path).output().unwrap();
+    let syms = String::from_utf8_lossy(&o.stdout).to_string();
+    let addr = |name: &str| syms.lines().find_map(|l| {
+        let mut it = l.split_whitespace();
+        let a = it.next()?; let k = it.next()?; let n = it.next()?;
+        if n == name && k == "A" { Some(a.to_string()) } else { None }
+    }).unwrap_or_else(|| panic!("symbol {name} not in ELF: {syms}"));
+    std::fs::write(format!("{dir}/host.c"), r#"
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <fcntl.h>
+#include <unistd.h>
+static void map_elf(const char* path){
+  int fd = open(path, O_RDONLY);
+  unsigned char h[4096];
+  if (pread(fd, h, sizeof h, 0) < 0) exit(1);
+  uint64_t phoff = *(uint64_t*)(h + 32); uint16_t phnum = *(uint16_t*)(h + 56);
+  for (int i = 0; i < phnum; i++) {
+    unsigned char* p = h + phoff + i * 56;
+    if (*(uint32_t*)p != 1) continue;
+    uint64_t off = *(uint64_t*)(p + 8), vaddr = *(uint64_t*)(p + 16), filesz = *(uint64_t*)(p + 32), memsz = *(uint64_t*)(p + 40);
+    uint32_t flags = *(uint32_t*)(p + 4);
+    int prot = ((flags & 4) ? PROT_READ : 0) | ((flags & 2) ? PROT_WRITE : 0) | ((flags & 1) ? PROT_EXEC : 0);
+    if (mmap((void*)vaddr, memsz, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE, -1, 0) == MAP_FAILED) { perror("mmap"); exit(1); }
+    void* tmp = malloc(filesz);
+    if (pread(fd, tmp, filesz, off) != (ssize_t)filesz) exit(1);
+    memcpy((void*)vaddr, tmp, filesz); free(tmp);
+    mprotect((void*)vaddr, memsz, prot);
+  }
+}
+int main(int argc, char** argv){
+  map_elf(argv[1]);
+  long (*sum)(void*) = (long(*)(void*))strtoull(argv[2], NULL, 16);
+  int64_t data[3] = {10, 20, 12};
+  int64_t blk[3] = {3, 3, (int64_t)data};
+  printf("%ld\n", sum(blk));
+  return 0;
+}
+"#).unwrap();
+    let c = std::process::Command::new("gcc").arg("-O0").arg(format!("{dir}/host.c")).arg("-o").arg(format!("{dir}/host")).output().unwrap();
+    assert!(c.status.success(), "gcc host: {}", String::from_utf8_lossy(&c.stderr));
+    let o = std::process::Command::new(format!("{dir}/host")).arg(&elf_path).arg(addr("sum")).output().unwrap();
+    assert!(o.status.success(), "host run: {}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(out_lines(&o).join(","), "42", "native list ABI");
+}

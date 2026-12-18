@@ -2238,7 +2238,7 @@ impl ProgramBuilder {
         if self.funcs.is_empty() {
             return Err("no functions".into());
         }
-        let main_pos = self.funcs.iter().position(|f| f.name == "main").unwrap_or(0);
+        let main_pos = self.funcs.iter().position(|f| f.name == "main" || f.name == "Main").unwrap_or(0);
         if main_pos != 0 {
             let mut order: Vec<usize> = Vec::with_capacity(self.funcs.len());
             order.push(main_pos);

@@ -1111,3 +1111,21 @@ fn komo_coroutines_and_jsomo_prototypes() {
         }
     }
 }
+
+/// Round-7 parity: C++ STL containers/algorithms used in the wild — map iteration with
+/// `kv.first`/`kv.second`, `std::reverse(v.begin(), v.end())`, `std::pair<int,int>`.
+#[test]
+fn cimo_stl_map_iteration_reverse_pair() {
+    if let Some(l) = load("cimo", "ci") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("map-iterate", "#include <map>\n#include <iostream>\nint main() { std::map<int,int> m; m[1] = 10; m[2] = 20; for (auto &kv : m) { std::cout << kv.first << \"=\" << kv.second << std::endl; } return 0; }", "1=10\n2=20"),
+            ("reverse-iter", "#include <vector>\n#include <algorithm>\n#include <iostream>\nint main() { std::vector<int> v = {1,2,3}; std::reverse(v.begin(), v.end()); std::cout << v[0] << std::endl; return 0; }", "3"),
+            ("pair", "#include <utility>\n#include <iostream>\nint main() { std::pair<int,int> p(20, 22); std::cout << p.first + p.second << std::endl; return 0; }", "42"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "cimo {tag}");
+        }
+    }
+}

@@ -367,7 +367,8 @@
         "multiple inheritance (class C : public A, public B) and virtual/override dispatch",
         "vector pop_back; map count(key); new Type(args); pointer locals A *p = new B()",
         "function-like macro stringize (#x) and token paste (a##b); vector insert; string empty()",
-        "STL algorithm idioms: std::find/std::count with begin()/end(), std::sort with std::greater<int>() comparator"
+        "STL algorithm idioms: std::find/std::count with begin()/end(), std::sort with std::greater<int>() comparator",
+        "std::map iteration with kv.first/kv.second; std::reverse(v.begin(), v.end()); std::pair<A,B> with .first/.second"
       ],
       "unsupported": [
         "partial template specialization",

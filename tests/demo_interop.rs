@@ -373,3 +373,30 @@ fn list_marshalling_on_jvm_clr_js() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// WASM string marshalling: exported `memory` + [u32 len][bytes] handles.
+// ---------------------------------------------------------------------------------------------
+#[test]
+fn wasm_cimo_string_marshalling() {
+    if !have("node") { eprintln!("skip wasm string interop: node missing"); return; }
+    let Some(l) = load("cimo", "ci") else { return; };
+    let src = "export int slen(string s) { return len(s); }\nexport string hello() { return \"hello\"; }\nint main() { print(slen(\"abc\")); return 0; }";
+    let p = l.lower_ssa(src).expect("cimo lower");
+    let dir = tmpdir("wasm_str");
+    let wasm = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Wasm).expect("wasm compile");
+    std::fs::write(format!("{dir}/gen.wasm"), &wasm).unwrap();
+    std::fs::write(format!("{dir}/host.js"), r#"
+const fs=require('fs');const m=new WebAssembly.Module(fs.readFileSync(process.argv[2]));
+const out=[];const i=new WebAssembly.Instance(m,{env:{print:x=>out.push(Number(x))}});
+const ptr=0x80000; const txt=Buffer.from('world','utf8');
+new DataView(i.exports.memory.buffer).setUint32(ptr, txt.length, true);
+new Uint8Array(i.exports.memory.buffer).set(txt, ptr+4);
+i.exports.main();
+let h=Number(i.exports.hello()); const n=new DataView(i.exports.memory.buffer).getUint32(h,true);
+console.log(out.join(','), Number(i.exports.slen(BigInt(ptr))), Buffer.from(i.exports.memory.buffer, h+4, n).toString());
+"#).unwrap();
+    let o = std::process::Command::new("node").arg(format!("{dir}/host.js")).arg(format!("{dir}/gen.wasm")).output().unwrap();
+    assert!(o.status.success(), "node wasm string: {}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(out_lines(&o).join(","), "3 5 hello", "wasm string marshalling");
+}

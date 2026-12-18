@@ -242,13 +242,19 @@ pub fn compile_wasm(p: &MProgram) -> Result<Vec<u8>, String> {
         exp_entries.push((name.clone(), num_imports + *fi as u64));
     }
     let mut exports = Vec::new();
-    uleb(&mut exports, exp_entries.len() as u64);
+    // function exports + the linear `memory` (kind 0x02) so hosts can marshal string handles:
+    // a string handle is a pointer to `[u32 byte-length][bytes...]` in linear memory.
+    uleb(&mut exports, exp_entries.len() as u64 + 1);
     for (name, idx) in &exp_entries {
         uleb(&mut exports, name.len() as u64);
         exports.extend_from_slice(name.as_bytes());
         exports.push(0x00);
         uleb(&mut exports, *idx);
     }
+    uleb(&mut exports, 6);
+    exports.extend_from_slice(b"memory");
+    exports.push(0x02);
+    uleb(&mut exports, 0);
 
     let mut code = Vec::new();
     uleb(&mut code, compiled.len() as u64);

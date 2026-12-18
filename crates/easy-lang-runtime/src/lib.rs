@@ -609,6 +609,149 @@ impl Interp {
         }
     }
 
+    /// Execute a hosted `ext/js/...` call in the reference interpreter (mirrors the JS backend
+    /// semantics for real JS objects: Map/Set, Array.sort, Math.*, type-method statics).
+    fn js_extern(&mut self, name: &str, vals: &[SVal]) -> Result<SVal, SsaError> {
+        let rest = name.strip_prefix("ext/js/").unwrap_or(name);
+        let val_to_string = |this: &Self, v: &SVal| this.val_to_string(v);
+        if let Some(ctor) = rest.strip_prefix("new/") {
+            return match ctor {
+                "Map" | "WeakMap" | "Set" | "WeakSet" => Ok(self.host_new(HostObj::HashMap(Vec::new()))),
+                "Error" | "RegExp" | "Date" => Ok(self.host_new(HostObj::Other(String::from(ctor)))),
+                _ => Ok(self.host_new(HostObj::Other(String::from(ctor)))),
+            };
+        }
+        if let Some(tm) = rest.strip_prefix("type-method/") {
+            // `Obj.Method`
+            if let Some((obj, method)) = tm.rsplit_once('/') {
+                return Ok(match (obj, method) {
+                    ("Math", "max") => SVal::Int(vals.iter().filter_map(|v| v.as_int().ok()).max().unwrap_or(0)),
+                    ("Math", "min") => SVal::Int(vals.iter().filter_map(|v| v.as_int().ok()).min().unwrap_or(0)),
+                    ("Math", "abs") => SVal::Int(vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0).abs()),
+                    ("Math", "floor") => SVal::Int((vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0))),
+                    ("Math", "sqrt") => SVal::Int(isqrt(vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0).max(0))),
+                    ("Math", "pow") => {
+                        let a = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                        let b = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                        SVal::Int(a.pow(b.max(0) as u32))
+                    }
+                    ("Array", "isArray") => SVal::Bool(matches!(vals.first(), Some(SVal::Cell(i)) if matches!(self.cells.get(*i), Some(SVal::List(_))))),
+                    ("Number", "isInteger") => SVal::Bool(matches!(vals.first(), Some(SVal::Int(_)))),
+                    ("String", "fromCharCode") => {
+                        let n = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                        SVal::Str(char::from_u32(n as u32).map(|c| c.to_string()).unwrap_or_default())
+                    }
+                    ("JSON", "stringify") => SVal::Str(self.val_to_string(vals.first().unwrap_or(&SVal::Unit))),
+                    _ => SVal::Int(0),
+                });
+            }
+            return Ok(SVal::Int(0));
+        }
+        if let Some(om) = rest.strip_prefix("obj-method/") {
+            let Some(recv) = vals.first() else { return Ok(SVal::Unit) };
+            let args = &vals[1..];
+            if let Some(idx) = Self::host_idx(recv) {
+                match self.host_objs.get(idx).cloned() {
+                    Some(HostObj::HashMap(mut d)) => {
+                        match om {
+                            "set" | "add" => {
+                                let k = args.first().cloned().unwrap_or(SVal::Unit);
+                                let v = args.get(1).cloned().unwrap_or(SVal::Unit);
+                                if let Some(slot) = d.iter_mut().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal) { slot.1 = v; }
+                                else { d.push((k, v)); }
+                                self.host_objs[idx] = HostObj::HashMap(d);
+                                return Ok(recv.clone());
+                            }
+                            "get" => {
+                                let k = args.first().cloned().unwrap_or(SVal::Unit);
+                                return Ok(d.iter().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal).map(|(_, v)| v.clone()).unwrap_or(SVal::Unit));
+                            }
+                            "has" => {
+                                let k = args.first().cloned().unwrap_or(SVal::Unit);
+                                return Ok(SVal::Bool(d.iter().any(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal)));
+                            }
+                            "delete" => {
+                                let k = args.first().cloned().unwrap_or(SVal::Unit);
+                                let pos = d.iter().position(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal);
+                                let found = pos.is_some();
+                                if let Some(p) = pos { d.remove(p); }
+                                self.host_objs[idx] = HostObj::HashMap(d);
+                                return Ok(SVal::Bool(found));
+                            }
+                            "clear" => { self.host_objs[idx] = HostObj::HashMap(Vec::new()); return Ok(SVal::Unit); }
+                            _ => return Ok(SVal::Unit),
+                        }
+                    }
+                    _ => return Ok(SVal::Unit),
+                }
+            }
+            // Array methods on a cell list: sort / push / pop / join / reverse / indexOf
+            let cell = match recv { SVal::Cell(i) => Some(*i), _ => None };
+            if let Some(i) = cell {
+                match om {
+                    "sort" => {
+                        let list = match self.cells.get_mut(i) { Some(SVal::List(l)) => l, _ => return Ok(SVal::Unit) };
+                        list.sort_by(|a, b| {
+                            crate::cmp_vals(a, b)
+                        });
+                        return Ok(recv.clone());
+                    }
+                    "reverse" => {
+                        if let Some(SVal::List(l)) = self.cells.get_mut(i) { l.reverse(); }
+                        return Ok(recv.clone());
+                    }
+                    "push" => {
+                        if let Some(SVal::List(l)) = self.cells.get_mut(i) { for a in args { l.push(a.clone()); } return Ok(SVal::Int(l.len() as i64)); }
+                    }
+                    "join" => {
+                        let sep = args.first().map(|v| val_to_string(self, v)).unwrap_or_else(|| String::from(","));
+                        let parts: Vec<String> = match self.cells.get(i) {
+                            Some(SVal::List(l)) => l.iter().map(|x| val_to_string(self, x)).collect(),
+                            _ => Vec::new(),
+                        };
+                        return Ok(SVal::Str(parts.join(&sep)));
+                    }
+                    "indexOf" => {
+                        let needle = args.first().cloned().unwrap_or(SVal::Unit);
+                        let pos = match self.cells.get(i) {
+                            Some(SVal::List(l)) => l.iter().position(|x| crate::cmp_vals(x, &needle) == core::cmp::Ordering::Equal).map(|p| p as i64).unwrap_or(-1),
+                            _ => -1,
+                        };
+                        return Ok(SVal::Int(pos));
+                    }
+                    "includes" => {
+                        let needle = args.first().cloned().unwrap_or(SVal::Unit);
+                        let found = match self.cells.get(i) {
+                            Some(SVal::List(l)) => l.iter().any(|x| crate::cmp_vals(x, &needle) == core::cmp::Ordering::Equal),
+                            _ => false,
+                        };
+                        return Ok(SVal::Bool(found));
+                    }
+                    "slice" => {
+                        let list = match self.cells.get(i) { Some(SVal::List(l)) => l.clone(), _ => Vec::new() };
+                        let n = list.len() as i64;
+                        let norm = |x: i64| if x < 0 { (n + x).max(0) } else { x.min(n) } as usize;
+                        let a = args.first().and_then(|v| v.as_int().ok()).map(norm).unwrap_or(0);
+                        let b = args.get(1).and_then(|v| v.as_int().ok()).map(norm).unwrap_or(n as usize);
+                        let out = if a <= b { list[a..b.min(list.len())].to_vec() } else { Vec::new() };
+                        self.cells.push(SVal::List(out));
+                        return Ok(SVal::Cell(self.cells.len() - 1));
+                    }
+                    "toString" => {
+                        let parts: Vec<String> = match self.cells.get(i) {
+                            Some(SVal::List(l)) => l.iter().map(|x| val_to_string(self, x)).collect(),
+                            _ => Vec::new(),
+                        };
+                        return Ok(SVal::Str(parts.join(",")));
+                    }
+                    _ => return Ok(SVal::Unit),
+                }
+            }
+            return Ok(SVal::Unit);
+        }
+        Ok(SVal::Int(0))
+    }
+
     /// Execute a hosted `ext/clr/...` call in the reference interpreter (mirrors the CLR backend
     /// semantics for the .NET classes used by chamo: String.Format, StringBuilder,
     /// Dictionary<object,object>, Array.Sort, etc.).
@@ -1195,6 +1338,12 @@ impl Interp {
             }
             Inst::Builtin(r, b, args) => self.exec_builtin(regs, *r, b, args),
             Inst::CallExtern(r, name, args) => {
+                if name.starts_with("ext/js/") {
+                    let mut vals = Vec::with_capacity(args.len());
+                    for a in args { vals.push(self.get(regs, *a)?.clone()); }
+                    let out = self.js_extern(name, &vals)?;
+                    return self.set(regs, *r, out);
+                }
                 if name.starts_with("ext/clr/") {
                     let mut vals = Vec::with_capacity(args.len());
                     for a in args { vals.push(self.get(regs, *a)?.clone()); }
@@ -1962,6 +2111,12 @@ impl Interp {
                     }
                     Len => {
                         let cv = self.get(regs, args[0])?.clone();
+                        // Hosted Map/Set handles: size is the entry count.
+                        if let Some(i) = Self::host_idx(&cv) {
+                            if let Some(HostObj::HashMap(d)) = self.host_objs.get(i) {
+                                return self.set(regs, r, SVal::Int(d.len() as i64));
+                            }
+                        }
                         let coll = match cv { SVal::Cell(i) => self.cells.get(i).cloned().unwrap_or(SVal::Unit), o => o };
                         let n = match coll { SVal::List(v) | SVal::Tuple(v) => v.len(), SVal::Dict(d) => d.len(), SVal::Str(s) => s.chars().count(), SVal::Vec(v) => v.len(), _ => 0 };
                         SVal::Int(n as i64)
@@ -2489,6 +2644,14 @@ pub(crate) fn format_java(fmt: &str, args: &SVal) -> String {
         i += 1;
     }
     out
+}
+
+fn isqrt(mut n: i64) -> i64 {
+    if n <= 0 { return 0; }
+    let mut x = n;
+    let mut y = (x + 1) / 2;
+    while y < x { x = y; y = (x + n / x) / 2; }
+    x
 }
 
 pub(crate) fn format_template(fmt: &str, args: &SVal) -> String {

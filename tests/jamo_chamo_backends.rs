@@ -13,13 +13,13 @@ const JAMO: Syntax = Syntax {
     decl_keywords: &["int","long","double","float","boolean","String","var","final"],
     func_keyword: "", class_keyword: "class", semicolon_optional: true,
     print_builtin: "System.out.println", types: demos_core::TypeStrategy::StaticGeneric,
-    generics: demos_core::GenericsStrategy::Erasure, memory: MemoryModel::Tracing, implicit_return: false, host_jvm: true, host_clr: false,
+    generics: demos_core::GenericsStrategy::Erasure, memory: MemoryModel::Tracing, implicit_return: false, host_jvm: true, host_clr: false, host_js: false,
 };
 const CHAMO: Syntax = Syntax {
     decl_keywords: &["var","int","long","double","float","bool","string","let","const"],
     func_keyword: "", class_keyword: "class", semicolon_optional: false,
     print_builtin: "System.Console.WriteLine", types: demos_core::TypeStrategy::StaticGeneric,
-    generics: demos_core::GenericsStrategy::Mono, memory: MemoryModel::Tracing, implicit_return: false, host_jvm: false, host_clr: true,
+    generics: demos_core::GenericsStrategy::Mono, memory: MemoryModel::Tracing, implicit_return: false, host_jvm: false, host_clr: true, host_js: false,
 };
 
 fn lower(src: &str, syn: &Syntax) -> easy_lang_ir::Program {

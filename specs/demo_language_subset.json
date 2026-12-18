@@ -256,6 +256,7 @@
         "length",
         "++",
         "io:format",
+        "lists:sort/nth/member/append/last, string:uppercase/lowercase/length/trim",
         "-export",
         "receive + send (!)",
         "records (-record/#rec{}/#rec.f)",
@@ -313,6 +314,8 @@
         "tests/diff_real_languages.rs::diff_javascript",
         "tests/diff_real_languages.rs::diff_typescript",
         "tests/demo_syntax_diff.rs::js_array_methods_vs_node",
+        "tests/demo_syntax_diff.rs::jsomo_js_stdlib_and_map_vs_node",
+        "tests/demo_syntax_diff.rs::erlang_cpp_stdlib_vs_toolchains",
         "tests/demo_syntax_diff.rs::js_promise_then_await_vs_node"
       ]
     },
@@ -342,7 +345,7 @@
         "#include (stripped)",
         "using namespace",
         "double",
-        "std::string",
+        "std::string (.size/.substr), sort(v.begin(), v.end())",
         "pointers/nullptr",
         "arrays + array params",
         "int[] params/decls",

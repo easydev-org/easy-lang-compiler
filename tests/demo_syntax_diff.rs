@@ -377,3 +377,93 @@ fn chamo_clr_stdlib_calls_real_dotnet() {
         assert_eq!(interp, theirs, "{tag}: interpreter output != mcs+mono");
     }
 }
+
+
+/// jsomo JS standard-library idioms (`String(x)`, `Math.max`, array `.sort()`, `new Map()` with
+/// `.set/.get/.has/.size`) execute against the real JS runtime on the JS target and match node.
+#[test]
+fn jsomo_js_stdlib_and_map_vs_node() {
+    if !have("node") { eprintln!("skip: no node"); return; }
+    let Some(l) = load("jsomo", "js") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("String", "function main() { console.log(String(42)); }",
+         "console.log(String(42));"),
+        ("Math", "function main() { console.log(Math.max(3, 7)); console.log(Math.abs(-4)); }",
+         "console.log(Math.max(3, 7)); console.log(Math.abs(-4));"),
+        ("array.sort", "function main() { const xs = [3,1,2]; xs.sort(); console.log(xs[0]); console.log(xs[2]); }",
+         "const xs = [3,1,2]; xs.sort(); console.log(xs[0]); console.log(xs[2]);"),
+        ("Map", "function main() { const m = new Map(); m.set('a', 41); m.set('b', 1); console.log(m.get('a') + m.get('b')); console.log(m.has('a')); console.log(m.size); }",
+         "const m = new Map(); m.set('a', 41); m.set('b', 1); console.log(m.get('a') + m.get('b')); console.log(m.has('a')); console.log(m.size);"),
+    ];
+    for (tag, ours, real) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("{tag} lower: {e}"));
+        let js = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Js)
+            .unwrap_or_else(|e| panic!("{tag} js compile: {e}"));
+        let dir = tmpdir("jsstd");
+        let f = format!("{dir}/a.js");
+        std::fs::write(&f, &js).unwrap();
+        let o = std::process::Command::new("node").arg(&f).output().unwrap();
+        let mine = norm(&String::from_utf8_lossy(&o.stdout));
+        let rf = format!("{dir}/r.js");
+        std::fs::write(&rf, real).unwrap();
+        let o2 = std::process::Command::new("node").arg(&rf).output().unwrap();
+        let theirs = norm(&String::from_utf8_lossy(&o2.stdout));
+        assert_eq!(mine, theirs, "{tag}: our node output != reference node\njs:\n{}", String::from_utf8_lossy(&js));
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("{tag} interp: {e}"));
+        assert_eq!(interp, theirs, "{tag}: interpreter output != node");
+    }
+}
+
+
+/// eramo Erlang stdlib module calls (`string:uppercase/length`, `lists:nth/member/append/last`)
+/// and cimo C++ STL idioms (`std::string::size/substr`, `sort(v.begin(), v.end())`) match the
+/// real toolchains (erlc+erl, g++).
+#[test]
+fn erlang_cpp_stdlib_vs_toolchains() {
+    if have("erlc") && have("erl") {
+        if let Some(l) = load("eramo", "erl") {
+            let cases: &[(&str, &str)] = &[
+                ("-module(d).\nmain() -> io:format(\"~s\", [string:uppercase(\"ab\")]).",
+                 "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~s~n\", [string:uppercase(\"ab\")]).\n"),
+                ("-module(d).\nmain() -> io:format(\"~p\", [lists:nth(2, [10,20,30])]).",
+                 "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:nth(2, [10,20,30])]).\n"),
+                ("-module(d).\nmain() -> io:format(\"~p\", [lists:last([1,2,3])]).",
+                 "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:last([1,2,3])]).\n"),
+            ];
+            for (i, (ours, real)) in cases.iter().enumerate() {
+                let p = l.lower_ssa(ours).expect("eramo lower");
+                let mine = easy_lang_frontends::ssa::Interp::run_program(&p).expect("interp");
+                let dir = tmpdir("erl2");
+                let f = format!("{dir}/m.erl");
+                std::fs::write(&f, real).unwrap();
+                let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+                if !c.status.success() { eprintln!("skip erl case {i}: {}", String::from_utf8_lossy(&c.stderr)); continue; }
+                let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+                let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+                assert_eq!(mine, theirs, "erl stdlib case {i}: our output != erlc+erl");
+            }
+        }
+    }
+    if have("g++") {
+        if let Some(l) = load("cimo", "ci") {
+            let cases: &[(&str, &str)] = &[
+                ("#include <iostream>\n#include <vector>\n#include <algorithm>\nusing namespace std;\nint main() { vector<int> v = {3,1,2}; sort(v.begin(), v.end()); cout << v[0] << endl; cout << v[2] << endl; return 0; }",
+                 "#include <vector>\n#include <algorithm>\n#include <cstdio>\nint main() { std::vector<int> v = {3,1,2}; sort(v.begin(), v.end()); printf(\"%d\\n%d\\n\", v[0], v[2]); return 0; }"),
+                ("#include <iostream>\n#include <string>\nusing namespace std;\nint main() { string s = \"abc\"; cout << s.size() << endl; cout << s.substr(1,2) << endl; return 0; }",
+                 "#include <string>\n#include <cstdio>\nint main() { std::string s = \"abc\"; printf(\"%zu\\n%s\\n\", s.size(), s.substr(1,2).c_str()); return 0; }"),
+            ];
+            for (i, (ours, real)) in cases.iter().enumerate() {
+                let p = l.lower_ssa(ours).expect("cimo lower");
+                let mine: Vec<String> = easy_lang_frontends::ssa::Interp::run_program(&p).expect("interp").iter().map(|l| l.trim().to_string()).collect();
+                let dir = tmpdir("cpp2");
+                let cf = format!("{dir}/a.cpp");
+                std::fs::write(&cf, real).unwrap();
+                let c = std::process::Command::new("g++").args(["-std=c++17", &cf, "-o", &format!("{dir}/a")]).output().unwrap();
+                if !c.status.success() { eprintln!("skip cpp case {i}: {}", String::from_utf8_lossy(&c.stderr)); continue; }
+                let o = std::process::Command::new(format!("{dir}/a")).output().unwrap();
+                let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+                assert_eq!(mine, theirs, "cpp stdlib case {i}: our output != g++");
+            }
+        }
+    }
+}

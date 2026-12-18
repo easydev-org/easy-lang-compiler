@@ -54,6 +54,15 @@ fn lower_program(p: &MProgram) -> Result<String, String> {
     out.push_str("const __strs = new Map();\nlet __strNext = 0x50000000;\n");
     out.push_str("let __mbox = [];\nlet __exc = [0, 0];\n");
     out.push_str("function __str(h){ return __strs.get(h) ?? ''; }\n");
+    out.push_str("function __jsv(v){ return (typeof v === 'number' && v >= 0x40000000) ? __str(v) : v; }\n");
+    out.push_str("function __jso(v){ return __jsv(v); }\n");
+    // Literal string globals: handle 0x40000000+gid (matching MInst::AddrOf's assignment).
+    for (gi, g) in p.globals.iter().enumerate() {
+        let cow = String::from_utf8_lossy(&g.bytes);
+        let text_owned: String = cow.trim_end_matches('\0').chars().collect();
+        let esc = text_owned.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r");
+        out.push_str(&format!("__strs.set(0x40000000 + {}, \"{}\");\n", gi, esc));
+    }
     for (fi, f) in p.funcs.iter().enumerate() {
         let aq = if fn_is_async(f) { "async " } else { "" };
         out.push_str(&format!("{}function f{}({}) {{\n", aq, fi, params_js(f)));
@@ -378,7 +387,7 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
                 // length; arena collection block pointer (>= 0x100000) -> first i64 word = length;
                 // anything else -> 0.
                 out.push_str(&format!(
-                    "      {{ const __v = r{}; r{} = (typeof __v === 'number' && __v >= 0x40000000) ? [...__str(__v)].length : Array.isArray(__v) ? __v.length : (typeof __v === 'number' && __v >= 0x100000 && (__v >> 3) < __arena.length) ? __arena[__v >> 3] : 0; }}\n",
+                    "      {{ const __v = r{}; r{} = (typeof __v === 'number' && __v >= 0x40000000) ? [...__str(__v)].length : Array.isArray(__v) ? __v.length : (__v && typeof __v === 'object' && typeof __v.size === 'number') ? __v.size : (typeof __v === 'number' && __v >= 0x100000 && (__v >> 3) < __arena.length) ? __arena[__v >> 3] : 0; }}\n",
                     args[0], dst.unwrap_or(0)
                 ));
             }
@@ -392,6 +401,71 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
                 out.push_str(&format!(
                     "      {{ const __s = __str(r{}); const __a = r{} | 0, __b = r{} | 0; const __t = __s.slice(__a, __b); const __h = __strNext++; __strs.set(__h, __t); r{} = __h; }}\n",
                     args[0], args[1], args[2], dst.unwrap_or(0)
+                ));
+            }
+            Callee::Runtime(Rt::Abs) => {
+                out.push_str(&format!("      r{} = Math.abs(r{});\n", dst.unwrap_or(0), args[0]));
+            }
+            Callee::Runtime(Rt::StrTrim) => {
+                out.push_str(&format!(
+                    "      {{ const __h = __strNext++; __strs.set(__h, __str(r{}).trim()); r{} = __h; }}\n",
+                    args[0], dst.unwrap_or(0)
+                ));
+            }
+            Callee::Runtime(Rt::StrUpper) => {
+                out.push_str(&format!(
+                    "      {{ const __h = __strNext++; __strs.set(__h, __str(r{}).toUpperCase()); r{} = __h; }}\n",
+                    args[0], dst.unwrap_or(0)
+                ));
+            }
+            Callee::Runtime(Rt::StrLower) => {
+                out.push_str(&format!(
+                    "      {{ const __h = __strNext++; __strs.set(__h, __str(r{}).toLowerCase()); r{} = __h; }}\n",
+                    args[0], dst.unwrap_or(0)
+                ));
+            }
+            Callee::Runtime(Rt::StrFind) => {
+                out.push_str(&format!(
+                    "      r{} = __str(r{}).indexOf(__str(r{}));\n", dst.unwrap_or(0), args[0], args[1]
+                ));
+            }
+            Callee::Runtime(Rt::StrContains) => {
+                out.push_str(&format!(
+                    "      r{} = __str(r{}).includes(__str(r{})) ? 1 : 0;\n", dst.unwrap_or(0), args[0], args[1]
+                ));
+            }
+            Callee::Runtime(Rt::StrStartsWith) => {
+                out.push_str(&format!(
+                    "      r{} = __str(r{}).startsWith(__str(r{})) ? 1 : 0;\n", dst.unwrap_or(0), args[0], args[1]
+                ));
+            }
+            Callee::Runtime(Rt::StrEndsWith) => {
+                out.push_str(&format!(
+                    "      r{} = __str(r{}).endsWith(__str(r{})) ? 1 : 0;\n", dst.unwrap_or(0), args[0], args[1]
+                ));
+            }
+            Callee::Runtime(Rt::StrReplace) => {
+                out.push_str(&format!(
+                    "      {{ const __h = __strNext++; __strs.set(__h, __str(r{}).split(__str(r{})).join(__str(r{}))); r{} = __h; }}\n",
+                    args[0], args[1], args[2], dst.unwrap_or(0)
+                ));
+            }
+            Callee::Runtime(Rt::StrCharAt) | Callee::Runtime(Rt::StrIndex) => {
+                out.push_str(&format!(
+                    "      {{ const __h = __strNext++; __strs.set(__h, __str(r{}).charAt(r{} | 0)); r{} = __h; }}\n",
+                    args[0], args[1], dst.unwrap_or(0)
+                ));
+            }
+            Callee::Runtime(Rt::StrRepeat) => {
+                out.push_str(&format!(
+                    "      {{ const __h = __strNext++; __strs.set(__h, __str(r{}).repeat(r{} | 0)); r{} = __h; }}\n",
+                    args[0], args[1], dst.unwrap_or(0)
+                ));
+            }
+            Callee::Runtime(Rt::StrJoin) => {
+                out.push_str(&format!(
+                    "      {{ const __a = r{}; const __arr = (typeof __a === 'number' && __a >= 0x100000) ? Array.from({{length: __arena[__a >> 3]}}, (_, i) => __jsv(__arena[(__a >> 3) + 1 + (__arena[__a >> 3] ? 0 : 0) + i])) : (Array.isArray(__a) ? __a.map(__jsv) : []); const __h = __strNext++; __strs.set(__h, __arr.join(__str(r{}))); r{} = __h; }}\n",
+                    args[1], args[0], dst.unwrap_or(0)
                 ));
             }
             Callee::Runtime(Rt::StrToInt) => {
@@ -458,17 +532,52 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
                 out.push_str(&format!("      {{ let __t = (__arenaTop + 7) & ~7; __arenaTop = __t + r{}; r{} = __t; }}\n", a, dst.unwrap_or(0)));
             }
             Callee::Foreign(name) => {
-                // Target-specific foreign symbol for JS interop: `ext/js/<callee-expr>` invokes a
-                // JavaScript function/expression (e.g. `ext/js/Math.max`, `ext/js/require("helper").add`).
-                if let Some(callee) = name.strip_prefix("ext/js/") {
-                    if callee.is_empty() || callee.contains('\n') {
+                // Target-specific foreign symbol for JS interop. Language-level call shapes
+                // (same vocabulary as ext/jvm and ext/clr):
+                //   ext/js/new/<Ctor><args>           `new Ctor(args)`
+                //   ext/js/type-method/<Obj>/<M><args>  `Obj.M(...)`
+                //   ext/js/obj-method/<M><args>       receiver method call `r0.M(args)`
+                //   ext/js/field/<F>                  receiver property read `r0.F`
+                //   ext/js/value/<h>                  compile-time helper marker
+                // Legacy form `ext/js/<callee-expr>` still calls `<callee-expr>(args)`.
+                if let Some(rest) = name.strip_prefix("ext/js/") {
+                    if rest.is_empty() || rest.contains('\n') {
                         return Err(format!("mir-js: bad ext/js symbol `{}`", name));
                     }
                     let av: Vec<String> = args.iter().map(|a| format!("r{}", a)).collect();
-                    let call = format!("{}({})", callee, av.join(", "));
-                    match dst {
-                        Some(d) => out.push_str(&format!("      r{} = {};\n", d, call)),
-                        None => out.push_str(&format!("      {};\n", call)),
+                    if let Some(ctor) = rest.strip_prefix("new/") {
+                        let av2: Vec<String> = av.iter().map(|a| format!("__jsv({})", a)).collect();
+                        match dst {
+                            Some(d) => out.push_str(&format!("      r{} = new {}({});\n", d, ctor, av2.join(", "))),
+                            None => out.push_str(&format!("      new {}({});\n", ctor, av2.join(", "))),
+                        }
+                    } else if let Some(tm) = rest.strip_prefix("type-method/") {
+                        // `type-method/<Obj>/<M>`: static call `Obj.M(...)`
+                        let av2: Vec<String> = av.iter().map(|a| format!("__jsv({})", a)).collect();
+                        match dst {
+                            Some(d) => out.push_str(&format!("      r{} = {}({});\n", d, tm, av2.join(", "))),
+                            None => out.push_str(&format!("      {}({});\n", tm, av2.join(", "))),
+                        }
+                    } else if let Some(om) = rest.strip_prefix("obj-method/") {
+                        // `obj-method/<Method>` — receiver is `r0` (first arg).
+                        let recv = av.first().map(|a| format!("__jso({})", a)).unwrap_or_else(|| String::from("0"));
+                        let rest_args: Vec<String> = av.iter().skip(1).map(|a| format!("__jsv({})", a)).collect();
+                        let call = format!("{}.{}({})", recv, om, rest_args.join(", "));
+                        match dst {
+                            Some(d) => out.push_str(&format!("      r{} = {};\n", d, call)),
+                            None => out.push_str(&format!("      {};\n", call)),
+                        }
+                    } else if let Some(fl) = rest.strip_prefix("field/") {
+                        let recv = av.first().cloned().unwrap_or_else(|| String::from("0"));
+                        if let Some(d) = dst {
+                            out.push_str(&format!("      r{} = {}.{};\n", d, recv, fl));
+                        }
+                    } else {
+                        let call = format!("{}({})", rest, av.join(", "));
+                        match dst {
+                            Some(d) => out.push_str(&format!("      r{} = {};\n", d, call)),
+                            None => out.push_str(&format!("      {};\n", call)),
+                        }
                     }
                 } else {
                     return Err(format!("mir-js: foreign symbol `{}` is not supported by this target", name));

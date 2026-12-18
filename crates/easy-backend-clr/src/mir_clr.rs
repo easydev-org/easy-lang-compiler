@@ -176,6 +176,29 @@ fn lower_program(p: &MProgram) -> Result<ClrAssembly, String> {
     if uses_printbool {
         methods.push(clr_printbool_helper());
     }
+    // Record marshalling helpers + exposed field-name table when the program has records/objects.
+    if !p.fields.is_empty() {
+        if !p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
+            MInst::Load { .. } | MInst::Store { .. } | MInst::Gep { .. }
+            | MInst::Call { callee: Callee::Runtime(Rt::Alloc), .. })))) {
+            // records imply a writable data segment
+            static_fields.push((String::from("arena"), String::from("int32[]")));
+            static_fields.push((String::from("arena8"), String::from("int64[]")));
+            static_fields.push((String::from("arenaTop"), String::from("int64")));
+            cc.push(CilOp::LdcI8(8 * 1024 * 1024)); cc.push(CilOp::ConvI4); cc.push(CilOp::NewarrI4);
+            cc.push(CilOp::Stsfld(String::from("int32[] EasyProgram::arena")));
+            cc.push(CilOp::LdcI8(2 * 1024 * 1024)); cc.push(CilOp::ConvI4); cc.push(CilOp::NewarrI8);
+            cc.push(CilOp::Stsfld(String::from("int64[] EasyProgram::arena8")));
+            cc.push(CilOp::LdcI8(1024));
+            cc.push(CilOp::Stsfld(String::from("int64 EasyProgram::arenaTop")));
+        }
+        static_fields.push((String::from("recfields"), String::from("string")));
+        cc.push(CilOp::Ldstr(p.fields.join(",")));
+        cc.push(CilOp::Stsfld(String::from("string EasyProgram::recfields")));
+        let nf = p.fields.len().max(1) as i64;
+        methods.push(record_helper_hostrec(nf));
+        methods.push(record_helper_hostrec_new(nf));
+    }
     if uses_str {
         // helper methods operating on the string table (signatures use int64 handles)
         methods.push(str_helper_cat());
@@ -1374,6 +1397,69 @@ fn str_helper_hoststr_new() -> ClrMethod {
         params: alloc::vec![String::from("string")],
         ret: String::from("int64"), max_stack: 6,
         locals: alloc::vec![(String::from("h"), String::from("int64"))],
+        code, entry: false,
+    }
+}
+fn record_helper_hostrec(nf: i64) -> ClrMethod {
+    use CilOp::*;
+    // __hostrec(int64 obj) -> int64[]: object block [refcount @0][reserved @8][f0 @16]...
+    let code = alloc::vec![
+        LdcI8(nf), ConvI4, NewarrI8, Stloc(String::from("dstarr")),
+        LdcI4(0), Stloc(String::from("ix")),
+        Label(String::from("hr_lp")),
+        Ldloc(String::from("ix")), LdcI8(nf), ConvI4, BneUn(String::from("hr_body")),
+        Br(String::from("hr_done")),
+        Label(String::from("hr_body")),
+        Ldloc(String::from("dstarr")), Ldloc(String::from("ix")),
+        Ldsfld(String::from("int64[] EasyProgram::arena8")),
+        Ldarg(0), LdcI8(16), Add, LdcI4(3), Shr, ConvI4,
+        Ldloc(String::from("ix")), Add,
+        LdelemI8,
+        StelemI8,
+        Ldloc(String::from("ix")), LdcI4(1), Add, Stloc(String::from("ix")),
+        Br(String::from("hr_lp")),
+        Label(String::from("hr_done")),
+        Ldloc(String::from("dstarr")), Ret,
+    ];
+    ClrMethod {
+        name: String::from("__hostrec"), is_static: true,
+        params: alloc::vec![String::from("int64")],
+        ret: String::from("int64[]"), max_stack: 10,
+        locals: alloc::vec![(String::from("dstarr"), String::from("int64[]")), (String::from("ix"), String::from("int32"))],
+        code, entry: false,
+    }
+}
+fn record_helper_hostrec_new(nf: i64) -> ClrMethod {
+    use CilOp::*;
+    // __hostrec_new(int64[] fields) -> int64: allocate (2 + nf) words; refcount 1 at [0];
+    // fields at byte offset 16 + 8*i.
+    let words = 2 + nf;
+    let code = alloc::vec![
+        Ldsfld(String::from("int64 EasyProgram::arenaTop")), LdcI8(7), Add, LdcI8(-8), And, Stloc(String::from("topp")),
+        Ldloc(String::from("topp")), LdcI8(words * 8), Add, Stsfld(String::from("int64 EasyProgram::arenaTop")),
+        Ldsfld(String::from("int64[] EasyProgram::arena8")),
+        Ldloc(String::from("topp")), LdcI4(3), Shr, ConvI4,
+        LdcI8(1), StelemI8,
+        LdcI4(0), Stloc(String::from("ix")),
+        Label(String::from("hn_lp")),
+        Ldloc(String::from("ix")), LdcI8(nf), ConvI4, BneUn(String::from("hn_body")),
+        Br(String::from("hn_done")),
+        Label(String::from("hn_body")),
+        Ldsfld(String::from("int64[] EasyProgram::arena8")),
+        Ldloc(String::from("topp")), LdcI8(16), Add, LdcI4(3), Shr, ConvI4,
+        Ldloc(String::from("ix")), Add,
+        Ldarg(0), Ldloc(String::from("ix")), LdelemI8,
+        StelemI8,
+        Ldloc(String::from("ix")), LdcI4(1), Add, Stloc(String::from("ix")),
+        Br(String::from("hn_lp")),
+        Label(String::from("hn_done")),
+        Ldloc(String::from("topp")), Ret,
+    ];
+    ClrMethod {
+        name: String::from("__hostrec_new"), is_static: true,
+        params: alloc::vec![String::from("int64[]")],
+        ret: String::from("int64"), max_stack: 12,
+        locals: alloc::vec![(String::from("topp"), String::from("int64")), (String::from("ix"), String::from("int32"))],
         code, entry: false,
     }
 }

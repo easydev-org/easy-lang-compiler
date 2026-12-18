@@ -468,3 +468,41 @@ fn beam_string_and_list_marshalling() {
     assert!(lines.iter().any(|l| l == "\"hi bob\""), "beam main output (string arg): {lines:?}");
     assert!(lines.iter().any(|l| l == "3"), "beam main output (length): {lines:?}");
 }
+
+// CLR record marshalling: int64[] <-> object block; field-name table exposed as `recfields`.
+#[test]
+fn record_marshalling_on_clr() {
+    if !have("ilasm") || !have("mono") || !have("mcs") { eprintln!("skip clr record interop"); return; }
+    let Some(l) = load("chamo", "cs") else { return; };
+    let src = "class P { int x; int y; }\nclass M { static int px() { P p = new P(); p.x = 3; p.y = 39; return p.x + p.y; } static void Main() { System.Console.WriteLine(px()); } }";
+    let p = l.lower_ssa(src).expect("chamo lower");
+    let dir = tmpdir("clr_rec");
+    let il = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Clr).expect("clr compile");
+    std::fs::write(format!("{dir}/EasyProgram.il"), &il).unwrap();
+    std::fs::write(format!("{dir}/Host.cs"),
+        "class Host { static void Main(){ long[] fs = {10, 32}; long obj = EasyProgram.__hostrec_new(fs); System.Console.WriteLine(EasyProgram.recfields); System.Console.WriteLine(string.Join(\",\", EasyProgram.__hostrec(obj))); } }").unwrap();
+    let c = std::process::Command::new("ilasm").arg(format!("/output={dir}/EasyProgram.exe")).arg(format!("{dir}/EasyProgram.il")).output().unwrap();
+    assert!(c.status.success(), "ilasm: {}", String::from_utf8_lossy(&c.stdout));
+    let c = std::process::Command::new("mcs").arg(format!("-r:{dir}/EasyProgram.exe")).arg(format!("-out:{dir}/Host.exe")).arg(format!("{dir}/Host.cs")).output().unwrap();
+    assert!(c.status.success(), "mcs: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+    let o = std::process::Command::new("mono").arg(format!("{dir}/Host.exe")).output().unwrap();
+    assert_eq!(out_lines(&o), vec!["x,y", "10,32"], "C# record marshalling");
+}
+
+// JS record marshalling + ES class field initializers + `export function`.
+#[test]
+fn record_marshalling_on_js_and_class_fields() {
+    if !have("node") { eprintln!("skip js record interop"); return; }
+    let Some(l) = load("jsomo", "js") else { return; };
+    let src = "class P { x = 1; y = 2; }\nexport function mk() { const p = new P(); p.x = 10; p.y = 32; return p.x + p.y; }\nfunction main() { console.log(mk()); }";
+    let p = l.lower_ssa(src).expect("jsomo lower");
+    assert_eq!(easy_lang_frontends::ssa::Interp::run_program(&p).unwrap().join(","), "42");
+    let dir = tmpdir("js_rec");
+    let js = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Js).expect("js compile");
+    std::fs::write(format!("{dir}/gen.js"), &js).unwrap();
+    std::fs::write(format!("{dir}/host.js"),
+        "const m=require(process.argv[2]); console.log(m.mk()); const h=m.__hostrec_new([10,32]); console.log(m.__recfields.join(','), m.__hostrec(h).join(','), m.__hostrec(m.__hostrec_new([1,2])).join('-'));").unwrap();
+    let o = std::process::Command::new("node").arg(format!("{dir}/host.js")).arg(format!("{dir}/gen.js")).output().unwrap();
+    assert!(o.status.success(), "node: {}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(out_lines(&o), vec!["42", "x,y 10,32 1-2"], "Node record marshalling");
+}

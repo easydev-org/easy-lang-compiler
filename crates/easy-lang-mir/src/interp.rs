@@ -7,7 +7,7 @@
 use crate::ir::*;
 use alloc::collections::BTreeMap;
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 pub struct Interp {
@@ -305,6 +305,19 @@ impl Interp {
             }
             Rt::PrintI64 => { self.out.push(format!("{}", ai(0))); Ok(Val::Int(0)) }
             Rt::PrintF64 => { self.out.push(format!("{}", match args.first() { Some(Val::Float(f)) => *f, _ => 0.0 })); Ok(Val::Int(0)) }
+            Rt::PrintVal => {
+                let v = ai(0);
+                // interpret: string handle if present in the strings map, else list/dict, else int
+                if let Some(b) = self.strings.get(&v) {
+                    self.out.push(alloc::string::String::from(String::from_utf8_lossy(b).trim_end_matches('\0')));
+                } else if let Some(l) = self.lists.get(&v) {
+                    let parts: Vec<String> = l.iter().map(|&x| format!("{}", x)).collect();
+                    self.out.push(format!("[{}]", parts.join(", ")));
+                } else {
+                    self.out.push(format!("{}", v));
+                }
+                Ok(Val::Int(0))
+            }
             Rt::PrintStr => {
                 let s = self.str_bytes(ai(0));
                 self.out.push(String::from_utf8_lossy(&s).into_owned());
@@ -426,6 +439,194 @@ impl Interp {
                     let l = self.lists.get(&c).cloned().unwrap_or_default();
                     let h = self.new_handle(); self.lists.insert(h, l); Ok(Val::Int(h))
                 }
+            }
+            Rt::DictSetDefault => {
+                let h = ai(0);
+                if let Some(d) = self.dicts.get_mut(&h) {
+                    if let Some(v) = d.get(&ai(1)) { return Ok(Val::Int(*v)); }
+                }
+                self.dicts.entry(h).or_default().insert(ai(1), ai(2));
+                Ok(Val::Int(ai(2)))
+            }
+            Rt::DictPop => {
+                let h = ai(0);
+                let v = self.dicts.get_mut(&h).and_then(|d| d.remove(&ai(1))).unwrap_or(0);
+                Ok(Val::Int(v))
+            }
+            Rt::DictMerge => {
+                let h = ai(0);
+                let other = self.dicts.get(&ai(1)).cloned().unwrap_or_default();
+                let d = self.dicts.entry(h).or_default();
+                for (k, v) in other { d.insert(k, v); }
+                Ok(Val::Int(h))
+            }
+            Rt::ListPop => {
+                let h = ai(0);
+                let v = self.lists.get_mut(&h).and_then(|l| l.pop()).unwrap_or(0);
+                Ok(Val::Int(v))
+            }
+            Rt::ListDistinct => {
+                let l = self.lists.get(&ai(0)).cloned().unwrap_or_default();
+                let mut out: Vec<i64> = Vec::new();
+                for x in l { if !out.contains(&x) { out.push(x); } }
+                let h = self.new_handle(); self.lists.insert(h, out); Ok(Val::Int(h))
+            }
+            Rt::ListSetAdd => {
+                let h = ai(0);
+                let v = ai(1);
+                let l = self.lists.entry(h).or_default();
+                if !l.contains(&v) { l.push(v); }
+                Ok(Val::Int(h))
+            }
+            Rt::ListSetUnion => {
+                let mut out: Vec<i64> = Vec::new();
+                for l in [self.lists.get(&ai(0)).cloned().unwrap_or_default(), self.lists.get(&ai(1)).cloned().unwrap_or_default()] {
+                    for x in l { if !out.contains(&x) { out.push(x); } }
+                }
+                let h = self.new_handle(); self.lists.insert(h, out); Ok(Val::Int(h))
+            }
+            Rt::ListSetInter => {
+                let a = self.lists.get(&ai(0)).cloned().unwrap_or_default();
+                let b = self.lists.get(&ai(1)).cloned().unwrap_or_default();
+                let mut out: Vec<i64> = Vec::new();
+                for x in a { if b.contains(&x) && !out.contains(&x) { out.push(x); } }
+                let h = self.new_handle(); self.lists.insert(h, out); Ok(Val::Int(h))
+            }
+            Rt::ListSetDiff => {
+                let a = self.lists.get(&ai(0)).cloned().unwrap_or_default();
+                let b = self.lists.get(&ai(1)).cloned().unwrap_or_default();
+                let mut out: Vec<i64> = Vec::new();
+                for x in a { if !b.contains(&x) && !out.contains(&x) { out.push(x); } }
+                let h = self.new_handle(); self.lists.insert(h, out); Ok(Val::Int(h))
+            }
+            Rt::ListCount => {
+                let l = self.lists.get(&ai(0)).cloned().unwrap_or_default();
+                Ok(Val::Int(l.iter().filter(|&&x| x == ai(1)).count() as i64))
+            }
+            Rt::ListAny => {
+                let l = self.lists.get(&ai(0)).cloned().unwrap_or_default();
+                Ok(Val::Int(l.iter().any(|&x| x != 0) as i64))
+            }
+            Rt::ListAll => {
+                let l = self.lists.get(&ai(0)).cloned().unwrap_or_default();
+                Ok(Val::Int(l.iter().all(|&x| x != 0) as i64))
+            }
+            Rt::ListMin => {
+                let l = self.lists.get(&ai(0)).cloned().unwrap_or_default();
+                Ok(Val::Int(l.iter().copied().min().unwrap_or(0)))
+            }
+            Rt::ListMax => {
+                let l = self.lists.get(&ai(0)).cloned().unwrap_or_default();
+                Ok(Val::Int(l.iter().copied().max().unwrap_or(0)))
+            }
+            Rt::ResNew => {
+                let tag = ai(1); let payload = ai(2);
+                let h = self.new_handle();
+                // model a Result as a 2-word arena block so Ok/Err tags survive
+                let off = self.alloc(16);
+                self.store(MTy::I64, off, Val::Int(tag))?;
+                self.store(MTy::I64, off + 8, Val::Int(payload))?;
+                let _ = h;
+                Ok(Val::Int(off))
+            }
+            Rt::StrUpper => {
+                let s = self.strings.get(&ai(0)).cloned().unwrap_or_default();
+                let up = String::from_utf8_lossy(&s).to_uppercase().into_bytes();
+                let h = self.new_handle(); self.strings.insert(h, up); Ok(Val::Int(h))
+            }
+            Rt::StrLower => {
+                let s = self.strings.get(&ai(0)).cloned().unwrap_or_default();
+                let lo = String::from_utf8_lossy(&s).to_lowercase().into_bytes();
+                let h = self.new_handle(); self.strings.insert(h, lo); Ok(Val::Int(h))
+            }
+            Rt::StrTrim => {
+                let s = self.strings.get(&ai(0)).cloned().unwrap_or_default();
+                let t = String::from_utf8_lossy(&s).trim().to_string().into_bytes();
+                let h = self.new_handle(); self.strings.insert(h, t); Ok(Val::Int(h))
+            }
+            Rt::StrFind | Rt::StrLastIndex => {
+                let s = String::from_utf8_lossy(self.strings.get(&ai(0)).map(|v| v.as_slice()).unwrap_or(&[])).to_string();
+                let n = String::from_utf8_lossy(self.strings.get(&ai(1)).map(|v| v.as_slice()).unwrap_or(&[])).to_string();
+                let pos = if rt == Rt::StrFind { s.find(&n) } else { s.rfind(&n) };
+                Ok(Val::Int(pos.map(|i| i as i64).unwrap_or(-1)))
+            }
+            Rt::StrContains => {
+                let s = String::from_utf8_lossy(self.strings.get(&ai(0)).map(|v| v.as_slice()).unwrap_or(&[])).to_string();
+                let n = String::from_utf8_lossy(self.strings.get(&ai(1)).map(|v| v.as_slice()).unwrap_or(&[])).to_string();
+                Ok(Val::Int(s.contains(&n) as i64))
+            }
+            Rt::StrStartsWith | Rt::StrEndsWith => {
+                let s = String::from_utf8_lossy(self.strings.get(&ai(0)).map(|v| v.as_slice()).unwrap_or(&[])).to_string();
+                let n = String::from_utf8_lossy(self.strings.get(&ai(1)).map(|v| v.as_slice()).unwrap_or(&[])).to_string();
+                let b = if rt == Rt::StrStartsWith { s.starts_with(&n) } else { s.ends_with(&n) };
+                Ok(Val::Int(b as i64))
+            }
+            Rt::StrReplace => {
+                let s = String::from_utf8_lossy(self.strings.get(&ai(0)).map(|v| v.as_slice()).unwrap_or(&[])).to_string();
+                let f = String::from_utf8_lossy(self.strings.get(&ai(1)).map(|v| v.as_slice()).unwrap_or(&[])).to_string();
+                let t = String::from_utf8_lossy(self.strings.get(&ai(2)).map(|v| v.as_slice()).unwrap_or(&[])).to_string();
+                let out = s.replace(&f, &t).into_bytes();
+                let h = self.new_handle(); self.strings.insert(h, out); Ok(Val::Int(h))
+            }
+            Rt::StrSplit => {
+                let s = String::from_utf8_lossy(self.strings.get(&ai(0)).map(|v| v.as_slice()).unwrap_or(&[])).to_string();
+                let sep = String::from_utf8_lossy(self.strings.get(&ai(1)).map(|v| v.as_slice()).unwrap_or(&[])).to_string();
+                let parts: Vec<String> = if sep.is_empty() { s.chars().map(|c| c.to_string()).collect() } else { s.split(&sep).map(|x| x.to_string()).collect() };
+                let mut hs = Vec::new();
+                for pt in parts { let h = self.new_handle(); self.strings.insert(h, pt.into_bytes()); hs.push(h); }
+                let lh = self.new_handle(); self.lists.insert(lh, hs); Ok(Val::Int(lh))
+            }
+            Rt::StrJoin => {
+                let sep = String::from_utf8_lossy(self.strings.get(&ai(0)).map(|v| v.as_slice()).unwrap_or(&[])).to_string();
+                let l = self.lists.get(&ai(1)).cloned().unwrap_or_default();
+                let parts: Vec<String> = l.iter().map(|&x| {
+                    if let Some(b) = self.strings.get(&x) { String::from_utf8_lossy(b).to_string() } else { format!("{}", x) }
+                }).collect();
+                let h = self.new_handle(); self.strings.insert(h, parts.join(&sep).into_bytes()); Ok(Val::Int(h))
+            }
+            Rt::StrCharAt => {
+                let s = String::from_utf8_lossy(self.strings.get(&ai(0)).map(|v| v.as_slice()).unwrap_or(&[])).to_string();
+                let i = ai(1);
+                let c = if i >= 0 { s.chars().nth(i as usize).map(|c| c as i64).unwrap_or(0) } else { 0 };
+                Ok(Val::Int(c))
+            }
+            Rt::StrRepeat => {
+                let s = String::from_utf8_lossy(self.strings.get(&ai(0)).map(|v| v.as_slice()).unwrap_or(&[])).to_string();
+                let n = ai(1).max(0) as usize;
+                let out = s.repeat(n).into_bytes();
+                let h = self.new_handle(); self.strings.insert(h, out); Ok(Val::Int(h))
+            }
+            Rt::StringLen => Ok(Val::Int(self.strings.get(&ai(0)).map(|v| v.len() as i64).unwrap_or(0))),
+            Rt::KeyEq => {
+                let (a, b) = (ai(0), ai(1));
+                let sa = self.strings.get(&a);
+                let sb = self.strings.get(&b);
+                let eq = match (sa, sb) {
+                    (Some(x), Some(y)) => x == y,
+                    (Some(_), None) | (None, Some(_)) => false,
+                    (None, None) => a == b,
+                };
+                Ok(Val::Int(eq as i64))
+            }
+            Rt::KeyCmp => {
+                let (a, b) = (ai(0), ai(1));
+                let ord = match (self.strings.get(&a), self.strings.get(&b)) {
+                    (Some(x), Some(y)) => x.cmp(y),
+                    _ => a.cmp(&b),
+                };
+                Ok(Val::Int(match ord { core::cmp::Ordering::Less => -1, core::cmp::Ordering::Equal => 0, core::cmp::Ordering::Greater => 1 }))
+            }
+            Rt::StrCmp => {
+                let (a, b) = (ai(0), ai(1));
+                let sa = self.strings.get(&a).cloned().unwrap_or_default();
+                let sb = self.strings.get(&b).cloned().unwrap_or_default();
+                Ok(Val::Int(match sa.cmp(&sb) { core::cmp::Ordering::Less => -1, core::cmp::Ordering::Equal => 0, core::cmp::Ordering::Greater => 1 }))
+            }
+            Rt::FloorDiv => {
+                let x = ai(0); let y = ai(1);
+                if y == 0 { return Ok(Val::Int(0)); }
+                let q = x / y; let r = x % y;
+                Ok(Val::Int(if r != 0 && ((r < 0) != (y < 0)) { q - 1 } else { q }))
             }
             Rt::ListZip => {
                 let a = self.lists.get(&ai(0)).cloned().unwrap_or_default();

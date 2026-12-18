@@ -926,6 +926,14 @@ fn lower_rt(
             if let Some(d) = dst { call_push_result_zero(code, *d, rty, sl); }
             Ok(())
         }
+        Rt::PrintVal => {
+            // dynamic value: JVM backend models values as long words; print as an integer.
+            code.push(JOp::GetStatic(String::from("java/lang/System"), String::from("out"), String::from("Ljava/io/PrintStream;")));
+            load_as_long(code, args[0], rty, sl);
+            code.push(JOp::InvokeVirtual(String::from("java/io/PrintStream"), String::from("println"), String::from("(J)V")));
+            if let Some(d) = dst { call_push_result_zero(code, *d, rty, sl); }
+            Ok(())
+        }
         Rt::PrintStr => {
             // System.out.println(strtab[(int) h])
             code.push(JOp::GetStatic(String::from("java/lang/System"), String::from("out"), String::from("Ljava/io/PrintStream;")));

@@ -166,6 +166,9 @@ pub enum Rt {
     PrintF64,
     /// `(s: Ptr) -> ()` — print a string followed by a newline.
     PrintStr,
+    /// `(v: I64) -> ()` — print a dynamically typed value (list/dict/object/record via the
+    /// runtime's structural printer; strings are handles to C strings; ints print in decimal).
+    PrintVal,
 
     // ---- strings (a string value is a `Ptr` to a length-prefixed byte sequence) ----
     /// `(s: Ptr) -> I64` — byte length.
@@ -315,6 +318,78 @@ pub enum Rt {
     /// `(d: I64) -> I64` — a fresh copy of the collection (list/dict) with the same contents.
     /// Used by persistent map `assoc` so the original is left unchanged.
     CollCopy,
+    /// `(d: I64, k: I64, dflt: I64) -> I64` — if absent insert `k: dflt`, then return the value;
+    /// returns the value if present (dict `setdefault`).
+    DictSetDefault,
+    /// `(d: I64, k: I64) -> I64` — remove the key and return its value (0 if absent).
+    DictPop,
+    /// `(d: I64, other: I64) -> I64` — merge `other` into `d` (in place, returns `d`).
+    DictMerge,
+    /// `(list: I64) -> I64` — remove the last element and return it (0 if empty).
+    ListPop,
+    /// `(list: I64) -> I64` — a deduplicated copy preserving first-seen order.
+    ListDistinct,
+    /// `(list: I64, v: I64) -> I64` — append `v` if not already present (returns list).
+    ListSetAdd,
+    /// `(a: I64, b: I64) -> I64` — union of two lists without duplicates.
+    ListSetUnion,
+    /// `(a: I64, b: I64) -> I64` — elements of `a` also in `b`, distinct.
+    ListSetInter,
+    /// `(a: I64, b: I64) -> I64` — elements of `a` not in `b`, distinct.
+    ListSetDiff,
+    /// `(list: I64, v: I64) -> I64` — number of elements equal to `v`.
+    ListCount,
+    /// `(list: I64) -> I64` — 1 if any element is truthy, else 0.
+    ListAny,
+    /// `(list: I64) -> I64` — 1 if all elements are truthy, else 0.
+    ListAll,
+    /// `(list: I64) -> I64` — minimum element (signed compare; 0 if empty).
+    ListMin,
+    /// `(list: I64) -> I64` — maximum element (signed compare; 0 if empty).
+    ListMax,
+    /// `(r: I64, tag: I64, payload: I64) -> I64` — build a Result block `[tag][payload]`
+    /// (tag 1 = Ok, 0 = Err). `r` is unused (kept for arity uniformity).
+    ResNew,
+    // ---- string helpers (receiver word in the target's string representation) ----
+    /// `(s) -> s` — uppercase (ASCII).
+    StrUpper,
+    /// `(s) -> s` — lowercase (ASCII).
+    StrLower,
+    /// `(s) -> s` — trim leading/trailing whitespace.
+    StrTrim,
+    /// `(s, needle) -> i64` — first index or -1.
+    StrFind,
+    /// `(s, needle) -> i64` — last index or -1.
+    StrLastIndex,
+    /// `(s, prefix) -> i64` — 1/0.
+    StrStartsWith,
+    /// `(s, suffix) -> i64` — 1/0.
+    StrEndsWith,
+    /// `(s, from, to) -> s` — replace all occurrences.
+    StrReplace,
+    /// `(s, sep) -> list` — split into substrings.
+    StrSplit,
+    /// `(sep, list) -> s` — join elements' string forms with `sep`.
+    StrJoin,
+    /// `(s, i) -> i64` — byte/char at index (0 if out of range).
+    StrCharAt,
+    /// `(s, n) -> s` — repeat n times.
+    StrRepeat,
+    /// `(base, exp) -> i64` — floor division (Python semantics).
+    FloorDiv,
+    /// `(s) -> i64` — parse integer (0 on failure) — alias used by some frontends.
+    StringLen,
+    /// `(s, needle) -> i64` — 1 if `needle` is a substring of `s`.
+    StrContains,
+    /// `(a, b) -> i64` — key equality: string content equality for string handles, integer
+    /// equality for integers. Used by the rtlib dict helpers so two equal string literals (or
+    /// runtime-built strings) at different addresses match as the same key.
+    KeyEq,
+    /// `(a, b) -> i64` — three-way key comparison: lexicographic when both are string handles,
+    /// otherwise signed integer comparison.
+    KeyCmp,
+    /// `(a, b) -> i64` — three-way string comparison (-1/0/1, lexicographic by bytes).
+    StrCmp,
 }
 
 impl Rt {
@@ -329,6 +404,7 @@ impl Rt {
             Rt::PrintI64 => (&[I64], None),
             Rt::PrintF64 => (&[F64], None),
             Rt::PrintStr => (&[I64], None),
+            Rt::PrintVal => (&[I64], None),
             Rt::StrLenBytes | Rt::StrCharCount => (&[I64], Some(I64)),
             Rt::StrConcat => (&[I64, I64], Some(I64)),
             Rt::StrSlice => (&[I64, I64, I64], Some(I64)),
@@ -375,6 +451,16 @@ impl Rt {
             Rt::ListZip => (&[I64, I64], Some(I64)),
             Rt::Tick => (&[I64], None),
             Rt::CollCopy => (&[I64], Some(I64)),
+            Rt::DictKeys | Rt::DictValues | Rt::ListPop | Rt::ListDistinct | Rt::ListAny | Rt::ListAll | Rt::ListMin | Rt::ListMax => (&[I64], Some(I64)),
+            Rt::DictSetDefault => (&[I64, I64, I64], Some(I64)),
+            Rt::DictPop | Rt::DictMerge | Rt::ListSetAdd | Rt::ListSetUnion | Rt::ListSetInter | Rt::ListSetDiff | Rt::ListCount => (&[I64, I64], Some(I64)),
+            Rt::ResNew => (&[I64, I64, I64], Some(I64)),
+            Rt::StrUpper | Rt::StrLower | Rt::StrTrim | Rt::StrRepeat | Rt::StringLen => (&[I64], Some(I64)),
+            Rt::StrFind | Rt::StrLastIndex | Rt::StrStartsWith | Rt::StrEndsWith | Rt::StrCharAt | Rt::StrContains => (&[I64, I64], Some(I64)),
+            Rt::StrReplace => (&[I64, I64, I64], Some(I64)),
+            Rt::StrSplit | Rt::StrJoin => (&[I64, I64], Some(I64)),
+            Rt::FloorDiv => (&[I64, I64], Some(I64)),
+            Rt::KeyEq | Rt::KeyCmp | Rt::StrCmp => (&[I64, I64], Some(I64)),
         }
     }
 }

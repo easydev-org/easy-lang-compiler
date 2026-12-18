@@ -634,6 +634,11 @@ fn lower_inst(
                     code.push(CilOp::Stloc(lname(*d)));
                 }
             }
+            Callee::Runtime(Rt::PrintVal) => {
+                push_handle(code, args[0], lname, w);
+                code.push(CilOp::Call(String::from("void [mscorlib]System.Console::WriteLine(int64)")));
+                if let Some(d) = dst { store_handle(code, *d, lname, w); } else { code.push(CilOp::Pop); }
+            }
             Callee::Runtime(Rt::PrintStr) => {
                 code.push(CilOp::Ldsfld(String::from("string[] EasyProgram::strtab")));
                 code.push(CilOp::Ldloc(lname(args[0])));

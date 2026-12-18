@@ -637,6 +637,15 @@ fn emit_inst(o: &mut Vec<u8>, ins: &MInst, ctx: &Ctx) -> Result<(), String> {
                     lset(o, ctx.l(*d));
                 }
             }
+            Callee::Runtime(Rt::PrintVal) => {
+                let env_print = 0u32;
+                ctx.push_as(o, args[0], T_I64);
+                o.push(OP_CALL);
+                uleb(o, env_print as u64);
+                if let Some(d) = dst {
+                    if ctx.lt(*d) == T_I32 { i32c(o, 0); } else { i64c(o, 0); }
+                }
+            }
             Callee::Runtime(Rt::PrintStr) => {
                 // print the string via env.print of its length? env.print takes i64; the wasm
                 // host import prints numbers only. Emit the byte length as a stand-in is wrong;

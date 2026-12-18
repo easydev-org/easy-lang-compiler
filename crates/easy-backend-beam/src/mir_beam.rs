@@ -383,6 +383,11 @@ fn lower_inst(
                 let _ = (ts, ln);
                 if let Some(d) = dst { val.insert(*d, Form::Var(res)); }
             }
+            Callee::Runtime(Rt::PrintVal) => {
+                let e = get(val, args[0]);
+                body.push(Form::CallRemote(String::from("erlang"), String::from("display"), alloc::vec![e]));
+                if let Some(d) = dst { val.insert(*d, Form::Integer(0)); }
+            }
             Callee::Runtime(Rt::PrintStr) => {
                 // print a string followed by a newline (io:format ~s~n, matching the legacy
                 // BEAM backend; erlang:display would quote the string as "abcd").

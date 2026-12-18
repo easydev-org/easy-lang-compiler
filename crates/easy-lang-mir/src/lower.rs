@@ -74,11 +74,13 @@ pub fn lower_program(p: &hir::Program) -> Result<MProgram, String> {
     }
     let mut funcs: Vec<MFunc> = Vec::new();
     for f in &p.funcs {
-        let mf = lower_func(f, &mut globals, &field_index, &all_sigs, &all_fnames, &gen_twins)?;
+        let ls = list_set_for(p, f);
+        let mf = lower_func(f, &mut globals, &field_index, &all_sigs, &all_fnames, &gen_twins, &ls)?;
         funcs.push(mf);
     }
     for ex in &extra_funcs {
-        let mf = lower_func(ex, &mut globals, &field_index, &all_sigs, &all_fnames, &gen_twins)?;
+        let ls = list_set_for(p, ex);
+        let mf = lower_func(ex, &mut globals, &field_index, &all_sigs, &all_fnames, &gen_twins, &ls)?;
         funcs.push(mf);
     }
     let entry = p.funcs.iter().position(|f| f.name == "main").unwrap_or(0) as FuncId;
@@ -131,6 +133,7 @@ fn lower_func(
     sigs: &[(Vec<MTy>, MTy)],
     fnames: &alloc::collections::BTreeMap<String, u16>,
     gen_twins: &alloc::collections::BTreeMap<u16, u16>,
+    list_set: &alloc::collections::BTreeSet<hir::Reg>,
 ) -> Result<MFunc, String> {
     let (param_tys, ret_ty) = hir_sig(f);
     // We may allocate extra scratch registers; seed with the HIR register file (1:1 types).
@@ -160,7 +163,7 @@ fn lower_func(
         let params: Vec<VReg> = b.params.iter().map(|&r| r as VReg).collect();
         let mut out: Vec<MInst> = Vec::new();
         for ins in &b.insts {
-            lower_inst(&mut func, globals, fields, &mut out, ins, f, sigs, &closures, fnames, gen_twins)?;
+            lower_inst(&mut func, globals, fields, &mut out, ins, f, sigs, &closures, fnames, gen_twins, list_set)?;
         }
         // Lower the terminator, emitting any coercion instructions its operands need (block
         // parameters have fixed MIR types; HIR edges may pass a different integer width).
@@ -296,6 +299,59 @@ fn lower_term(func: &MFunc, f: &hir::Func, t: &hir::Term) -> Result<MTerm, Strin
     })
 }
 
+/// Registers holding list values (for `a + b` list concatenation vs string/int add): a local
+/// fixpoint over NewList/Concat/Append results, block params and copies.
+fn list_set_for(p: &hir::Program, f: &hir::Func) -> alloc::collections::BTreeSet<hir::Reg> {
+    use hir::Inst as I;
+    let mut is_list: alloc::collections::BTreeSet<hir::Reg> = alloc::collections::BTreeSet::new();
+    for _ in 0..8 {
+        let mut changed = false;
+        for b in &f.blocks {
+            for ins in &b.insts {
+                match ins {
+                    I::CollOp(r, hir::CollOp::NewList | hir::CollOp::Concat | hir::CollOp::Slice, _) => {
+                        if is_list.insert(*r) { changed = true; }
+                    }
+                    I::Builtin(r, hir::B::Append | hir::B::Split | hir::B::Sorted | hir::B::Reversed
+                        | hir::B::Keys | hir::B::Values | hir::B::Zip | hir::B::Range | hir::B::Range1
+                        | hir::B::Enumerate | hir::B::SetNew | hir::B::SetAdd | hir::B::SetUnion
+                        | hir::B::SetIntersection | hir::B::SetDifference, _) => {
+                        if is_list.insert(*r) { changed = true; }
+                    }
+                    I::Builtin(r, hir::B::Append, args) => { if let Some(&x) = args.first() { if is_list.insert(x) { changed = true; } } if is_list.insert(*r) {} }
+                    I::Bin(r, hir::BinOp::Add, a, b2) => {
+                        if is_list.contains(a) && is_list.contains(b2) { if is_list.insert(*r) { changed = true; } }
+                    }
+                    I::Copy(r, a) => { if is_list.contains(a) || matches!(f.types.get(*a as usize), Some(hir::Ty::Unit)) && false { if is_list.insert(*r) { changed = true; } } }
+                    I::Call(r, fi, _) => {
+                        // callee returns a list if its body returns a list reg
+                        if let Some(g) = p.funcs.get(*fi as usize) {
+                            if g.blocks.iter().any(|bb| matches!(bb.term, hir::Term::Ret(rr) if is_list.contains(&rr))) {
+                                if is_list.insert(*r) { changed = true; }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            match &b.term {
+                hir::Term::Jmp(t, args) => {
+                    if let Some(tb) = f.blocks.get(*t as usize) {
+                        for (pp, a) in tb.params.iter().zip(args) { if is_list.contains(a) { if is_list.insert(*pp) { changed = true; } } }
+                    }
+                }
+                hir::Term::Br(_, t, ta, e, ea) => {
+                    if let Some(tb) = f.blocks.get(*t as usize) { for (pp, a) in tb.params.iter().zip(ta) { if is_list.contains(a) { if is_list.insert(*pp) { changed = true; } } } }
+                    if let Some(eb) = f.blocks.get(*e as usize) { for (pp, a) in eb.params.iter().zip(ea) { if is_list.contains(a) { if is_list.insert(*pp) { changed = true; } } } }
+                }
+                _ => {}
+            }
+        }
+        if !changed { break; }
+    }
+    is_list
+}
+
 fn lower_inst(
     func: &mut MFunc,
     globals: &mut Vec<Global>,
@@ -307,6 +363,7 @@ fn lower_inst(
     closures: &alloc::collections::BTreeMap<hir::Reg, (u16, Vec<hir::Reg>)>,
     fnames: &alloc::collections::BTreeMap<String, u16>,
     gen_twins: &alloc::collections::BTreeMap<u16, u16>,
+    list_set: &alloc::collections::BTreeSet<hir::Reg>,
 ) -> Result<(), String> {
     use hir::Inst as I;
     let ty_of = |r: hir::Reg, func: &MFunc| func.ty_of(r as VReg).unwrap_or(MTy::I64);
@@ -388,12 +445,85 @@ fn lower_inst(
                         }
                         return Ok(());
                     }
+                    hir::BinOp::Lt | hir::BinOp::Le | hir::BinOp::Gt | hir::BinOp::Ge => {
+                        let tmp = func.new_reg(MTy::I64);
+                        out.push(MInst::Call { dst: Some(tmp), callee: Callee::Runtime(Rt::StrCmp), args: alloc::vec![av, bv] });
+                        let zero = const_i64(func, out, 0);
+                        let pred = match op {
+                            hir::BinOp::Lt => MCmp::LtS,
+                            hir::BinOp::Le => MCmp::LeS,
+                            hir::BinOp::Gt => MCmp::GtS,
+                            _ => MCmp::GeS,
+                        };
+                        let c = func.new_reg(MTy::I8);
+                        out.push(MInst::Cmp { dst: c, pred, ty: MTy::I64, a: tmp, b: zero });
+                        let dst = *r as VReg;
+                        let td = func.ty_of(dst).unwrap_or(MTy::I8);
+                        if td == MTy::I8 {
+                            out.push(MInst::Copy { dst, src: c });
+                        } else {
+                            out.push(MInst::Cast { dst, from: MTy::I8, to: td, src: c });
+                        }
+                        return Ok(());
+                    }
                     _ => {
                         return Err(format!("mir: unsupported string BinOp {:?}", op));
                     }
                 }
             }
             let _ = f;
+            // List concatenation: `a + b` where both operands are list-valued (a fresh mutable list).
+            if matches!(op, hir::BinOp::Add) && list_set.contains(a) && list_set.contains(b) {
+                let la = as_i64(func, out, *a);
+                let lb = as_i64(func, out, *b);
+                let tmp = func.new_reg(MTy::I64);
+                out.push(MInst::Call { dst: Some(tmp), callee: Callee::Runtime(Rt::ListConcat), args: alloc::vec![la, lb] });
+                store_into(func, out, *r, tmp, MTy::I64);
+                return Ok(());
+            }
+            // Dynamic comparisons: operands statically typed `Unit` are runtime values that may be
+            // strings (list elements) or integers. Use the runtime key comparator (lexicographic
+            // for string pointers, signed integer otherwise) so sorting/indexing string lists works.
+            // Runtime-dynamic comparison: an I64/Unit operand may actually hold a string handle
+            // (e.g. a list-of-strings element loaded through a polymorphic collection get), so
+            // ordering uses the runtime key comparator (lexicographic for string pointers,
+            // signed integer otherwise) and equality the runtime key-equality helper. Tracked at
+            // runtime with a pointer-range test, so plain integer compares stay correct.
+            let a_dyn = matches!(f.types.get(*a as usize), Some(hir::Ty::Unit | hir::Ty::I64 | hir::Ty::Str));
+            let b_dyn = matches!(f.types.get(*b as usize), Some(hir::Ty::Unit | hir::Ty::I64 | hir::Ty::Str));
+            if op.is_compare() && (a_dyn || b_dyn) {
+                let av = as_i64(func, out, *a);
+                let bv = as_i64(func, out, *b);
+                let tmp = func.new_reg(MTy::I64);
+                if matches!(op, hir::BinOp::Eq | hir::BinOp::Ne) {
+                    out.push(MInst::Call { dst: Some(tmp), callee: Callee::Runtime(Rt::KeyEq), args: alloc::vec![av, bv] });
+                    let zero = const_i64(func, out, 0);
+                    let c = func.new_reg(MTy::I8);
+                    let pred = if matches!(op, hir::BinOp::Eq) { MCmp::Ne } else { MCmp::Eq };
+                    out.push(MInst::Cmp { dst: c, pred, ty: MTy::I64, a: tmp, b: zero });
+                    let dst = *r as VReg;
+                    let td = func.ty_of(dst).unwrap_or(MTy::I8);
+                    if td == MTy::I8 { out.push(MInst::Copy { dst, src: c }); }
+                    else { out.push(MInst::Cast { dst, from: MTy::I8, to: td, src: c }); }
+                    return Ok(());
+                }
+                out.push(MInst::Call { dst: Some(tmp), callee: Callee::Runtime(Rt::KeyCmp), args: alloc::vec![av, bv] });
+                let zero = const_i64(func, out, 0);
+                let pred = match op {
+                    hir::BinOp::Lt => MCmp::LtS,
+                    hir::BinOp::Le => MCmp::LeS,
+                    hir::BinOp::Gt => MCmp::GtS,
+                    hir::BinOp::Ge => MCmp::GeS,
+                    _ => MCmp::LtS,
+                };
+                let c = func.new_reg(MTy::I8);
+                out.push(MInst::Cmp { dst: c, pred, ty: MTy::I64, a: tmp, b: zero });
+                let dst = *r as VReg;
+                let td = func.ty_of(dst).unwrap_or(MTy::I8);
+                if td == MTy::I8 { out.push(MInst::Copy { dst, src: c }); }
+                else { out.push(MInst::Cast { dst, from: MTy::I8, to: td, src: c }); }
+                return Ok(());
+            }
             let dst = *r as VReg;
             // Operand width: for a COMPARISON the operands are the *operand* width (the result is a
             // Bool/I8). For arithmetic, the operand width is the destination's width (HIR inserts
@@ -561,17 +691,12 @@ fn lower_inst(
                     let v = coerce(func, out, *reg as VReg, MTy::I64);
                     out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::PrintI64), args: alloc::vec![v] });
                 }
-                hir::Ty::Unit => {
-                    // A Unit-typed value is dynamic: it can be a scalar loaded from a ref cell
-                    // (prints as an integer) or a structural aggregate handle (list/record/object).
-                    // The low-level ABI has no structural printer, so fall back to the integer
-                    // form — documented limitation; structural printing stays on the legacy path.
-                    let v = coerce(func, out, *reg as VReg, MTy::I64);
-                    out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::PrintI64), args: alloc::vec![v] });
-                }
+                // Everything else may be a dynamically-typed value (string handle, collection
+                // handle, record/object handle, or a plain integer): PrintVal dispatches at
+                // runtime on the value's shape.
                 _ => {
                     let v = coerce(func, out, *reg as VReg, MTy::I64);
-                    out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::PrintI64), args: alloc::vec![v] });
+                    out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::PrintVal), args: alloc::vec![v] });
                 }
             }
         }
@@ -1284,10 +1409,12 @@ fn lower_collop(
             }
         }
         C::ListGet => {
+            // Polymorphic at runtime: frontends emit ListGet for list indexing and sometimes for
+            // dict indexing (when the static kind isn't known); DictGet dispatches dict vs list.
             let l = a64(func, out, args[0]);
             let i = a64(func, out, args[1]);
             let d = a64(func, out, r);
-            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::ListGet), args: alloc::vec![l, i] });
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::DictGet), args: alloc::vec![l, i] });
         }
         C::ListSet => {
             let l = a64(func, out, args[0]);
@@ -1306,10 +1433,18 @@ fn lower_collop(
             out.push(MInst::Copy { dst: d, src: tmp });
         }
         C::DictGet => {
+            // Frontends use DictGet for both list and string indexing as well as dict lookup, so the
+            // runtime dispatches at runtime by value kind. String values are raw C-string pointers;
+            // the operand's HIR static type tells us when it is a string (1-char string result).
+            let is_str = matches!(f.types.get(args[0] as usize), Some(hir::Ty::Str));
             let dd = a64(func, out, args[0]);
             let k = a64(func, out, args[1]);
             let d = a64(func, out, r);
-            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::DictGet), args: alloc::vec![dd, k] });
+            if is_str {
+                out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::StrCharAt), args: alloc::vec![dd, k] });
+            } else {
+                out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::DictGet), args: alloc::vec![dd, k] });
+            }
         }
         C::DictGetOr => {
             let dd = a64(func, out, args[0]);
@@ -1627,10 +1762,14 @@ fn lower_builtin(
             store_into(func, out, r, __t, MTy::I64);
         }
         B::Contains => {
+            // Polymorphic: a Str receiver does a substring test (Rt::StrContains), otherwise a
+            // list membership scan (Rt::ListContains).
+            let is_str = matches!(f.types.get(args[0] as usize), Some(hir::Ty::Str));
             let l = a64(func, out, args[0]);
             let v = a64(func, out, args[1]);
             let __t = func.new_reg(MTy::I64);
-            out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::ListContains), args: alloc::vec![l, v] });
+            let rt = if is_str { Rt::StrContains } else { Rt::ListContains };
+            out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(rt), args: alloc::vec![l, v] });
             store_into(func, out, r, __t, MTy::I64);
         }
         B::IndexOf => {
@@ -1685,6 +1824,238 @@ fn lower_builtin(
             out.push(MInst::Cmp { dst: gt, pred: MCmp::GtS, ty: MTy::I64, a, b: bv });
             let d = dst_reg(func, r, MTy::I64);
             out.push(MInst::Select { dst: d, ty: MTy::I64, cond: gt, a, b: bv });
+        }
+        // ---- strings ----
+        B::Upper => {
+            let v = a64(func, out, args[0]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::StrUpper), args: alloc::vec![v] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::Lower => {
+            let v = a64(func, out, args[0]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::StrLower), args: alloc::vec![v] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::Strip => {
+            let v = a64(func, out, args[0]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::StrTrim), args: alloc::vec![v] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::Find => {
+            let v = a64(func, out, args[0]);
+            let n = a64(func, out, args[1]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::StrFind), args: alloc::vec![v, n] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::LastIndex => {
+            let v = a64(func, out, args[0]);
+            let n = a64(func, out, args[1]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::StrLastIndex), args: alloc::vec![v, n] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::StartsWith => {
+            let v = a64(func, out, args[0]);
+            let n = a64(func, out, args[1]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::StrStartsWith), args: alloc::vec![v, n] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::EndsWith => {
+            let v = a64(func, out, args[0]);
+            let n = a64(func, out, args[1]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::StrEndsWith), args: alloc::vec![v, n] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::Replace | B::Replace3 => {
+            let v = a64(func, out, args[0]);
+            let from = a64(func, out, args[1]);
+            let to = a64(func, out, args[2]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::StrReplace), args: alloc::vec![v, from, to] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::Split => {
+            let v = a64(func, out, args[0]);
+            let sep = a64(func, out, args[1]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::StrSplit), args: alloc::vec![v, sep] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::Join => {
+            let sep = a64(func, out, args[0]);
+            let lst = a64(func, out, args[1]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::StrJoin), args: alloc::vec![sep, lst] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        // ---- collections ----
+        B::Keys => {
+            let d = a64(func, out, args[0]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::DictKeys), args: alloc::vec![d] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::Values => {
+            let d = a64(func, out, args[0]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::DictValues), args: alloc::vec![d] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::MinList => {
+            let l = a64(func, out, args[0]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::ListMin), args: alloc::vec![l] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::MaxList => {
+            let l = a64(func, out, args[0]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::ListMax), args: alloc::vec![l] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::SetNew => {
+            let l = a64(func, out, args[0]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::ListDistinct), args: alloc::vec![l] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::SetAdd => {
+            let l = a64(func, out, args[0]);
+            let v = a64(func, out, args[1]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::ListSetAdd), args: alloc::vec![l, v] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::SetUnion => {
+            let a = a64(func, out, args[0]);
+            let b = a64(func, out, args[1]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::ListSetUnion), args: alloc::vec![a, b] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::SetIntersection => {
+            let a = a64(func, out, args[0]);
+            let b = a64(func, out, args[1]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::ListSetInter), args: alloc::vec![a, b] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::SetDifference => {
+            let a = a64(func, out, args[0]);
+            let b = a64(func, out, args[1]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::ListSetDiff), args: alloc::vec![a, b] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::Count => {
+            let l = a64(func, out, args[0]);
+            let v = a64(func, out, args[1]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::ListCount), args: alloc::vec![l, v] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::Any => {
+            let l = a64(func, out, args[0]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::ListAny), args: alloc::vec![l] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::All => {
+            let l = a64(func, out, args[0]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::ListAll), args: alloc::vec![l] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::Pop => {
+            let l = a64(func, out, args[0]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::ListPop), args: alloc::vec![l] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::DictPop => {
+            let d = a64(func, out, args[0]);
+            let k = a64(func, out, args[1]);
+            let t = func.new_reg(MTy::I64);
+            if args.len() > 2 {
+                let dflt = a64(func, out, args[2]);
+                out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::DictGetOr), args: alloc::vec![d, k, dflt] });
+                let _rm = func.new_reg(MTy::I64);
+                out.push(MInst::Call { dst: Some(_rm), callee: Callee::Runtime(Rt::DictRemove), args: alloc::vec![d, k] });
+            } else {
+                out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::DictPop), args: alloc::vec![d, k] });
+            }
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::DictUpdate => {
+            let d = a64(func, out, args[0]);
+            let o = a64(func, out, args[1]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::DictMerge), args: alloc::vec![d, o] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::SetDefault => {
+            let d = a64(func, out, args[0]);
+            let k = a64(func, out, args[1]);
+            let dflt = a64(func, out, args[2]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::DictSetDefault), args: alloc::vec![d, k, dflt] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        // ---- Result ----
+        B::OkNew => {
+            let v = a64(func, out, args[0]);
+            let z = const_i64(func, out, 0);
+            let one = const_i64(func, out, 1);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::ResNew), args: alloc::vec![z, one, v] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::ErrNew => {
+            let v = a64(func, out, args[0]);
+            let z = const_i64(func, out, 0);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::ResNew), args: alloc::vec![z, z, v] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::IsOk => emit_res_tag_test(func, out, r, args[0], 1),
+        B::IsErr => emit_res_tag_test(func, out, r, args[0], 0),
+        B::Unwrap | B::OkVal => emit_res_payload(func, out, r, args[0], true),
+        B::UnwrapErr | B::ErrVal => emit_res_payload(func, out, r, args[0], false),
+        B::UnwrapOr => {
+            let rv = a64(func, out, args[0]);
+            let dflt = a64(func, out, args[1]);
+            let rp = handle_to_ptr(func, out, rv);
+            let one = const_i64(func, out, 1);
+            let va = func.new_reg(MTy::Ptr);
+            out.push(MInst::Gep { dst: va, base: rp, idx: one, scale: 8 });
+            let v = func.new_reg(MTy::I64);
+            out.push(MInst::Load { dst: v, ty: MTy::I64, addr: va });
+            let tag = func.new_reg(MTy::I64);
+            out.push(MInst::Load { dst: tag, ty: MTy::I64, addr: rp });
+            let ok = func.new_reg(MTy::I8);
+            let one2 = const_i64(func, out, 1);
+            out.push(MInst::Cmp { dst: ok, pred: MCmp::Eq, ty: MTy::I64, a: tag, b: one2 });
+            let pick = func.new_reg(MTy::I64);
+            out.push(MInst::Select { dst: pick, ty: MTy::I64, cond: ok, a: v, b: dflt });
+            store_into(func, out, r, pick, MTy::I64);
+        }
+        B::FloorDiv => {
+            let a = a64(func, out, args[0]);
+            let b = a64(func, out, args[1]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::FloorDiv), args: alloc::vec![a, b] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::ToTuple => {
+            // a tuple is just a list in the MIR value model
+            let l = a64(func, out, args[0]);
+            store_into(func, out, r, l, MTy::I64);
         }
         other => {
             return Err(format!("mir: builtin {:?} not yet lowered", other));
@@ -1756,4 +2127,38 @@ fn emit_closure_call(
             }
         }
     }
+}
+
+/// `IsOk(res)`: load the tag word at res[0]; compare with `want`.
+fn emit_res_tag_test(func: &mut MFunc, out: &mut Vec<MInst>, r: VReg, res_reg: hir::Reg, want: i64) {
+    let rv = as_i64(func, out, res_reg);
+    let rp = handle_to_ptr(func, out, rv);
+    let tag = func.new_reg(MTy::I64);
+    out.push(MInst::Load { dst: tag, ty: MTy::I64, addr: rp });
+    let w = const_i64(func, out, want);
+    let eq = func.new_reg(MTy::I8);
+    out.push(MInst::Cmp { dst: eq, pred: MCmp::Eq, ty: MTy::I64, a: tag, b: w });
+    let outv = func.new_reg(MTy::I64);
+    out.push(MInst::Cast { dst: outv, from: MTy::I8, to: MTy::I64, src: eq });
+    store_into(func, out, r, outv, MTy::I64);
+}
+
+/// `Unwrap(res)`: if tag==1 return payload else 0.
+fn emit_res_payload(func: &mut MFunc, out: &mut Vec<MInst>, r: VReg, res_reg: hir::Reg, want_ok: bool) {
+    let rv = as_i64(func, out, res_reg);
+    let rp = handle_to_ptr(func, out, rv);
+    let tag = func.new_reg(MTy::I64);
+    out.push(MInst::Load { dst: tag, ty: MTy::I64, addr: rp });
+    let one = const_i64(func, out, 1);
+    let va = func.new_reg(MTy::Ptr);
+    out.push(MInst::Gep { dst: va, base: rp, idx: one, scale: 8 });
+    let v = func.new_reg(MTy::I64);
+    out.push(MInst::Load { dst: v, ty: MTy::I64, addr: va });
+    let want = const_i64(func, out, if want_ok { 1 } else { 0 });
+    let eq = func.new_reg(MTy::I8);
+    out.push(MInst::Cmp { dst: eq, pred: MCmp::Eq, ty: MTy::I64, a: tag, b: want });
+    let zero = const_i64(func, out, 0);
+    let pick = func.new_reg(MTy::I64);
+    out.push(MInst::Select { dst: pick, ty: MTy::I64, cond: eq, a: v, b: zero });
+    store_into(func, out, r, pick, MTy::I64);
 }

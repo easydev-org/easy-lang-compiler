@@ -990,6 +990,21 @@ fn lower_rt(
             if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
             Ok(())
         }
+        Rt::KeyEq | Rt::KeyCmp | Rt::StrCmp | Rt::StrContains | Rt::StrFind | Rt::StrLastIndex
+        | Rt::StrStartsWith | Rt::StrEndsWith | Rt::StrUpper | Rt::StrLower | Rt::StrTrim
+        | Rt::StrReplace | Rt::StrSplit | Rt::StrJoin | Rt::StrCharAt | Rt::StrRepeat | Rt::StrIndex
+        | Rt::LenDyn | Rt::ValToStr | Rt::FloorDiv | Rt::ListLastIndex | Rt::ListCount | Rt::ListAny
+        | Rt::ListAll | Rt::ListMin | Rt::ListMax | Rt::ListDistinct | Rt::ListSetAdd | Rt::ListSetUnion
+        | Rt::ListSetInter | Rt::ListSetDiff | Rt::ListPop | Rt::ListZip | Rt::DictKeys | Rt::DictValues
+        | Rt::DictSetDefault | Rt::DictPop | Rt::DictMerge | Rt::ResNew | Rt::ListConcat | Rt::ListGet
+        | Rt::ListSet | Rt::ListPush | Rt::ListNew | Rt::ListLen | Rt::DictNew | Rt::DictSet
+        | Rt::DictGet | Rt::DictGetOr | Rt::DictRemove | Rt::DictLen | Rt::ListSum | Rt::ListReversed
+        | Rt::ListSorted | Rt::ListRange | Rt::ListEnumerate | Rt::ListContains | Rt::ListIndexOf
+        | Rt::AggSet | Rt::CollCopy | Rt::Pow => {
+            // These are normally linked from rtlib as direct calls; when a bare runtime op reaches
+            // the backend (rtlib not linked), return an error so the gate stays honest.
+            return Err(format!("mir-jvm: runtime {:?} not implemented yet (fallback)", rt));
+        }
         Rt::IntToStr => {
             load_as_long(code, args[0], rty, sl);
             code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__inttostr"), String::from("(J)J")));

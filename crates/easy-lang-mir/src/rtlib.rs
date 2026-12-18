@@ -62,91 +62,57 @@ pub const DICT_VALUES: &str = "__rt_dict_values";
 
 /// Build the rtlib functions the program needs, append them to `p.funcs`, and rewrite
 /// `Call(Runtime(List*/Dict*))` to `Call(Direct(fid))`.
+///
+/// The dependency closure is computed as a fixpoint: helper bodies call each other through the
+/// runtime ABI (`Rt::ListContains`, `Rt::KeyCmp`, ...), so a helper appended for the user program
+/// may pull in more helpers.
 pub fn link_rtlib(p: &mut MProgram) {
-    let mut used = BTreeMap::new();
-    for f in &p.funcs {
-        for b in &f.blocks {
-            for i in &b.insts {
-                if let MInst::Call { callee: Callee::Runtime(rt), .. } = i {
-                    if let Some(name) = rt_name(*rt) {
-                        used.insert(name, *rt);
+    let mut used: BTreeMap<&'static str, Rt> = BTreeMap::new();
+    let collect = |funcs: &[MFunc], used: &mut BTreeMap<&'static str, Rt>| {
+        for f in funcs {
+            for b in &f.blocks {
+                for i in &b.insts {
+                    if let MInst::Call { callee: Callee::Runtime(rt), .. } = i {
+                        if let Some(name) = rt_name(*rt) {
+                            used.insert(name, *rt);
+                        }
                     }
                 }
             }
         }
-    }
+    };
+    collect(&p.funcs, &mut used);
     if used.is_empty() {
         return;
     }
-    let mut need_dict = used.keys().any(|n| n.starts_with("__rt_dict"));
-    let need_copy = used.keys().any(|n| n.starts_with("__rt_coll_copy"));
-    // The polymorphic dict helpers call the list ops by relative id (list_get/list_set/list_len),
-    // so the list block must be linked whenever dicts are (it's appended first).
-    let mut need_list = used.keys().any(|n| n.starts_with("__rt_list")) || need_dict || need_copy;
-    let need_agg = used.keys().any(|n| n.starts_with("__rt_agg"));
-    let need_pow = used.keys().any(|n| n.starts_with("__rt_pow"));
-    let need_zip = used.keys().any(|n| n.starts_with("__rt_list_zip"));
-    let extra_dict = used.keys().any(|n| matches!(*n, DICT_KEYS | DICT_VALUES | DICT_SET_DEFAULT | DICT_POP | DICT_MERGE));
-    let extra_list = used.keys().any(|n| matches!(*n, LIST_POP | LIST_DISTINCT | LIST_SET_ADD | LIST_SET_UNION
-        | LIST_SET_INTER | LIST_SET_DIFF | LIST_COUNT | LIST_ANY | LIST_ALL | LIST_MIN | LIST_MAX | LIST_CONTAINS | LIST_INDEXOF | LIST_LASTINDEX));
-    let need_dict = need_dict || extra_dict;
-    let need_list = need_list || extra_list || extra_dict;
-
-    // Helper bodies call each other by fixed relative ids (see the `Direct(1)` etc. in the list
-    // builders): 0=new,1=push,2=get,3=set,4=len,5=concat. So these must be appended contiguously
-    // (as the first block of rtlib) whenever any of them is needed.
-    let any_extra_list = used.keys().any(|n| matches!(*n,
-        LIST_SUM | LIST_REVERSED | LIST_SORTED | LIST_CONTAINS | LIST_INDEXOF | LIST_LASTINDEX | LIST_RANGE | LIST_ENUMERATE));
-    let need_list = need_list || any_extra_list || extra_list;
+    // The list block (ids 0..6) is referenced by relative id from dict and list helpers, so it
+    // must be appended first and contiguously whenever any list/dict/collection helper is used.
+    let any_rt = |u: &BTreeMap<&'static str, Rt>| -> bool { !u.is_empty() };
     let mut names: BTreeMap<&'static str, FuncId> = BTreeMap::new();
     let base = p.funcs.len() as FuncId;
-    if need_list {
-        let fs = [list_new(), list_push(), list_get(), list_set(), list_len(), list_concat()];
-        let ns = [LIST_NEW, LIST_PUSH, LIST_GET, LIST_SET, LIST_LEN, LIST_CONCAT];
-        for (f, n) in fs.into_iter().zip(ns) {
-            names.insert(n, p.funcs.len() as FuncId);
-            p.funcs.push(f);
-        }
-        // helper bodies use relative ids 0..5 -> appended functions that call the fixed list ops
-        // by relative index; the reloc fixup below adds `base`.
+    let mut appended: Vec<&'static str> = Vec::new();
+    // list base block
+    for (f, n) in [list_new(), list_push(), list_get(), list_set(), list_len(), list_concat()]
+        .into_iter()
+        .zip([LIST_NEW, LIST_PUSH, LIST_GET, LIST_SET, LIST_LEN, LIST_CONCAT])
+    {
+        names.insert(n, p.funcs.len() as FuncId);
+        p.funcs.push(f);
+        appended.push(n);
     }
-    if need_dict {
-        let fs = [dict_new(), dict_set(), dict_get(), dict_get_or(), dict_remove(), dict_len()];
-        let ns = [DICT_NEW, DICT_SET, DICT_GET, DICT_GET_OR, DICT_REMOVE, DICT_LEN];
-        for (f, n) in fs.into_iter().zip(ns) {
-            names.insert(n, p.funcs.len() as FuncId);
-            p.funcs.push(f);
-        }
-    }
-    if need_agg {
-        names.insert(AGG_SET, p.funcs.len() as FuncId);
-        p.funcs.push(agg_set());
+    // dict base block
+    for (f, n) in [dict_new(), dict_set(), dict_get(), dict_get_or(), dict_remove(), dict_len()]
+        .into_iter()
+        .zip([DICT_NEW, DICT_SET, DICT_GET, DICT_GET_OR, DICT_REMOVE, DICT_LEN])
+    {
+        names.insert(n, p.funcs.len() as FuncId);
+        p.funcs.push(f);
+        appended.push(n);
     }
     let extra: &[(&str, fn() -> MFunc)] = &[
-        (LIST_SUM, list_sum), (LIST_REVERSED, list_reversed), (LIST_SORTED, list_sorted),
+        (AGG_SET, agg_set), (LIST_SUM, list_sum), (LIST_REVERSED, list_reversed), (LIST_SORTED, list_sorted),
         (LIST_CONTAINS, list_contains), (LIST_INDEXOF, list_indexof), (LIST_LASTINDEX, list_lastindex), (LIST_RANGE, list_range),
-        (LIST_ENUMERATE, list_enumerate),
-    ];
-    for (name, ctor) in extra {
-        if used.contains_key(name) {
-            let f = ctor();
-            names.insert(name, p.funcs.len() as FuncId);
-            p.funcs.push(f);
-        }
-    }
-    if need_pow {
-        names.insert(POW, p.funcs.len() as FuncId);
-        p.funcs.push(pow_fn());
-    }
-    if need_zip {
-        names.insert(LIST_ZIP, p.funcs.len() as FuncId);
-        p.funcs.push(list_zip());
-    }
-    if need_copy {
-        names.insert(COLL_COPY, p.funcs.len() as FuncId);
-        p.funcs.push(coll_copy());
-    }
-    let extra2: &[(&str, fn() -> MFunc)] = &[
+        (LIST_ENUMERATE, list_enumerate), (POW, pow_fn), (LIST_ZIP, list_zip), (COLL_COPY, coll_copy),
         (DICT_KEYS, dict_keys), (DICT_VALUES, dict_values), (DICT_SET_DEFAULT, dict_set_default),
         (DICT_POP, dict_pop), (DICT_MERGE, dict_merge), (LIST_POP, list_pop),
         (LIST_DISTINCT, list_distinct), (LIST_SET_ADD, list_set_add), (LIST_SET_UNION, list_set_union),
@@ -154,11 +120,29 @@ pub fn link_rtlib(p: &mut MProgram) {
         (LIST_ANY, list_any), (LIST_ALL, list_all), (LIST_MIN, list_min), (LIST_MAX, list_max),
         (RES_NEW, res_new),
     ];
-    for (name, ctor) in extra2 {
-        if used.contains_key(name) {
-            names.insert(name, p.funcs.len() as FuncId);
-            p.funcs.push(ctor());
+    // Fixpoint: append any helper whose name is referenced by the user program or by an already
+    // appended helper.
+    loop {
+        let mut changed = false;
+        let start = base as usize;
+        let mut need: Vec<&'static str> = Vec::new();
+        {
+            let mut refs: BTreeMap<&'static str, Rt> = BTreeMap::new();
+            collect(&p.funcs, &mut refs);
+            for (n, _) in refs {
+                if !names.contains_key(n) { need.push(n); }
+            }
         }
+        let _ = (start, any_rt);
+        for (name, ctor) in extra {
+            if need.iter().any(|n| n == name) && !names.contains_key(name) {
+                names.insert(name, p.funcs.len() as FuncId);
+                p.funcs.push(ctor());
+                appended.push(name);
+                changed = true;
+            }
+        }
+        if !changed { break; }
     }
     // rtlib emits calls between its own functions using ids relative to the rtlib base; fix them up.
     let rtlib_count = p.funcs.len() as FuncId - base;
@@ -189,6 +173,7 @@ pub fn link_rtlib(p: &mut MProgram) {
             }
         }
     }
+    let _ = appended;
 }
 
 fn rt_name(rt: Rt) -> Option<&'static str> {
@@ -1734,13 +1719,13 @@ fn list_distinct() -> MFunc {
     b.emit(MInst::Call { dst: Some(has), callee: Callee::Runtime(Rt::ListContains), args: vec![out, v] });
     let zero = b.c64(0);
     let present = b.cmp(MCmp::Ne, has, zero);
-    let __bp_p = b.block(&[]); let pb = __bp_p.0;
-    let __bp_n = b.block(&[]); let nb = __bp_n.0;
-    b.br(present, pb, nb);
-    b.switch(pb);
+    let __bp_p = b.block(&[]); let skip = __bp_p.0;
+    let __bp_n = b.block(&[]); let pushb = __bp_n.0;
+    b.br(present, skip, pushb);
+    b.switch(pushb);
     let _ = list_push_call(&mut b, out, v);
-    b.jmp(nb);
-    b.switch(nb);
+    b.jmp(skip);
+    b.switch(skip);
     let one = b.c64(1);
     let i1 = b.bin(MBin::Add, i, one);
     b.jmp_arg(hl, vec![i1]);

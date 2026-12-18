@@ -14,6 +14,7 @@ use alloc::collections::BTreeMap;
 
 pub mod optimize;
 pub mod liveness;
+pub mod provenance;
 pub mod gc_collector;
 
 #[derive(Debug, PartialEq, Eq)]

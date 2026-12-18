@@ -691,9 +691,16 @@ fn lower_inst(
                     let v = coerce(func, out, *reg as VReg, MTy::I64);
                     out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::PrintI64), args: alloc::vec![v] });
                 }
-                // Everything else may be a dynamically-typed value (string handle, collection
-                // handle, record/object handle, or a plain integer): PrintVal dispatches at
-                // runtime on the value's shape.
+                // Scalar I64 values print as integers unless a provenance analysis says they hold
+                // a string/list/dict/record (e.g. a list-of-strings element or a str record field);
+                // those go through PrintVal. Unit-typed values are always dynamic (PrintVal).
+                hir::Ty::I64 => {
+                    // An I64-typed register may hold a plain integer or a dynamically-typed handle
+                    // (a string element of a list, a dict value, a list/dict/record handle); use
+                    // the dynamic printer, which dispatches on the value's runtime shape.
+                    let v = coerce(func, out, *reg as VReg, MTy::I64);
+                    out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::PrintVal), args: alloc::vec![v] });
+                }
                 _ => {
                     let v = coerce(func, out, *reg as VReg, MTy::I64);
                     out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::PrintVal), args: alloc::vec![v] });
@@ -778,13 +785,17 @@ fn lower_inst(
             store_into(func, out, *r, tmp, MTy::I64);
         }
         I::NewRec(r, fs) => {
-            let n = fs.len() as i64;
+            // Records share the program-wide field layout (FieldGet/FieldSet index by the global
+            // field table), so each record allocates the full union size and stores its fields at
+            // their global indices.
+            let n = fields.len().max(1) as i64;
             let size = const_i64(func, out, n * 8);
             let raw = func.new_reg(MTy::I64);
             out.push(MInst::Call { dst: Some(raw), callee: Callee::Runtime(Rt::Alloc), args: alloc::vec![size] });
             let ptr = handle_to_ptr(func, out, raw);
-            for (i, (_n, v)) in fs.iter().enumerate() {
-                let off = const_i64(func, out, i as i64);
+            for (name, v) in fs.iter() {
+                let fi = field_idx(fields, name)?;
+                let off = const_i64(func, out, fi as i64);
                 let addr = func.new_reg(MTy::Ptr);
                 out.push(MInst::Gep { dst: addr, base: ptr, idx: off, scale: 8 });
                 let vv = as_i64(func, out, *v);
@@ -818,7 +829,7 @@ fn lower_inst(
             out.push(MInst::Cast { dst, from: MTy::Ptr, to: MTy::I64, src: base });
         }
         I::NewObj(r, fs) => {
-            let n = fs.len() as i64;
+            let n = fields.len().max(fs.len()).max(1) as i64;
             let size = const_i64(func, out, n * 8);
             let raw = func.new_reg(MTy::I64);
             out.push(MInst::Call { dst: Some(raw), callee: Callee::Runtime(Rt::Alloc), args: alloc::vec![size] });
@@ -1411,10 +1422,16 @@ fn lower_collop(
         C::ListGet => {
             // Polymorphic at runtime: frontends emit ListGet for list indexing and sometimes for
             // dict indexing (when the static kind isn't known); DictGet dispatches dict vs list.
+            // A statically-Str receiver indexes characters (1-char string result).
+            let is_str = matches!(f.types.get(args[0] as usize), Some(hir::Ty::Str));
             let l = a64(func, out, args[0]);
             let i = a64(func, out, args[1]);
             let d = a64(func, out, r);
-            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::DictGet), args: alloc::vec![l, i] });
+            if is_str {
+                out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::StrIndex), args: alloc::vec![l, i] });
+            } else {
+                out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::DictGet), args: alloc::vec![l, i] });
+            }
         }
         C::ListSet => {
             let l = a64(func, out, args[0]);

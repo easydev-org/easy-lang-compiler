@@ -951,6 +951,11 @@ fn lower_rt_call(
             let i = args.get(1).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
             Ok(Some(emit_str_char_at(fb, s0, i)))
         }
+        Rt::StrIndex => {
+            let s0 = args.first().copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            let i = args.get(1).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
+            Ok(Some(emit_str_index(fb, s0, i, data_va)))
+        }
         Rt::ListContains | Rt::ListIndexOf | Rt::ListCount | Rt::ListSetAdd | Rt::ListSetUnion | Rt::ListSetInter | Rt::ListSetDiff => {
             // These are linked from rtlib as direct calls when the program uses them; if they reach
             // here the program didn't link the helpers: implement generic list scans inline.
@@ -2342,4 +2347,22 @@ fn emit_str_cmp(fb: &mut FunctionBuilder, a: ir::Value, b: ir::Value) -> ir::Val
     let lr1 = fb.ins().select(llt, neg1_top, zero);
     let lr2 = fb.ins().select(lgt, one_top, lr1);
     fb.ins().select(is0, lr2, res)
+}
+
+/// One-character string at index `i` (empty string if out of range).
+fn emit_str_index(fb: &mut FunctionBuilder, s0: ir::Value, i: ir::Value, data_va: u64) -> ir::Value {
+    let n = emit_cstrlen(fb, s0);
+    let zero = fb.ins().iconst(types::I64, 0);
+    let oob = fb.ins().icmp(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, i, n);
+    let one = fb.ins().iconst(types::I64, 1);
+    let len = fb.ins().select(oob, zero, one);
+    let out = emit_str_alloc_len(fb, len, data_va);
+    let safe_i = fb.ins().select(oob, zero, i);
+    let src = fb.ins().iadd(s0, safe_i);
+    let ch = fb.ins().load(types::I8, MemFlags::new(), src, 0);
+    fb.ins().store(MemFlags::new(), ch, out, 0);
+    let nul = fb.ins().iadd(out, len);
+    let z8 = fb.ins().iconst(types::I8, 0);
+    fb.ins().store(MemFlags::new(), z8, nul, 0);
+    out
 }

@@ -616,6 +616,12 @@ impl Interp {
                 };
                 Ok(Val::Int(match ord { core::cmp::Ordering::Less => -1, core::cmp::Ordering::Equal => 0, core::cmp::Ordering::Greater => 1 }))
             }
+            Rt::StrIndex => {
+                let s = String::from_utf8_lossy(self.strings.get(&ai(0)).map(|v| v.as_slice()).unwrap_or(&[])).to_string();
+                let i = ai(1);
+                let out = if i >= 0 { s.chars().nth(i as usize).map(|c| c.to_string()).unwrap_or_default() } else { String::new() };
+                let h = self.new_handle(); self.strings.insert(h, out.into_bytes()); Ok(Val::Int(h))
+            }
             Rt::StrCmp => {
                 let (a, b) = (ai(0), ai(1));
                 let sa = self.strings.get(&a).cloned().unwrap_or_default();

@@ -390,6 +390,8 @@ pub enum Rt {
     KeyCmp,
     /// `(a, b) -> i64` — three-way string comparison (-1/0/1, lexicographic by bytes).
     StrCmp,
+    /// `(s, i) -> s` — one-character string at index i (empty if out of range).
+    StrIndex,
 }
 
 impl Rt {
@@ -458,6 +460,7 @@ impl Rt {
             Rt::StrUpper | Rt::StrLower | Rt::StrTrim | Rt::StrRepeat | Rt::StringLen => (&[I64], Some(I64)),
             Rt::StrFind | Rt::StrLastIndex | Rt::StrStartsWith | Rt::StrEndsWith | Rt::StrCharAt | Rt::StrContains => (&[I64, I64], Some(I64)),
             Rt::StrReplace => (&[I64, I64, I64], Some(I64)),
+            Rt::StrIndex => (&[I64, I64], Some(I64)),
             Rt::StrSplit | Rt::StrJoin => (&[I64, I64], Some(I64)),
             Rt::FloorDiv => (&[I64, I64], Some(I64)),
             Rt::KeyEq | Rt::KeyCmp | Rt::StrCmp => (&[I64, I64], Some(I64)),

@@ -400,3 +400,42 @@ console.log(out.join(','), Number(i.exports.slen(BigInt(ptr))), Buffer.from(i.ex
     assert!(o.status.success(), "node wasm string: {}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(out_lines(&o).join(","), "3 5 hello", "wasm string marshalling");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Record/object marshalling on JVM: long[] <-> object block with the emitted field-name table.
+// ---------------------------------------------------------------------------------------------
+#[test]
+fn record_marshalling_on_jvm() {
+    if !have("jasmin") || !have("javac") || !have("java") { eprintln!("skip jvm record interop"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let src = "export int px() { P p = new P(); p.x = 3; p.y = 39; return p.x + p.y; }\nclass P { int x; int y; }\nint main() { print(px()); return 0; }";
+    let p = l.lower_ssa(src).expect("jamo lower");
+    let dir = tmpdir("jvm_rec");
+    let bytes = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Jvm).expect("jvm compile");
+    std::fs::write(format!("{dir}/EasyProgram.j"), &bytes).unwrap();
+    let c = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&dir).output().unwrap();
+    assert!(c.status.success(), "jasmin: {}", String::from_utf8_lossy(&c.stderr));
+    std::fs::write(format!("{dir}/Host.java"),
+        "public class Host { public static void main(String[] a){ long[] fs = {10, 32, 0, 0, 0, 0, 0, 0}; long obj = EasyProgram.__hostrec_new(fs); System.out.println(EasyProgram.recfields); System.out.println(java.util.Arrays.toString(EasyProgram.__hostrec(obj))); System.out.println(EasyProgram.px()); } }").unwrap();
+    let c = std::process::Command::new("javac").arg("-cp").arg(&dir).arg("-d").arg(&dir).arg(format!("{dir}/Host.java")).output().unwrap();
+    assert!(c.status.success(), "javac: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+    let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("Host").output().unwrap();
+    assert_eq!(out_lines(&o), vec!["x,y", "[10, 32, 0, 0, 0, 0, 0, 0]", "42"], "Java record marshalling");
+}
+
+// WASM list operations (std::vector) inside an exported function; host calls it and reads result.
+#[test]
+fn wasm_cimo_list_ops() {
+    if !have("node") { return; }
+    let Some(l) = load("cimo", "ci") else { return; };
+    let src = "export int sum3() { std::vector<int> v; v.push_back(10); v.push_back(20); v.push_back(12); int s=0; int i=0; while(i<v.size()){ s=s+v[i]; i=i+1; } return s; }\nint main() { print(sum3()); return 0; }";
+    let p = l.lower_ssa(src).expect("lower");
+    let dir = tmpdir("wasm_list");
+    let wasm = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Wasm).expect("wasm compile");
+    std::fs::write(format!("{dir}/gen.wasm"), &wasm).unwrap();
+    std::fs::write(format!("{dir}/host.js"),
+        "const fs=require('fs');const m=new WebAssembly.Module(fs.readFileSync(process.argv[2]));const out=[];const i=new WebAssembly.Instance(m,{env:{print:x=>out.push(Number(x))}});i.exports.main();console.log(out.join(','), Number(i.exports.sum3()));").unwrap();
+    let o = std::process::Command::new("node").arg(format!("{dir}/host.js")).arg(format!("{dir}/gen.wasm")).output().unwrap();
+    assert!(o.status.success(), "node wasm list: {}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(out_lines(&o).join(","), "42 42", "wasm list ops");
+}

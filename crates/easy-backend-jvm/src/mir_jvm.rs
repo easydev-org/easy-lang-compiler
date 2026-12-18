@@ -74,7 +74,7 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
     entry.code.push(JOp::Return);
     methods.push(entry);
 
-    let uses_mem = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
+    let uses_mem = !p.fields.is_empty() || p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
         MInst::Call { callee: Callee::Runtime(Rt::Alloc), .. } | MInst::Load { .. } | MInst::Store { .. }))));
     let uses_str = !p.globals.is_empty() || p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
         i, MInst::Call { callee: Callee::Runtime(Rt::StrConcat | Rt::StrLenBytes | Rt::StrCharCount | Rt::StrSlice | Rt::StrEq | Rt::StrToInt | Rt::IntToStr | Rt::PrintStr | Rt::LenDyn | Rt::KeyEq | Rt::KeyCmp), .. }))));
@@ -92,6 +92,13 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
         // range unambiguously means a string-table handle in LenDyn/KeyEq/KeyCmp.
         cc.push(JOp::Const(1_048_576));
         cc.push(JOp::PutStatic(String::from(CLASS), String::from("arenaTop"), String::from("J")));
+        // Record field-name table (slot order), exposed to host callers for marshalling.
+        if !p.fields.is_empty() {
+            static_fields.push((String::from("recfields"), String::from("Ljava/lang/String;")));
+            let joined = p.fields.join(",");
+            cc.push(JOp::ConstStr(joined));
+            cc.push(JOp::PutStatic(String::from(CLASS), String::from("recfields"), String::from("Ljava/lang/String;")));
+        }
     }
     if uses_str {
         // string handle = long index into a static String[] table (strtab).
@@ -113,6 +120,9 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
     }
     if uses_str {
         methods.extend(string_helpers());
+    }
+    if !p.fields.is_empty() {
+        methods.extend(record_helpers());
     }
     let uses_exc = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
         MInst::Call { callee: Callee::Runtime(Rt::Raise | Rt::ExcPending | Rt::ExcTakeValue | Rt::ExcTakeTag), .. }))));
@@ -447,6 +457,64 @@ fn string_helpers() -> Vec<JvmMethod> {
             LReturn,
         ];
         v.push(JvmMethod { name: String::from("__strtoint"), desc: String::from("(J)J"), is_static: true, max_locals: 2, max_stack: 4, code });
+    }
+    v
+}
+
+
+fn record_helpers() -> Vec<JvmMethod> {
+    let mut v = Vec::new();
+    // __hostrec(J)[J : host-facing record marshalling — internal object -> Java long[] of fields.
+    // Object layout: [refcount @0][reserved @8][field_i @(16 + i*8)...].
+    // Fixed capacity 8 fields (a record with more fields cannot cross the helper ABI).
+    {
+        use JOp::*;
+        let code = alloc::vec![
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            AStore(2),                       // long[] a8
+            Const(8), L2I, NewArrayLong, AStore(4),
+            // out[i] = a8[(ptr>>3) + 2 + i] for i in 0..8
+            IConst0, IStore(6),
+            Label(String::from("hr_lp")),
+            ILoad(6), ConstInt(8), IfICmpGe(String::from("hr_done")),
+            ALoad(4), ILoad(6),
+            ALoad(2),
+            Load(0), Const(3), L2I, LShr, L2I, Const(2), L2I, IAdd, ILoad(6), IAdd,
+            Laload,
+            Lastore,
+            ILoad(6), IConst1, IAdd, IStore(6),
+            Goto(String::from("hr_lp")),
+            Label(String::from("hr_done")),
+            ALoad(4), AReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__hostrec"), desc: String::from("(J)[J"), is_static: true, max_locals: 10, max_stack: 10, code });
+    }
+    // __hostrec_new([J)J : Java long[] of fields -> internal object (refcount 1).
+    {
+        use JOp::*;
+        let code = alloc::vec![
+            // allocate 10 words: [refcount][reserved][8 fields]
+            GetStatic(String::from(CLASS), String::from("arenaTop"), String::from("J")),
+            Const(3), LAdd, Const(-4), LAnd, Store(2),
+            Load(2), Const(80), LAdd,
+            PutStatic(String::from(CLASS), String::from("arenaTop"), String::from("J")),
+            GetStatic(String::from(CLASS), String::from("arena8"), String::from("[J")),
+            AStore(4),
+            // int base = (int)(ptr >> 3) + 2
+            Load(2), Const(3), L2I, LShr, L2I, Const(2), L2I, IAdd, IStore(8),
+            ALoad(4), ILoad(8), Const(1), L2I, ISub, Const(1), Lastore, // refcount = 1 at base-1
+            IConst0, IStore(6),
+            Label(String::from("hrn_lp")),
+            ILoad(6), ConstInt(8), IfICmpGe(String::from("hrn_done")),
+            ALoad(4), ILoad(8), ILoad(6), IAdd,
+            ALoad(0), ILoad(6), Laload,
+            Lastore,
+            ILoad(6), IConst1, IAdd, IStore(6),
+            Goto(String::from("hrn_lp")),
+            Label(String::from("hrn_done")),
+            Load(2), LReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__hostrec_new"), desc: String::from("([J)J"), is_static: true, max_locals: 10, max_stack: 12, code });
     }
     v
 }

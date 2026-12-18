@@ -712,4 +712,8 @@ pub struct MProgram {
     /// stays target-agnostic. Empty means only the default entry is exposed.
     #[serde(default)]
     pub exports: Vec<(String, FuncId)>,
+    /// Program-wide record/object field-name table (index == field slot / offset `16 + 8*idx`).
+    /// Descriptive metadata for host-facing marshalling helpers; no instruction embeds it.
+    #[serde(default)]
+    pub fields: Vec<String>,
 }

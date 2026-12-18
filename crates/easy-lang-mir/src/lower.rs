@@ -104,7 +104,7 @@ fn lower_program_inner(p: &hir::Program, link: bool) -> Result<MProgram, String>
             exports.push((name, i as FuncId));
         }
     }
-    let mut prog = MProgram { globals, funcs, entry, exports };
+    let mut prog = MProgram { globals, funcs, entry, exports, fields: field_index.clone() };
     let _ = &mut prog;
     if link {
         // Resolve portable foreign symbols (`std/…`) to their runtime ops, then link the MIR-written

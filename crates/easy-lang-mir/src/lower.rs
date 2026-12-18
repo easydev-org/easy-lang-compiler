@@ -501,8 +501,12 @@ fn lower_inst(
             // ordering uses the runtime key comparator (lexicographic for string pointers,
             // signed integer otherwise) and equality the runtime key-equality helper. Tracked at
             // runtime with a pointer-range test, so plain integer compares stay correct.
-            let a_dyn = matches!(f.types.get(*a as usize), Some(hir::Ty::Unit | hir::Ty::I64 | hir::Ty::Str));
-            let b_dyn = matches!(f.types.get(*b as usize), Some(hir::Ty::Unit | hir::Ty::I64 | hir::Ty::Str));
+            // Only Unit-typed operands are *truly* dynamic (they may be a list-of-strings element
+            // holding a string handle); a comparison between plain I64 values stays an integer
+            // compare, keeping every target's fast path (and avoiding a runtime call per loop
+            // condition).
+            let a_dyn = matches!(f.types.get(*a as usize), Some(hir::Ty::Unit));
+            let b_dyn = matches!(f.types.get(*b as usize), Some(hir::Ty::Unit));
             if op.is_compare() && (a_dyn || b_dyn) {
                 let av = as_i64(func, out, *a);
                 let bv = as_i64(func, out, *b);

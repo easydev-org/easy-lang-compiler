@@ -171,8 +171,11 @@ fn compile_program_at(p: &MProgram, base: u64, data_va: u64) -> Result<(Vec<u8>,
     let sys_idx = n as u16;
     let mut compiled: Vec<CompiledFn> = Vec::new();
     for (fi, f) in p.funcs.iter().enumerate() {
-        compiled.push(compile_one(&isa, f, fi as u16, p, &gaddr, data_va, (n as u16) + 1, (n as u16) + 2)?);
+        compiled.push(compile_one(&isa, f, fi as u16, p, &gaddr, data_va, (n as u16) + 1, (n as u16) + 2, (n as u16) + 3)?);
     }
+    // Recursive dynamic value printer `__pv(v, nl, depth)` compiled as a standalone function; its
+    // start offset is appended after the stubs at index n+3.
+    let printer_cf = compile_printer(&isa, n as u16, (n as u16) + 3, data_va)?;
     // Append syscall stub; record start offsets.
     let mut body: Vec<u8> = Vec::new();
     let mut starts: Vec<usize> = Vec::with_capacity(n + 1);
@@ -188,9 +191,14 @@ fn compile_program_at(p: &MProgram, base: u64, data_va: u64) -> Result<(Vec<u8>,
     let ctx_stub_idx = starts.len() as u16;
     starts.push(body.len());
     body.extend_from_slice(CTX_SWITCH_STUB);
+    // Printer at index n+3.
+    starts.push(body.len());
+    body.extend_from_slice(&printer_cf.bytes);
+    let printer_idx = starts.len() - 1;
+    debug_assert_eq!(printer_idx, n + 3);
 
     // Patch relative calls and absolute function addresses.
-    for (ci, cf) in compiled.iter().enumerate() {
+    for (ci, cf) in compiled.iter().enumerate().chain(core::iter::once((printer_idx, &printer_cf))) {
         for &(off, target) in &cf.call_fixups {
             let pos = starts[ci] + off;
             let rel = starts[target as usize] as i64 - (pos as i64 + 4);
@@ -216,6 +224,7 @@ fn compile_one(
     data_va: u64,
     gor_idx: u16,
     ctx_idx: u16,
+    pv_idx: u16,
 ) -> Result<CompiledFn, String> {
     let mut sig = Signature::new(CallConv::SystemV);
     for t in &f.param_tys {
@@ -294,6 +303,21 @@ fn compile_one(
             colocated: true,
         });
     }
+    // recursive value printer: (i64 v, i64 nl, i64 depth) -> ()
+    let pv;
+    {
+        let mut csig = Signature::new(CallConv::SystemV);
+        csig.params.push(AbiParam::new(types::I64));
+        csig.params.push(AbiParam::new(types::I64));
+        csig.params.push(AbiParam::new(types::I64));
+        let sr = fb.import_signature(csig);
+        let nref = fb.func.declare_imported_user_function(ir::UserExternalName { namespace: 0, index: pv_idx as u32 });
+        pv = fb.import_function(ir::ExtFuncData {
+            name: ir::ExternalName::user(nref),
+            signature: sr,
+            colocated: true,
+        });
+    }
     let task_call_idx = p.funcs.iter().position(|g| g.name == "__task_call");
 
     // One cranelift block per MIR block; params for blocks 1.. (block 0 params come from signature).
@@ -337,7 +361,7 @@ fn compile_one(
             fb.def_var(make_var(*pr as u32), *v);
         }
         for ins in &b.insts {
-            lower_inst(&mut fb, ins, f, p, &funcrefs, sys, gor, ctxsw, task_call_idx, gaddr, data_va)?;
+            lower_inst(&mut fb, ins, f, p, &funcrefs, sys, gor, ctxsw, pv, task_call_idx, gaddr, data_va)?;
         }
         // terminator
         match &b.term {
@@ -437,6 +461,7 @@ fn lower_inst(
     sys: ir::FuncRef,
     gor: ir::FuncRef,
     ctxsw: ir::FuncRef,
+    pv: ir::FuncRef,
     task_call_idx: Option<usize>,
     gaddr: &BTreeMap<u32, u64>,
     data_va: u64,
@@ -612,7 +637,7 @@ fn lower_inst(
                     }
                 }
                 Callee::Runtime(rt) => {
-                    let rv = lower_rt_call(fb, *rt, &av, sys, gor, ctxsw, task_call_idx, funcrefs, data_va)?;
+                    let rv = lower_rt_call(fb, *rt, &av, sys, gor, ctxsw, pv, task_call_idx, funcrefs, data_va)?;
                     if let Some(d) = dst {
                         let v = match rv {
                             Some(v) => v,
@@ -719,6 +744,7 @@ fn lower_rt_call(
     sys: ir::FuncRef,
     gor: ir::FuncRef,
     ctxsw: ir::FuncRef,
+    pv: ir::FuncRef,
     task_call_idx: Option<usize>,
     funcrefs: &[ir::FuncRef],
     data_va: u64,
@@ -979,7 +1005,9 @@ fn lower_rt_call(
             // integer; a string literal pointer is in the data segment; a list/dict header has a
             // recognizable shape. This keeps the runtime generic while matching the interpreter.
             let v = args.get(0).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
-            emit_print_val(fb, v, sys, data_va, 3, true);
+            let one = fb.ins().iconst(types::I64, 1);
+            let dep = fb.ins().iconst(types::I64, 32);
+            let _ = fb.ins().call(pv, &[v, one, dep]);
             Ok(None)
         }
         Rt::PrintStr => {
@@ -1200,7 +1228,7 @@ fn emit_print_i64(fb: &mut FunctionBuilder, v: ir::Value, sys: ir::FuncRef, _dat
     }
     let was_zero = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, absv, 0);
     let cur0 = fb.ins().iadd_imm(cur, -1);
-    let zc = fb.ins().iconst(types::I8, 48);
+    let zc = fb.ins().iconst(types::I8, 48i64);
     fb.ins().store(MemFlags::new(), zc, cur0, 0);
     cur = fb.ins().select(was_zero, cur0, cur);
     let cm = fb.ins().iadd_imm(cur, -1);
@@ -1340,7 +1368,7 @@ fn emit_print_i64_nonl(fb: &mut FunctionBuilder, v: ir::Value, sys: ir::FuncRef)
     }
     let was_zero = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, absv, 0);
     let cur0 = fb.ins().iadd_imm(cur, -1);
-    let zc = fb.ins().iconst(types::I8, 48);
+    let zc = fb.ins().iconst(types::I8, 48i64);
     fb.ins().store(MemFlags::new(), zc, cur0, 0);
     cur = fb.ins().select(was_zero, cur0, cur);
     let cm = fb.ins().iadd_imm(cur, -1);
@@ -1447,7 +1475,7 @@ fn emit_format_i64(fb: &mut FunctionBuilder, v: ir::Value, out: ir::Value) -> ir
     }
     let was_zero = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, absv, 0);
     let cur0 = fb.ins().iadd_imm(cur, -1);
-    let zc = fb.ins().iconst(types::I8, 48);
+    let zc = fb.ins().iconst(types::I8, 48i64);
     fb.ins().store(MemFlags::new(), zc, cur0, 0);
     cur = fb.ins().select(was_zero, cur0, cur);
     let cm = fb.ins().iadd_imm(cur, -1);
@@ -1492,24 +1520,31 @@ fn emit_parse_i64(fb: &mut FunctionBuilder, s: ir::Value) -> ir::Value {
     fb.block_params(done)[0]
 }
 
-/// Print a dynamically-typed word `v`: string literal/global pointer (data segment), list
-/// (`[len][cap][data]` where cap>0 and data is in the arena), dict (`[count][entries][-2]`),
-/// record (`{...}` not distinguishable generically; print the field words as ints), or integer.
-fn emit_print_val(fb: &mut FunctionBuilder, v: ir::Value, sys: ir::FuncRef, data_va: u64, depth: u32, nl: bool) {
-    if depth == 0 {
-        if nl { emit_print_i64(fb, v, sys, data_va); } else { emit_print_i64_nonl(fb, v, sys); }
-        return;
-    }
-    // A value that points into the data segment (string literal) prints as a C string.
-    // String handles are pointers into the writable data segment: literal globals start just
-    // after the 64-byte blob header, and runtime-built strings (StrConcat/IntToStr/Slice) live in
-    // the string bump heap at data_va + STR_HEAP. The whole data segment (32 MiB) is reserved for
-    // them, while lists/dicts/records are Rt::Alloc (mmap) blocks far above it.
-    let seg_lo = fb.ins().iconst(types::I64, (data_va + 0x40) as i64);
-    let seg_hi = fb.ins().iconst(types::I64, (data_va + 32 * 1024 * 1024) as i64);
-    let ge = fb.ins().icmp(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, v, seg_lo);
-    let lt = fb.ins().icmp(ir::condcodes::IntCC::UnsignedLessThan, v, seg_hi);
-    let is_seg = fb.ins().band(ge, lt);
+
+/// I8: 1 if `v` is a string handle: a literal global (in [data_va+0x40, data_va+STR_CURSOR)) or a
+/// runtime string in the bump heap ([data_va+STR_HEAP, cursor)), else 0.
+fn emit_is_str(fb: &mut FunctionBuilder, v: ir::Value, data_va: u64) -> ir::Value {
+    let lo = fb.ins().iconst(types::I64, (data_va + 0x40) as i64);
+    let mid = fb.ins().iconst(types::I64, (data_va + STR_CURSOR) as i64);
+    let heap = fb.ins().iconst(types::I64, (data_va + STR_HEAP) as i64);
+    let cur = fb.ins().iconst(types::I64, (data_va + STR_CURSOR) as i64);
+    let top = fb.ins().load(types::I64, MemFlags::new(), cur, 0);
+    let lit_ge = fb.ins().icmp(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, v, lo);
+    let lit_lt = fb.ins().icmp(ir::condcodes::IntCC::UnsignedLessThan, v, mid);
+    let is_lit = fb.ins().band(lit_ge, lit_lt);
+    let h_ge = fb.ins().icmp(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, v, heap);
+    let h_lt = fb.ins().icmp(ir::condcodes::IntCC::UnsignedLessThan, v, top);
+    let is_heap = fb.ins().band(h_ge, h_lt);
+    fb.ins().bor(is_lit, is_heap)
+}
+
+/// The body of the recursive dynamic value printer. `v` is the value, `nl` non-zero to append a
+/// newline after a top-level value, `depth` bounds recursion (0 prints as an integer). Nested
+/// containers/strings are printed by calling `pv` (a self-recursive native function), so the code
+/// size is O(1) regardless of nesting depth.
+fn emit_print_val_body(fb: &mut FunctionBuilder, v: ir::Value, nl: ir::Value, depth: ir::Value, sys: ir::FuncRef, pv: ir::FuncRef, data_va: u64) {
+    let zero = fb.ins().iconst(types::I64, 0);
+    let is_seg = emit_is_str(fb, v, data_va);
     let str_b = fb.create_block();
     let other_b = fb.create_block();
     let after_b = fb.create_block();
@@ -1522,45 +1557,51 @@ fn emit_print_val(fb: &mut FunctionBuilder, v: ir::Value, sys: ir::FuncRef, data
         let z = fb.ins().iconst(types::I64, 0);
         let c = fb.ins().call(sys, &[nr, one, v, len, z, z, z]);
         let _ = fb.inst_results(c);
-        if nl { emit_putc(fb, sys, 10); }
+        let nz = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, nl, 0);
+        let put_b = fb.create_block();
+        fb.ins().brif(nz, put_b, &[], after_b, &[]);
+        fb.switch_to_block(put_b);
+        emit_putc(fb, sys, 10);
         fb.ins().jump(after_b, &[]);
     }
     fb.switch_to_block(other_b);
     {
-        // Only values that fall inside the recorded arena range are dereferenced as blocks;
-        // everything else is printed as an integer. This never faults on scalar values.
+        // Only values within the recorded arena range are dereferenced as blocks; anything else
+        // (and depth==0) prints as an integer.
         let lo_addr = fb.ins().iconst(types::I64, data_va as i64);
         let hi_addr = fb.ins().iadd_imm(lo_addr, 8);
         let alo = fb.ins().load(types::I64, MemFlags::new(), lo_addr, 0);
         let ahi = fb.ins().load(types::I64, MemFlags::new(), hi_addr, 0);
         let ge_lo = fb.ins().icmp(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, v, alo);
         let lt_hi = fb.ins().icmp(ir::condcodes::IntCC::UnsignedLessThan, v, ahi);
-        let is_ptr = fb.ins().band(ge_lo, lt_hi);
+        let in_arena = fb.ins().band(ge_lo, lt_hi);
+        let depth_nz = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, depth, 0);
+        let is_ptr = fb.ins().band(in_arena, depth_nz);
         let ptr_b = fb.create_block();
-        let small_int_b = fb.create_block();
-        fb.ins().brif(is_ptr, ptr_b, &[], small_int_b, &[]);
-        fb.switch_to_block(small_int_b);
-        if nl { emit_print_i64(fb, v, sys, data_va); } else { emit_print_i64_nonl(fb, v, sys); }
+        let print_int_b = fb.create_block();
+        fb.ins().brif(is_ptr, ptr_b, &[], print_int_b, &[]);
+        fb.switch_to_block(print_int_b);
+        emit_print_int_maybe_nl(fb, v, nl, sys);
         fb.ins().jump(after_b, &[]);
+        // ptr_b: dict (tag -2 at +16) first, then list-like, else int
         fb.switch_to_block(ptr_b);
-        // Dict check FIRST: tag word at offset 16 == -2. A list's word @16 is a data pointer, so
-        // the tag never matches for a list.
         let tag0 = fb.ins().load(types::I64, MemFlags::new(), v, 16);
         let is_dict = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, tag0, -2);
-        let dict_first_b = fb.create_block();
+        let dict_b = fb.create_block();
         let not_dict_b = fb.create_block();
-        fb.ins().brif(is_dict, dict_first_b, &[], not_dict_b, &[]);
-        fb.switch_to_block(dict_first_b);
+        fb.ins().brif(is_dict, dict_b, &[], not_dict_b, &[]);
+        fb.switch_to_block(dict_b);
         {
             emit_putc(fb, sys, b'{' as i64);
             let cnt = fb.ins().load(types::I64, MemFlags::new(), v, 0);
             let ent = fb.ins().load(types::I64, MemFlags::new(), v, 8);
             let zero_d = fb.ins().iconst(types::I64, 0);
+            let one_d = fb.ins().iconst(types::I64, 1);
+            let didx = Variable::from_u32(900_003);
+            fb.def_var(didx, zero_d);
             let dl = fb.create_block();
             let db = fb.create_block();
             let dd = fb.create_block();
-            let didx = Variable::from_u32(900_003);
-            fb.def_var(didx, zero_d);
             fb.ins().jump(dl, &[]);
             fb.switch_to_block(dl);
             let j = fb.use_var(didx);
@@ -1582,84 +1623,206 @@ fn emit_print_val(fb: &mut FunctionBuilder, v: ir::Value, sys: ir::FuncRef, data
             let kv = fb.ins().load(types::I64, MemFlags::new(), ka, 0);
             let va = fb.ins().iadd_imm(ka, 8);
             let vv = fb.ins().load(types::I64, MemFlags::new(), va, 0);
-            emit_print_val(fb, kv, sys, data_va, depth - 1, false);
+            let dep2 = fb.ins().iadd_imm(depth, -1);
+            let _ = fb.ins().call(pv, &[kv, zero, dep2]);
             emit_putc(fb, sys, b':' as i64);
             emit_putc(fb, sys, b' ' as i64);
-            emit_print_val(fb, vv, sys, data_va, depth - 1, false);
+            let _ = fb.ins().call(pv, &[vv, zero, dep2]);
             let j3 = fb.ins().iadd_imm(j2, 1);
             fb.def_var(didx, j3);
             fb.ins().jump(dl, &[]);
             fb.switch_to_block(dd);
             emit_putc(fb, sys, b'}' as i64);
-            if nl { emit_putc(fb, sys, 10); }
+            let nz_nl = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, nl, 0);
+            let put_b2 = fb.create_block();
+            fb.ins().brif(nz_nl, put_b2, &[], after_b, &[]);
+            fb.switch_to_block(put_b2);
+            emit_putc(fb, sys, 10);
             fb.ins().jump(after_b, &[]);
         }
         fb.switch_to_block(not_dict_b);
-        // List: header at v: len@0, cap@8, data@16 (ptr into arena). Validate cap>=len>=0 and
-        // data pointer > 1<<16. If so print `[e0, e1, ...]`.
-        let len = fb.ins().load(types::I64, MemFlags::new(), v, 0);
-        let cap = fb.ins().load(types::I64, MemFlags::new(), v, 8);
-        let datap = fb.ins().load(types::I64, MemFlags::new(), v, 16);
-        let zero = fb.ins().iconst(types::I64, 0);
-        let lo_ok = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThanOrEqual, len, 0);
-        let lt_cap = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThanOrEqual, len, cap);
-        let cap_ok = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThanOrEqual, cap, 0);
-        let dp_big = fb.ins().icmp_imm(ir::condcodes::IntCC::UnsignedGreaterThan, datap, 0x10000);
-        let dp_zero = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, datap, 0);
-        let dp_ok = fb.ins().bor(dp_big, dp_zero);
-        let a1 = fb.ins().band(lo_ok, lt_cap);
-        let a2 = fb.ins().band(cap_ok, dp_ok);
-        let is_list = fb.ins().band(a1, a2);
-        // also require v itself is a large pointer (not a small int)
-        let vp = fb.ins().icmp_imm(ir::condcodes::IntCC::UnsignedGreaterThan, v, 0x10000);
-        let is_list = fb.ins().band(is_list, vp);
-        let list_b = fb.create_block();
-        let plain_b = fb.create_block();
-        fb.ins().brif(is_list, list_b, &[], plain_b, &[]);
-        fb.switch_to_block(list_b);
         {
-            emit_putc(fb, sys, b'[' as i64);
-            let lp = fb.create_block();
-            let lb = fb.create_block();
-            let ld = fb.create_block();
-            let idx = Variable::from_u32(900_002);
-            fb.def_var(idx, zero);
-            fb.ins().jump(lp, &[]);
-            fb.switch_to_block(lp);
-            let i = fb.use_var(idx);
-            let cont = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, i, len);
-            fb.ins().brif(cont, lb, &[], ld, &[]);
-            fb.switch_to_block(lb);
-            let i2 = fb.use_var(idx);
-            let is_nz = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, i2, 0);
-            let sep_b = fb.create_block();
-            let no_sep = fb.create_block();
-            fb.ins().brif(is_nz, sep_b, &[], no_sep, &[]);
-            fb.switch_to_block(sep_b);
-            emit_putc(fb, sys, b',' as i64);
-            emit_putc(fb, sys, b' ' as i64);
-            fb.ins().jump(no_sep, &[]);
-            fb.switch_to_block(no_sep);
-            let off = fb.ins().imul_imm(i2, 8);
-            let addr = fb.ins().iadd(datap, off);
-            let ev = fb.ins().load(types::I64, MemFlags::new(), addr, 0);
-            // element: if it is a pointer into arena/data, recurse via emit_print_val; else int
-            emit_print_val(fb, ev, sys, data_va, depth - 1, false);
-            let i3 = fb.ins().iadd_imm(i2, 1);
-            fb.def_var(idx, i3);
-            fb.ins().jump(lp, &[]);
-            fb.switch_to_block(ld);
-            emit_putc(fb, sys, b']' as i64);
-            if nl { emit_putc(fb, sys, 10); }
+            let len = fb.ins().load(types::I64, MemFlags::new(), v, 0);
+            let cap = fb.ins().load(types::I64, MemFlags::new(), v, 8);
+            let datap = fb.ins().load(types::I64, MemFlags::new(), v, 16);
+            let z0 = fb.ins().iconst(types::I64, 0);
+            let lo_ok = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThanOrEqual, len, 0);
+            let lt_cap = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThanOrEqual, len, cap);
+            let cap_ok = fb.ins().icmp_imm(ir::condcodes::IntCC::SignedGreaterThanOrEqual, cap, 0);
+            let dp_big = fb.ins().icmp_imm(ir::condcodes::IntCC::UnsignedGreaterThan, datap, 0x10000);
+            let dp_zero = fb.ins().icmp_imm(ir::condcodes::IntCC::Equal, datap, 0);
+            let dp_ok = fb.ins().bor(dp_big, dp_zero);
+            let a1 = fb.ins().band(lo_ok, lt_cap);
+            let a2 = fb.ins().band(cap_ok, dp_ok);
+            let is_list = fb.ins().band(a1, a2);
+            let list_b = fb.create_block();
+            let plain_b = fb.create_block();
+            fb.ins().brif(is_list, list_b, &[], plain_b, &[]);
+            fb.switch_to_block(list_b);
+            {
+                emit_putc(fb, sys, b'[' as i64);
+                let one_l = fb.ins().iconst(types::I64, 1);
+                let idx = Variable::from_u32(900_002);
+                fb.def_var(idx, z0);
+                let lp = fb.create_block();
+                let lb = fb.create_block();
+                let ld = fb.create_block();
+                fb.ins().jump(lp, &[]);
+                fb.switch_to_block(lp);
+                let i = fb.use_var(idx);
+                let cont = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, i, len);
+                fb.ins().brif(cont, lb, &[], ld, &[]);
+                fb.switch_to_block(lb);
+                let i2 = fb.use_var(idx);
+                let is_nz = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, i2, 0);
+                let sep_b = fb.create_block();
+                let no_sep = fb.create_block();
+                fb.ins().brif(is_nz, sep_b, &[], no_sep, &[]);
+                fb.switch_to_block(sep_b);
+                emit_putc(fb, sys, b',' as i64);
+                emit_putc(fb, sys, b' ' as i64);
+                fb.ins().jump(no_sep, &[]);
+                fb.switch_to_block(no_sep);
+                let off = fb.ins().imul_imm(i2, 8);
+                let addr = fb.ins().iadd(datap, off);
+                let ev = fb.ins().load(types::I64, MemFlags::new(), addr, 0);
+                let dep = fb.ins().iadd_imm(depth, -1);
+                let _ = fb.ins().call(pv, &[ev, z0, dep]);
+                let i3 = fb.ins().iadd_imm(i2, 1);
+                fb.def_var(idx, i3);
+                fb.ins().jump(lp, &[]);
+                fb.switch_to_block(ld);
+                emit_putc(fb, sys, b']' as i64);
+                let nz_nl = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, nl, 0);
+                let put_b3 = fb.create_block();
+                fb.ins().brif(nz_nl, put_b3, &[], after_b, &[]);
+                fb.switch_to_block(put_b3);
+                emit_putc(fb, sys, 10);
+                let _ = one_l;
+                fb.ins().jump(after_b, &[]);
+            }
+            fb.switch_to_block(plain_b);
+            emit_print_int_maybe_nl(fb, v, nl, sys);
             fb.ins().jump(after_b, &[]);
         }
-        fb.switch_to_block(plain_b);
-        if nl { emit_print_i64(fb, v, sys, data_va); } else { emit_print_i64_nonl(fb, v, sys); }
-        fb.ins().jump(after_b, &[]);
     }
     fb.switch_to_block(after_b);
 }
 
+/// Print integer `v` followed by a newline only when `nl != 0`.
+fn emit_print_int_maybe_nl(fb: &mut FunctionBuilder, v: ir::Value, nl: ir::Value, sys: ir::FuncRef) {
+    // Format into a stack buffer and write; newline appended only if nl != 0.
+    let slot = fb.create_sized_stack_slot(ir::StackSlotData::new(ir::StackSlotKind::ExplicitSlot, 32, 3));
+    let buf = fb.ins().stack_addr(types::I64, slot, 0);
+    let end = fb.ins().iadd_imm(buf, 30);
+    let zero = fb.ins().iconst(types::I64, 0);
+    let neg = fb.ins().icmp(ir::condcodes::IntCC::SignedLessThan, v, zero);
+    let negv = fb.ins().ineg(v);
+    let absv = fb.ins().select(neg, negv, v);
+    let ten = fb.ins().iconst(types::I64, 10);
+    let mut cur = end;
+    let mut rem = absv;
+    for _ in 0..20 {
+        let d = fb.ins().urem(rem, ten);
+        let q = fb.ins().udiv(rem, ten);
+        let remnz = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, rem, 0);
+        let cur1 = fb.ins().iadd_imm(cur, -1);
+        let ch64 = fb.ins().iadd_imm(d, 48);
+        let ch = fb.ins().ireduce(types::I8, ch64);
+        // Always store at cur1 (one byte before the current start); when rem is already 0 the
+        // stored byte is outside the final range, and `cur` does not move.
+        let cc = fb.ins().select(remnz, ch, ch);
+        fb.ins().store(MemFlags::new(), cc, cur1, 0);
+        cur = fb.ins().select(remnz, cur1, cur);
+        rem = q;
+    }
+    let cur2 = fb.ins().iadd_imm(cur, -1);
+    let minus = fb.ins().iconst(types::I8, b'-' as i64);
+    let d1 = fb.ins().iconst(types::I8, 48i64);
+    let chx = fb.ins().select(neg, minus, d1);
+    fb.ins().store(MemFlags::new(), chx, cur2, 0);
+    let cur3 = fb.ins().select(neg, cur2, cur);
+    // write(1, cur3, end-cur3)
+    let len = fb.ins().isub(end, cur3);
+    let nr = fb.ins().iconst(types::I64, 1);
+    let one = fb.ins().iconst(types::I64, 1);
+    let z = fb.ins().iconst(types::I64, 0);
+    let w = fb.ins().call(sys, &[nr, one, cur3, len, z, z, z]);
+    let _ = fb.inst_results(w);
+    let nz = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, nl, 0);
+    let put_b = fb.create_block();
+    let done_b = fb.create_block();
+    fb.ins().brif(nz, put_b, &[], done_b, &[]);
+    fb.switch_to_block(put_b);
+    emit_putc(fb, sys, 10);
+    fb.ins().jump(done_b, &[]);
+    fb.switch_to_block(done_b);
+}
+
+/// Compile the recursive dynamic value printer `__pv(v: i64, nl: i64, depth: i64) -> ()`.
+fn compile_printer(isa: &alloc::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>, sys_idx: u16, pv_idx: u16, data_va: u64) -> Result<CompiledFn, String> {
+    let mut sig = Signature::new(CallConv::SystemV);
+    sig.params.push(AbiParam::new(types::I64));
+    sig.params.push(AbiParam::new(types::I64));
+    sig.params.push(AbiParam::new(types::I64));
+    let mut func = ir::Function::with_name_signature(UserFuncName::user(0, 0), sig);
+    let mut fbctx = FunctionBuilderContext::new();
+    let mut fb = FunctionBuilder::new(&mut func, &mut fbctx);
+    // Import syscall stub (external index sys_idx) and the printer itself (external index sys_idx+1,
+    // which the caller arranges to equal the printer's start slot).
+    let sys;
+    {
+        let mut csig = Signature::new(CallConv::SystemV);
+        for _ in 0..7 { csig.params.push(AbiParam::new(types::I64)); }
+        csig.returns.push(AbiParam::new(types::I64));
+        let sr = fb.import_signature(csig);
+        let nref = fb.func.declare_imported_user_function(ir::UserExternalName { namespace: 0, index: sys_idx as u32 });
+        sys = fb.import_function(ir::ExtFuncData { name: ir::ExternalName::user(nref), signature: sr, colocated: true });
+    }
+    let pv;
+    {
+        let mut csig = Signature::new(CallConv::SystemV);
+        for _ in 0..3 { csig.params.push(AbiParam::new(types::I64)); }
+        let sr = fb.import_signature(csig);
+        let nref = fb.func.declare_imported_user_function(ir::UserExternalName { namespace: 0, index: pv_idx as u32 });
+        pv = fb.import_function(ir::ExtFuncData { name: ir::ExternalName::user(nref), signature: sr, colocated: true });
+    }
+    for v in 900_001u32..=900_100u32 {
+        fb.declare_var(Variable::from_u32(v), types::I64);
+    }
+    let entry = fb.create_block();
+    fb.append_block_params_for_function_params(entry);
+    fb.switch_to_block(entry);
+    let params = fb.block_params(entry).to_vec();
+    let (v, nl, depth) = (params[0], params[1], params[2]);
+    emit_print_val_body(&mut fb, v, nl, depth, sys, pv, data_va);
+    fb.seal_block(entry);
+    fb.ins().return_(&[]);
+    fb.seal_all_blocks();
+    fb.finalize();
+    let mut user_idx: BTreeMap<u32, u16> = BTreeMap::new();
+    {
+        let table = func.params.user_named_funcs();
+        for (r, un) in table.iter() { user_idx.insert(r.as_u32(), un.index as u16); }
+    }
+    let mut ctx = cranelift_codegen::Context::for_function(func);
+    let mut cp = cranelift_codegen::control::ControlPlane::default();
+    let compiled = ctx.compile(isa.as_ref(), &mut cp).map_err(|e| format!("{:?}", e))?;
+    let bytes = compiled.code_buffer().to_vec();
+    let mut call_fixups = Vec::new();
+    let mut abs_fixups = Vec::new();
+    for r in compiled.buffer.relocs() {
+        use cranelift_codegen::binemit::Reloc;
+        use cranelift_codegen::FinalizedRelocTarget;
+        if let FinalizedRelocTarget::ExternalName(ir::ExternalName::User(tref)) = &r.target {
+            if let Some(&tgt) = user_idx.get(&tref.as_u32()) {
+                if matches!(r.kind, Reloc::X86CallPCRel4) { call_fixups.push((r.offset as usize, tgt)); }
+                else if matches!(r.kind, Reloc::Abs8) { abs_fixups.push((r.offset as usize, tgt)); }
+            }
+        }
+    }
+    Ok(CompiledFn { bytes, call_fixups, abs_fixups })
+}
 
 fn emit_floor_div(fb: &mut FunctionBuilder, x: ir::Value, y: ir::Value) -> ir::Value {
     let zero = fb.ins().iconst(types::I64, 0);
@@ -2169,11 +2332,7 @@ fn zero_i64(fb: &mut FunctionBuilder) -> ir::Value { fb.ins().iconst(types::I64,
 /// Convert a dynamic word to a C-string pointer: strings (pointers in the data segment) pass
 /// through; integers are formatted into the string heap.
 fn emit_val_to_str(fb: &mut FunctionBuilder, v: ir::Value, data_va: u64) -> ir::Value {
-    let lo = fb.ins().iconst(types::I64, (data_va + 0x40) as i64);
-    let hi = fb.ins().iconst(types::I64, (data_va + 32 * 1024 * 1024) as i64);
-    let ge = fb.ins().icmp(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, v, lo);
-    let lt = fb.ins().icmp(ir::condcodes::IntCC::UnsignedLessThan, v, hi);
-    let is_str = fb.ins().band(ge, lt);
+    let is_str = emit_is_str(fb, v, data_va);
     let str_b = fb.create_block(); let int_b = fb.create_block(); let done = fb.create_block();
     fb.append_block_param(done, types::I64);
     fb.ins().brif(is_str, str_b, &[], int_b, &[]);
@@ -2283,14 +2442,8 @@ fn emit_alloc_mmap(fb: &mut FunctionBuilder, sys: ir::FuncRef, size: ir::Value) 
 /// equality. Integers can coincidentally look like small pointers; the data-segment range check
 /// (data_va+0x40 .. data_va+32MiB) is safe because no scalar value falls there.
 fn emit_key_eq(fb: &mut FunctionBuilder, a: ir::Value, b: ir::Value, data_va: u64) -> ir::Value {
-    let lo = fb.ins().iconst(types::I64, (data_va + 0x40) as i64);
-    let hi = fb.ins().iconst(types::I64, (data_va + 32 * 1024 * 1024) as i64);
-    let age = fb.ins().icmp(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, a, lo);
-    let alt = fb.ins().icmp(ir::condcodes::IntCC::UnsignedLessThan, a, hi);
-    let a_str = fb.ins().band(age, alt);
-    let bge = fb.ins().icmp(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, b, lo);
-    let blt = fb.ins().icmp(ir::condcodes::IntCC::UnsignedLessThan, b, hi);
-    let b_str = fb.ins().band(bge, blt);
+    let a_str = emit_is_str(fb, a, data_va);
+    let b_str = emit_is_str(fb, b, data_va);
     let both = fb.ins().band(a_str, b_str);
     let int_eq = fb.ins().icmp(ir::condcodes::IntCC::Equal, a, b);
     let str_b = fb.create_block(); let int_b = fb.create_block(); let done = fb.create_block();
@@ -2312,14 +2465,8 @@ fn emit_key_eq(fb: &mut FunctionBuilder, a: ir::Value, b: ir::Value, data_va: u6
 /// Three-way key comparison: lexicographic byte compare when both operands are string pointers
 /// into the data segment, else signed integer comparison. Returns -1/0/1.
 fn emit_key_cmp(fb: &mut FunctionBuilder, a: ir::Value, b: ir::Value, data_va: u64) -> ir::Value {
-    let lo = fb.ins().iconst(types::I64, (data_va + 0x40) as i64);
-    let hi = fb.ins().iconst(types::I64, (data_va + 32 * 1024 * 1024) as i64);
-    let age = fb.ins().icmp(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, a, lo);
-    let alt = fb.ins().icmp(ir::condcodes::IntCC::UnsignedLessThan, a, hi);
-    let a_str = fb.ins().band(age, alt);
-    let bge = fb.ins().icmp(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, b, lo);
-    let blt = fb.ins().icmp(ir::condcodes::IntCC::UnsignedLessThan, b, hi);
-    let b_str = fb.ins().band(bge, blt);
+    let a_str = emit_is_str(fb, a, data_va);
+    let b_str = emit_is_str(fb, b, data_va);
     let both = fb.ins().band(a_str, b_str);
     let str_b = fb.create_block(); let int_b = fb.create_block(); let done = fb.create_block();
     fb.append_block_param(done, types::I64);
@@ -2409,11 +2556,7 @@ fn emit_str_index(fb: &mut FunctionBuilder, s0: ir::Value, i: ir::Value, data_va
 /// (-2 at +16) -> count at +0, else list/record-like -> word at +0; otherwise 0.
 fn emit_len_dyn(fb: &mut FunctionBuilder, v: ir::Value, data_va: u64) -> ir::Value {
     let zero = fb.ins().iconst(types::I64, 0);
-    let seg_lo = fb.ins().iconst(types::I64, (data_va + 0x40) as i64);
-    let seg_hi = fb.ins().iconst(types::I64, (data_va + 32 * 1024 * 1024) as i64);
-    let sge = fb.ins().icmp(ir::condcodes::IntCC::UnsignedGreaterThanOrEqual, v, seg_lo);
-    let slt = fb.ins().icmp(ir::condcodes::IntCC::UnsignedLessThan, v, seg_hi);
-    let is_str = fb.ins().band(sge, slt);
+    let is_str = emit_is_str(fb, v, data_va);
     let str_b = fb.create_block(); let not_str = fb.create_block(); let done = fb.create_block();
     fb.append_block_param(done, types::I64);
     fb.ins().brif(is_str, str_b, &[], not_str, &[]);

@@ -2549,11 +2549,11 @@ fn diff_clr_target() {
          "using System; class M { static long sq(long x){ return x*x; } static void Main(){ Console.WriteLine(sq(7)); } }", "fn-value"),
         ("class Box { int v; int get(){ return this.v; } void set(int x){ this.v = x; } } int main(){ Box b = new Box(); b.set(42); print(b.get()); return 0; }",
          "class Box { public long v; public long get(){ return v; } public void set(long x){ v = x; } } class M { static void Main(){ Box b=new Box(); b.set(42); System.Console.WriteLine(b.get()); } }", "getset"),
-        ("int main(){ string[] names=[\"alice\",\"bob\",\"carol\"]; int i=0; while(i<len(names)){ System.Console.WriteLine(names[i]); i=i+1; } return 0; }",
+        ("int main(){ String[] names=[\"alice\",\"bob\",\"carol\"]; int i=0; while(i<len(names)){ print(names[i]); i=i+1; } return 0; }",
          "class M { static void Main(){ string[] n={\"alice\",\"bob\",\"carol\"}; foreach(string s in n) System.Console.WriteLine(s); } }", "string-array"),
-        ("int main(){ int n=10; var addn = (x) => x + n; print(addn(5)); return 0; }",
+        ("int main(){ int n=10; var addn = (x) -> x + n; print(addn(5)); return 0; }",
          "using System; class M { static void Main(){ int n=10; Func<long,long> addn = x => x + n; Console.WriteLine(addn(5)); } }", "lambda-capture"),
-        ("int main(){ double x=3.5; double y=2.0; System.Console.WriteLine(x+y); System.Console.WriteLine(10.0/4.0); return 0; }",
+        ("int main(){ double x=3.5; double y=2.0; print(x+y); print(10.0/4.0); return 0; }",
          "using System; class M { static void Main(){ double x=3.5,y=2.0; Console.WriteLine(x+y); Console.WriteLine(10.0/4.0); } }", "double-arith"),
     ];
     for (i, (jamo, cs, tag)) in cases.iter().enumerate() {

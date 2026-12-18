@@ -1079,3 +1079,35 @@ fn chamo_delegates_events_and_cimo_algorithms() {
         }
     }
 }
+
+/// Round-6 parity: komo coroutine builders (`runBlocking` / `launch` / `async` / `await` / `delay`,
+/// executed synchronously in the demo subset); jsomo prototype methods (`P.prototype.f = function`)
+/// and classes declared inside a function body.
+#[test]
+fn komo_coroutines_and_jsomo_prototypes() {
+    if let Some(l) = load("komo", "kt") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("runBlocking", "fun main() { runBlocking { println(42) } }", "42"),
+            ("launch", "fun main() { runBlocking { launch { println(42) } } }", "42"),
+            ("async-await", "fun main() = runBlocking { val x = async { 42 }; println(x.await()) }", "42"),
+            ("async-sum", "fun main() { runBlocking { val a = async { 20 }; val b = async { 22 }; println(a.await() + b.await()) } }", "42"),
+            ("delay", "fun main() { runBlocking { delay(100); println(42) } }", "42"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "komo {tag}");
+        }
+    }
+    if let Some(l) = load("jsomo", "js") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("prototype", "function main() { function P() {} P.prototype.f = function() { return 42; }; const p = new P(); console.log(p.f()); }", "42"),
+            ("class-in-fn", "function main() { class P { f() { return 42; } } const p = new P(); console.log(p.f()); }", "42"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("jsomo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jsomo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "jsomo {tag}");
+        }
+    }
+}

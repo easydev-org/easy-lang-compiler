@@ -313,11 +313,11 @@
         "object literals {a: 1} with field access; Array.reduce; String.includes; Math.pow; JSON.parse for flat objects",
         "destructuring declarations (array/object/rename/default/rest), destructuring params and for-of destructuring",
         "spread in array literals, object literals and call arguments",
-        "object literal methods with `this`, static class methods, array concat/indexOf/some/every/find, Promise.reject().catch() / then, async function + await (synchronous subset)"
+        "object literal methods with `this`, static class methods, array concat/indexOf/some/every/find, Promise.reject().catch() / then, async function + await (synchronous subset)",
+        "prototype methods (P.prototype.f = function() {...}) and classes declared inside functions"
       ],
       "unsupported": [
-        "real ESM module linking / circular imports",
-        "prototype manipulation"
+        "real ESM module linking / circular imports"
       ],
       "differential_tests": [
         "tests/diff_real_languages.rs::diff_javascript",
@@ -422,11 +422,10 @@
         "object expressions { val x = 42 }; class init blocks; companion object constants C.N",
         "with/apply/run inline scope blocks with bare receiver method calls",
         "operator overloading (plus, get via operator fun)",
-        "property get()/set() accessors with backing field; lateinit; try as an expression"
+        "property get()/set() accessors with backing field; lateinit; try as an expression",
+        "coroutine builders runBlocking/launch/async/coroutineScope with await and delay (synchronous subset)"
       ],
-      "unsupported": [
-        "coroutines/async"
-      ],
+      "unsupported": [],
       "differential_tests": [
         "tests/demo_syntax_diff.rs::komo_kotlin_syntax_vs_kotlinc_and_all_backends",
         "tests/diff_real_languages.rs::diff_kotlin"

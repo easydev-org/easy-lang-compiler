@@ -439,3 +439,32 @@ fn wasm_cimo_list_ops() {
     assert!(o.status.success(), "node wasm list: {}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(out_lines(&o).join(","), "42 42", "wasm list ops");
 }
+
+// ---------------------------------------------------------------------------------------------
+// BEAM marshalling: BEAM strings are codepoint lists; exported functions accept/return them
+// directly (string param, string concat, list length), and Erlang host code calls them.
+// ---------------------------------------------------------------------------------------------
+#[test]
+fn beam_string_and_list_marshalling() {
+    if !have("erl") { eprintln!("skip beam marshalling: erl missing"); return; }
+    let Some(l) = load("eramo", "erl") else { return; };
+    let src = "-module(d).\n-export([hi/1, greet/1, sum/1, main/0]).\nhi(S) -> \"hi \" ++ S.\ngreet(S) -> length(S).\nsum(L) -> lists:sum(L).\nmain() -> io:format(\"~s ~p\", [hi(\"bob\"), greet(\"abc\")]).";
+    let p = l.lower_ssa(src).expect("eramo lower");
+    let dir = tmpdir("beam_marshal");
+    let forms = easy_lang_frontends::compile_to_for_language(&l, &p, Output::Beam).expect("beam compile");
+    std::fs::write(format!("{dir}/forms.txt"), &forms).unwrap();
+    let script = format!(
+        "{{ok,T}}=file:read_file(\"{dir}/forms.txt\"),{{ok,Ts,_}}=erl_scan:string(binary_to_list(T)),\
+         {{ok,F}}=erl_parse:parse_term(Ts),{{ok,easyprog,B}}=compile:forms(F,[binary,return_errors]),\
+         {{module,easyprog}}=code:load_binary(easyprog,\"x\",B),\
+         io:format(\"~p|~p|~p|~p~n\",[easyprog:hi(\"bob\"), easyprog:greet(\"hello\"), easyprog:sum([10,20,12]), easyprog:main()]),halt()."
+    );
+    let o = std::process::Command::new("erl").args(["-noshell", "-eval", &script]).output().unwrap();
+    assert!(o.status.success(), "erl: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let text = String::from_utf8_lossy(&o.stdout);
+    let lines: Vec<String> = text.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && !l.starts_with("Erlang") && !l.starts_with("Eshell")).collect();
+    // hi -> "hi bob" ; greet -> 5 ; sum -> 42 ; main prints "hi bob" and "3" then returns 0
+    assert!(lines.iter().any(|l| l.starts_with("\"hi bob\"|5|42|")), "beam marshalling output: {lines:?}");
+    assert!(lines.iter().any(|l| l == "\"hi bob\""), "beam main output (string arg): {lines:?}");
+    assert!(lines.iter().any(|l| l == "3"), "beam main output (length): {lines:?}");
+}

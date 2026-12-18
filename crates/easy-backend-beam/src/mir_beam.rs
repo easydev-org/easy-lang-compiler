@@ -296,6 +296,32 @@ fn lower_inst(
         MInst::Call { dst, callee, args } => match callee {
             Callee::Direct(fi2) => {
                 let g = &p.funcs[*fi2 as usize];
+                // Host-facing list values: on BEAM a list passed in from Erlang is a real Erlang
+                // list (not an arena block). The rtlib's `__rt_list_sum` / `__rt_list_len` expect
+                // an arena block, so when the argument is an Erlang list, use the builtin directly.
+                if (g.name == "__rt_list_sum" || g.name == "__rt_list_len") && !args.is_empty() {
+                    let a0 = get(val, args[0]);
+                    let is_list = Form::CallRemote(String::from("erlang"), String::from("is_list"), alloc::vec![a0.clone()]);
+                    let builtin = if g.name == "__rt_list_sum" {
+                        Form::CallRemote(String::from("lists"), String::from("sum"), alloc::vec![a0.clone()])
+                    } else {
+                        Form::CallRemote(String::from("erlang"), String::from("length"), alloc::vec![a0.clone()])
+                    };
+                    // fallback to the arena-block path: build the state list as usual
+                    let mut elems = Vec::with_capacity(g.regs.len());
+                    for (k, _r) in g.regs.iter().enumerate() {
+                        if let Some(&a) = args.get(k) { elems.push(get(val, a)); } else { elems.push(Form::Integer(0)); }
+                    }
+                    let arena_call = Form::CallLocal(format!("f{}__b0", fi2), alloc::vec![Form::List(elems)]);
+                    let r = Form::Case(Box::new(is_list), alloc::vec![
+                        (Form::Atom(String::from("true")), alloc::vec![builtin]),
+                        (Form::Var(String::from("_")), alloc::vec![arena_call]),
+                    ]);
+                    let name = format!("__call_{}", dst.unwrap_or(0));
+                    body.push(Form::Match(Box::new(Form::Var(name.clone())), Box::new(r)));
+                    if let Some(d) = dst { val.insert(*d, Form::Var(name)); }
+                    return Ok(());
+                }
                 // our functions take the full state list; callee expects fN__b0/1 with a state list.
                 let mut elems = Vec::with_capacity(g.regs.len());
                 for (k, r) in g.regs.iter().enumerate() {
@@ -332,9 +358,9 @@ fn lower_inst(
                 }
             }
             Callee::Runtime(Rt::Alloc) => {
-                // ARENA bump allocator in the process dictionary: 'arenaTop' (word index) and
-                // 'arena' (map word-index -> value). Result is a byte offset (word index << 2),
-                // matching the Gep scale (4) convention: addr >> 2 indexes a word.
+                // ARENA bump allocator in the process dictionary: 'arenaTop' (byte address) and
+                // 'arena' (map word-index (addr div 8) -> value). Result is the byte address of
+                // the block, matching MIR's 8-byte word convention (Gep scale 8).
                 let size = get(val, args[0]);
                 let top = Form::CallRemote(String::from("erlang"), String::from("get"),
                     alloc::vec![Form::Atom(String::from("'arenaTop'"))]);
@@ -344,15 +370,14 @@ fn lower_inst(
                 ]);
                 let name = format!("__alloc_{}", dst.unwrap_or(0));
                 body.push(Form::Match(Box::new(Form::Var(name.clone())), Box::new(topn)));
-                // arenaTop = top + (size >> 2)
-                let words = Form::BinOp(String::from("div"), Box::new(size), Box::new(Form::Integer(4)));
-                let ntop = Form::BinOp(String::from("+"), Box::new(Form::Var(name.clone())), Box::new(words));
+                // arenaTop = top + size (bytes), 8-byte aligned
+                let plus7 = Form::BinOp(String::from("+"), Box::new(size), Box::new(Form::Integer(7)));
+                let aligned = Form::BinOp(String::from("band"), Box::new(plus7), Box::new(Form::Integer(-8)));
+                let ntop = Form::BinOp(String::from("+"), Box::new(Form::Var(name.clone())), Box::new(aligned));
                 body.push(Form::CallRemote(String::from("erlang"), String::from("put"),
                     alloc::vec![Form::Atom(String::from("'arenaTop'")), ntop]));
                 if let Some(d) = dst {
-                    // return byte offset = word index * 4
-                    let off = Form::BinOp(String::from("*"), Box::new(Form::Var(name)), Box::new(Form::Integer(4)));
-                    val.insert(*d, off);
+                    val.insert(*d, Form::Var(name));
                 }
             }
             Callee::Runtime(Rt::SpawnArgs) => {
@@ -479,13 +504,19 @@ fn lower_inst(
                 if let Some(d) = dst { val.insert(*d, r); }
             }
             Callee::Runtime(Rt::IntToStr) => {
+                // On BEAM a "string handle" IS the char list, so an operand that is already a
+                // list (e.g. a string-typed parameter) passes through unchanged.
                 let e = get(val, args[0]);
-                let r = Form::CallRemote(String::from("integer_to_list"), String::from("integer_to_list"), alloc::vec![e]);
+                let is_int = Form::CallRemote(String::from("erlang"), String::from("is_integer"), alloc::vec![e.clone()]);
+                let r = Form::Case(Box::new(is_int), alloc::vec![
+                    (Form::Atom(String::from("true")), alloc::vec![Form::CallRemote(String::from("erlang"), String::from("integer_to_list"), alloc::vec![e.clone()])]),
+                    (Form::Var(String::from("_")), alloc::vec![e.clone()]),
+                ]);
                 if let Some(d) = dst { val.insert(*d, r); }
             }
             Callee::Runtime(Rt::StrToInt) => {
                 let e = get(val, args[0]);
-                let r = Form::CallRemote(String::from("list_to_integer"), String::from("list_to_integer"), alloc::vec![e]);
+                let r = Form::CallRemote(String::from("erlang"), String::from("list_to_integer"), alloc::vec![e]);
                 if let Some(d) = dst { val.insert(*d, r); }
             }
             Callee::Runtime(Rt::Raise) => {
@@ -580,6 +611,62 @@ fn lower_inst(
                 ]);
                 if let Some(d) = dst { val.insert(*d, r); }
             }
+            // Numeric key equality / comparison (wasm-like BEAM values are numbers or lists):
+            // word equality for numbers, structural equality for lists/strings when they are
+            // BEAM lists. `KeyEq` uses Erlang's `==` (which compares lists structurally).
+            Callee::Runtime(Rt::KeyEq) => {
+                let a = get(val, args[0]);
+                let b = get(val, args[1]);
+                let cmp = Form::BinOp(String::from("=="), Box::new(a), Box::new(b));
+                let r = Form::Case(Box::new(cmp), alloc::vec![
+                    (Form::Atom(String::from("true")), alloc::vec![Form::Integer(1)]),
+                    (Form::Var(String::from("_")), alloc::vec![Form::Integer(0)]),
+                ]);
+                if let Some(d) = dst { val.insert(*d, r); }
+            }
+            Callee::Runtime(Rt::KeyCmp) => {
+                let a = get(val, args[0]);
+                let b = get(val, args[1]);
+                // -1 if a < b, 1 if a > b, else 0 (works for numbers and lists/strings).
+                let r = Form::Case(Box::new(Form::BinOp(String::from("<"), Box::new(a.clone()), Box::new(b.clone()))), alloc::vec![
+                    (Form::Atom(String::from("true")), alloc::vec![Form::Integer(-1)]),
+                    (Form::Var(String::from("_")), alloc::vec![
+                        Form::Case(Box::new(Form::BinOp(String::from(">"), Box::new(a), Box::new(b))), alloc::vec![
+                            (Form::Atom(String::from("true")), alloc::vec![Form::Integer(1)]),
+                            (Form::Var(String::from("_")), alloc::vec![Form::Integer(0)]),
+                        ])
+                    ]),
+                ]);
+                if let Some(d) = dst { val.insert(*d, r); }
+            }
+            // Dynamic length: BEAM strings are lists of codepoints and our lists are lists too,
+            // so `length/1` works for both; integers fall back to 0.
+            Callee::Runtime(Rt::LenDyn) => {
+                let a = get(val, args[0]);
+                let is_list = Form::CallRemote(String::from("erlang"), String::from("is_list"), alloc::vec![a.clone()]);
+                let r = Form::Case(Box::new(is_list), alloc::vec![
+                    (Form::Atom(String::from("true")), alloc::vec![Form::CallRemote(String::from("erlang"), String::from("length"), alloc::vec![a.clone()])]),
+                    (Form::Var(String::from("_")), alloc::vec![Form::Integer(0)]),
+                ]);
+                if let Some(d) = dst { val.insert(*d, r); }
+            }
+            // ValToStr: strings are already lists of chars; numbers become their decimal char list.
+            // (Emits a `case` on the expression position; the form must be a valid expression.)
+            Callee::Runtime(Rt::ValToStr) => {
+                let a = get(val, args[0]);
+                let is_int = Form::CallRemote(String::from("erlang"), String::from("is_integer"), alloc::vec![a.clone()]);
+                let r = Form::Case(Box::new(is_int), alloc::vec![
+                    (Form::Atom(String::from("true")), alloc::vec![Form::CallRemote(String::from("erlang"), String::from("integer_to_list"), alloc::vec![a.clone()])]),
+                    (Form::Var(String::from("_")), alloc::vec![a.clone()]),
+                ]);
+                if let Some(d) = dst { val.insert(*d, r); }
+            }
+            // List length: BEAM lists (and strings, which are lists of chars).
+            Callee::Runtime(Rt::ListLen) => {
+                let a = get(val, args[0]);
+                let r = Form::CallRemote(String::from("erlang"), String::from("length"), alloc::vec![a]);
+                if let Some(d) = dst { val.insert(*d, r); }
+            }
             Callee::Runtime(Rt::Syscall) | Callee::Runtime(Rt::Atomic) => {
                 if let Some(d) = dst { val.insert(*d, Form::Integer(0)); }
             }
@@ -621,7 +708,7 @@ fn lower_inst(
         MInst::Load { dst, ty, addr } => {
             // word index = addr >> 2; arena map get(word, 0)
             let a = get(val, *addr);
-            let word = Form::BinOp(String::from("div"), Box::new(a), Box::new(Form::Integer(4)));
+            let word = Form::BinOp(String::from("div"), Box::new(a), Box::new(Form::Integer(8)));
             let map = Form::CallRemote(String::from("erlang"), String::from("get"),
                 alloc::vec![Form::Atom(String::from("'arena'"))]);
             let v = Form::CallRemote(String::from("maps"), String::from("get"),
@@ -632,7 +719,7 @@ fn lower_inst(
         MInst::Store { ty: _, addr, val: v } => {
             let a = get(val, *addr);
             let vv = get(val, *v);
-            let word = Form::BinOp(String::from("div"), Box::new(a), Box::new(Form::Integer(4)));
+            let word = Form::BinOp(String::from("div"), Box::new(a), Box::new(Form::Integer(8)));
             let map = Form::CallRemote(String::from("erlang"), String::from("get"),
                 alloc::vec![Form::Atom(String::from("'arena'"))]);
             let nm = Form::CallRemote(String::from("maps"), String::from("put"),
@@ -657,13 +744,13 @@ fn lower_inst(
             //   maps:get(W0+2, Arena) = ncaps
             //   caps live at words W0+4, W0+6, ... (8-byte words = 2 arena indices)
             let ch = get(val, *clo);
-            let w0 = Form::BinOp(String::from("div"), Box::new(ch.clone()), Box::new(Form::Integer(4)));
+            let w0 = Form::BinOp(String::from("div"), Box::new(ch.clone()), Box::new(Form::Integer(8)));
             let arena = Form::CallRemote(String::from("erlang"), String::from("get"),
                 alloc::vec![Form::Atom(String::from("'arena'"))]);
             let code = Form::CallRemote(String::from("maps"), String::from("get"),
                 alloc::vec![w0.clone(), arena.clone(), Form::Integer(0)]);
             let ncaps = Form::CallRemote(String::from("maps"), String::from("get"),
-                alloc::vec![Form::BinOp(String::from("+"), Box::new(w0.clone()), Box::new(Form::Integer(2))), arena.clone(), Form::Integer(0)]);
+                alloc::vec![Form::BinOp(String::from("+"), Box::new(w0.clone()), Box::new(Form::Integer(1))), arena.clone(), Form::Integer(0)]);
             let caps = Form::CallLocal(String::from("closure_caps"),
                 alloc::vec![Form::Integer(0), ncaps, w0.clone(), arena.clone()]);
             let mut elems: Vec<Form> = Vec::new();
@@ -772,9 +859,7 @@ fn beam_closure_caps_helper() -> BeamFun {
     };
     let idx = Form::BinOp(String::from("+"),
         Box::new(Form::Var(String::from("W0"))),
-        Box::new(Form::BinOp(String::from("*"),
-            Box::new(Form::BinOp(String::from("+"), Box::new(Form::Var(String::from("I"))), Box::new(Form::Integer(2)))),
-            Box::new(Form::Integer(2)))));
+        Box::new(Form::BinOp(String::from("+"), Box::new(Form::Var(String::from("I"))), Box::new(Form::Integer(2)))));
     let v = Form::CallRemote(String::from("maps"), String::from("get"),
         alloc::vec![idx, Form::Var(String::from("Arena")), Form::Integer(0)]);
     let rest = Form::CallLocal(String::from("closure_caps"), alloc::vec![

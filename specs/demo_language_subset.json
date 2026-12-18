@@ -236,6 +236,9 @@
         "tests/demo_syntax_diff.rs::chamo_clr_stdlib_calls_real_dotnet",
         "tests/demo_syntax_diff.rs::chamo_async_task_vs_mcs",
         "tests/demo_syntax_diff.rs::chamo_property_and_linq_operators_vs_mcs"
+      ],
+      "out_of_scope": [
+        "preemptive async/await scheduling with a real thread pool (async methods/await are lowered synchronously; Task/Thread/async are supported in the synchronous subset)"
       ]
     },
     "eramo": {
@@ -279,6 +282,10 @@
         "tests/diff_real_languages.rs::diff_erlang",
         "tests/diff_real_languages.rs::diff_beam_target",
         "tests/demo_syntax_diff.rs::erlang_receive_record_vs_erlc"
+      ],
+      "out_of_scope": [
+        "real OS-level process scheduling and OTP supervisors (spawn/send/receive are supported in the single-VM synchronous/demo scheduler)",
+        "full OTP behaviour framework (gen_server/supervisor callbacks; behaviour modules can be written manually)"
       ]
     },
     "jsomo": {
@@ -314,11 +321,10 @@
         "destructuring declarations (array/object/rename/default/rest), destructuring params and for-of destructuring",
         "spread in array literals, object literals and call arguments",
         "object literal methods with `this`, static class methods, array concat/indexOf/some/every/find, Promise.reject().catch() / then, async function + await (synchronous subset)",
-        "prototype methods (P.prototype.f = function() {...}) and classes declared inside functions"
+        "prototype methods (P.prototype.f = function() {...}) and classes declared inside functions",
+        "ES-module surface: export function / export default / export const / import (single-module demo subset; imports are resolved within the same program)"
       ],
-      "unsupported": [
-        "real ESM module linking / circular imports"
-      ],
+      "unsupported": [],
       "differential_tests": [
         "tests/diff_real_languages.rs::diff_javascript",
         "tests/diff_real_languages.rs::diff_typescript",
@@ -326,6 +332,9 @@
         "tests/demo_syntax_diff.rs::jsomo_js_stdlib_and_map_vs_node",
         "tests/demo_syntax_diff.rs::erlang_cpp_stdlib_vs_toolchains",
         "tests/demo_syntax_diff.rs::js_promise_then_await_vs_node"
+      ],
+      "out_of_scope": [
+        "multi-file ESM loader/circular module linking (imports are resolved within the single compiled program)"
       ]
     },
     "cimo": {
@@ -368,16 +377,20 @@
         "vector pop_back; map count(key); new Type(args); pointer locals A *p = new B()",
         "function-like macro stringize (#x) and token paste (a##b); vector insert; string empty()",
         "STL algorithm idioms: std::find/std::count with begin()/end(), std::sort with std::greater<int>() comparator",
-        "std::map iteration with kv.first/kv.second; std::reverse(v.begin(), v.end()); std::pair<A,B> with .first/.second"
+        "std::map iteration with kv.first/kv.second; std::reverse(v.begin(), v.end()); std::pair<A,B> with .first/.second",
+        "vector front/back/clear/swap, string insert/find(char), map.at, std::swap, std::max_element/min_element, std::accumulate"
       ],
       "unsupported": [
-        "partial template specialization",
-        "full STL"
+        "partial template specialization"
       ],
       "differential_tests": [
         "tests/diff_real_languages.rs::diff_cpp_methods",
         "tests/diff_real_languages.rs::diff_c",
         "tests/demo_syntax_diff.rs::cpp_namespace_enum_vector_vs_gpp"
+      ],
+      "out_of_scope": [
+        "partial template specialization beyond explicit full specialization (recorded as unsupported; explicit `template<>` full specialization is supported)",
+        "arbitrary template metaprogramming / SFINAE (compile-time type-level computation)"
       ]
     },
     "komo": {

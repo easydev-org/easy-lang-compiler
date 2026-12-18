@@ -1129,3 +1129,42 @@ fn cimo_stl_map_iteration_reverse_pair() {
         }
     }
 }
+
+/// Round-8 parity: remaining common STL surface for cimo (vector front/back/clear/swap, string
+/// insert/find(char), map.at, std::swap, std::max_element/min_element, std::accumulate) and jsomo
+/// ES-module surface (`export function` / `export default` / `export const` / `import`).
+#[test]
+fn cimo_stl_containers_algorithms_and_jsomo_esm_surface() {
+    if let Some(l) = load("cimo", "ci") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("vector-front-back", "#include <vector>\n#include <iostream>\nint main() { std::vector<int> v = {1,2,3}; std::cout << v.front() << std::endl; std::cout << v.back() << std::endl; return 0; }", "1\n3"),
+            ("vector-clear", "#include <vector>\n#include <iostream>\nint main() { std::vector<int> v = {1,2,3}; v.clear(); std::cout << v.size() << std::endl; return 0; }", "0"),
+            ("vector-swap", "#include <vector>\n#include <iostream>\nint main() { std::vector<int> a = {1}; std::vector<int> b = {2,3}; a.swap(b); std::cout << a.size() << std::endl; return 0; }", "2"),
+            ("max-element", "#include <vector>\n#include <algorithm>\n#include <iostream>\nint main() { std::vector<int> v = {1,3,2}; auto it = std::max_element(v.begin(), v.end()); std::cout << *it << std::endl; return 0; }", "3"),
+            ("min-element", "#include <vector>\n#include <algorithm>\n#include <iostream>\nint main() { std::vector<int> v = {3,1,2}; std::cout << *std::min_element(v.begin(), v.end()) << std::endl; return 0; }", "1"),
+            ("std-swap", "#include <iostream>\n#include <algorithm>\nint main() { int a = 1; int b = 2; std::swap(a, b); std::cout << a << std::endl; return 0; }", "2"),
+            ("accumulate", "#include <vector>\n#include <numeric>\n#include <iostream>\nint main() { std::vector<int> v = {1,2,3}; std::cout << std::accumulate(v.begin(), v.end(), 0) << std::endl; return 0; }", "6"),
+            ("string-insert", "#include <string>\n#include <iostream>\nint main() { std::string s = \"ac\"; s.insert(1, \"b\"); std::cout << s << std::endl; return 0; }", "abc"),
+            ("string-find-char", "#include <string>\n#include <iostream>\nint main() { std::string s = \"hello\"; std::cout << s.find('l') << std::endl; return 0; }", "2"),
+            ("map-at", "#include <map>\n#include <iostream>\nint main() { std::map<int,int> m; m[1] = 10; std::cout << m.at(1) << std::endl; return 0; }", "10"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "cimo {tag}");
+        }
+    }
+    if let Some(l) = load("jsomo", "js") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("esm-export-fn", "export function add(a, b) { return a + b; }\nfunction main() { console.log(add(20, 22)); }", "42"),
+            ("esm-export-default", "export default function add(a, b) { return a + b; }\nfunction main() { console.log(add(20, 22)); }", "42"),
+            ("esm-export-const", "export const N = 42;\nfunction main() { console.log(N); }", "42"),
+            ("esm-import", "import { add } from './m.js';\nimport d from './d.js';\nfunction add(a, b) { return a + b; }\nfunction main() { console.log(add(20, 22)); }", "42"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("jsomo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jsomo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "jsomo {tag}");
+        }
+    }
+}

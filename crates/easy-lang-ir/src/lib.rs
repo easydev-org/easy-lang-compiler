@@ -580,6 +580,11 @@ pub struct Func {
     pub blocks: Vec<Block>,
     /// Static type of every register (indexed by `Reg`); length == number of registers.
     pub types: Vec<Ty>,
+    /// True when the source declared this function as an exported entry of the native module
+    /// (`export fn` / `export` modifier). Backends expose exported functions under their source
+    /// name using the target's foreign ABI; the language-level `main` entry is unaffected.
+    #[serde(default)]
+    pub is_export: bool,
 }
 
 impl Func {
@@ -598,6 +603,11 @@ pub struct Program {
     /// need precise roots. `serde(default)` keeps older encodings (field absent) decodable.
     #[serde(default)]
     pub safe_points: alloc::collections::BTreeMap<u16, Vec<SafePoint>>,
+    /// Names of functions explicitly exported to foreign callers (`export fn f` => `"f"`). The
+    /// function index is resolved by name at the point a backend emits its export table. Empty
+    /// means only the default `main` entry is exposed.
+    #[serde(default)]
+    pub exports: Vec<String>,
 }
 
 /// A precise-GC safepoint: `(block, inst)` where a collection may start, plus the live reference
@@ -680,6 +690,7 @@ impl Program {
 
 pub struct FnBuilder {
     name: String,
+    is_export: bool,
     types: Vec<Ty>,
     blocks: Vec<Block>,
     /// Current block being filled.
@@ -705,6 +716,8 @@ pub struct FnBuilder {
 
 impl FnBuilder {
     /// Start a function. `params` are the entry block's parameters (the function args).
+    /// Mark this function as exported to foreign callers.
+    pub fn set_export(&mut self, yes: bool) -> &mut Self { self.is_export = yes; self }
     pub fn new(name: &str, params: &[(&str, Ty)]) -> Self {
         let mut types = Vec::new();
         let mut pregs = Vec::new();
@@ -716,7 +729,7 @@ impl FnBuilder {
             env.insert(String::from(*pname), r);
         }
         let blocks = alloc::vec![Block { params: pregs, insts: Vec::new(), term: Term::Halt }];
-        FnBuilder { name: String::from(name), types, blocks, cur: 0, env, terminated: false, loops: Vec::new(), tries: Vec::new(), gens: alloc::collections::BTreeSet::new(), subtypes: BTreeMap::new(), pending_checks: Vec::new() }
+        FnBuilder { name: String::from(name), is_export: false, types, blocks, cur: 0, env, terminated: false, loops: Vec::new(), tries: Vec::new(), gens: alloc::collections::BTreeSet::new(), subtypes: BTreeMap::new(), pending_checks: Vec::new() }
     }
 
     fn fresh(&mut self, ty: Ty) -> Reg {
@@ -2187,7 +2200,7 @@ impl FnBuilder {
             // fell through: return unit (`Halt`)
             self.blocks[self.cur as usize].term = Term::Halt;
         }
-        Func { name: self.name, blocks: self.blocks, types: self.types }
+        Func { name: self.name, blocks: self.blocks, types: self.types, is_export: self.is_export }
     }
 }
 
@@ -2195,16 +2208,24 @@ impl FnBuilder {
 pub struct ProgramBuilder {
     funcs: Vec<Func>,
     pending_safe_points: alloc::collections::BTreeMap<u16, Vec<SafePoint>>,
+    exports: Vec<String>,
 }
 
 impl ProgramBuilder {
     pub fn new() -> Self {
-        ProgramBuilder { funcs: Vec::new(), pending_safe_points: alloc::collections::BTreeMap::new() }
+        ProgramBuilder { funcs: Vec::new(), pending_safe_points: alloc::collections::BTreeMap::new(), exports: Vec::new() }
     }
     pub fn add(&mut self, f: Func) -> u16 {
         let i = self.funcs.len() as u16;
+        if f.is_export && !self.exports.contains(&f.name) { self.exports.push(f.name.clone()); }
         self.funcs.push(f);
         i
+    }
+    /// Explicitly mark a function (by its index in the builder) as exported under `name`.
+    pub fn export(&mut self, fi: u16, name: &str) -> &mut Self {
+        if !self.exports.iter().any(|e| e == name) { self.exports.push(String::from(name)); }
+        if let Some(f) = self.funcs.get_mut(fi as usize) { f.is_export = true; if f.name.is_empty() { f.name = String::from(name); } }
+        self
     }
     /// Reorder so `main` (or 0) is func 0 and remap call targets.
     /// Attach precise-GC safepoints for function `fi` (no-op for languages that do not use them).
@@ -2254,7 +2275,7 @@ impl ProgramBuilder {
             self.pending_safe_points = sp;
             self.funcs = reordered;
         }
-        Ok(Program { funcs: self.funcs, safe_points: self.pending_safe_points })
+        Ok(Program { funcs: self.funcs, safe_points: self.pending_safe_points, exports: self.exports })
     }
 }
 

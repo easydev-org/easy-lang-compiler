@@ -707,4 +707,9 @@ pub struct MProgram {
     pub funcs: Vec<MFunc>,
     /// Index of the program entry function (usually 0).
     pub entry: FuncId,
+    /// Exported entry points `(source_name, function index)` exposed to foreign callers by a
+    /// target backend's ABI. Purely descriptive metadata: no instruction references it, so MIR
+    /// stays target-agnostic. Empty means only the default entry is exposed.
+    #[serde(default)]
+    pub exports: Vec<(String, FuncId)>,
 }

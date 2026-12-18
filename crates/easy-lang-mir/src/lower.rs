@@ -95,7 +95,17 @@ fn lower_program_inner(p: &hir::Program, link: bool) -> Result<MProgram, String>
         funcs.push(mf);
     }
     let entry = p.funcs.iter().position(|f| f.name == "main").unwrap_or(0) as FuncId;
-    let mut prog = MProgram { globals, funcs, entry };
+    // Export table: source-level `export fn` markers become `(name, index)` entries. `main` is
+    // always the default entry; exports are additional foreign-callable functions.
+    let mut exports: Vec<(String, FuncId)> = Vec::new();
+    for (i, f) in p.funcs.iter().enumerate() {
+        if f.is_export || p.exports.iter().any(|n| n == &f.name) {
+            let name = p.exports.iter().find(|n| **n == f.name).cloned().unwrap_or_else(|| f.name.clone());
+            exports.push((name, i as FuncId));
+        }
+    }
+    let mut prog = MProgram { globals, funcs, entry, exports };
+    let _ = &mut prog;
     if link {
         // Resolve portable foreign symbols (`std/…`) to their runtime ops, then link the MIR-written
         // runtime library (lists/dicts) into the program when used.

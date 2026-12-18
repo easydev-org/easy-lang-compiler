@@ -217,6 +217,7 @@
         "async Task<T> methods + .Result",
         "properties get/set (basic)",
         "properties get/set (Type Name { get {} set {} })",
+        "String.Format / StringBuilder / Dictionary methods / Array.Sort (hosted ext/clr calls to real .NET on CLR)",
         "LINQ operator methods Where/Select (+ Sum) on collections"
       ],
       "unsupported": [
@@ -228,6 +229,7 @@
         "tests/diff_real_languages.rs::diff_csharp",
         "tests/diff_real_languages.rs::diff_clr_target",
         "tests/demo_syntax_diff.rs::chamo_linq_query_vs_mcs",
+        "tests/demo_syntax_diff.rs::chamo_clr_stdlib_calls_real_dotnet",
         "tests/demo_syntax_diff.rs::chamo_async_task_vs_mcs",
         "tests/demo_syntax_diff.rs::chamo_property_and_linq_operators_vs_mcs"
       ]

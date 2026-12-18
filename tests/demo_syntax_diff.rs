@@ -330,3 +330,50 @@ fn jamo_jvm_stdlib_calls_real_jdk() {
         assert_eq!(interp, theirs, "{tag}: interpreter output != javac+java");
     }
 }
+
+
+/// chamo's C# standard-library types must be REAL .NET calls on the CLR target: the generated
+/// IL has to reference `System.Text.StringBuilder`, `System.Collections.Generic.Dictionary` and
+/// `System.String::Format`, and running it on real `ilasm + mono` must match `mcs + mono`.
+#[test]
+fn chamo_clr_stdlib_calls_real_dotnet() {
+    if !have("ilasm") || !have("mono") || !have("mcs") { eprintln!("skip: no CLR toolchain"); return; }
+    let Some(l) = load("chamo", "cs") else { return; };
+    let cases: &[(&str, &str, &str, &str)] = &[
+        ("String.Format",
+         "using System; class P { static void Main() { System.Console.WriteLine(String.Format(\"{0}={1}\", \"x\", 42)); } }",
+         "using System; class P { static void Main() { System.Console.WriteLine(String.Format(\"{0}={1}\", \"x\", 42)); } }",
+         "::Format(string, object"),
+        ("StringBuilder",
+         "using System; using System.Text; class P { static void Main() { var sb = new StringBuilder(); sb.Append(\"ab\"); sb.Append(42); System.Console.WriteLine(sb.ToString()); } }",
+         "using System; using System.Text; class P { static void Main() { var sb = new StringBuilder(); sb.Append(\"ab\"); sb.Append(42); System.Console.WriteLine(sb.ToString()); } }",
+         "System.Text.StringBuilder"),
+        ("Dictionary",
+         "using System; using System.Collections.Generic; class P { static void Main() { var d = new Dictionary<string,int>(); d[\"a\"] = 41; d[\"b\"] = 1; System.Console.WriteLine(d[\"a\"] + d[\"b\"]); } }",
+         "using System; using System.Collections.Generic; class P { static void Main() { var d = new Dictionary<string,int>(); d[\"a\"] = 41; d[\"b\"] = 1; System.Console.WriteLine(d[\"a\"] + d[\"b\"]); } }",
+         "System.Collections.Generic.Dictionary"),
+    ];
+    for (tag, ours, real, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("{tag} lower: {e}"));
+        let il_bytes = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Clr)
+            .unwrap_or_else(|e| panic!("{tag} clr compile: {e}"));
+        let il = String::from_utf8_lossy(&il_bytes).to_string();
+        assert!(il.contains(expect), "{tag}: IL must call real .NET `{expect}`");
+        let dir = tmpdir("chamo_std");
+        std::fs::write(format!("{dir}/EasyProgram.il"), &il_bytes).unwrap();
+        let c = std::process::Command::new("ilasm").arg(format!("/output:{dir}/EasyProgram.exe")).arg(format!("{dir}/EasyProgram.il")).output().unwrap();
+        assert!(c.status.success(), "{tag}: ilasm failed: {}", String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("mono").arg(format!("{dir}/EasyProgram.exe")).output().unwrap();
+        let mine = norm(&String::from_utf8_lossy(&o.stdout));
+        // reference via mcs + mono
+        let cf = format!("{dir}/P.cs");
+        std::fs::write(&cf, real).unwrap();
+        let c2 = std::process::Command::new("mcs").arg(format!("-out:{dir}/P.exe")).arg(&cf).output().unwrap();
+        assert!(c2.status.success(), "{tag}: mcs failed: {}", String::from_utf8_lossy(&c2.stderr));
+        let o2 = std::process::Command::new("mono").arg(format!("{dir}/P.exe")).output().unwrap();
+        let theirs = norm(&String::from_utf8_lossy(&o2.stdout));
+        assert_eq!(mine, theirs, "{tag}: our CLR output != mcs+mono");
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("{tag} interp: {e}"));
+        assert_eq!(interp, theirs, "{tag}: interpreter output != mcs+mono");
+    }
+}

@@ -14,6 +14,9 @@ use easy_lang_clr_ir::{CilOp, ClrAssembly, ClrMethod};
 use easy_lang_mir::ir::*;
 
 const ASSEMBLY: &str = "EasyProgram";
+/// Tag bit marking an object handle (index into the static `objtab` array); distinct from string
+/// table handles [0, 1024) and small integers.
+const HOST_OBJ_TAG: i64 = 0x4000_0000_0000_0000;
 
 /// Compile a MIR program to CIL `.il` text (UTF-8 bytes).
 pub fn compile_clr(p: &MProgram) -> Result<Vec<u8>, String> {
@@ -65,13 +68,66 @@ fn clr_abi_type(t: &str) -> Result<String, String> {
         "bool" | "boolean" => String::from("bool"),
         other if other.is_empty() => return Err(String::from("mir-clr: empty foreign type")),
         other => {
-            if other.contains('.') || other.contains('[') || other == "object" {
+            if other.contains('.') || other.contains('[') || other == "object" || other == "!0" || other == "!1" || other.starts_with("class ") {
                 String::from(other)
             } else {
                 return Err(format!("mir-clr: unknown foreign type `{}`", other));
             }
         }
     })
+}
+
+/// Parse an `ext/clr/...` symbol into `(form, owner, method, args, ret)` where `form` is a
+/// language-level call shape: `new`, `type-method`, `obj-method`, `iface-method`, `field`,
+/// plus value adapters (`box`, `unbox`, `box-str`, `unbox-str`, `list-from-obj`).
+/// `owner` is a CLR type name (e.g. `[mscorlib]System.Text.StringBuilder`), `method` the member.
+fn parse_clr_symbol(name: &str) -> Option<(String, String, String, Vec<String>, String)> {
+    let rest = name.strip_prefix("ext/clr/")?;
+    // value adapters: `ext/clr/unbox(i64)i64`
+    for f in ["box", "unbox", "box-str", "box-int", "unbox-str", "list-from-obj"] {
+        if let Some(tail) = rest.strip_prefix(f) {
+            if tail.starts_with('(') {
+                return Some((String::from(f), String::new(), String::new(), Vec::new(), String::new()));
+            }
+        }
+    }
+    let (form, body) = match rest.split_once('/') {
+        Some((f, b)) if matches!(f, "new" | "type-method" | "obj-method" | "iface-method" | "field") => (f.to_string(), b),
+        _ => (String::from("static"), rest),
+    };
+    if form == "new" {
+        // `new/<Owner>(args)ret` — owner may contain `::`? no, just a type name
+        let lp = body.find('(')?;
+        let owner = body[..lp].to_string();
+        let desc = &body[lp..];
+        let rp = desc.find(')')?;
+        let mut args = Vec::new();
+        let inside = &desc[1..rp];
+        if !inside.trim().is_empty() {
+            for a in inside.split(',') { args.push(clr_abi_type(a).ok()?); }
+        }
+        let ret = clr_abi_type(&desc[rp + 1..]).ok()?;
+        return Some((form, owner, String::from(".ctor"), args, ret));
+    }
+    let lp = body.find('(')?;
+    let head = &body[..lp];
+    let desc = &body[lp..];
+    let rp = desc.find(')')?;
+    let mut args = Vec::new();
+    let inside = &desc[1..rp];
+    if !inside.trim().is_empty() {
+        for a in inside.split(',') { args.push(clr_abi_type(a).ok()?); }
+    }
+    let ret = clr_abi_type(&desc[rp + 1..]).ok()?;
+    // legacy `Owner::Method` and new `Owner/Method` both accepted
+    let (owner, method) = if let Some((o, m)) = head.rsplit_once('/') {
+        (o.to_string(), m.to_string())
+    } else if let Some((o, m)) = head.rsplit_once("::") {
+        (o.to_string(), m.to_string())
+    } else {
+        return None;
+    };
+    Some((form, owner, method, args, ret))
 }
 
 /// Parse a CLR foreign symbol `ext/clr/TYPE::METHOD(argtypes)ret` into (type, method, args, ret).
@@ -136,7 +192,9 @@ fn lower_program(p: &MProgram) -> Result<ClrAssembly, String> {
     let uses_mem = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
         MInst::Load { .. } | MInst::Store { .. } | MInst::Gep { .. }
         | MInst::Call { callee: Callee::Runtime(Rt::Alloc), .. }))));
-    let uses_str = !p.globals.is_empty() || p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
+    let uses_ext = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
+        i, MInst::Call { callee: Callee::Foreign(n), .. } if n.starts_with("ext/clr/")))));
+    let uses_str = uses_ext || !p.globals.is_empty() || p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
         i, MInst::Call { callee: Callee::Runtime(Rt::StrConcat | Rt::StrLenBytes | Rt::StrCharCount | Rt::StrSlice | Rt::StrEq | Rt::StrToInt | Rt::IntToStr | Rt::PrintStr | Rt::LenDyn | Rt::KeyEq | Rt::KeyCmp), .. }))));
     let mut static_fields: Vec<(String, String)> = Vec::new();
     let mut cc: Vec<CilOp> = Vec::new();
@@ -198,6 +256,16 @@ fn lower_program(p: &MProgram) -> Result<ClrAssembly, String> {
         let nf = p.fields.len().max(1) as i64;
         methods.push(record_helper_hostrec(nf));
         methods.push(record_helper_hostrec_new(nf));
+    }
+    if uses_ext {
+        static_fields.push((String::from("objtab"), String::from("object[]")));
+        static_fields.push((String::from("objtabN"), String::from("int64")));
+        cc.push(CilOp::LdcI8(65536)); cc.push(CilOp::ConvI4);
+        cc.push(CilOp::Newarr(String::from("object")));
+        cc.push(CilOp::Stsfld(String::from("object[] EasyProgram::objtab")));
+        cc.push(CilOp::LdcI8(1));
+        cc.push(CilOp::Stsfld(String::from("int64 EasyProgram::objtabN")));
+        methods.extend(clr_ext_helpers());
     }
     if uses_str {
         // helper methods operating on the string table (signatures use int64 handles)
@@ -348,6 +416,7 @@ fn lower_func(p: &MProgram, f: &MFunc, fi: usize) -> Result<ClrMethod, String> {
         locals.push((format!("S{}", k), String::from("int64")));
     }
     locals.push((String::from("TMPH"), String::from("int64")));
+    locals.push((String::from("EXTV"), String::from("int64")));
     locals.push((String::from("CLOCLOP"), String::from("int64")));
     locals.push((String::from("CLOARR"), String::from("int64[]")));
     let _ = total_regs;
@@ -1169,6 +1238,12 @@ fn lower_inst(
                 if let Some(d) = dst { store_handle(code, *d, lname, w); } else { code.push(CilOp::Pop); }
             }
             Callee::Foreign(name) if name.starts_with("ext/clr/") => {
+                if let Some((form, owner, meth, fargs, fret)) = parse_clr_symbol(name) {
+                    if matches!(form.as_str(), "box" | "unbox" | "box-str" | "box-int" | "unbox-str" | "list-from-obj") {
+                        return lower_clr_ext_adapter(&form, name, code, dst, args, lname, w);
+                    }
+                    return lower_clr_ext(&form, &owner, &meth, &fargs, &fret, code, dst, args, lname, w, fresh);
+                }
                 let (ty, meth, fargs, fret) = parse_clr_foreign(name)?;
                 if fargs.len() != args.len() {
                     return Err(format!("mir-clr: ext/clr `{}` expects {} args, got {}", name, fargs.len(), args.len()));
@@ -1243,6 +1318,143 @@ fn clr_reserved_word(name: &str) -> bool {
         | "new" | "sizeof" | "initobj" | "readonly" | "volatile" | "constrained" | "unaligned"
         | "tail" | "cpobj" | "cpblk" | "initblk" | "localloc" | "endfilter" | "endfinally"
     )
+}
+
+/// Hosted-object marshalling helpers for `ext/clr/...` calls (real .NET objects behind handles).
+fn clr_ext_helpers() -> Vec<ClrMethod> {
+    use CilOp::*;
+    let mut v = Vec::new();
+    // __obj_new(object) -> int64 : idx = objtabN++; objtab[idx] = o; return TAG | idx
+    {
+        let code = alloc::vec![
+            Ldsfld(String::from("int64 EasyProgram::objtabN")), Stloc(String::from("idx")),
+            Ldsfld(String::from("object[] EasyProgram::objtab")),
+            Ldloc(String::from("idx")), ConvI4,
+            Ldarg(0),
+            StelemRef,
+            Ldloc(String::from("idx")), LdcI8(1), Add,
+            Stsfld(String::from("int64 EasyProgram::objtabN")),
+            Ldloc(String::from("idx")), LdcI8(HOST_OBJ_TAG), Or, Ret,
+        ];
+        v.push(ClrMethod { name: String::from("__obj_new"), is_static: true,
+            params: alloc::vec![String::from("object")], ret: String::from("int64"),
+            max_stack: 8, locals: alloc::vec![(String::from("idx"), String::from("int64"))], code, entry: false });
+    }
+    // __box_int(int64) -> int64 : box Int64 -> object handle
+    {
+        let code = alloc::vec![
+            Ldarg(0), Box(String::from("[mscorlib]System.Int64")),
+            Call(String::from("int64 EasyProgram::__obj_new(object)")), Ret,
+        ];
+        v.push(ClrMethod { name: String::from("__box_int"), is_static: true,
+            params: alloc::vec![String::from("int64")], ret: String::from("int64"),
+            max_stack: 4, locals: Vec::new(), code, entry: false });
+    }
+    // __box_str(int64) -> int64 : strtab[h] -> object handle
+    {
+        let code = alloc::vec![
+            Ldsfld(String::from("string[] EasyProgram::strtab")), Ldarg(0), ConvI4, LdelemRef,
+            Call(String::from("int64 EasyProgram::__obj_new(object)")), Ret,
+        ];
+        v.push(ClrMethod { name: String::from("__box_str"), is_static: true,
+            params: alloc::vec![String::from("int64")], ret: String::from("int64"),
+            max_stack: 4, locals: Vec::new(), code, entry: false });
+    }
+    // __objstr_new(int64) -> int64 : objtab handle holding string -> string-table handle
+    {
+        let code = alloc::vec![
+            Ldsfld(String::from("object[] EasyProgram::objtab")),
+            Ldarg(0), LdcI8(HOST_OBJ_TAG), Xor, ConvI4, LdelemRef,
+            Castclass(String::from("string")),
+            Call(String::from("int64 EasyProgram::__hoststr_new(string)")), Ret,
+        ];
+        v.push(ClrMethod { name: String::from("__objstr_new"), is_static: true,
+            params: alloc::vec![String::from("int64")], ret: String::from("int64"),
+            max_stack: 6, locals: Vec::new(), code, entry: false });
+    }
+    // __unbox(int64) -> int64 : objtab handle -> Number/String/unboxed value
+    {
+        let code = alloc::vec![
+            // tagged handle?
+            Ldarg(0), LdcI8(HOST_OBJ_TAG), And, LdcI8(HOST_OBJ_TAG), Ceq,
+            Brtrue(String::from("ub_obj")),
+            Br(String::from("ub_plain")),
+            Label(String::from("ub_obj")),
+            Ldsfld(String::from("object[] EasyProgram::objtab")),
+            Ldarg(0), LdcI8(HOST_OBJ_TAG), Xor, ConvI4, LdelemRef,
+            Stloc(String::from("o")),
+            // Int64?
+            Ldloc(String::from("o")), Isinst(String::from("[mscorlib]System.Int64")),
+            Brfalse(String::from("ub_chkstr")),
+            Ldloc(String::from("o")), UnboxAny(String::from("int64")), Ret,
+            Label(String::from("ub_chkstr")),
+            Ldloc(String::from("o")), Isinst(String::from("string")),
+            Brfalse(String::from("ub_zero")),
+            Ldloc(String::from("o")), Castclass(String::from("string")),
+            Call(String::from("int64 EasyProgram::__hoststr_new(string)")), Ret,
+            Label(String::from("ub_zero")),
+            LdcI8(0), Ret,
+            Label(String::from("ub_plain")),
+            Ldarg(0), Ret,
+        ];
+        v.push(ClrMethod { name: String::from("__unbox"), is_static: true,
+            params: alloc::vec![String::from("int64")], ret: String::from("int64"),
+            max_stack: 8, locals: alloc::vec![(String::from("o"), String::from("object"))], code, entry: false });
+    }
+    // __list_from_obj(int64) -> int64 : a .NET IEnumerable (Dictionary keys/values) -> internal list
+    {
+        let code = alloc::vec![
+            // col = (IEnumerable) objtab[h & ~TAG]
+            Ldsfld(String::from("object[] EasyProgram::objtab")),
+            Ldarg(0), LdcI8(HOST_OBJ_TAG), Xor, ConvI4, LdelemRef,
+            Castclass(String::from("[mscorlib]System.Collections.IEnumerable")),
+            Stloc(String::from("col")),
+            Newobj(String::from("[mscorlib]System.Collections.ArrayList::.ctor()")),
+            Stloc(String::from("lst")),
+            Ldloc(String::from("col")), Callvirt(String::from("class [mscorlib]System.Collections.IEnumerator [mscorlib]System.Collections.IEnumerable::GetEnumerator()")),
+            Stloc(String::from("en")),
+            Label(String::from("lfo_lp")),
+            Ldloc(String::from("en")), Callvirt(String::from("bool [mscorlib]System.Collections.IEnumerator::MoveNext()")),
+            Brfalse(String::from("lfo_done")),
+            Ldloc(String::from("lst")),
+            Ldloc(String::from("en")), Callvirt(String::from("object [mscorlib]System.Collections.IEnumerator::get_Current()")),
+            Callvirt(String::from("int32 [mscorlib]System.Collections.ArrayList::Add(object)")),
+            Pop,
+            Br(String::from("lfo_lp")),
+            Label(String::from("lfo_done")),
+            // int64[] arr = new int64[count]
+            Ldloc(String::from("lst")), Callvirt(String::from("int32 [mscorlib]System.Collections.ArrayList::get_Count()")),
+            NewarrI8, Stloc(String::from("arr")),
+            LdcI4(0), Stloc(String::from("i")),
+            Label(String::from("lfo_lp2")),
+            Ldloc(String::from("i")), Ldloc(String::from("arr")), Ldlen, ConvI4, BneUn(String::from("lfo_body2")),
+            Br(String::from("lfo_done2")),
+            Label(String::from("lfo_body2")),
+            Ldloc(String::from("arr")), Ldloc(String::from("i")),
+            Ldloc(String::from("lst")), Ldloc(String::from("i")),
+            Callvirt(String::from("object [mscorlib]System.Collections.ArrayList::get_Item(int32)")),
+            Call(String::from("int64 EasyProgram::__obj_new(object)")),
+            Call(String::from("int64 EasyProgram::__unbox(int64)")),
+            StelemI8,
+            Ldloc(String::from("i")), LdcI4(1), Add, Stloc(String::from("i")),
+            Br(String::from("lfo_lp2")),
+            Label(String::from("lfo_done2")),
+            Ldloc(String::from("arr")),
+            Call(String::from("int64 EasyProgram::__hostlist_new(int64[])")),
+            Ret,
+        ];
+        v.push(ClrMethod { name: String::from("__list_from_obj"), is_static: true,
+            params: alloc::vec![String::from("int64")], ret: String::from("int64"),
+            max_stack: 12,
+            locals: alloc::vec![
+                (String::from("col"), String::from("class [mscorlib]System.Collections.IEnumerable")),
+                (String::from("lst"), String::from("class [mscorlib]System.Collections.ArrayList")),
+                (String::from("en"), String::from("class [mscorlib]System.Collections.IEnumerator")),
+                (String::from("arr"), String::from("int64[]")),
+                (String::from("i"), String::from("int32")),
+            ], code, entry: false });
+    }
+    v
 }
 
 fn clr_printbool_helper() -> ClrMethod {
@@ -1585,6 +1797,192 @@ fn str_helper_str2int() -> ClrMethod {
         ret: String::from("int64"), max_stack: 4,
         locals: alloc::vec![], code, entry: false,
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hosted CLR (.NET) objects: handle bridge + language-level ext/clr call shapes.
+//   handle = HOST_OBJ_TAG | index into static `object[] objtab`; string handles (< 1024) index
+//   `strtab`; other integers are boxed on demand (box int64).
+// ---------------------------------------------------------------------------------------------
+
+/// Push the CLR reference for a value local `r` on the evaluation stack:
+///   tagged object handle -> `objtab[(int)idx]`; string handle (< 1024) -> `strtab[(int)h]`;
+///   otherwise box the int64 into `System.Int64`.
+fn push_clr_ref(code: &mut Vec<CilOp>, r: VReg, lname: &dyn Fn(VReg) -> String, w: &dyn Fn(VReg) -> W, fresh: &mut dyn FnMut() -> String) {
+    use CilOp::*;
+    let l_obj = fresh();
+    let l_str = fresh();
+    let l_notstr = fresh();
+    let l_end = fresh();
+    code.push(Ldloc(lname(r)));
+    if w(r) == W::I32 { code.push(ConvI8); }
+    code.push(Stloc(String::from("EXTV")));
+    // (v & TAG) == TAG ?
+    code.push(Ldloc(String::from("EXTV"))); code.push(LdcI8(HOST_OBJ_TAG)); code.push(And);
+    code.push(LdcI8(HOST_OBJ_TAG)); code.push(Ceq);
+    code.push(Brtrue(l_obj.clone()));
+    // non-negative and < 1024 -> string handle
+    code.push(Ldloc(String::from("EXTV"))); code.push(LdcI8(0)); code.push(Clt);
+    code.push(Brtrue(l_notstr.clone()));
+    code.push(Ldloc(String::from("EXTV"))); code.push(LdcI8(1024)); code.push(Clt);
+    code.push(Brtrue(l_str.clone()));
+    code.push(Br(l_notstr.clone()));
+    code.push(Label(l_str));
+    code.push(Ldsfld(String::from("string[] EasyProgram::strtab")));
+    code.push(Ldloc(String::from("EXTV"))); code.push(ConvI4); code.push(LdelemRef);
+    code.push(Br(l_end.clone()));
+    code.push(Label(l_notstr));
+    code.push(Ldloc(String::from("EXTV")));
+    code.push(Box(String::from("[mscorlib]System.Int64")));
+    code.push(Br(l_end.clone()));
+    code.push(Label(l_obj));
+    code.push(Ldsfld(String::from("object[] EasyProgram::objtab")));
+    code.push(Ldloc(String::from("EXTV"))); code.push(LdcI8(HOST_OBJ_TAG)); code.push(Xor);
+    code.push(ConvI4); code.push(LdelemRef);
+    code.push(Br(l_end.clone()));
+    code.push(Label(l_end));
+}
+
+/// Push a value argument `r` for a CLR parameter of type `want`.
+fn push_clr_arg(code: &mut Vec<CilOp>, r: VReg, want: &str, lname: &dyn Fn(VReg) -> String, w: &dyn Fn(VReg) -> W, fresh: &mut dyn FnMut() -> String) {
+    use CilOp::*;
+    match want {
+        "int64" => {
+            code.push(Ldloc(lname(r)));
+            if w(r) == W::I32 { code.push(ConvI8); }
+        }
+        "int32" => {
+            code.push(Ldloc(lname(r)));
+            if w(r) != W::I32 { code.push(ConvI4); }
+        }
+        "bool" => {
+            code.push(Ldloc(lname(r)));
+            if w(r) != W::I32 { code.push(ConvI4); }
+            code.push(LdcI4(0)); code.push(Cgt); // bool true if != 0
+        }
+        "float64" => {
+            code.push(Ldloc(lname(r)));
+            if w(r) == W::I32 { code.push(ConvI8); }
+            if w(r) != W::F { code.push(ConvR8); }
+        }
+        "string" => {
+            code.push(Ldsfld(String::from("string[] EasyProgram::strtab")));
+            code.push(Ldloc(lname(r)));
+            if w(r) == W::I32 { code.push(ConvI8); }
+            code.push(ConvI4); code.push(LdelemRef);
+        }
+        "!0" | "!1" => {
+            push_clr_ref(code, r, lname, w, fresh);
+        }
+        _ => {
+            push_clr_ref(code, r, lname, w, fresh);
+            if want != "object" { code.push(Castclass(String::from(want))); }
+        }
+    }
+}
+
+/// Store the top-of-stack CLR value into the MIR destination local `d` according to the CLR
+/// return type `ret`.
+fn store_clr_ret(code: &mut Vec<CilOp>, d: VReg, ret: &str, lname: &dyn Fn(VReg) -> String, w: &dyn Fn(VReg) -> W) {
+    use CilOp::*;
+    let dt = w(d);
+    match ret {
+        "void" => {
+            code.push(LdcI8(0));
+            store_handle(code, d, lname, w);
+        }
+        "int32" | "bool" => {
+            if dt == W::I32 { code.push(Stloc(lname(d))); }
+            else { code.push(ConvI8); code.push(Stloc(lname(d))); }
+        }
+        "int64" => {
+            if dt == W::I32 { code.push(ConvI4); }
+            code.push(Stloc(lname(d)));
+        }
+        "float64" => {
+            if dt == W::F { code.push(Stloc(lname(d))); }
+            else if dt == W::I32 { code.push(ConvI8FromR8); code.push(ConvI4); code.push(Stloc(lname(d))); }
+            else { code.push(ConvI8FromR8); code.push(Stloc(lname(d))); }
+        }
+        "string" => {
+            code.push(Call(String::from("int64 EasyProgram::__hoststr_new(string)")));
+            store_handle(code, d, lname, w);
+        }
+        "!1" | "!0" => {
+            code.push(Call(String::from("int64 EasyProgram::__obj_new(object)")));
+            store_handle(code, d, lname, w);
+        }
+        _ => {
+            // object / class reference -> object-handle (objtab); null -> 0
+            code.push(Call(String::from("int64 EasyProgram::__obj_new(object)")));
+            store_handle(code, d, lname, w);
+        }
+    }
+}
+
+/// Value-shape adapters (`ext/clr/box(...)`, `unbox`, `box-str`, `unbox-str`, `list-from-obj`).
+fn lower_clr_ext_adapter(form: &str, name: &str, code: &mut Vec<CilOp>, dst: &Option<VReg>, args: &[VReg], lname: &dyn Fn(VReg) -> String, w: &dyn Fn(VReg) -> W) -> Result<(), String> {
+    use CilOp::*;
+    let Some(&a) = args.first() else { return Err(format!("mir-clr: `{}` needs an argument", name)); };
+    code.push(Ldloc(lname(a)));
+    if w(a) == W::I32 { code.push(ConvI8); }
+    let helper = match form {
+        "box" | "box-int" => "__box_int",
+        "box-str" => "__box_str",
+        "unbox" => "__unbox",
+        "unbox-str" => "__objstr_new",
+        "list-from-obj" => "__list_from_obj",
+        _ => "__unbox",
+    };
+    code.push(Call(format!("int64 EasyProgram::{}(int64)", helper)));
+    if let Some(d) = dst { store_handle(code, *d, lname, w); } else { code.push(Pop); }
+    Ok(())
+}
+
+/// Lower a language-level `ext/clr` call (`new`, `type-method`, `obj-method`, `iface-method`,
+/// `field`) to real CIL against .NET classes.
+fn lower_clr_ext(
+    form: &str, owner: &str, method: &str, fargs: &[String], fret: &str,
+    code: &mut Vec<CilOp>, dst: &Option<VReg>, args: &[VReg],
+    lname: &dyn Fn(VReg) -> String, w: &dyn Fn(VReg) -> W, fresh: &mut dyn FnMut() -> String,
+) -> Result<(), String> {
+    use CilOp::*;
+    match form {
+        "new" => {
+            for (k, &a) in args.iter().enumerate() {
+                push_clr_arg(code, a, fargs.get(k).map(|s| s.as_str()).unwrap_or("int64"), lname, w, fresh);
+            }
+            code.push(Newobj(format!("{}::{}({})", owner, method, fargs.join(", "))));
+            // constructed object reference -> object handle
+            if let Some(d) = dst { store_clr_ret(code, *d, "object", lname, w); } else { code.push(Pop); }
+            return Ok(());
+        }
+        "type-method" | "static" => {
+            for (k, &a) in args.iter().enumerate() {
+                push_clr_arg(code, a, fargs.get(k).map(|s| s.as_str()).unwrap_or("int64"), lname, w, fresh);
+            }
+            code.push(Call(format!("{} {}::{}({})", fret, owner, method, fargs.join(", "))));
+        }
+        "obj-method" | "iface-method" | "field" => {
+            let Some(&recv) = args.first() else { return Err(format!("mir-clr: ext/clr `{}/{}` missing receiver", owner, method)) };
+            push_clr_ref(code, recv, lname, w, fresh);
+            if owner != "object" { code.push(Castclass(String::from(owner))); }
+            for (k, &a) in args.iter().skip(1).enumerate() {
+                push_clr_arg(code, a, fargs.get(k).map(|s| s.as_str()).unwrap_or("int64"), lname, w, fresh);
+            }
+            if form == "field" {
+                let ft = if fargs.is_empty() { "int64" } else { fargs[0].as_str() };
+                code.push(Ldfld(format!("{} {}::{}", ft, owner, method)));
+            } else {
+                code.push(Callvirt(format!("{} {}::{}({})", fret, owner, method, fargs.join(", "))));
+            }
+        }
+        _ => return Err(format!("mir-clr: unknown ext/clr form `{}`", form)),
+    }
+    if let Some(d) = dst { store_clr_ret(code, *d, fret, lname, w); } else if fret != "void" {
+        code.push(Pop);
+    }
+    Ok(())
 }
 
 fn push_handle(code: &mut Vec<CilOp>, r: VReg, lname: &dyn Fn(VReg) -> String, w: &dyn Fn(VReg) -> W) {

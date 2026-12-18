@@ -609,6 +609,156 @@ impl Interp {
         }
     }
 
+    /// Execute a hosted `ext/clr/...` call in the reference interpreter (mirrors the CLR backend
+    /// semantics for the .NET classes used by chamo: String.Format, StringBuilder,
+    /// Dictionary<object,object>, Array.Sort, etc.).
+    fn clr_extern(&mut self, name: &str, vals: &[SVal]) -> Result<SVal, SsaError> {
+        let rest = name.strip_prefix("ext/clr/").unwrap_or(name);
+        let s = |v: &SVal| self.val_to_string(v);
+        // value adapters
+        if rest.starts_with("box-int(") || rest.starts_with("box(") {
+            let v = vals.first().cloned().unwrap_or(SVal::Int(0));
+            return Ok(self.host_new(HostObj::IntBox(match v { SVal::Int(x) => x, _ => 0 })));
+        }
+        if rest.starts_with("box-str(") {
+            return Ok(vals.first().cloned().unwrap_or(SVal::Unit));
+        }
+        if rest.starts_with("list-from-obj(") {
+            return Ok(vals.first().cloned().unwrap_or(SVal::Unit));
+        }
+        if rest.starts_with("unbox(") || rest.starts_with("unbox-str(") {
+            let v = vals.first().cloned().unwrap_or(SVal::Int(0));
+            if let Some(idx) = Self::host_idx(&v) {
+                match self.host_objs.get(idx) {
+                    Some(HostObj::IntBox(x)) => return Ok(SVal::Int(*x)),
+                    Some(HostObj::StrBuilder(t)) => return Ok(SVal::Str(t.clone())),
+                    _ => {}
+                }
+            }
+            return Ok(v);
+        }
+        // form/owner/member
+        let (form, body) = match rest.split_once('/') {
+            Some((f, b)) if matches!(f, "new" | "type-method" | "obj-method" | "iface-method" | "field" | "static") => (f.to_string(), b),
+            _ => (String::from("static"), rest),
+        };
+        let (owner, member) = match body.find('(') {
+            Some(lp) => {
+                let head = &body[..lp];
+                let desc = &body[lp..];
+                if form == "new" {
+                    (head.to_string(), String::from("<init>"))
+                } else {
+                    match head.rsplit_once('/').or_else(|| head.rsplit_once("::")) {
+                        Some((o, m)) => (o.to_string(), m.to_string()),
+                        None => (head.to_string(), String::new()),
+                    }
+                }
+            }
+            None => (body.to_string(), String::new()),
+        };
+        let short = owner.rsplit('.').next().unwrap_or(owner.as_str());
+        let short = short.trim_end_matches('>').trim_end_matches('`');
+        let short = short.split('`').next().unwrap_or(short);
+        match form.as_str() {
+            "new" => {
+                match short {
+                    "StringBuilder" => Ok(self.host_new(HostObj::StrBuilder(String::new()))),
+                    "Dictionary" | "HashMap" => Ok(self.host_new(HostObj::HashMap(Vec::new()))),
+                    "ArrayList" | "List" => { self.cells.push(SVal::List(Vec::new())); Ok(SVal::Cell(self.cells.len() - 1)) }
+                    _ => Ok(self.host_new(HostObj::Other(owner.clone()))),
+                }
+            }
+            "type-method" | "static" => {
+                match (short, member.as_str()) {
+                    ("String", "Format") | ("string", "Format") => {
+                        let fmt = vals.first().map(|v| self.val_to_string(v)).unwrap_or_default();
+                        let items: Vec<SVal> = vals.iter().skip(1).map(|v| self.host_value(v)).collect();
+                        // .NET `{0}` template format
+                        Ok(SVal::Str(crate::format_template(&fmt, &SVal::List(items))))
+                    }
+                    ("Array", "Sort") => {
+                        if let Some(v) = vals.first() {
+                            if let SVal::Cell(i) = v {
+                                if let Some(SVal::List(l)) = self.cells.get_mut(*i) { l.sort_by(|a, b| crate::cmp_vals(a, b)); }
+                            }
+                        }
+                        Ok(SVal::Unit)
+                    }
+                    _ => Ok(SVal::Int(0)),
+                }
+            }
+            "obj-method" | "iface-method" | "field" => {
+                let Some(recv) = vals.first() else { return Ok(SVal::Int(0)) };
+                let Some(idx) = Self::host_idx(recv) else { return Ok(SVal::Int(0)) };
+                let args = &vals[1..];
+                match self.host_objs.get(idx).cloned() {
+                    Some(HostObj::StrBuilder(mut t)) => {
+                        match member.as_str() {
+                            "Append" | "append" => {
+                                if let Some(a) = args.first() {
+                                    match a {
+                                        SVal::Str(x) => t.push_str(x),
+                                        SVal::Int(x) if (*x & HOST_OBJ_TAG) != 0 => {
+                                            if let Some(j) = Self::host_idx(a) {
+                                                if let Some(HostObj::IntBox(v)) = self.host_objs.get(j) { t.push_str(&alloc::format!("{}", v)); }
+                                                else if let Some(HostObj::StrBuilder(u)) = self.host_objs.get(j) { t.push_str(u); }
+                                            }
+                                        }
+                                        other => t.push_str(&self.val_to_string(other)),
+                                    }
+                                }
+                                self.host_objs[idx] = HostObj::StrBuilder(t);
+                                Ok(recv.clone())
+                            }
+                            "ToString" | "toString" => Ok(SVal::Str(t)),
+                            "get_Length" | "length" => Ok(SVal::Int(t.chars().count() as i64)),
+                            "Clear" | "clear" => { self.host_objs[idx] = HostObj::StrBuilder(String::new()); Ok(recv.clone()) }
+                            _ => Ok(SVal::Int(0)),
+                        }
+                    }
+                    Some(HostObj::HashMap(mut d)) => {
+                        match member.as_str() {
+                            "set_Item" | "put" | "Add" => {
+                                let k = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                                let v = args.get(1).cloned().unwrap_or(SVal::Unit);
+                                if let Some(slot) = d.iter_mut().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal) { slot.1 = v; }
+                                else { d.push((k, v)); }
+                                self.host_objs[idx] = HostObj::HashMap(d);
+                                Ok(SVal::Unit)
+                            }
+                            "get_Item" | "get" => {
+                                let k = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                                let found = d.iter().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal).map(|(_, vv)| vv.clone());
+                                self.host_objs[idx] = HostObj::HashMap(d);
+                                Ok(found.unwrap_or(SVal::Int(0)))
+                            }
+                            "ContainsKey" | "containsKey" => {
+                                let k = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                                Ok(SVal::Bool(d.iter().any(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal)))
+                            }
+                            "Remove" | "remove" => {
+                                let k = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                                let pos = d.iter().position(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal);
+                                let found = pos.is_some();
+                                if let Some(p) = pos { d.remove(p); }
+                                self.host_objs[idx] = HostObj::HashMap(d);
+                                Ok(SVal::Bool(found))
+                            }
+                            "get_Count" | "get_Size" | "size" | "count" => Ok(SVal::Int(d.len() as i64)),
+                            "Clear" | "clear" => { self.host_objs[idx] = HostObj::HashMap(Vec::new()); Ok(SVal::Unit) }
+                            "get_Keys" | "keySet" | "keys" => { let ks: Vec<SVal> = d.iter().map(|(k, _)| k.clone()).collect(); self.cells.push(SVal::List(ks)); Ok(SVal::Cell(self.cells.len() - 1)) }
+                            "get_Values" | "values" => { let vs: Vec<SVal> = d.iter().map(|(_, v)| self.host_value(v)).collect(); self.cells.push(SVal::List(vs)); Ok(SVal::Cell(self.cells.len() - 1)) }
+                            _ => Ok(SVal::Int(0)),
+                        }
+                    }
+                    _ => { let _ = s; Ok(SVal::Int(0)) }
+                }
+            }
+            _ => Ok(SVal::Int(0)),
+        }
+    }
+
     fn deep_resolve(&self, v: &SVal) -> SVal {
         match v {
             SVal::Cell(i) => self.cells.get(*i).map(|x| self.deep_resolve(x)).unwrap_or(SVal::Unit),
@@ -1045,6 +1195,12 @@ impl Interp {
             }
             Inst::Builtin(r, b, args) => self.exec_builtin(regs, *r, b, args),
             Inst::CallExtern(r, name, args) => {
+                if name.starts_with("ext/clr/") {
+                    let mut vals = Vec::with_capacity(args.len());
+                    for a in args { vals.push(self.get(regs, *a)?.clone()); }
+                    let out = self.clr_extern(name, &vals)?;
+                    return self.set(regs, *r, out);
+                }
                 if name.starts_with("ext/jvm/") {
                     let mut vals = Vec::with_capacity(args.len());
                     for a in args { vals.push(self.get(regs, *a)?.clone()); }

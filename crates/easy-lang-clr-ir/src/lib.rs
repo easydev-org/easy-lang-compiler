@@ -108,6 +108,15 @@ pub enum CilOp {
     StelemRef,
     /// `newarr string` — allocate a reference array of strings.
     NewarrString,
+    /// `ldc.i4.m1` / exact small int push (used by runtime helpers).
+    LdcI4Const(i32),
+    /// `ldc.i4.0`..`ldc.i4.8`-style short constant (rendered as `ldc.i4 <n>`).
+    LdcI4S(i32),
+    /// `stloc.0`-style short store/load for reference locals.
+    /// `isinst <type>` — test whether the object reference on top is of the given type.
+    Isinst(String),
+    /// `newarr <type>` — allocate an array of the given element type (`object`, `int64`).
+    Newarr(String),
 }
 
 #[derive(Clone, Debug)]
@@ -238,6 +247,10 @@ fn cil_op(op: &CilOp) -> String {
         CilOp::LdelemRef => "ldelem.ref".to_string(),
         CilOp::StelemRef => "stelem.ref".to_string(),
         CilOp::NewarrString => "newarr string".to_string(),
+        CilOp::LdcI4Const(v) => format!("ldc.i4 {}", v),
+        CilOp::LdcI4S(v) => format!("ldc.i4 {}", v),
+        CilOp::Isinst(t) => format!("isinst {t}"),
+        CilOp::Newarr(t) => format!("newarr {t}"),
         CilOp::Castclass(t) => format!("castclass {t}"),
         CilOp::Ldlen => "ldlen".to_string(),
         CilOp::LdcR8(v) => format!("ldc.r8 {v}"),

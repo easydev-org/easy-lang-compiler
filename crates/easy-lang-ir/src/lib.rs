@@ -2171,6 +2171,25 @@ impl FnBuilder {
         Ok(())
     }
 
+    /// `break` out of the `n`-th innermost loop (1 = innermost); used for labeled break.
+    pub fn break_n(&mut self, n: usize) -> Result<(), SsaError> {
+        let idx = self.loops.len().checked_sub(n).ok_or_else(|| SsaError::Msg("break: loop depth".into()))?;
+        let (_, exit, names) = self.loops[idx].clone();
+        let mut regs = Vec::with_capacity(names.len());
+        for (nm, _) in &names { regs.push(*self.env.get(nm).ok_or_else(|| SsaError::Msg(alloc::format!("break: missing `{}`", nm)))?); }
+        self.set_term(Term::Jmp(exit, regs));
+        Ok(())
+    }
+    /// `continue` the `n`-th innermost loop (1 = innermost); used for labeled continue.
+    pub fn continue_n(&mut self, n: usize) -> Result<(), SsaError> {
+        let idx = self.loops.len().checked_sub(n).ok_or_else(|| SsaError::Msg("continue: loop depth".into()))?;
+        let (head, _, names) = self.loops[idx].clone();
+        let mut regs = Vec::with_capacity(names.len());
+        for (nm, _) in &names { regs.push(*self.env.get(nm).ok_or_else(|| SsaError::Msg(alloc::format!("continue: missing `{}`", nm)))?); }
+        self.set_term(Term::Jmp(head, regs));
+        Ok(())
+    }
+
     /// Emit `continue`: jump back to the innermost loop's head (threading current env).
     pub fn continue_loop(&mut self) -> Result<(), SsaError> {
         let (head, _, names) = self.loops.last().cloned().ok_or_else(|| SsaError::Msg("continue outside loop".into()))?;

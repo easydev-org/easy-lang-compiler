@@ -816,3 +816,59 @@ fn jamo_chamo_common_stdlib_idioms() {
         }
     }
 }
+
+/// jsomo/eramo/cimo extended surface: JS object literals, reduce, includes, Math.pow, JSON.parse;
+/// Erlang maps (`#{k => v}` / maps:get/put/new/keys), `case`, list patterns `[H|T]`, lists:seq/
+/// filter/foldl/join, records `#rec{...}`; C++ map/set, constructors with initializer lists,
+/// lambdas, switch, string find/to_string.
+#[test]
+fn js_erlang_cpp_extended_surface() {
+    if let Some(l) = load("jsomo", "js") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("obj", "function main() { const o = {a: 1, b: 2}; console.log(o.a + o.b); }", "3"),
+            ("reduce", "function main() { const xs = [1,2,3]; console.log(xs.reduce((a, b) => a + b, 0)); }", "6"),
+            ("includes", "function main() { const s = 'Hello'; console.log(s.includes('ell')); }", "true"),
+            ("pow", "function main() { console.log(Math.pow(2, 10)); }", "1024"),
+            ("json", "function main() { const o = JSON.parse('{\"a\": 42}'); console.log(o.a); }", "42"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("jsomo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jsomo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "jsomo {tag}");
+        }
+    }
+    if let Some(l) = load("eramo", "erl") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("map-lit", "-module(d).\nmain() -> M = #{a => 1, b => 2}, io:format(\"~p\", [maps:get(a, M)]).", "1"),
+            ("map-put", "-module(d).\nmain() -> M = maps:new(), M2 = maps:put(a, 42, M), io:format(\"~p\", [maps:get(a, M2)]).", "42"),
+            ("case", "-module(d).\nmain() -> X = 2, R = case X of 1 -> 10; 2 -> 20; _ -> 30 end, io:format(\"~p\", [R]).", "20"),
+            ("seq", "-module(d).\nmain() -> io:format(\"~p\", [lists:seq(1, 5)]).", "[1, 2, 3, 4, 5]"),
+            ("hd-tl", "-module(d).\nmain() -> [H|T] = [1,2,3], io:format(\"~p\", [H + length(T)]).", "3"),
+            ("lists-filter", "-module(d).\nmain() -> io:format(\"~p\", [lists:filter(fun(X) -> X > 1 end, [1,2,3])]).", "[2, 3]"),
+            ("lists-foldl", "-module(d).\nmain() -> io:format(\"~p\", [lists:foldl(fun(X, A) -> X + A end, 0, [1,2,3])]).", "6"),
+            ("record", "-module(d).\nmain() -> R = #p{x=20, y=22}, io:format(\"~p\", [#p.x(R) + #p.y(R)]).", "42"),
+            ("join", "-module(d).\nmain() -> io:format(\"~s\", [lists:flatten(lists:join(\",\", [\"a\", \"b\"]))]).", "a,b"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "eramo {tag}");
+        }
+    }
+    if let Some(l) = load("cimo", "ci") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("map", "#include <map>\n#include <iostream>\nint main() { std::map<std::string,int> m; m[\"a\"] = 1; m[\"b\"] = 2; std::cout << m[\"a\"] + m[\"b\"] << std::endl; return 0; }", "3"),
+            ("set", "#include <set>\n#include <iostream>\nint main() { std::set<int> s; s.insert(1); s.insert(1); s.insert(2); std::cout << s.size() << std::endl; return 0; }", "3"),
+            ("class-ctor", "#include <iostream>\nclass P { public: int x; P(int x) : x(x) {} int twice() { return x * 2; } };\nint main() { P p(21); std::cout << p.twice() << std::endl; return 0; }", "42"),
+            ("lambda", "#include <iostream>\nint main() { auto f = [](int x) { return x * 2; }; std::cout << f(21) << std::endl; return 0; }", "42"),
+            ("switch", "#include <iostream>\nint main() { int x = 2; switch (x) { case 1: std::cout << 10; break; case 2: std::cout << 20; break; default: std::cout << 0; } return 0; }", "20"),
+            ("find", "#include <string>\n#include <iostream>\nint main() { std::string s = \"hello\"; std::cout << (s.find(\"ll\") != std::string::npos) << std::endl; return 0; }", "true"),
+            ("to_string", "#include <string>\n#include <iostream>\nint main() { std::cout << std::to_string(42) << std::endl; return 0; }", "42"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "cimo {tag}");
+        }
+    }
+}

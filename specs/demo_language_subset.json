@@ -264,7 +264,8 @@
         "records (-record/#rec{}/#rec.f)",
         "receive + send (!) mailbox",
         "records (-record/#rec{}/#rec.f)",
-        "fun/begin/tuples/guards (already listed)"
+        "fun/begin/tuples/guards (already listed)",
+        "map literals #{k => v} + maps:new/get/put/keys/values; case expressions; list patterns [H|T]; lists:seq/filter/foldl/join/flatten; records #rec{f=v} + #rec.f(R)"
       ],
       "unsupported": [
         "real processes/concurrency",
@@ -305,7 +306,8 @@
         "module.exports",
         "Promise.resolve(v).then(cb)",
         "async functions + await on resolved promises",
-        "ESM import syntax (module binding skipped)"
+        "ESM import syntax (module binding skipped)",
+        "object literals {a: 1} with field access; Array.reduce; String.includes; Math.pow; JSON.parse for flat objects"
       ],
       "unsupported": [
         "real ESM module linking / circular imports",
@@ -354,7 +356,8 @@
         "class inheritance (single, methods inherited/overridden)",
         "template full specialization (template<> T f<int>(...))",
         "#define object-like macros",
-        "function-like #define macros — MAX(a,b), SQ(x) textually expanded"
+        "function-like #define macros — MAX(a,b), SQ(x) textually expanded",
+        "std::map/std::set with indexer/insert/size; constructors with initializer lists; lambdas [](int x){...}; switch/case; string find + string::npos; std::to_string"
       ],
       "unsupported": [
         "partial template specialization",

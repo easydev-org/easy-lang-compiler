@@ -231,7 +231,7 @@ fn compile_one(
         sig.params.push(AbiParam::new(cty(*t)));
     }
     if f.ret_ty != MTy::Unit {
-        sig.returns.push(AbiParam::new(cty(f.ret_ty)));
+        sig.returns.push(AbiParam::new(types::I64));
     }
     let mut func = ir::Function::with_name_signature(UserFuncName::user(0, fi as u32), sig);
     let mut fbctx = FunctionBuilderContext::new();
@@ -245,7 +245,9 @@ fn compile_one(
             csig.params.push(AbiParam::new(cty(*t)));
         }
         if g.ret_ty != MTy::Unit {
-            csig.returns.push(AbiParam::new(cty(g.ret_ty)));
+            // All native functions return a full I64 word (narrow results are zero/sign-extended at
+            // the return site) so dynamic closure calls with a uniform signature stay correct.
+            csig.returns.push(AbiParam::new(types::I64));
         }
         let sr = fb.import_signature(csig);
         let nref = fb.func.declare_imported_user_function(ir::UserExternalName { namespace: 0, index: j as u32 });
@@ -381,7 +383,7 @@ fn compile_one(
                     fb.ins().return_(&[]);
                 } else {
                     let v = fb.use_var(make_var(*val as u32));
-                    let v = coerce_cranelift(&mut fb, v, f.ret_ty);
+                    let v = if fb.func.dfg.value_type(v) == types::I64 { v } else { fb.ins().uextend(types::I64, v) };
                     fb.ins().return_(&[v]);
                 }
             }
@@ -633,7 +635,11 @@ fn lower_inst(
                     let fr = funcrefs[*fi as usize];
                     let c = fb.ins().call(fr, &av);
                     if let Some(d) = dst {
-                        def(fb, *d, fb.inst_results(c)[0]);
+                        // Callee results are a full I64 word; narrow to the destination's type.
+                        let r = fb.inst_results(c)[0];
+                        let want = cty(f.ty_of(*d).unwrap_or(MTy::I64));
+                        let r = if want == types::I64 { r } else { fb.ins().ireduce(want, r) };
+                        def(fb, *d, r);
                     }
                 }
                 Callee::Runtime(rt) => {
@@ -1726,14 +1732,14 @@ fn emit_print_int_maybe_nl(fb: &mut FunctionBuilder, v: ir::Value, nl: ir::Value
         let d = fb.ins().urem(rem, ten);
         let q = fb.ins().udiv(rem, ten);
         let remnz = fb.ins().icmp_imm(ir::condcodes::IntCC::NotEqual, rem, 0);
+        // Always emit the first digit (handles the value 0).
+        let first = fb.ins().icmp(ir::condcodes::IntCC::Equal, cur, end);
+        let emit_digit = fb.ins().bor(remnz, first);
         let cur1 = fb.ins().iadd_imm(cur, -1);
         let ch64 = fb.ins().iadd_imm(d, 48);
         let ch = fb.ins().ireduce(types::I8, ch64);
-        // Always store at cur1 (one byte before the current start); when rem is already 0 the
-        // stored byte is outside the final range, and `cur` does not move.
-        let cc = fb.ins().select(remnz, ch, ch);
-        fb.ins().store(MemFlags::new(), cc, cur1, 0);
-        cur = fb.ins().select(remnz, cur1, cur);
+        fb.ins().store(MemFlags::new(), ch, cur1, 0);
+        cur = fb.ins().select(emit_digit, cur1, cur);
         rem = q;
     }
     let cur2 = fb.ins().iadd_imm(cur, -1);

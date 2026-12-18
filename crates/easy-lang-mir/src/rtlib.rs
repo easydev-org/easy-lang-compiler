@@ -1860,19 +1860,20 @@ fn list_set_diff() -> MFunc {
 
 /// `(list, v) -> count`
 fn list_count() -> MFunc {
+    // (list, v) -> number of equal elements.
     let mut b = B::new("__rt_list_count", &[MTy::I64, MTy::I64], MTy::I64);
     let (l, target) = (0, 1);
     let n = b.load(l, 0);
     let data = b.load(l, 2);
     let i0 = b.c64(0);
     let zero = b.c64(0);
-    let __bp_hl = b.block(&[MTy::I64]); let hl = __bp_hl.0; let i = __bp_hl.1[0];
-    let __bp_cd = b.block(&[MTy::I64]); let cd = __bp_cd.0; let cnt = __bp_cd.1[0];
-    b.jmp_arg(hl, vec![i0]);
+    let __bp_hl = b.block(&[MTy::I64, MTy::I64]); let hl = __bp_hl.0; let i = __bp_hl.1[0]; let cnt = __bp_hl.1[1];
+    let __bp_cd = b.block(&[MTy::I64]); let cd = __bp_cd.0; let res = __bp_cd.1[0];
+    b.jmp_arg(hl, vec![i0, zero]);
     b.switch(hl);
     let c = b.cmp(MCmp::LtS, i, n);
     let __bp_body = b.block(&[]); let body = __bp_body.0;
-    b.br_arg(c, body, vec![], cd, vec![zero]);
+    b.br_arg(c, body, vec![], cd, vec![cnt]);
     b.switch(body);
     let v = b.load_idx(data, i);
     let eq = b.keyeq(v, target);
@@ -1880,9 +1881,9 @@ fn list_count() -> MFunc {
     let inc = b.bin(MBin::Add, cnt, one);
     let cnt2 = b.select64(eq, inc, cnt);
     let i1 = b.bin(MBin::Add, i, one);
-    b.jmp_arg(hl, vec![i1]);
+    b.jmp_arg(hl, vec![i1, cnt2]);
     b.switch(cd);
-    b.ret(cnt);
+    b.ret(res);
     b.finish()
 }
 

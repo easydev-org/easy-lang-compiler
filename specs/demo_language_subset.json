@@ -32,9 +32,9 @@
     "jamo": {
       "reference": "Java (javac/java)",
       "declared_targets": ["jvm"],
-      "supported": ["static methods", "constructors", "classes/inheritance", "arrays", "for", "foreach", "while", "do-while", "switch", "ternary", "try/catch/throw", "string methods", "Math.max/min/abs", "Integer.parseInt", "lambdas", "int wrapping", "double"],
-      "unsupported": ["full generics", "overloading", "annotations", "full exception hierarchy", "streams"],
-      "differential_tests": ["tests/diff_real_languages.rs::diff_java", "tests/diff_real_languages.rs::diff_jvm_target", "tests/diff_real_languages.rs::diff_clr_target"]
+      "supported": ["static methods", "constructors", "classes/inheritance", "arrays", "for", "foreach", "while", "do-while", "switch", "ternary", "try/catch/throw", "string methods", "Math.max/min/abs", "Integer.parseInt", "lambdas", "int wrapping", "double", "overloads by arity", "generic collection types (List<Integer>/ArrayList)", "annotations skipped"],
+      "unsupported": ["type-parameterized user generics", "full annotation semantics", "full exception hierarchy", "streams"],
+      "differential_tests": ["tests/diff_real_languages.rs::diff_java", "tests/diff_real_languages.rs::diff_jvm_target", "tests/diff_real_languages.rs::diff_clr_target", "tests/demo_syntax_diff.rs::jamo_overload_generic_list_annotation_vs_javac"]
     },
     "chamo": {
       "reference": "C# (mcs/mono)",
@@ -46,23 +46,23 @@
     "eramo": {
       "reference": "Erlang (erlc/erl)",
       "declared_targets": ["native", "wasm", "js", "jvm", "clr", "beam"],
-      "supported": ["multiple clauses", "guards", "case", "if", "fun", "begin/end", "tuples + destructuring", "lists:sum/map/filter", "length", "++", "io:format", "-export"],
-      "unsupported": ["processes", "receive", "full binary patterns", "records (#{})", "OTP behaviours"],
-      "differential_tests": ["tests/diff_real_languages.rs::diff_erlang", "tests/diff_real_languages.rs::diff_beam_target"]
+      "supported": ["multiple clauses", "guards", "case", "if", "fun", "begin/end", "tuples + destructuring", "lists:sum/map/filter", "length", "++", "io:format", "-export", "receive + send (!)", "records (-record/#rec{}/#rec.f)"],
+      "unsupported": ["real processes/concurrency", "full binary patterns", "OTP behaviours"],
+      "differential_tests": ["tests/diff_real_languages.rs::diff_erlang", "tests/diff_real_languages.rs::diff_beam_target", "tests/demo_syntax_diff.rs::erlang_receive_record_vs_erlc"]
     },
     "jsomo": {
       "reference": "JavaScript (node)",
       "declared_targets": ["native", "wasm", "js", "jvm", "clr", "beam"],
-      "supported": ["let/const/var", "functions", "arrow functions", "template strings", "C-style for", "for-of", "while", "do-while", "switch", "===/!==", "arrays + .length + push/map/join", "string methods", "classes with field initializers", "export function", "module.exports"],
+      "supported": ["let/const/var", "functions", "arrow functions", "template strings", "C-style for", "for-of", "while", "do-while", "switch", "===/!==", "arrays + .length + push/map/filter/join", "string methods", "classes with field initializers + extends", "export function", "module.exports"],
       "unsupported": ["ESM import/export", "class inheritance under all targets", "Promise/async", "prototypes"],
-      "differential_tests": ["tests/diff_real_languages.rs::diff_javascript", "tests/diff_real_languages.rs::diff_typescript"]
+      "differential_tests": ["tests/diff_real_languages.rs::diff_javascript", "tests/diff_real_languages.rs::diff_typescript", "tests/demo_syntax_diff.rs::js_array_methods_vs_node"]
     },
     "cimo": {
       "reference": "C++ (g++)",
       "declared_targets": ["native", "wasm", "js", "jvm", "clr", "beam"],
-      "supported": ["functions", "templates (monomorphized)", "classes/structs", "std::vector + initializer list", "std::cout/cout", "printf", "for/range-for", "while", "do-while", "break/continue", "namespaces (inlined)", "enum", "#include (stripped)", "using namespace", "double", "std::string", "pointers/nullptr", "arrays + array params"],
+      "supported": ["functions", "templates (monomorphized)", "classes/structs", "std::vector + initializer list", "std::cout/cout", "printf", "for/range-for", "while", "do-while", "break/continue", "namespaces (inlined)", "enum", "#include (stripped)", "using namespace", "double", "std::string", "pointers/nullptr", "arrays + array params", "int[] params/decls"],
       "unsupported": ["template specializations", "macros", "class inheritance", "full STL"],
-      "differential_tests": ["tests/diff_real_languages.rs::diff_cpp_methods", "tests/diff_real_languages.rs::diff_c"]
+      "differential_tests": ["tests/diff_real_languages.rs::diff_cpp_methods", "tests/diff_real_languages.rs::diff_c", "tests/demo_syntax_diff.rs::cpp_namespace_enum_vector_vs_gpp"]
     }
   }
 }

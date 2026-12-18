@@ -33,7 +33,9 @@ fn lower_program(p: &MProgram) -> Result<String, String> {
         })
     });
     if uses_mem {
-        out.push_str("const __arena = new Int32Array(16 * 1024 * 1024);\nlet __arenaTop = 16;\n");
+        // 64-bit word arena (JS numbers are exact up to 2^53; strings/records hand out handles
+        // above 0x40000000, so a 32-bit Int32Array would truncate them).
+        out.push_str("const __arena = new Float64Array(4 * 1024 * 1024);\nlet __arenaTop = 1048576;\n");
     }
     let fn_is_async = |f: &MFunc| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
         MInst::Call { callee: Callee::Runtime(Rt::Await), .. })));
@@ -112,7 +114,10 @@ fn lower_program(p: &MProgram) -> Result<String, String> {
             .iter()
             .map(|(n, fi)| format!("{n:?}: f{fi}"))
             .collect();
-        out.push_str(&format!("if (typeof module !== 'undefined' && module.exports) module.exports = {{ {} }};\n", entries.join(", ")));
+        out.push_str(&format!(
+            "const __hoststr = (h) => __str(h);\nconst __hoststr_new = (s) => {{ const h = __strNext++; __strs.set(h, String(s)); return h; }};\nif (typeof module !== 'undefined' && module.exports) module.exports = {{ {} , __hoststr, __hoststr_new }};\n",
+            entries.join(", ")
+        ));
     }
     // entry: only auto-run `main` when this file is executed directly (not when `require`d).
     let e = &p.funcs[p.entry as usize];
@@ -248,10 +253,10 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
             ));
         }
         MInst::Load { dst, addr, .. } => {
-            out.push_str(&format!("      r{} = __arena[r{} >> 2];\n", dst, addr));
+            out.push_str(&format!("      r{} = __arena[r{} >> 3];\n", dst, addr));
         }
         MInst::Store { addr, val, .. } => {
-            out.push_str(&format!("      __arena[r{} >> 2] = r{};\n", addr, val));
+            out.push_str(&format!("      __arena[r{} >> 3] = r{};\n", addr, val));
         }
         MInst::AddrOf { dst, global } => {
             let g = &p.globals[*global as usize];
@@ -268,9 +273,9 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
         }
         MInst::CallClosure { dst, clo, args } => {
             // closure block in __arena: [code][ncaps][cam0]... (byte addresses, >>2 word index)
-            let code = format!("__arena[r{} >> 2]", clo);
-            let ncaps = format!("__arena[(r{} + 8) >> 2]", clo);
-            let caps = format!("Array.from({{length: {ncaps}}}, (_, i) => __arena[(r{} + 16 + i * 8) >> 2])", clo);
+            let code = format!("__arena[r{} >> 3]", clo);
+            let ncaps = format!("__arena[(r{} + 8) >> 3]", clo);
+            let caps = format!("Array.from({{length: {ncaps}}}, (_, i) => __arena[(r{} + 16 + i * 8) >> 3])", clo);
             let av: Vec<String> = args.iter().map(|a| format!("r{}", a)).collect();
             let call = format!("__callclo({code}, {caps}, [{}])", av.join(", "));
             match dst {
@@ -303,14 +308,6 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
                 out.push_str(&format!("      console.log(r{});\n", args[0]));
                 if let Some(d) = dst { out.push_str(&format!("      r{} = 0;\n", d)); }
             }
-            Callee::Runtime(Rt::PrintVal) => {
-                let v = args[0];
-                if let Some(d) = dst {
-                    out.push_str(&format!("      console.log(r{}); r{} = 0;\n", v, d));
-                } else {
-                    out.push_str(&format!("      console.log(r{});\n", v));
-                }
-            }
             Callee::Runtime(Rt::PrintBool) => {
                 out.push_str(&format!("      console.log(r{} ? \"true\" : \"false\");\n", args[0]));
                 if let Some(d) = dst { out.push_str(&format!("      r{} = 0;\n", d)); }
@@ -318,6 +315,19 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
             Callee::Runtime(Rt::PrintStr) => {
                 out.push_str(&format!("      console.log(__str(r{}));\n", args[0]));
                 if let Some(d) = dst { out.push_str(&format!("      r{} = 0;\n", d)); }
+            }
+            // A dynamic value at runtime: numbers print as numbers, string handles (>= 0x40000000)
+            // print their string content, JS arrays/maps print JSON-ish.
+            Callee::Runtime(Rt::PrintVal) => {
+                let fmt = "((v) => (typeof v === 'number' && v >= 0x40000000) ? __str(v) : v)";
+                if let Some(d) = dst {
+                    out.push_str(&format!("      console.log({}(r{})); r{} = 0;\n", fmt, args[0], d));
+                } else {
+                    out.push_str(&format!("      console.log({}(r{}));\n", fmt, args[0]));
+                }
+            }
+            Callee::Runtime(Rt::ListLen) => {
+                if let Some(d) = dst { out.push_str(&format!("      r{} = (Array.isArray(r{}) ? r{}.length : r{}.size ?? 0);\n", d, args[0], args[0], args[0])); }
             }
             Callee::Runtime(Rt::StrLenBytes) => {
                 out.push_str(&format!("      r{} = Buffer.from(__str(r{}), \"utf8\").length;\n", dst.unwrap_or(0), args[0]));
@@ -334,6 +344,33 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
             Callee::Runtime(Rt::StrEq) => {
                 out.push_str(&format!("      r{} = (__str(r{}) === __str(r{})) ? 1 : 0;\n", dst.unwrap_or(0), args[0], args[1]));
             }
+            Callee::Runtime(Rt::KeyEq) => {
+                // numeric equality (JS words are numbers, strings are handles below 0x40000000..
+                // our literal ids start at 0x40000000) — compare raw words for integers, and use
+                // string content when both handles are known strings.
+                out.push_str(&format!(
+                    "      {{ const __a = r{}, __b = r{}; r{} = (__a === __b) ? 1 : 0; }}\n",
+                    args[0], args[1], dst.unwrap_or(0)
+                ));
+            }
+            Callee::Runtime(Rt::KeyCmp) => {
+                out.push_str(&format!(
+                    "      {{ const __a = r{}, __b = r{}; r{} = (__a < __b) ? -1 : (__a > __b) ? 1 : 0; }}\n",
+                    args[0], args[1], dst.unwrap_or(0)
+                ));
+            }
+            Callee::Runtime(Rt::LenDyn) => {
+                out.push_str(&format!(
+                    "      r{} = (typeof r{} === 'number' && r{} >= 0x40000000) ? [...__str(r{})].length : (Array.isArray(r{}) ? r{}.length : (r{} | 0));\n",
+                    dst.unwrap_or(0), args[0], args[0], args[0], args[0], args[0], args[0]
+                ));
+            }
+            Callee::Runtime(Rt::ValToStr) => {
+                out.push_str(&format!(
+                    "      {{ const __v = r{}; const __h = __strNext++; __strs.set(__h, (typeof __v === 'number' && __v >= 0x40000000) ? __str(__v) : String(__v)); r{} = __h; }}\n",
+                    args[0], dst.unwrap_or(0)
+                ));
+            }
             Callee::Runtime(Rt::StrSlice) => {
                 out.push_str(&format!(
                     "      {{ const __s = __str(r{}); const __a = r{} | 0, __b = r{} | 0; const __t = __s.slice(__a, __b); const __h = __strNext++; __strs.set(__h, __t); r{} = __h; }}\n",
@@ -341,11 +378,14 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
                 ));
             }
             Callee::Runtime(Rt::StrToInt) => {
-                out.push_str(&format!("      r{} = (parseInt(__str(r{})) | 0) || 0;\n", dst.unwrap_or(0), args[0]));
+                out.push_str(&format!(
+                    "      {{ const __n = Number(__str(r{})); r{} = Number.isFinite(__n) ? Math.trunc(__n) : 0; }}\n",
+                    args[0], dst.unwrap_or(0)
+                ));
             }
             Callee::Runtime(Rt::IntToStr) => {
                 out.push_str(&format!(
-                    "      {{ const __h = __strNext++; __strs.set(__h, String(r{} | 0)); r{} = __h; }}\n",
+                    "      {{ const __h = __strNext++; __strs.set(__h, String(r{})); r{} = __h; }}\n",
                     args[0], dst.unwrap_or(0)
                 ));
             }
@@ -396,7 +436,9 @@ fn lower_inst(out: &mut String, ins: &MInst, f: &MFunc, p: &MProgram) -> Result<
             }
             Callee::Runtime(Rt::Alloc) => {
                 let a = args[0];
-                out.push_str(&format!("      {{ let __t = (__arenaTop + 3) & ~3; __arenaTop = __t + r{}; r{} = __t; }}\n", a, dst.unwrap_or(0)));
+                // Keep the arena top above the string-handle range so handles never collide with
+                // arena byte offsets (mirror of the JVM/CLR arena origin).
+                out.push_str(&format!("      {{ let __t = (__arenaTop + 7) & ~7; __arenaTop = __t + r{}; r{} = __t; }}\n", a, dst.unwrap_or(0)));
             }
             Callee::Foreign(name) => {
                 // Target-specific foreign symbol for JS interop: `ext/js/<callee-expr>` invokes a

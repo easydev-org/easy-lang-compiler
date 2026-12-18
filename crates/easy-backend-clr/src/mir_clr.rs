@@ -183,6 +183,9 @@ fn lower_program(p: &MProgram) -> Result<ClrAssembly, String> {
         methods.push(str_helper_eq());
         methods.push(str_helper_int2str());
         methods.push(str_helper_str2int());
+        methods.push(str_helper_grow());
+        methods.push(str_helper_hoststr());
+        methods.push(str_helper_hoststr_new());
     }
     let uses_exc = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
         MInst::Call { callee: Callee::Runtime(Rt::Raise | Rt::ExcPending | Rt::ExcTakeValue | Rt::ExcTakeTag), .. }))));
@@ -1214,6 +1217,7 @@ fn str_helper_cat() -> ClrMethod {
     use CilOp::*;
     let code = alloc::vec![
         Ldsfld(String::from("int64 EasyProgram::strtabN")),
+        Call(String::from("int64 EasyProgram::__growstr(int64)")),
         Stloc(String::from("h")),
         Ldloc(String::from("h")), LdcI8(1), Add,
         Stsfld(String::from("int64 EasyProgram::strtabN")),
@@ -1239,6 +1243,7 @@ fn str_helper_slice() -> ClrMethod {
     use CilOp::*;
     let code = alloc::vec![
         Ldsfld(String::from("int64 EasyProgram::strtabN")),
+        Call(String::from("int64 EasyProgram::__growstr(int64)")),
         Stloc(String::from("h")),
         Ldloc(String::from("h")), LdcI8(1), Add,
         Stsfld(String::from("int64 EasyProgram::strtabN")),
@@ -1284,6 +1289,7 @@ fn str_helper_int2str() -> ClrMethod {
     use CilOp::*;
     let code = alloc::vec![
         Ldsfld(String::from("int64 EasyProgram::strtabN")),
+        Call(String::from("int64 EasyProgram::__growstr(int64)")),
         Stloc(String::from("h")),
         Ldloc(String::from("h")), LdcI8(1), Add,
         Stsfld(String::from("int64 EasyProgram::strtabN")),
@@ -1299,6 +1305,75 @@ fn str_helper_int2str() -> ClrMethod {
         params: alloc::vec![String::from("int64")],
         ret: String::from("int64"), max_stack: 6,
         locals: alloc::vec![(String::from("h"), String::from("int64"))],
+        code, entry: false,
+    }
+}
+fn str_helper_hoststr() -> ClrMethod {
+    use CilOp::*;
+    let code = alloc::vec![
+        Ldsfld(String::from("string[] EasyProgram::strtab")),
+        Ldarg(0), ConvI4, LdelemRef,
+        Ret,
+    ];
+    ClrMethod {
+        name: String::from("__hoststr"), is_static: true,
+        params: alloc::vec![String::from("int64")],
+        ret: String::from("string"), max_stack: 4,
+        locals: Vec::new(), code, entry: false,
+    }
+}
+fn str_helper_hoststr_new() -> ClrMethod {
+    use CilOp::*;
+    let code = alloc::vec![
+        Ldsfld(String::from("int64 EasyProgram::strtabN")),
+        Call(String::from("int64 EasyProgram::__growstr(int64)")),
+        Stloc(String::from("h")),
+        Ldloc(String::from("h")), LdcI8(1), Add,
+        Stsfld(String::from("int64 EasyProgram::strtabN")),
+        Ldsfld(String::from("string[] EasyProgram::strtab")),
+        Ldloc(String::from("h")), ConvI4,
+        Ldarg(0),
+        StelemRef,
+        Ldloc(String::from("h")), Ret,
+    ];
+    ClrMethod {
+        name: String::from("__hoststr_new"), is_static: true,
+        params: alloc::vec![String::from("string")],
+        ret: String::from("int64"), max_stack: 6,
+        locals: alloc::vec![(String::from("h"), String::from("int64"))],
+        code, entry: false,
+    }
+}
+fn str_helper_grow() -> ClrMethod {
+    use CilOp::*;
+    // __growstr(int64 need) -> int64: ensure strtab has room for index `need` (doubles if needed).
+    let code = alloc::vec![
+        Ldsfld(String::from("string[] EasyProgram::strtab")),
+        Ldlen,
+        ConvI4,
+        Stloc(String::from("len")),
+        Ldarg(0), ConvI4, Ldloc(String::from("len")),
+        Clt,
+        Brtrue(String::from("g_ok")),
+        Ldloc(String::from("len")), LdcI4(2), Mul,
+        Stloc(String::from("nlen")),
+        Ldloc(String::from("nlen")), Ldarg(0), ConvI4, Cgt,
+        Brtrue(String::from("g_size_ok")),
+        Ldarg(0), ConvI4, LdcI4(1), Add, Stloc(String::from("nlen")),
+        Label(String::from("g_size_ok")),
+        Ldloc(String::from("nlen")), NewarrString, Stloc(String::from("na")),
+        Ldsfld(String::from("string[] EasyProgram::strtab")),
+        LdcI4(0), Ldloc(String::from("na")), LdcI4(0), Ldloc(String::from("len")),
+        Call(String::from("void [mscorlib]System.Array::Copy(class [mscorlib]System.Array,int32,class [mscorlib]System.Array,int32,int32)")),
+        Ldloc(String::from("na")), Stsfld(String::from("string[] EasyProgram::strtab")),
+        Label(String::from("g_ok")),
+        Ldarg(0), Ret,
+    ];
+    ClrMethod {
+        name: String::from("__growstr"), is_static: true,
+        params: alloc::vec![String::from("int64")],
+        ret: String::from("int64"), max_stack: 8,
+        locals: alloc::vec![(String::from("len"), String::from("int32")), (String::from("nlen"), String::from("int32")), (String::from("na"), String::from("string[]"))],
         code, entry: false,
     }
 }

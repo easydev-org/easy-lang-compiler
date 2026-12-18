@@ -242,11 +242,44 @@ fn desc_of(t: MTy) -> &'static str {
 /// Emit runtime helper methods (string table operations) used by the MIR runtime calls.
 fn string_helpers() -> Vec<JvmMethod> {
     let mut v = Vec::new();
+    // __growstr(J)J : ensure strtab can hold index `need` (doubles the array if needed).
+    // Returns `need + 1` (the next strtabN) so callers can chain it.
+    {
+        use JOp::*;
+        let code = alloc::vec![
+            // int len = strtab.length; (slot 2 = len, slot 3 = newArr ref)
+            GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")),
+            ArrayLength,
+            IStore(2),
+            // if (int)need < len -> ok
+            Load(0), L2I, ILoad(2), ISub,
+            IfLt(String::from("gs_ok")),
+            // newLen = len * 2
+            ILoad(2), ConstInt(2), IMul, IStore(4),
+            // if (newLen <= (int)need) newLen = (int)need + 1
+            ILoad(4), Load(0), L2I, ISub,
+            IfGt(String::from("gs_size_ok")),
+            Load(0), L2I, ConstInt(1), IAdd, IStore(4),
+            Label(String::from("gs_size_ok")),
+            ILoad(4),
+            ANewArray(String::from("java/lang/String")),
+            AStore(3),
+            GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")),
+            IConst0, ALoad(3), IConst0, ILoad(2),
+            InvokeStatic(String::from("java/lang/System"), String::from("arraycopy"), String::from("(Ljava/lang/Object;ILjava/lang/Object;II)V")),
+            ALoad(3),
+            PutStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")),
+            Label(String::from("gs_ok")),
+            Load(0), LReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__growstr"), desc: String::from("(J)J"), is_static: true, max_locals: 8, max_stack: 8, code });
+    }
     // __strcat(JJ)J : h = strtabN++; strtab[h] = strtab[a].concat(strtab[b]); return h
     {
         use JOp::*;
         let code = alloc::vec![
             GetStatic(String::from(CLASS), String::from("strtabN"), String::from("J")),
+            InvokeStatic(String::from(CLASS), String::from("__growstr"), String::from("(J)J")),
             Store(4),
             Load(4), Const(1), LAdd,
             PutStatic(String::from(CLASS), String::from("strtabN"), String::from("J")),
@@ -260,13 +293,14 @@ fn string_helpers() -> Vec<JvmMethod> {
             AAStore,
             Load(4), LReturn,
         ];
-        v.push(JvmMethod { name: String::from("__strcat"), desc: String::from("(JJ)J"), is_static: true, max_locals: 6, max_stack: 8, code });
+        v.push(JvmMethod { name: String::from("__strcat"), desc: String::from("(JJ)J"), is_static: true, max_locals: 9, max_stack: 10, code });
     }
     // __strslice(JJJ)J
     {
         use JOp::*;
         let code = alloc::vec![
             GetStatic(String::from(CLASS), String::from("strtabN"), String::from("J")),
+            InvokeStatic(String::from(CLASS), String::from("__growstr"), String::from("(J)J")),
             Store(6),
             Load(6), Const(1), LAdd,
             PutStatic(String::from(CLASS), String::from("strtabN"), String::from("J")),
@@ -280,7 +314,7 @@ fn string_helpers() -> Vec<JvmMethod> {
             AAStore,
             Load(6), LReturn,
         ];
-        v.push(JvmMethod { name: String::from("__strslice"), desc: String::from("(JJJ)J"), is_static: true, max_locals: 8, max_stack: 8, code });
+        v.push(JvmMethod { name: String::from("__strslice"), desc: String::from("(JJJ)J"), is_static: true, max_locals: 10, max_stack: 10, code });
     }
     // __streq(JJ)J
     {
@@ -298,11 +332,39 @@ fn string_helpers() -> Vec<JvmMethod> {
         ];
         v.push(JvmMethod { name: String::from("__streq"), desc: String::from("(JJ)J"), is_static: true, max_locals: 4, max_stack: 6, code });
     }
+    // __hoststr(J)Ljava/lang/String; : host-facing marshalling — string handle -> Java String.
+    {
+        use JOp::*;
+        let code = alloc::vec![
+            GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")),
+            Load(0), L2I, AALoad,
+            AReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__hoststr"), desc: String::from("(J)Ljava/lang/String;"), is_static: true, max_locals: 2, max_stack: 4, code });
+    }
+    // __hoststr_new(Ljava/lang/String;)J : host-facing marshalling — Java String -> string handle.
+    {
+        use JOp::*;
+        let code = alloc::vec![
+            GetStatic(String::from(CLASS), String::from("strtabN"), String::from("J")),
+            InvokeStatic(String::from(CLASS), String::from("__growstr"), String::from("(J)J")),
+            Store(2),
+            Load(2), Const(1), LAdd,
+            PutStatic(String::from(CLASS), String::from("strtabN"), String::from("J")),
+            GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")),
+            Load(2), L2I,
+            ALoad(0),
+            AAStore,
+            Load(2), LReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__hoststr_new"), desc: String::from("(Ljava/lang/String;)J"), is_static: true, max_locals: 4, max_stack: 6, code });
+    }
     // __inttostr(J)J : h = strtabN++; strtab[h] = String.valueOf(v); return h
     {
         use JOp::*;
         let code = alloc::vec![
             GetStatic(String::from(CLASS), String::from("strtabN"), String::from("J")),
+            InvokeStatic(String::from(CLASS), String::from("__growstr"), String::from("(J)J")),
             Store(2),
             Load(2), Const(1), LAdd,
             PutStatic(String::from(CLASS), String::from("strtabN"), String::from("J")),
@@ -313,7 +375,7 @@ fn string_helpers() -> Vec<JvmMethod> {
             AAStore,
             Load(2), LReturn,
         ];
-        v.push(JvmMethod { name: String::from("__inttostr"), desc: String::from("(J)J"), is_static: true, max_locals: 4, max_stack: 6, code });
+        v.push(JvmMethod { name: String::from("__inttostr"), desc: String::from("(J)J"), is_static: true, max_locals: 6, max_stack: 8, code });
     }
     // __strtoint(J)J
     {

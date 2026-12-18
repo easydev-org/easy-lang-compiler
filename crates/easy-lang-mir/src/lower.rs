@@ -802,7 +802,7 @@ fn lower_inst(
         }
 
         // ---- collections / arrays / objects ----
-        I::CollOp(r, op, args) => lower_collop(func, out, *r as VReg, *op, args, f)?,
+        I::CollOp(r, op, args) => lower_collop(func, out, *r as VReg, *op, args, f, str_set)?,
         I::MapOp(r, op, args) => lower_mapop(func, out, *r as VReg, *op, args, f)?,
         I::VecOp(r, op, args) => lower_vecop(func, out, *r as VReg, *op, args, f)?,
         I::ArrOp(r, op, args) => lower_arrop(func, out, *r as VReg, op.clone(), args, f)?,
@@ -1496,6 +1496,7 @@ fn lower_collop(
     op: hir::CollOp,
     args: &[hir::Reg],
     f: &hir::Func,
+    str_set: &alloc::collections::BTreeSet<u32>,
 ) -> Result<(), String> {
     use hir::CollOp as C;
     let a64 = |func: &mut MFunc, out: &mut Vec<MInst>, x: hir::Reg| -> VReg {
@@ -1602,10 +1603,16 @@ fn lower_collop(
             let ty = f.types.get(args[0] as usize).copied();
             let c = a64(func, out, args[0]);
             let d = a64(func, out, r);
-            let rt = match ty {
-                Some(hir::Ty::Str) => Rt::StrLenBytes,
-                Some(hir::Ty::Unit) => Rt::LenDyn,
-                _ => Rt::ListLen,
+            let rt = if str_set.contains(&(args[0] as u32)) {
+                Rt::StrLenBytes
+            } else {
+                match ty {
+                    Some(hir::Ty::Str) => Rt::StrLenBytes,
+                    // `Unit` and untyped `I64` (dynamic-language parameters) may hold a string
+                    // handle or a list/dict handle: dispatch at runtime by value shape.
+                    Some(hir::Ty::Unit) | Some(hir::Ty::I64) | None => Rt::LenDyn,
+                    _ => Rt::ListLen,
+                }
             };
             out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(rt), args: alloc::vec![c] });
         }

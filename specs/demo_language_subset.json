@@ -220,7 +220,8 @@
         "properties get/set (Type Name { get {} set {} })",
         "String.Format / StringBuilder / Dictionary methods / Array.Sort (hosted ext/clr calls to real .NET on CLR)",
         "LINQ operator methods Where/Select (+ Sum) on collections",
-        "$\"..{x}..\" string interpolation; int.Parse; auto-properties `int X { get; set; }`; String.Join; List.Sort; LINQ Where; dictionary foreach Key/Value"
+        "$\"..{x}..\" string interpolation; int.Parse; auto-properties `int X { get; set; }`; String.Join; List.Sort; LINQ Where; dictionary foreach Key/Value",
+        "Array.Sort; LINQ OrderBy/Where/Count; String.Split(char); List.Remove; (int)enum cast"
       ],
       "unsupported": [
         "generic constraints / type-parameterized user types",

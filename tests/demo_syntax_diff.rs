@@ -810,6 +810,11 @@ fn jamo_chamo_common_stdlib_idioms() {
             ("LINQ Where", "using System; using System.Linq; using System.Collections.Generic; class P { static void Main() { var xs = new List<int>(); xs.Add(1); xs.Add(2); xs.Add(3); Console.WriteLine(xs.Where(x => x > 1).Count()); } }", "2"),
             ("dict foreach", "using System; using System.Collections.Generic; class P { static void Main() { var m = new Dictionary<string,int>(); m[\"a\"] = 1; m[\"b\"] = 2; foreach (var kv in m) { Console.WriteLine(kv.Key); Console.WriteLine(kv.Value); } } }", "a\n1\nb\n2"),
             ("substring", "using System; class P { static void Main() { string s = \"abc\"; Console.WriteLine(s.ToUpper()); Console.WriteLine(s.Substring(1)); } }", "ABC\nbc"),
+            ("Array.Sort", "using System; class P { static void Main() { int[] a = {3,1,2}; Array.Sort(a); Console.WriteLine(a[0]); } }", "1"),
+            ("OrderBy", "using System; using System.Linq; using System.Collections.Generic; class P { static void Main() { var xs = new List<int>(); xs.Add(3); xs.Add(1); xs.Add(2); Console.WriteLine(xs.OrderBy(x => x).First()); } }", "1"),
+            ("Split", "using System; class P { static void Main() { string s = \"a,b,c\"; string[] p = s.Split(','); Console.WriteLine(p.Length); Console.WriteLine(p[1]); } }", "3\nb"),
+            ("List.Remove", "using System; using System.Collections.Generic; class P { static void Main() { var xs = new List<int>(); xs.Add(1); xs.Add(2); xs.Remove(1); Console.WriteLine(xs.Count); } }", "1"),
+            ("enum cast", "using System; enum Color { RED, GREEN } class P { static void Main() { Console.WriteLine((int)Color.GREEN); } }", "1"),
         ];
         for (tag, src, expect) in cases {
             let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("chamo {tag}: lower: {e}"));

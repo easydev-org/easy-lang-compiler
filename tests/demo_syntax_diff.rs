@@ -1047,3 +1047,35 @@ fn jsomo_objects_promises_and_cimo_macros() {
         }
     }
 }
+
+/// Round-5 parity: C# delegate type declarations (`delegate int D(int x)`), events (`event Action E`
+/// with `E += handler` / `E()`), LINQ query expression; C++ STL algorithm idioms
+/// (`std::find`/`std::count` with `begin()/end()`, `std::sort` with `std::greater<int>()`).
+#[test]
+fn chamo_delegates_events_and_cimo_algorithms() {
+    if let Some(l) = load("chamo", "cs") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("delegate-type", "using System; class P { delegate int D(int x); static void Main() { D d = x => x * 2; Console.WriteLine(d(21)); } }", "42"),
+            ("event", "using System; class P { static event Action E; static void Main() { E += () => Console.WriteLine(42); E(); } }", "42"),
+            ("linq-query", "using System; using System.Linq; using System.Collections.Generic; class P { static void Main() { var xs = new List<int>(); xs.Add(1); xs.Add(2); xs.Add(3); var q = from x in xs where x > 1 select x * 2; Console.WriteLine(q.Sum()); } }", "10"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("chamo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("chamo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "chamo {tag}");
+        }
+    }
+    if let Some(l) = load("cimo", "ci") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("vector-find", "#include <vector>\n#include <algorithm>\n#include <iostream>\nint main() { std::vector<int> v = {1,2,3}; auto it = std::find(v.begin(), v.end(), 2); std::cout << (it != v.end()) << std::endl; return 0; }", "true"),
+            ("vector-count", "#include <vector>\n#include <algorithm>\n#include <iostream>\nint main() { std::vector<int> v = {1,2,2,3}; std::cout << std::count(v.begin(), v.end(), 2) << std::endl; return 0; }", "2"),
+            ("sort-desc", "#include <vector>\n#include <algorithm>\n#include <functional>\n#include <iostream>\nint main() { std::vector<int> v = {1,3,2}; std::sort(v.begin(), v.end(), std::greater<int>()); std::cout << v[0] << std::endl; return 0; }", "3"),
+            ("sort-asc", "#include <vector>\n#include <algorithm>\n#include <iostream>\nint main() { std::vector<int> v = {3,1,2}; std::sort(v.begin(), v.end()); std::cout << v[0] << std::endl; return 0; }", "1"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "cimo {tag}");
+        }
+    }
+}

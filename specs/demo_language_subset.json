@@ -223,11 +223,11 @@
         "$\"..{x}..\" string interpolation; int.Parse; auto-properties `int X { get; set; }`; String.Join; List.Sort; LINQ Where; dictionary foreach Key/Value",
         "Array.Sort; LINQ OrderBy/Where/Count; String.Split(char); List.Remove; (int)enum cast",
         "generic methods (id<T>) and constraint clauses (where T : IComparable<T>) with CompareTo",
-        "LINQ OrderByDescending; nullable value types int?; is operator; struct types; using (...) statements"
+        "LINQ OrderByDescending; nullable value types int?; is operator; struct types; using (...) statements",
+        "delegate type declarations (`delegate int D(int x)`) and events (`event Action E`, `E += handler`, `E()`) using real host delegates"
       ],
       "unsupported": [
-        "full async scheduling",
-        "events/delegates beyond Func<>"
+        "full async scheduling"
       ],
       "differential_tests": [
         "tests/diff_real_languages.rs::diff_csharp",
@@ -366,7 +366,8 @@
         "template classes (template<typename T> class Box) with Box<int> b(42)",
         "multiple inheritance (class C : public A, public B) and virtual/override dispatch",
         "vector pop_back; map count(key); new Type(args); pointer locals A *p = new B()",
-        "function-like macro stringize (#x) and token paste (a##b); vector insert; string empty()"
+        "function-like macro stringize (#x) and token paste (a##b); vector insert; string empty()",
+        "STL algorithm idioms: std::find/std::count with begin()/end(), std::sort with std::greater<int>() comparator"
       ],
       "unsupported": [
         "partial template specialization",

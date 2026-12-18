@@ -1313,10 +1313,9 @@ fn lower_rt(
             if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
             Ok(())
         }
-        Rt::StrCmp | Rt::StrContains | Rt::StrFind | Rt::StrLastIndex
-        | Rt::StrStartsWith | Rt::StrEndsWith | Rt::StrUpper | Rt::StrLower | Rt::StrTrim
-        | Rt::StrReplace | Rt::StrSplit | Rt::StrJoin | Rt::StrCharAt | Rt::StrRepeat | Rt::StrIndex
-        | Rt::ValToStr | Rt::FloorDiv | Rt::ListLastIndex | Rt::ListCount | Rt::ListAny
+        // String ops are implemented below by calling the real `java.lang.String` methods.
+        Rt::StrSplit | Rt::StrJoin
+        | Rt::FloorDiv | Rt::ListLastIndex | Rt::ListCount | Rt::ListAny
         | Rt::ListAll | Rt::ListMin | Rt::ListMax | Rt::ListDistinct | Rt::ListSetAdd | Rt::ListSetUnion
         | Rt::ListSetInter | Rt::ListSetDiff | Rt::ListPop | Rt::ListZip | Rt::DictKeys | Rt::DictValues
         | Rt::DictSetDefault | Rt::DictPop | Rt::DictMerge | Rt::ResNew | Rt::ListConcat | Rt::ListGet
@@ -1327,6 +1326,92 @@ fn lower_rt(
             // These are normally linked from rtlib as direct calls; when a bare runtime op reaches
             // the backend (rtlib not linked), return an error so the gate stays honest.
             return Err(format!("mir-jvm: runtime {:?} not implemented yet (fallback)", rt));
+        }
+
+        // ---- java.lang.String method lowering (real JDK calls on strtab handles) ----
+        Rt::StrCmp | Rt::StrContains | Rt::StrFind | Rt::StrLastIndex
+        | Rt::StrStartsWith | Rt::StrEndsWith | Rt::StrUpper | Rt::StrLower | Rt::StrTrim
+        | Rt::StrReplace | Rt::StrCharAt | Rt::StrRepeat | Rt::StrIndex => {
+            // push strtab[a]
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")));
+            load_as_long(code, args[0], rty, sl); code.push(JOp::L2I); code.push(JOp::AALoad);
+            let need_second = matches!(rt, Rt::StrCmp | Rt::StrContains | Rt::StrFind | Rt::StrLastIndex
+                | Rt::StrStartsWith | Rt::StrEndsWith | Rt::StrReplace | Rt::StrRepeat);
+            if need_second && args.len() >= 2 {
+                code.push(JOp::GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")));
+                load_as_long(code, args[1], rty, sl); code.push(JOp::L2I); code.push(JOp::AALoad);
+                if matches!(rt, Rt::StrReplace) && args.len() >= 3 {
+                    code.push(JOp::GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")));
+                    load_as_long(code, args[2], rty, sl); code.push(JOp::L2I); code.push(JOp::AALoad);
+                }
+            } else if matches!(rt, Rt::StrTrim | Rt::StrUpper | Rt::StrLower) {
+                // no extra arg
+            } else if matches!(rt, Rt::StrCharAt | Rt::StrIndex) && args.len() >= 2 {
+                load_as_long(code, args[1], rty, sl); code.push(JOp::L2I);
+            }
+            // call the real java.lang.String method
+            let (name, desc) = match rt {
+                Rt::StrCmp => ("compareTo", "(Ljava/lang/String;)I"),
+                Rt::StrContains => ("contains", "(Ljava/lang/CharSequence;)Z"),
+                Rt::StrFind => ("indexOf", "(Ljava/lang/String;)I"),
+                Rt::StrLastIndex => ("lastIndexOf", "(Ljava/lang/String;)I"),
+                Rt::StrStartsWith => ("startsWith", "(Ljava/lang/String;)Z"),
+                Rt::StrEndsWith => ("endsWith", "(Ljava/lang/String;)Z"),
+                Rt::StrUpper => ("toUpperCase", "()Ljava/lang/String;"),
+                Rt::StrLower => ("toLowerCase", "()Ljava/lang/String;"),
+                Rt::StrTrim => ("trim", "()Ljava/lang/String;"),
+                Rt::StrReplace => ("replace", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/lang/String;"),
+                Rt::StrCharAt | Rt::StrIndex => ("charAt", "(I)C"),
+                Rt::StrRepeat => ("repeat", "(I)Ljava/lang/String;"),
+                _ => unreachable!(),
+            };
+            // StrReplace takes CharSequence args: substitute the String args already loaded.
+            code.push(JOp::InvokeVirtual(String::from("java/lang/String"), String::from(name), String::from(desc)));
+            // Convert result to MIR representation.
+            let is_bool = matches!(rt, Rt::StrContains | Rt::StrStartsWith | Rt::StrEndsWith);
+            let is_int = matches!(rt, Rt::StrFind | Rt::StrLastIndex | Rt::StrCharAt | Rt::StrIndex | Rt::StrCmp);
+            let is_str = matches!(rt, Rt::StrUpper | Rt::StrLower | Rt::StrTrim | Rt::StrReplace | Rt::StrRepeat);
+            if is_str {
+                code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__hoststr_new"), String::from("(Ljava/lang/String;)J")));
+                if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+            } else if is_bool {
+                let zl = fresh(); let done = fresh();
+                code.push(JOp::IfEq(zl.clone()));
+                code.push(JOp::Const(1)); code.push(JOp::Store(tmp_long));
+                code.push(JOp::Goto(done.clone()));
+                code.push(JOp::Label(zl));
+                code.push(JOp::Const(0)); code.push(JOp::Store(tmp_long));
+                code.push(JOp::Label(done));
+                code.push(JOp::Load(tmp_long));
+                if let Some(d) = dst {
+                    if rty[*d as usize] == MTy::I32 { code.push(JOp::L2I); code.push(JOp::IStore(sl(*d))); }
+                    else { code.push(JOp::Store(sl(*d))); }
+                } else { code.push(JOp::Pop); }
+            } else if is_int {
+                if let Some(d) = dst {
+                    if rty[*d as usize] == MTy::I32 { code.push(JOp::IStore(sl(*d))); }
+                    else { code.push(JOp::I2L); code.push(JOp::Store(sl(*d))); }
+                } else { code.push(JOp::PopInt); }
+            }
+            Ok(())
+        }
+        Rt::ValToStr => {
+            // If the operand already is a string handle (< 1024) pass it through; otherwise
+            // String.valueOf(long) -> strtab handle.
+            let s_lbl = fresh(); let done = fresh();
+            code.push(JOp::Load(sl(args[0])));
+            code.push(JOp::Const(1024)); code.push(JOp::LCmp); code.push(JOp::IfLt(s_lbl.clone()));
+            load_as_long(code, args[0], rty, sl);
+            code.push(JOp::InvokeStatic(String::from("java/lang/String"), String::from("valueOf"), String::from("(J)Ljava/lang/String;")));
+            code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__hoststr_new"), String::from("(Ljava/lang/String;)J")));
+            code.push(JOp::Store(tmp_long));
+            code.push(JOp::Goto(done.clone()));
+            code.push(JOp::Label(s_lbl));
+            load_as_long(code, args[0], rty, sl); code.push(JOp::Store(tmp_long));
+            code.push(JOp::Label(done));
+            code.push(JOp::Load(tmp_long));
+            if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+            Ok(())
         }
         Rt::IntToStr => {
             load_as_long(code, args[0], rty, sl);

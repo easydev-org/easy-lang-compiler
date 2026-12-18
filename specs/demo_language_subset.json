@@ -308,7 +308,9 @@
         "Promise.resolve(v).then(cb)",
         "async functions + await on resolved promises",
         "ESM import syntax (module binding skipped)",
-        "object literals {a: 1} with field access; Array.reduce; String.includes; Math.pow; JSON.parse for flat objects"
+        "object literals {a: 1} with field access; Array.reduce; String.includes; Math.pow; JSON.parse for flat objects",
+        "destructuring declarations (array/object/rename/default/rest), destructuring params and for-of destructuring",
+        "spread in array literals, object literals and call arguments"
       ],
       "unsupported": [
         "real ESM module linking / circular imports",
@@ -409,11 +411,13 @@
         "primary-constructor classes `class P(val n: Int)` with `fun f() = expr` members and `class B(n: Int) : A(n)`",
         "default parameter values `fun f(a: Int = 1)`",
         "map keys/values/size properties and iteration over map.values",
-        "scope functions let/run/apply/also and with; null assertion !!; ranges step/downTo/until; sumOf; forEachIndexed"
+        "scope functions let/run/apply/also and with; null assertion !!; ranges step/downTo/until; sumOf; forEachIndexed",
+        "data class copy(x = ...) with named args and destructuring val (a, b) = p",
+        "sealed class hierarchy with when (s) { is A -> ... }",
+        "object expressions { val x = 42 }; class init blocks; companion object constants C.N",
+        "with/apply/run inline scope blocks with bare receiver method calls"
       ],
       "unsupported": [
-        "data class copy/componentN",
-        "sealed classes",
         "coroutines/async",
         "operator overloading"
       ],
@@ -450,14 +454,13 @@
         "map indexer m[k] / m[k]=v and containsKey",
         "class properties / getters, `B(n) : super(n)` initializer lists, block lambdas `(x) { ... }`",
         "top-level `const int N = 42;`",
-        "default named parameter values"
+        "default named parameter values",
+        "named arguments bound by parameter name (f(b: 40)) with defaults",
+        "async functions and await/Future.value (synchronous subset)",
+        "mixins (mixin M / class P with M) and extension on T methods",
+        "cascades (P()..x = 42), nullable locals P? p with ?. safe access"
       ],
-      "unsupported": [
-        "named constructor parameters",
-        "async/await and Futures",
-        "mixins/extensions",
-        "named arguments"
-      ],
+      "unsupported": [],
       "differential_tests": [
         "tests/demo_syntax_diff.rs::damo_dart_syntax_vs_dart_and_all_backends",
         "tests/diff_real_languages.rs::diff_dart"

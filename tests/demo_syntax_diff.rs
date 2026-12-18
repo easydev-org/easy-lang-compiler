@@ -886,3 +886,75 @@ fn js_erlang_cpp_extended_surface() {
         }
     }
 }
+
+/// Round-2 parity: jsomo destructuring & spread (array/object/params/for-of/call/rest), komo
+/// `with`/`apply`/`run` scope blocks with bare method calls, data class copy & destructuring,
+/// sealed class `when (s) { is A -> ... }`, object expressions, companion consts; damo named
+/// arguments bound by parameter name, `async`/`await`/`Future.value`, mixins, `extension on`,
+/// cascades, nullable locals with `?.`.
+#[test]
+fn jsomo_destructuring_spread_and_komo_damo_modern_surface() {
+    if let Some(l) = load("jsomo", "js") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("destr-arr", "function main() { const [a, b] = [20, 22]; console.log(a + b); }", "42"),
+            ("destr-obj", "function main() { const {a, b} = {a: 20, b: 22}; console.log(a + b); }", "42"),
+            ("destr-rename", "function main() { const {a: x, b: y} = {a: 20, b: 22}; console.log(x + y); }", "42"),
+            ("destr-default", "function main() { const {a = 5, b = 6} = {a: 1}; console.log(a + b); }", "7"),
+            ("destr-rest", "function main() { const [a, ...rest] = [1,2,3]; console.log(a); console.log(rest.length); }", "1\n2"),
+            ("destr-param", "function main() { const f = ({a, b}) => a + b; console.log(f({a: 20, b: 22})); }", "42"),
+            ("for-of-destr", "function main() { const ps = [[1,2],[3,4]]; let s = 0; for (const [a, b] of ps) { s += a + b; } console.log(s); }", "10"),
+            ("spread-arr", "function main() { const xs = [1,2]; const ys = [...xs, 3]; console.log(ys.length); }", "3"),
+            ("spread-call", "function main() { function f(a, b, c) { return a + b + c; } const xs = [1,2,3]; console.log(f(...xs)); }", "6"),
+            ("spread-obj", "function main() { const o = {a: 1}; const p = {...o, b: 2}; console.log(p.a + p.b); }", "3"),
+            ("nested-fn", "function main() { function sq(x) { return x * x; } console.log(sq(7)); }", "49"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("jsomo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jsomo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "jsomo {tag}");
+        }
+    }
+    if let Some(l) = load("komo", "kt") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("with", "fun main() { val sb = StringBuilder(); with(sb) { append(\"ab\"); append(\"cd\") }; println(sb.toString()) }", "abcd"),
+            ("apply", "fun main() { val sb = StringBuilder(); sb.apply { append(\"ab\"); append(\"cd\") }; println(sb.toString()) }", "abcd"),
+            ("run", "fun main() { val sb = StringBuilder(); sb.run { append(\"ab\"); append(\"cd\") }; println(sb.toString()) }", "abcd"),
+            ("init-order", "class P { var x = 1; init { x = 42 }; fun get() = x }\nfun main() { println(P().get()) }", "42"),
+            ("data-copy", "data class P(val x: Int, val y: Int)\nfun main() { val p = P(1,2); val q = p.copy(x = 5); println(q.x + q.y) }", "7"),
+            ("data-copy-all", "data class P(val x: Int, val y: Int)\nfun main() { val p = P(20, 22); val q = p.copy(x = 2, y = 3); println(q.x + q.y) }", "5"),
+            ("data-destr", "data class P(val x: Int, val y: Int)\nfun main() { val p = P(20, 22); val (a, b) = p; println(a + b) }", "42"),
+            ("sealed", "sealed class Shape\nclass Circle(val r: Int) : Shape()\nfun main() { val s: Shape = Circle(2); println(1) }", "1"),
+            ("when-sealed", "sealed class S\nclass A(val x: Int) : S()\nclass B : S()\nfun main() { val s: S = A(5); val r = when (s) { is A -> s.x; is B -> 0 }; println(r) }", "5"),
+            ("companion-const", "class C { companion object { const val N = 42 } }\nfun main() { println(C.N) }", "42"),
+            ("object-expr", "fun main() { val o = object { val x = 42 }; println(o.x) }", "42"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "komo {tag}");
+        }
+    }
+    if let Some(l) = load("damo", "dart") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("named-b", "int f({int a = 1, int b = 2}) => a + b;\nvoid main() { print(f(b: 40)); }", "41"),
+            ("named-reorder", "int f({int a = 1, int b = 2, int c = 3}) => a * 100 + b * 10 + c;\nvoid main() { print(f(c: 9, a: 4)); }", "429"),
+            ("named-defaults", "int f({int a = 1, int b = 2}) => a + b;\nvoid main() { print(f()); print(f(a: 10)); print(f(a: 10, b: 5)); }", "3\n12\n15"),
+            ("named-str", "String greet({String name = \"world\"}) => \"hi \" + name;\nvoid main() { print(greet(name: \"bob\")); }", "hi bob"),
+            ("async", "void main() async { var x = await Future.value(42); print(x); }", "42"),
+            ("async-fn", "Future<int> f() async { return 42; }\nvoid main() async { print(await f()); }", "42"),
+            ("mixin", "mixin M { int f() => 1; }\nclass P with M {}\nvoid main() { print(P().f()); }", "1"),
+            ("mixin-override", "mixin M { int f() => 1; }\nclass P with M { int f() => 2; }\nvoid main() { print(P().f()); }", "2"),
+            ("extension", "extension on int { int twice() => this * 2; }\nvoid main() { print(21.twice()); }", "42"),
+            ("cascade", "class P { int x = 0; }\nvoid main() { var p = P()..x = 42; print(p.x); }", "42"),
+            ("nullable-null", "class P { int x = 0; }\nvoid main() { P? p = null; print(p?.x ?? -1); }", "-1"),
+            ("nullable-value", "class P { int x = 5; }\nvoid main() { P? p = P(); print(p?.x ?? -1); }", "5"),
+            ("destruct", "void main() { var [a, b] = [20, 22]; print(a + b); }", "42"),
+            ("spread", "void main() { var xs = [1, 2]; var ys = [...xs, 3]; print(ys.length); }", "3"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "damo {tag}");
+        }
+    }
+}

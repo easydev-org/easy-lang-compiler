@@ -756,6 +756,8 @@ fn komo_damo_classes_defaults_consts() {
             ("default-param", "fun greet(name: String = \"world\"): String { return \"hi \" + name }\nfun main() { println(greet()); println(greet(\"bob\")) }", "hi world\nhi bob"),
             ("default-int", "fun f(a: Int = 1, b: Int = 2): Int = a + b\nfun main() { println(f()); println(f(10)); println(f(10, 20)) }", "3\n12\n30"),
             ("const", "const val N = 42\nfun main() { println(N) }", "42"),
+            ("map-keys", "fun main() { val m = mapOf(\"a\" to 1, \"b\" to 2); println(m.keys.joinToString(\",\")); println(m.values.sum()); println(m.size) }", "a,b\n3\n2"),
+            ("for-in-map", "fun main() { val m = mapOf(\"a\" to 1, \"b\" to 2); var s = 0; for (v in m.values) { s += v }; println(s) }", "3"),
         ];
         for (tag, src, expect) in cases {
             let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));

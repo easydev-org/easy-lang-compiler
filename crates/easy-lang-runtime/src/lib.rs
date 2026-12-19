@@ -1018,6 +1018,9 @@ impl Interp {
     pub fn run_program(prog: &Program) -> Result<Vec<String>, SsaError> {
         let mut it = Interp::new(50_000_000);
         it.call(prog, 0, &[])?;
+        // Event loop: drain queued microtasks (FIFO) after the synchronous main body completes.
+        // Microtask scheduling is a no-op for programs that never emit `Schedule`.
+        it.drain_microtasks(prog)?;
         Ok(it.output)
     }
 

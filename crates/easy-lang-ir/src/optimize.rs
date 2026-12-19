@@ -513,6 +513,18 @@ fn coalesce_phis(f: &mut Func) -> bool {
             let mut new_params: alloc::vec::Vec<Reg> = alloc::vec::Vec::new();
             let mut new_args: alloc::vec::Vec<Reg> = alloc::vec::Vec::new();
             let mut rename: alloc::collections::BTreeMap<Reg, Reg> = alloc::collections::BTreeMap::new();
+            // A param R may be coalesced with V only when R has NO def/use inside block q itself:
+            // if q references R (e.g. the fallthrough branch of a `Br` that also targets p as its
+            // *then* branch), renaming R->V would give that use a value that is not yet defined
+            // on the q path. Check all uses in q (insts + terminator).
+            let mut used_in_q: alloc::collections::BTreeSet<Reg> = alloc::collections::BTreeSet::new();
+            for ins in &f.blocks[q].insts { for u in ins.uses() { used_in_q.insert(u); } }
+            match &f.blocks[q].term {
+                Term::Jmp(_, a) => for u in a { used_in_q.insert(*u); },
+                Term::Br(c, _, ta, _, fa) => { used_in_q.insert(*c); for u in ta { used_in_q.insert(*u); } for u in fa { used_in_q.insert(*u); } }
+                Term::Ret(r) => { used_in_q.insert(*r); }
+                Term::Halt => {}
+            }
             // Registers defined (as an instruction dst) in block q — V must be one of these so that
             // renaming R->V is safe (V's definition dominates p's uses, and V is not loop-carried
             // through p itself, which would form a rename cycle).
@@ -524,7 +536,7 @@ fn coalesce_phis(f: &mut Func) -> bool {
             let removing: alloc::collections::BTreeSet<Reg> = pairs.iter().map(|(r,_)| *r).collect();
             for (r, v) in pairs.iter() {
                 let v_ok = def_in_q.contains(v) || (q_params.contains(v) && !removing.contains(v));
-                if r == v || entry_params.contains(r) || !v_ok {
+                if r == v || entry_params.contains(r) || !v_ok || used_in_q.contains(r) {
                     // keep this param (self-copy, entry, or V not produced in the predecessor)
                     new_params.push(*r);
                     new_args.push(*v);
@@ -583,26 +595,71 @@ fn rename_inst_regs(ins: &mut Inst, map: &alloc::collections::BTreeMap<Reg, Reg>
         let mut dd = d; rn(&mut dd);
         if dd != d { set_dst(ins, dd); }
     }
-    // uses — reuse the uses() list positions by mutating through a helper
+    // uses — rename every register operand of every instruction variant.
     match ins {
         Inst::Bin(_, _, a, b) => { rn(a); rn(b); }
         Inst::Neg(_, a) | Inst::Not(_, a) | Inst::Copy(_, a) | Inst::TruncI32(_, a)
-        | Inst::Print(a) => rn(a),
+        | Inst::Print(a) | Inst::ObjRelease(a) | Inst::ObjRetain(a) | Inst::ObjRoot(a)
+        | Inst::Schedule(a) | Inst::Yield(a) | Inst::RecvMsg(a) => rn(a),
+        Inst::ObjGet(_, a, _) => rn(a),
+        Inst::ObjSet(a, _, v) => { rn(a); rn(v); }
+        Inst::FieldGet(_, a, _) => rn(a),
+        Inst::FieldSet(_, a, _, v) => { rn(a); rn(v); }
+        Inst::AggGet(_, a, b) => { rn(a); rn(b); }
+        Inst::AggSet(_, a, b, c) => { rn(a); rn(b); rn(c); }
+        Inst::NewAgg(_, a) => for x in a.iter_mut() { rn(x); },
+        Inst::NewObj(..) => {}
+        Inst::NewRec(_, fs) => for (_, x) in fs.iter_mut() { rn(x); }
+        Inst::MakeClosure(_, _, caps) | Inst::MakeThunk(_, _, caps) => for x in caps.iter_mut() { rn(x); },
+        Inst::CallInd(_, f, a) => { rn(f); rn(a); }
+        Inst::CallInd2(_, f, a, b) => { rn(f); rn(a); rn(b); }
+        Inst::Apply(_, f, a) => { rn(f); for x in a.iter_mut() { rn(x); } }
+        Inst::Force(_, t) => rn(t),
+        Inst::RefNew(_, v) => rn(v),
+        Inst::RefGet(_, c) => rn(c),
+        Inst::RefSet(c, v) => { rn(c); rn(v); }
         Inst::Select(_, c, a, b) => { rn(c); rn(a); rn(b); }
-        Inst::Call(_, _, a) | Inst::Builtin(_, _, a) | Inst::Syscall(_, a) | Inst::GenNew(_, _, a)
-        | Inst::SpawnTask(_, _, a) | Inst::SpawnDyn(_, _, a) | Inst::VecOp(_, _, a)
-        | Inst::MapOp(_, _, a) | Inst::CollOp(_, _, a) | Inst::AtomicOp(_, _, a)
-        | Inst::ArrOp(_, _, a) => for x in a.iter_mut() { rn(x); },
-        _ => {}
+        Inst::SendMsg(t, v) | Inst::SendMsgTo(t, v) => { rn(t); rn(v); }
+        Inst::RecvTag(_, t) | Inst::RecvAny(t) => rn(t),
+        Inst::StrLenBytes(_, a) | Inst::StrCharCount(_, a) | Inst::TyOf(_, a) => rn(a),
+        Inst::MemLoad(_, a) | Inst::MemLoadN(_, a, _) | Inst::MemAlloc(_, a) => rn(a),
+        Inst::MemStore(a, v) | Inst::MemStoreN(a, v, _) => { rn(a); rn(v); }
+        Inst::LocalGet(_, b, i) => { rn(b); rn(i); }
+        Inst::LocalSet(b, i, v) => { rn(b); rn(i); rn(v); }
+        Inst::CtxSwitch(a, b) => { rn(a); rn(b); }
+        Inst::Call(_, _, a) | Inst::CallExtern(_, _, a) | Inst::Builtin(_, _, a) | Inst::Syscall(_, a)
+        | Inst::GenNew(_, _, a) | Inst::SpawnTask(_, _, a) | Inst::SpawnDyn(_, _, a)
+        | Inst::VecOp(_, _, a) | Inst::MapOp(_, _, a) | Inst::CollOp(_, _, a)
+        | Inst::AtomicOp(_, _, a) | Inst::ArrOp(_, _, a) => for x in a.iter_mut() { rn(x); },
+        Inst::GenStep(_, v, f) => { rn(v); rn(f); }
+        Inst::Await(_, h) => rn(h),
+        Inst::HandleNew(_, p, _) => rn(p),
+        Inst::HandleGet(_, h) => rn(h),
+        Inst::GcCompact(_, r) => rn(r),
+        Inst::Raise(v, t) => { rn(v); rn(t); }
+        Inst::I64(..) | Inst::F64(..) | Inst::Bool(..) | Inst::Str(..) | Inst::Null(..)
+        | Inst::FnAddr(..) | Inst::Tick(..) | Inst::LocalAlloc(..) | Inst::ExcPending(..)
+        | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
     }
 }
 
-/// Set an instruction's destination register (only the simple `X(Reg, …)` shapes we may rename).
+/// Set an instruction's destination register (the simple `X(Reg, …)` shapes we may rename).
 fn set_dst(ins: &mut Inst, d: Reg) {
     match ins {
-        Inst::I64(r, _) | Inst::Bool(r, _) | Inst::Str(r, _) | Inst::Null(r) | Inst::Copy(r, _)
+        Inst::I64(r, _) | Inst::F64(r, _) | Inst::Bool(r, _) | Inst::Str(r, _) | Inst::Null(r) | Inst::Copy(r, _)
         | Inst::Neg(r, _) | Inst::Not(r, _) | Inst::Bin(r, _, _, _) | Inst::TruncI32(r, _) => *r = d,
-        Inst::Call(r, _, _) | Inst::Builtin(r, _, _) | Inst::CollOp(r, _, _) | Inst::ArrOp(r, _, _) => *r = d,
+        Inst::Call(r, _, _) | Inst::CallExtern(r, _, _) | Inst::Builtin(r, _, _) | Inst::CollOp(r, _, _)
+        | Inst::ArrOp(r, _, _) | Inst::NewAgg(r, _) | Inst::NewRec(r, _) | Inst::NewObj(r, _)
+        | Inst::MakeClosure(r, _, _) | Inst::CallInd(r, _, _) | Inst::CallInd2(r, _, _, _)
+        | Inst::Apply(r, _, _) | Inst::MakeThunk(r, _, _) | Inst::Force(r, _) | Inst::RefNew(r, _)
+        | Inst::RefGet(r, _) | Inst::ObjGet(r, _, _) | Inst::FieldGet(r, _, _) | Inst::AggGet(r, _, _)
+        | Inst::GenNew(r, _, _) | Inst::SpawnTask(r, _, _) | Inst::SpawnDyn(r, _, _) | Inst::Await(r, _)
+        | Inst::StrLenBytes(r, _) | Inst::StrCharCount(r, _) | Inst::TyOf(r, _) | Inst::MemLoad(r, _)
+        | Inst::MemLoadN(r, _, _) | Inst::MemAlloc(r, _) | Inst::VecOp(r, _, _) | Inst::MapOp(r, _, _)
+        | Inst::Syscall(r, _) | Inst::AtomicOp(r, _, _) | Inst::FnAddr(r, _) | Inst::LocalAlloc(r, _)
+        | Inst::LocalGet(r, _, _) | Inst::RecvMsg(r) | Inst::RecvTag(r, _) | Inst::RecvAny(r)
+        | Inst::Select(r, _, _, _) | Inst::HandleNew(r, _, _) | Inst::HandleGet(r, _) | Inst::GcCompact(r, _)
+        | Inst::ExcPending(r) | Inst::ExcTakeValue(r) | Inst::ExcTakeTag(r) => *r = d,
         _ => {}
     }
 }

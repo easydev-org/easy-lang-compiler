@@ -334,7 +334,8 @@
         "prototype methods (P.prototype.f = function() {...}) and classes declared inside functions",
         "ES-module surface: export function / export default / export const / import (single-module demo subset; imports are resolved within the same program)",
         "optional chaining `?.` (property/index/method), named function expressions with self-recursion (`const f = function g(n) {...}`), destructuring defaults for missing array elements",
-        "string concatenation with string-typed list elements (`split(..)[0]`)"
+        "string concatenation with string-typed list elements (`split(..)[0]`)",
+        "real Promise microtask scheduling: .then/.catch reactions, chaining, Promise.resolve/reject settlement, async/await continuation ordering, FIFO microtask queue matching the JS event loop (Schedule + drain_microtasks)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -345,11 +346,11 @@
         "tests/demo_syntax_diff.rs::erlang_cpp_stdlib_vs_toolchains",
         "tests/demo_syntax_diff.rs::js_promise_then_await_vs_node",
         "tests/demo_syntax_diff.rs::jsomo_optional_chaining_named_fn_expr_and_destr_defaults_vs_node",
-        "tests/demo_syntax_diff.rs::damo_chamo_jsomo_string_element_typing"
+        "tests/demo_syntax_diff.rs::damo_chamo_jsomo_string_element_typing",
+        "tests/demo_syntax_diff.rs::js_promise_then_await_vs_node"
       ],
       "out_of_scope": [
-        "multi-file ESM loader/circular module linking (imports are resolved within the single compiled program)",
-        "event-loop Promise scheduling / microtask ordering (then/catch run synchronously)"
+        "multi-file ESM loader/circular module linking (imports are resolved within the single compiled program)"
       ]
     },
     "cimo": {

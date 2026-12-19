@@ -166,6 +166,18 @@ fn js_promise_then_await_vs_node() {
          "Promise.resolve(21).then(x => console.log(x * 2));"),
         ("async function main() { const x = await Promise.resolve(42); console.log(x); }",
          "(async () => { const x = await Promise.resolve(42); console.log(x); })();"),
+        // Microtask ordering: callback runs after synchronous code.
+        ("function main() { console.log('1'); Promise.resolve().then(() => console.log('3')); console.log('2'); console.log('4'); }",
+         "console.log('1'); Promise.resolve().then(() => console.log('3')); console.log('2'); console.log('4');"),
+        // FIFO registration order across chained and parallel promises.
+        ("function main() { Promise.resolve(1).then(x => x + 1).then(x => console.log('chain ' + x)); Promise.resolve(2).then(x => console.log('b ' + x)); console.log('sync'); }",
+         "Promise.resolve(1).then(x => x + 1).then(x => console.log('chain ' + x)); Promise.resolve(2).then(x => console.log('b ' + x)); console.log('sync');"),
+        // catch runs as a microtask and sees the rejected value.
+        ("function main() { Promise.reject('x').catch(e => console.log('caught ' + e)); console.log('sync'); }",
+         "Promise.reject('x').catch(e => console.log('caught ' + e)); console.log('sync');"),
+        // async function: sync prefix runs first, continuation resumes after sync code.
+        ("async function f() { console.log('a'); await Promise.resolve(); console.log('b'); }\nfunction main() { f(); console.log('c'); }",
+         "(async () => { console.log('a'); await Promise.resolve(); console.log('b'); })(); console.log('c');"),
     ];
     for (i, (ours, real)) in cases.iter().enumerate() {
         let p = l.lower_ssa(ours).expect("jsomo lower");

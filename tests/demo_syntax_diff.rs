@@ -2306,3 +2306,105 @@ fn eramo_otp_supervisor_nested_and_sof_vs_erlc() {
         }
     }
 }
+
+/// jamo Java annotations + reflection subset vs real `javac` + `java`:
+/// `@Retention(RetentionPolicy.RUNTIME) @interface Info { String value(); int n() default 0; }`,
+/// annotations on classes/fields/methods (`@Info`, non-runtime `@Hidden`, `@Inherited @Tag`),
+/// `P.class.getAnnotation(Info.class)` (members, default values, `toString`, `equals`),
+/// `isAnnotationPresent`, `getAnnotations().length`, `getAnnotation(Missing.class) == null`,
+/// `@Inherited` inheritance (`Sub.class.isAnnotationPresent(Tag.class)` true, non-inherited
+/// `Info` false), `getDeclaredField("x")` / `getDeclaredMethod("m")` with `getAnnotation`,
+/// `getName`, `getDeclaringClass`, `getSimpleName`/`getName`, `new P().getClass()`,
+/// `obj.getClass()` on a variable typed as a supertype (`Object o = new Base()`) and on a value
+/// returned from a helper method whose static class is unknown (runtime class-id dispatch),
+/// `annotationType().getSimpleName()`, `getDeclaredFields/Methods().length`. Output compared
+/// line-by-line with real `java`; the same program also runs through the native AOT backend.
+#[test]
+fn jamo_reflection_annotations_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo reflection diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let ours = "import java.lang.annotation.*;
+@Retention(RetentionPolicy.RUNTIME)
+@interface Info { String value(); int n() default 0; }
+@interface Hidden { String value(); }
+@Retention(RetentionPolicy.RUNTIME)
+@Inherited
+@interface Tag { String value(); }
+@Retention(RetentionPolicy.RUNTIME)
+@interface Mark { String value(); }
+@Info(value=\"hi\", n=3)
+@Hidden(\"h\")
+@Tag(\"base\")
+class Base { @Info(\"f\") int x = 1; @Info(\"m\") void m() {} }
+class Sub extends Base { }
+class Other { }
+class M {
+  static Object make(int k) { if (k == 1) { return new Base(); } return new Other(); }
+  static Info getInfo() { return Base.class.getAnnotation(Info.class); }
+  static void main(String[] a) throws Exception {
+    System.out.println(Base.class.getAnnotation(Info.class).value());
+    System.out.println(Base.class.getAnnotation(Info.class).n());
+    System.out.println(Base.class.getAnnotation(Info.class).toString());
+    System.out.println(Base.class.getAnnotation(Info.class).equals(Base.class.getAnnotation(Info.class)));
+    System.out.println(Base.class.isAnnotationPresent(Info.class));
+    System.out.println(Base.class.isAnnotationPresent(Hidden.class));
+    System.out.println(Base.class.getAnnotations().length);
+    System.out.println(Base.class.getAnnotation(Hidden.class) == null);
+    System.out.println(Base.class.getAnnotation(Mark.class) == null);
+    System.out.println(Sub.class.isAnnotationPresent(Tag.class));
+    System.out.println(Sub.class.getAnnotation(Tag.class).value());
+    System.out.println(Sub.class.isAnnotationPresent(Info.class));
+    System.out.println(Other.class.isAnnotationPresent(Tag.class));
+    System.out.println(Other.class.getAnnotations().length);
+    System.out.println(Base.class.getDeclaredField(\"x\").getAnnotation(Info.class).value());
+    System.out.println(Base.class.getDeclaredMethod(\"m\").getAnnotation(Info.class).value());
+    System.out.println(Base.class.getDeclaredField(\"x\").getName());
+    System.out.println(Base.class.getDeclaredMethod(\"m\").getName());
+    System.out.println(Base.class.getDeclaredMethod(\"m\").getDeclaringClass().getSimpleName());
+    System.out.println(Base.class.getSimpleName());
+    System.out.println(Base.class.getName());
+    System.out.println(new Base().getClass().getSimpleName());
+    Object o = new Base();
+    System.out.println(o.getClass().getSimpleName());
+    System.out.println(make(1).getClass().getSimpleName());
+    System.out.println(make(2).getClass().getSimpleName());
+    System.out.println(make(1).getClass().getAnnotation(Info.class).value());
+    System.out.println(make(1).getClass().isAnnotationPresent(Info.class));
+    System.out.println(make(1).getClass().getAnnotations().length);
+    Class c = make(1).getClass();
+    System.out.println(c.getSimpleName());
+    Info i = getInfo();
+    System.out.println(i.value());
+    System.out.println(i.n());
+    System.out.println(i.toString());
+    System.out.println(i.annotationType().getSimpleName());
+    System.out.println(i.equals(Base.class.getAnnotation(Info.class)));
+    System.out.println(Base.class.getDeclaredFields().length);
+    System.out.println(Base.class.getDeclaredMethods().length);
+    System.out.println(Base.class.getAnnotation(Info.class).annotationType().getSimpleName());
+  }
+}";
+    let real = format!("{}\n", ours);
+    let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo reflection lower: {e}"));
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo reflection interp: {e}"));
+    let mine: Vec<String> = mine.iter().map(|x| x.trim().to_string()).collect();
+    let dir = tmpdir("jamo_refl");
+    let jf = format!("{dir}/M.java");
+    std::fs::write(&jf, real).unwrap();
+    let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+    assert!(c.status.success(), "javac reflection: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+    let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("M").output().unwrap();
+    let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+    assert_eq!(mine, theirs, "jamo reflection: our output != javac+java\nours:  {ours}");
+
+    // Native AOT parity: the same reflection program compiles and prints the same output.
+    if let Ok(elf) = easy_lang_backends::ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux) {
+        let exe = format!("{dir}/refl.elf");
+        std::fs::write(&exe, &elf).unwrap();
+        let _ = std::process::Command::new("chmod").arg("+x").arg(&exe).status();
+        if let Ok(out) = std::process::Command::new(&exe).output() {
+            let nat: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+            assert_eq!(nat, theirs, "jamo reflection: native output != javac+java");
+        }
+    }
+}

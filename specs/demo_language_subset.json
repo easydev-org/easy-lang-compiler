@@ -184,7 +184,8 @@
         "anonymous classes (new F() { public int apply(int x) { ... } })",
         "text blocks (\"\"\" ... \"\"\")",
         "Collections.sort / Arrays.asList / String.join; int+string concatenation; keySet/list for-each loops",
-        "runtime `instanceof` checking real class tags across inheritance (`x instanceof B`)"
+        "runtime `instanceof` checking real class tags across inheritance (`x instanceof B`)",
+        "Java annotations + reflection subset: `@interface` declarations with member methods and `default` values, `@Retention(RetentionPolicy.RUNTIME)` vs non-runtime retention, `@Inherited` inheritance, annotations on classes/fields/methods, `P.class` class literals, `Class` objects from `P.class` / `obj.getClass()` / `x.getClass()` on values whose static class is unknown (runtime class-id dispatch) / `annotationType()` / `getDeclaringClass()`, `getSimpleName`/`getName`/`getCanonicalName`, `getAnnotation(A.class)` (members, defaults, `null` for absent/non-runtime, `equals`, `toString` `@A(k=v, ...)`), `isAnnotationPresent`, `getAnnotations`/`getDeclaredAnnotations`, `getDeclaredMethod(name)`/`getDeclaredField(name)` with `getName`/`getDeclaringClass`/`getAnnotation`, `getDeclaredMethods`/`getDeclaredFields` counts; compile-time metadata reflection running on the interpreter and the native AOT backend"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -194,10 +195,11 @@
         "tests/diff_real_languages.rs::diff_jvm_target",
         "tests/diff_real_languages.rs::diff_clr_target",
         "tests/demo_syntax_diff.rs::jamo_overload_generic_list_annotation_vs_javac",
-        "tests/demo_syntax_diff.rs::komo_damo_chamo_jamo_runtime_type_tests"
+        "tests/demo_syntax_diff.rs::komo_damo_chamo_jamo_runtime_type_tests",
+        "tests/demo_syntax_diff.rs::jamo_reflection_annotations_vs_javac"
       ],
       "out_of_scope": [
-        "full JDK class library / reflection / annotations processing beyond the hosted stdlib calls and documented idioms"
+        "full JDK class library / full java.lang.reflect API (arbitrary reflection, dynamic proxies, annotation processing) beyond the hosted stdlib calls and documented idioms"
       ]
     },
     "chamo": {

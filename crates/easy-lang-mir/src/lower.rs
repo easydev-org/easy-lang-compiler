@@ -358,6 +358,19 @@ fn as_i64(func: &mut MFunc, out: &mut Vec<MInst>, r: hir::Reg) -> VReg {
     }
 }
 
+/// Resolve a HIR register index to a MIR register holding an F64 value.
+fn af64(func: &mut MFunc, out: &mut Vec<MInst>, r: hir::Reg) -> VReg {
+    let src = r as VReg;
+    let ts = func.ty_of(src).unwrap_or(MTy::F64);
+    if ts == MTy::F64 {
+        src
+    } else {
+        let d = func.new_reg(MTy::F64);
+        out.push(MInst::Cast { dst: d, from: ts, to: MTy::F64, src });
+        d
+    }
+}
+
 /// Convert an I64 handle word to a `Ptr` (for Gep/Load/Store).
 fn handle_to_ptr(func: &mut MFunc, out: &mut Vec<MInst>, h: VReg) -> VReg {
     let th = func.ty_of(h).unwrap_or(MTy::I64);
@@ -1957,6 +1970,7 @@ fn lower_builtin(
             match arg_ty {
                 Some(hir::Ty::Str) => out.push(MInst::Copy { dst: __t, src: v }),
                 Some(hir::Ty::Unit) | None => out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::ValToStr), args: alloc::vec![v] }),
+                Some(hir::Ty::F64) | Some(hir::Ty::F32) => out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::ValToStr), args: alloc::vec![v] }),
                 _ => out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::IntToStr), args: alloc::vec![v] }),
             }
             store_into(func, out, r, __t, MTy::I64);
@@ -2334,6 +2348,47 @@ fn lower_builtin(
             let t = func.new_reg(MTy::I64);
             out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::ProcYield), args: Vec::new() });
             store_into(func, out, r, t, MTy::I64);
+        }
+        B::FloatSqrt | B::FloatExp | B::FloatLog | B::FloatSin | B::FloatCos => {
+            let x = af64(func, out, args[0]);
+            let rt = match b { B::FloatSqrt => Rt::FloatSqrt, B::FloatExp => Rt::FloatExp, B::FloatLog => Rt::FloatLog, B::FloatSin => Rt::FloatSin, _ => Rt::FloatCos };
+            let t = func.new_reg(MTy::F64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(rt), args: alloc::vec![x] });
+            store_into(func, out, r, t, MTy::F64);
+        }
+        B::ToDouble => {
+            let x = a64(func, out, args[0]);
+            let t = func.new_reg(MTy::F64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::ToDouble), args: alloc::vec![x] });
+            store_into(func, out, r, t, MTy::F64);
+        }
+        B::DartPow => {
+            let a = a64(func, out, args[0]);
+            let bv = a64(func, out, args[1]);
+            let t = func.new_reg(MTy::F64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::DartPow), args: alloc::vec![a, bv] });
+            store_into(func, out, r, t, MTy::F64);
+        }
+        B::NumFloor | B::NumCeil | B::NumRound => {
+            let x = af64(func, out, args[0]);
+            let rt = match b { B::NumFloor => Rt::NumFloor, B::NumCeil => Rt::NumCeil, _ => Rt::NumRound };
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(rt), args: alloc::vec![x] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::NumToStringAsFixed => {
+            let v = a64(func, out, args[0]);
+            let d = a64(func, out, args[1]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::ValToStr), args: alloc::vec![v] });
+            let _ = d;
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::JsonEncode | B::JsonDecode | B::Utf8Encode | B::Utf8Decode | B::Base64Encode | B::Base64Decode
+        | B::RegexHasMatch | B::RegexFirstMatch | B::RegexAllMatches | B::DateIso8601 | B::UriParse => {
+            // These dart: library helpers are only modeled in the reference interpreter; other
+            // backends fall back on the runtime's "not implemented" error.
+            return Err(format!("mir: builtin {:?} not yet lowered", b));
         }
         other => {
             return Err(format!("mir: builtin {:?} not yet lowered", other));

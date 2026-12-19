@@ -2591,3 +2591,97 @@ fn komo_coroutine_structured_concurrency_vs_kotlinx() {
         }
     }
 }
+
+
+/// damo `dart:` library coverage vs real Dart 3.14 (`dart run`): `dart:math` (`sqrt`, `pow`,
+/// `exp`, `log`, `sin`, `cos`, `max`, `min`, `pi`, `e`, and `Random(seed)` reproducing the Dart
+/// VM's Thomas-Wang mix64 + multiply-with-carry sequence), `dart:convert` (`jsonEncode` of
+/// maps/lists/scalars/nulls, `jsonDecode` of nested objects/arrays/strings/bools/numbers,
+/// `utf8.encode/decode`, `base64.encode/decode`), `dart:collection` (`Queue` add/addLast/
+/// removeFirst/removeLast/length/isEmpty, `HashSet` dedup/length/contains, `List.unmodifiable`),
+/// core types (`Duration(...)` named args and `.inSeconds/.inMinutes/.inHours`, `DateTime.utc`
+/// components and `toIso8601String`, `StringBuffer.write/writeln/toString`, `Uri.parse` parts
+/// and `queryParameters`, `RegExp(raw).hasMatch/firstMatch!.group(0)/allMatches`, `~` integer
+/// division, `int.isEven`), `dart:async` (`Timer` asynchronous callback via microtask,
+/// `StreamController` stream.listen/add/close, `Completer.complete/await c.future`), and String/
+/// List helpers (`padLeft`/`padRight` with custom/default pad, `reduce`/`fold`, `toStringAsFixed`,
+/// `round`/`floor`/`ceil` on doubles). Every case is compared line-by-line with real `dart run`.
+#[test]
+fn damo_dart_libraries_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("math-basic",
+         "import 'dart:math';\nvoid main() { print(sqrt(16)); print(pow(2, 10)); print(max(3, 7)); print(min(3, 7)); print(pi); print(exp(1)); print(log(1)); print(sin(0)); print(cos(0)); }",
+         "4.0\n1024\n7\n3\n3.141592653589793\n2.718281828459045\n0.0\n0.0\n1.0"),
+        ("math-pow-cases",
+         "import 'dart:math';\nvoid main() { print(pow(2, -1)); print(pow(2.0, 3)); print(pow(2, 0)); print(sqrt(2)); print(log(10)); print(max(2.5, 1.0)); print(min(2.5, 1.0)); }",
+         "0.5\n8.0\n1\n1.4142135623730951\n2.302585092994046\n2.5\n1.0"),
+        ("random-seeded",
+         "import 'dart:math';\nvoid main() { var r = Random(1); print(r.nextInt(10)); print(r.nextInt(10)); print(r.nextInt(10)); print(r.nextInt(10)); print(r.nextInt(10)); print(Random(42).nextInt(100)); print(Random(7).nextBool()); }",
+         "4\n7\n5\n9\n5\n87\ntrue"),
+        ("json-encode",
+         "import 'dart:convert';\nvoid main() { print(jsonEncode({'a': 1, 'b': [1, 2], 'c': true, 'd': null})); print(jsonEncode([1, 2, 'x'])); print(jsonEncode('hi')); print(jsonEncode(42)); print(jsonEncode(true)); }",
+         "{\"a\":1,\"b\":[1,2],\"c\":true,\"d\":null}\n[1,2,\"x\"]\n\"hi\"\n42\ntrue"),
+        ("json-decode",
+         "import 'dart:convert';\nvoid main() { var m = jsonDecode('{\"a\":1,\"b\":[2,3],\"c\":\"x\",\"d\":true,\"e\":null,\"f\":1.5}'); print(m['a']); print(m['b']); print(m['c']); print(m['d']); print(m['e'] == null); print(m['f']); }",
+         "1\n[2, 3]\nx\ntrue\ntrue\n1.5"),
+        ("utf8-base64",
+         "import 'dart:convert';\nvoid main() { print(utf8.encode('hello')); print(utf8.decode(utf8.encode('hello'))); print(base64.encode(utf8.encode('hello'))); print(utf8.decode(base64.decode('aGVsbG8='))); }",
+         "[104, 101, 108, 108, 111]\nhello\naGVsbG8=\nhello"),
+        ("queue",
+         "import 'dart:collection';\nvoid main() { var q = Queue<int>(); q.add(1); q.add(2); q.addLast(3); print(q.toList()); print(q.join(',')); print(q.removeFirst()); print(q.removeLast()); print(q.length); print(q.isEmpty); }",
+         "[1, 2, 3]\n1,2,3\n1\n3\n1\nfalse"),
+        ("hashset-unmodifiable",
+         "import 'dart:collection';\nvoid main() { var s = HashSet<int>(); s.add(1); s.add(2); s.add(1); print(s.length); print(s.contains(2)); print(List.unmodifiable([1, 2])); }",
+         "2\ntrue\n[1, 2]"),
+        ("duration",
+         "void main() { print(Duration(minutes: 2, seconds: 30).inSeconds); print(Duration(milliseconds: 1500).inSeconds); print(Duration(hours: 1).inMinutes); print(Duration(days: 1).inHours); }",
+         "150\n1\n60\n24"),
+        ("datetime",
+         "void main() { var d = DateTime.utc(2024, 3, 5, 10, 20, 30); print(d.year); print(d.month); print(d.day); print(d.hour); print(d.minute); print(d.second); print(d.toIso8601String()); }",
+         "2024\n3\n5\n10\n20\n30\n2024-03-05T10:20:30.000Z"),
+        ("stringbuffer",
+         "void main() { var sb = StringBuffer(); sb.write('ab'); sb.write(42); sb.writeln('!'); sb.write('x'); print(sb.toString()); }",
+         "ab42!\nx"),
+        ("uri",
+         "void main() { var u = Uri.parse('https://example.com:8080/a/b?x=1&y=two'); print(u.scheme); print(u.host); print(u.port); print(u.path); print(u.queryParameters['x']); print(u.queryParameters['y']); }",
+         "https\nexample.com\n8080\n/a/b\n1\ntwo"),
+        ("regexp",
+         "void main() { var r = RegExp(r'\\d+'); print(r.hasMatch('abc123')); print(r.hasMatch('abc')); print(r.firstMatch('abc123')!.group(0)); print(r.allMatches('a1b22').map((m) => m.group(0)).toList()); print(RegExp('[a-z]+').firstMatch('123abc456')!.group(0)); }",
+         "true\nfalse\n123\n[1, 22]\nabc"),
+        ("iterable-string-helpers",
+         "void main() { var xs = [1, 2, 3, 4]; print(xs.fold<int>(10, (a, b) => a + b)); print(xs.map((x) => x.isEven).toList()); print(xs.where((x) => x.isEven).toList()); print('ab'.padLeft(5, '*')); print('ab'.padRight(5, '.')); print('ab'.padLeft(5)); }",
+         "20\n[false, true, false, true]\n[2, 4]\n***ab\nab...\n   ab"),
+        ("numbers",
+         "void main() { print(5 ~/ 2); print(1 / 2); print((1234.5678).toStringAsFixed(2)); print((1.5).toStringAsFixed(3)); print((3.7).round()); print((3.2).floor()); print((3.2).ceil()); print((-3.7).round()); print((-3.2).floor()); print((-3.2).ceil()); }",
+         "2\n0.5\n1234.57\n1.500\n4\n3\n4\n-4\n-4\n-3"),
+        ("async-timer",
+         "import 'dart:async';\nvoid main() { print(1); Timer(Duration(milliseconds: 1), () { print(2); }); print(3); scheduleMicrotask(() { print(4); }); }",
+         "1\n3\n4\n2"),
+        ("async-stream",
+         "import 'dart:async';\nvoid main() async { var c = StreamController<int>(); c.stream.listen((x) { print(x); }); c.add(1); c.add(2); c.close(); print('end'); }",
+         "end\n1\n2"),
+        ("async-completer",
+         "import 'dart:async';\nvoid main() async { var c = Completer<int>(); c.complete(42); print(await c.future); }",
+         "42"),
+    ];
+    let dart = have("dart");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "damo {tag}: interpreter");
+        if dart {
+            let dir = tmpdir("dartlibs");
+            let df = format!("{dir}/a.dart");
+            std::fs::write(&df, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+            if o.status.success() {
+                let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+                let mine_lines: Vec<String> = mine.iter().flat_map(|l| l.lines().map(|x| x.trim().to_string())).collect();
+                assert_eq!(mine_lines, theirs, "damo {tag}: our output != dart run");
+            } else {
+                eprintln!("skip dart {tag}: {}", String::from_utf8_lossy(&o.stderr).lines().take(2).collect::<Vec<_>>().join(" | "));
+            }
+        }
+    }
+}

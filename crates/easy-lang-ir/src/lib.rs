@@ -952,7 +952,10 @@ impl FnBuilder {
         r
     }
     pub fn neg(&mut self, a: Reg) -> Reg {
-        let r = self.fresh(Ty::I64);
+        // Preserve the operand's float width so float negation stays F64/F32 at lowering.
+        let ty = self.types.get(a as usize).copied().unwrap_or(Ty::I64);
+        let ty = if ty.is_float() { ty } else { Ty::I64 };
+        let r = self.fresh(ty);
         self.push(Inst::Neg(r, a));
         r
     }
@@ -2533,6 +2536,48 @@ pub enum B {
     /// scheduler run other runnable processes before resuming here (Erlang `timer:sleep` / `yield`).
     /// Appended at the END for tag stability.
     ProcYield,
+    /// `(f64) -> f64` — square root (Dart `dart:math` `sqrt`). Appended at the END.
+    FloatSqrt,
+    /// `(f64) -> f64` — e**x. Appended at the END.
+    FloatExp,
+    /// `(f64) -> f64` — natural logarithm. Appended at the END.
+    FloatLog,
+    /// `(f64) -> f64` — sine. Appended at the END.
+    FloatSin,
+    /// `(f64) -> f64` — cosine. Appended at the END.
+    FloatCos,
+    /// `(a, b) -> num` — Dart `pow`: integer result for integer base/exponent >= 0, else double.
+    /// Appended at the END.
+    DartPow,
+    /// `(num) -> i64` — floor/ceil/round toward integer (Dart double.floor/ceil/round). Appended.
+    NumFloor, NumCeil, NumRound,
+    /// `(num, digits) -> str` — number.toStringAsFixed(digits). Appended at the END.
+    NumToStringAsFixed,
+    /// `(value) -> str` — JSON encoding of a value (Dart `jsonEncode`). Appended at the END.
+    JsonEncode,
+    /// `(str) -> value` — JSON decoding into ints/floats/strings/bools/lists/maps/null.
+    /// Appended at the END.
+    JsonDecode,
+    /// `(str) -> list<int>` / `(list<int>) -> str` — UTF-8 encode/decode (Dart `utf8`).
+    /// Appended at the END.
+    Utf8Encode, Utf8Decode,
+    /// `(list<int>) -> str` / `(str) -> list<int>` — Base64 encode/decode (Dart `base64`).
+    /// Appended at the END.
+    Base64Encode, Base64Decode,
+    /// `(str, pattern) -> bool` — regular-expression `hasMatch` (Dart `RegExp`). Appended.
+    RegexHasMatch,
+    /// `(str, pattern) -> str|null` — first match group 0 (0 when no match). Appended.
+    RegexFirstMatch,
+    /// `(str, pattern) -> list<str>` — all non-overlapping matches (group 0). Appended.
+    RegexAllMatches,
+    /// `(year, month, day, hour, minute, second) -> str` — Dart DateTime ISO-8601 UTC string.
+    /// Appended at the END.
+    DateIso8601,
+    /// `(str) -> list` — parse a URI into `[scheme, host, port, path, queryParameters]`
+    /// (Dart `Uri.parse`). Appended at the END.
+    UriParse,
+    /// `(any) -> f64` — numeric value as a float (Dart `toDouble`). Appended at the END.
+    ToDouble,
 }
 
 pub const CORE_STDLIB: &str = r#"

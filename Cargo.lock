@@ -246,6 +246,7 @@ name = "easy-lang-mir"
 version = "0.1.0"
 dependencies = [
  "easy-lang-ir",
+ "libm",
  "serde",
 ]
 
@@ -254,6 +255,7 @@ name = "easy-lang-runtime"
 version = "0.1.0"
 dependencies = [
  "easy-lang-ir",
+ "libm",
 ]
 
 [[package]]

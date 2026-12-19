@@ -430,6 +430,24 @@ pub enum Rt {
     ProcExitKind,
     /// `() -> I64` — cooperative yield from the current process. Appended at END.
     ProcYield,
+    /// `(f64) -> f64` — square root. Appended at the END for tag stability.
+    FloatSqrt,
+    /// `(f64) -> f64` — e**x. Appended at the END.
+    FloatExp,
+    /// `(f64) -> f64` — natural log. Appended at the END.
+    FloatLog,
+    /// `(f64) -> f64` — sine. Appended at the END.
+    FloatSin,
+    /// `(f64) -> f64` — cosine. Appended at the END.
+    FloatCos,
+    /// `(num) -> f64` — numeric value as a float. Appended at the END.
+    ToDouble,
+    /// `(a, b) -> num` — Dart `pow` (int result for non-negative integer exponent). Appended.
+    DartPow,
+    /// `(num) -> i64` — floor/ceil/round. Appended at the END.
+    NumFloor,
+    NumCeil,
+    NumRound,
 }
 
 impl Rt {
@@ -514,6 +532,10 @@ impl Rt {
             Rt::ProcExit => (&[I64, I64], None),
             Rt::ProcExitKind => (&[I64], Some(I64)),
             Rt::ProcYield => (&[], Some(I64)),
+            Rt::FloatSqrt | Rt::FloatExp | Rt::FloatLog | Rt::FloatSin | Rt::FloatCos => (&[F64], Some(F64)),
+            Rt::ToDouble => (&[I64], Some(F64)),
+            Rt::DartPow => (&[I64, I64], Some(F64)),
+            Rt::NumFloor | Rt::NumCeil | Rt::NumRound => (&[F64], Some(I64)),
         }
     }
 }

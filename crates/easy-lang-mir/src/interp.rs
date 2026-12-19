@@ -408,6 +408,25 @@ impl Interp {
             Rt::UniqueInt => { self.uniq += 1; Ok(Val::Int(self.uniq)) }
             Rt::Spawn | Rt::Await | Rt::SpawnArgs => Err(format!("interp: rt {:?} not modeled", rt)),
             Rt::ProcSpawn | Rt::ProcSend | Rt::ProcRecvIf | Rt::ProcAlive | Rt::ProcExit | Rt::ProcExitKind | Rt::ProcYield => Err(format!("interp: rt {:?} not modeled (requires the process scheduler)", rt)),
+            Rt::FloatSqrt | Rt::FloatExp | Rt::FloatLog | Rt::FloatSin | Rt::FloatCos => {
+                let x = match args.first() { Some(Val::Float(f)) => *f, Some(Val::Int(i)) => *i as f64, _ => 0.0 };
+                let r = match rt { Rt::FloatSqrt => libm::sqrt(x), Rt::FloatExp => libm::exp(x), Rt::FloatLog => libm::log(x), Rt::FloatSin => libm::sin(x), _ => libm::cos(x) };
+                Ok(Val::Float(r))
+            }
+            Rt::ToDouble => {
+                let f = match args.first() { Some(Val::Float(f)) => *f, Some(Val::Int(i)) => *i as f64, _ => 0.0 };
+                Ok(Val::Float(f))
+            }
+            Rt::DartPow => {
+                let x = match args.first() { Some(Val::Float(f)) => *f, Some(Val::Int(i)) => *i as f64, _ => 0.0 };
+                let y = match args.get(1) { Some(Val::Float(f)) => *f, Some(Val::Int(i)) => *i as f64, _ => 0.0 };
+                Ok(Val::Float(libm::pow(x, y)))
+            }
+            Rt::NumFloor | Rt::NumCeil | Rt::NumRound => {
+                let x = match args.first() { Some(Val::Float(f)) => *f, Some(Val::Int(i)) => *i as f64, _ => 0.0 };
+                let r = match rt { Rt::NumFloor => libm::floor(x), Rt::NumCeil => libm::ceil(x), _ => libm::round(x) };
+                Ok(Val::Int(r as i64))
+            }
             Rt::ProcSelf => Ok(Val::Int(0)),
             Rt::CtxSwitch | Rt::Tick => Ok(Val::Int(0)),
             Rt::AggSet => Err(String::from("interp: rt AggSet should be linked as direct call")),

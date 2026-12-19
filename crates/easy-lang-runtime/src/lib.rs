@@ -27,6 +27,7 @@
 #![allow(dead_code)]
 extern crate alloc;
 
+pub mod dartlib;
 pub mod host;
 pub mod managed;
 pub mod nodule;
@@ -89,6 +90,42 @@ pub enum SVal {
     Unit,
 }
 
+/// Host C math functions (the reference Dart VM uses fdlibm/C libm; these match glibc's results
+/// bit-for-bit, whereas the pure-Rust `libm` crate can differ by 1 ulp). Falls back to `libm`
+/// on wasm targets without a C runtime.
+#[cfg(not(target_arch = "wasm32"))]
+mod mathf {
+    extern "C" { #[link_name = "exp"] fn c_exp(x: f64) -> f64; #[link_name = "log"] fn c_log(x: f64) -> f64; #[link_name = "sin"] fn c_sin(x: f64) -> f64; #[link_name = "cos"] fn c_cos(x: f64) -> f64; #[link_name = "pow"] fn c_pow(x: f64, y: f64) -> f64; }
+    pub fn exp(x: f64) -> f64 { unsafe { c_exp(x) } }
+    pub fn log(x: f64) -> f64 { unsafe { c_log(x) } }
+    pub fn sin(x: f64) -> f64 { unsafe { c_sin(x) } }
+    pub fn cos(x: f64) -> f64 { unsafe { c_cos(x) } }
+    pub fn pow(x: f64, y: f64) -> f64 { unsafe { c_pow(x, y) } }
+    pub fn sqrt(x: f64) -> f64 { libm::sqrt(x) }
+    pub fn floor(x: f64) -> f64 { libm::floor(x) }
+    pub fn ceil(x: f64) -> f64 { libm::ceil(x) }
+    pub fn round(x: f64) -> f64 { libm::round(x) }
+}
+#[cfg(target_arch = "wasm32")]
+mod mathf {
+    pub fn exp(x: f64) -> f64 { libm::exp(x) }
+    pub fn log(x: f64) -> f64 { libm::log(x) }
+    pub fn sin(x: f64) -> f64 { libm::sin(x) }
+    pub fn cos(x: f64) -> f64 { libm::cos(x) }
+    pub fn pow(x: f64, y: f64) -> f64 { libm::pow(x, y) }
+    pub fn sqrt(x: f64) -> f64 { libm::sqrt(x) }
+    pub fn floor(x: f64) -> f64 { libm::floor(x) }
+    pub fn ceil(x: f64) -> f64 { libm::ceil(x) }
+    pub fn round(x: f64) -> f64 { libm::round(x) }
+}
+
+/// Render a float the way Dart prints a `double`/`num`: a decimal point is kept for whole
+/// values (`4.0`, not `4`) and the shortest round-trip decimal expansion otherwise.
+pub(crate) fn num_to_string(f: f64) -> String {
+    let whole = f == (f as i64) as f64;
+    if whole && f == f && f < 1e18 && f > -1e18 { alloc::format!("{:.1}", f) } else { alloc::format!("{}", f) }
+}
+
 impl SVal {
     pub fn truthy(&self) -> bool {
         match self {
@@ -124,12 +161,7 @@ impl SVal {
     fn show(&self) -> String {
         match self {
             SVal::Int(i) => alloc::format!("{}", i),
-            SVal::Float(f) => {
-                // Print like a float: keep a decimal point for whole values (3.0 not 3).
-                // no_std: avoid f64::fract (needs libm); compare truncation via `as i64`.
-                let whole = *f == (*f as i64) as f64;
-                if whole && *f == *f && *f < 1e18 && *f > -1e18 { alloc::format!("{:.1}", f) } else { alloc::format!("{}", f) }
-            }
+            SVal::Float(f) => crate::num_to_string(*f),
             SVal::Bool(b) => String::from(if *b { "true" } else { "false" }),
             SVal::Str(s) => s.clone(),
             SVal::Agg(_) => String::from("[]"),
@@ -1621,8 +1653,13 @@ impl Interp {
                 self.set(regs, *r, v)
             }
             Inst::Neg(r, a) => {
-                let v = self.get(regs, *a)?.as_int()?;
-                self.set(regs, *r, SVal::Int(-v))
+                let v = self.get(regs, *a)?.clone();
+                let out = match (types.get(*r as usize), v) {
+                    (Some(Ty::F32) | Some(Ty::F64), SVal::Float(f)) => SVal::Float(-f),
+                    (Some(Ty::F32) | Some(Ty::F64), SVal::Int(i)) => SVal::Float(-(i as f64)),
+                    (_, other) => SVal::Int(-other.as_int()?),
+                };
+                self.set(regs, *r, out)
             }
             Inst::Not(r, a) => {
                 let v = self.get(regs, *a)?.truthy();
@@ -2988,6 +3025,65 @@ fn eval_builtin(b: easy_lang_ir::B, args: &[SVal]) -> Result<SVal, SsaError> {
             SVal::Res { ok: true, .. } => SVal::Res { ok: true, payload: alloc::boxed::Box::new(arg(1).clone()) },
             other => other.clone(),
         },
+        ToDouble => {
+            let f = match arg(0) { SVal::Float(f) => *f, SVal::Int(i) => *i as f64, SVal::Bool(b) => if *b { 1.0 } else { 0.0 }, SVal::Str(s) => s.trim().parse::<f64>().unwrap_or(0.0), _ => 0.0 };
+            SVal::Float(f)
+        }
+        FloatSqrt | FloatExp | FloatLog | FloatSin | FloatCos => {
+            let x = match arg(0) { SVal::Float(f) => *f, SVal::Int(i) => *i as f64, SVal::Bool(b) => if *b { 1.0 } else { 0.0 }, _ => 0.0 };
+            let r = match b { FloatSqrt => mathf::sqrt(x), FloatExp => mathf::exp(x), FloatLog => mathf::log(x), FloatSin => mathf::sin(x), _ => mathf::cos(x) };
+            SVal::Float(r)
+        }
+        DartPow => {
+            match (arg(0), arg(1)) {
+                (SVal::Int(b), SVal::Int(e)) if *e >= 0 => SVal::Int(powi(*b, *e)),
+                (a, bv) => {
+                    let x = match a { SVal::Int(i) => *i as f64, SVal::Float(f) => *f, _ => 0.0 };
+                    let y = match bv { SVal::Int(i) => *i as f64, SVal::Float(f) => *f, _ => 0.0 };
+                    SVal::Float(mathf::pow(x, y))
+                }
+            }
+        }
+        NumFloor | NumCeil | NumRound => {
+            let x = match arg(0) { SVal::Float(f) => *f, SVal::Int(i) => *i as f64, SVal::Bool(b) => if *b { 1.0 } else { 0.0 }, _ => 0.0 };
+            let r = match b { NumFloor => mathf::floor(x), NumCeil => mathf::ceil(x), _ => mathf::round(x) };
+            SVal::Int(r as i64)
+        }
+        NumToStringAsFixed => {
+            let digits = arg(1).as_int().unwrap_or(0);
+            SVal::Str(crate::dartlib::to_fixed(arg(0), digits))
+        }
+        JsonEncode => SVal::Str(crate::dartlib::json_encode(arg(0))),
+        JsonDecode => crate::dartlib::json_decode(match arg(0) { SVal::Str(s) => s.as_str(), _ => "" }),
+        Utf8Encode => crate::dartlib::utf8_encode(match arg(0) { SVal::Str(s) => s.as_str(), _ => "" }),
+        Utf8Decode => SVal::Str(crate::dartlib::utf8_decode(arg(0))),
+        Base64Encode => SVal::Str(crate::dartlib::base64_encode(arg(0))),
+        Base64Decode => crate::dartlib::base64_decode(match arg(0) { SVal::Str(s) => s.as_str(), _ => "" }),
+        RegexHasMatch => crate::SVal::Bool(crate::dartlib::regex_has_match(match arg(1) { SVal::Str(s) => s.as_str(), _ => "" }, match arg(0) { SVal::Str(s) => s.as_str(), _ => "" })),
+        RegexFirstMatch => {
+            let pat = match arg(1) { SVal::Str(s) => s.as_str(), _ => "" };
+            let text = match arg(0) { SVal::Str(s) => s.as_str(), _ => "" };
+            match crate::dartlib::regex_first_match(pat, text) {
+                Some(m) => SVal::List(alloc::vec![SVal::Str(m)]),
+                None => SVal::Unit,
+            }
+        }
+        RegexAllMatches => {
+            let pat = match arg(1) { SVal::Str(s) => s.as_str(), _ => "" };
+            let text = match arg(0) { SVal::Str(s) => s.as_str(), _ => "" };
+            let chars: alloc::vec::Vec<char> = text.chars().collect();
+            let mut out: alloc::vec::Vec<SVal> = alloc::vec::Vec::new();
+            for (a, b) in crate::dartlib::regex_find_all(pat, text) {
+                let m: String = chars[a.min(chars.len())..b.min(chars.len())].iter().collect();
+                out.push(SVal::List(alloc::vec![SVal::Str(m)]));
+            }
+            SVal::List(out)
+        }
+        DateIso8601 => {
+            let g = |i: usize| arg(i).as_int().unwrap_or(0);
+            SVal::Str(crate::dartlib::date_iso(g(0), g(1), g(2), g(3), g(4), g(5)))
+        }
+        UriParse => crate::dartlib::uri_parse(match arg(0) { SVal::Str(s) => s.as_str(), _ => "" }),
         _ => return Err(SsaError::Msg(alloc::format!("builtin {:?} not in SSA eval subset", b))),
     })
 }

@@ -13,3 +13,4 @@ path = "src/lib.rs"
 [dependencies]
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
 easy-lang-ir = { version = "0.1.0", path = "../easy-lang-ir" }
+libm = { version = "0.2", default-features = false }

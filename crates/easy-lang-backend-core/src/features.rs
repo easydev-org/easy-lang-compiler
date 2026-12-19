@@ -105,6 +105,10 @@ pub enum Feature {
     /// float representation — the wasm subset is exactly that case. Appended at the END for tag
     /// stability.
     Floats,
+    /// Lightweight processes (`ProcSpawn/ProcSelf/ProcSend/ProcRecvIf`): Erlang-style
+    /// spawn/!/selective receive with private mailboxes and cooperative scheduling. Only targets
+    /// with a process runtime advertise this. Appended at the END for tag stability.
+    Processes,
 }
 
 impl Feature {
@@ -139,6 +143,7 @@ impl Feature {
             Feature::Exceptions => "exceptions",
             Feature::Coroutines => "coroutines",
             Feature::Floats => "floats",
+            Feature::Processes => "processes",
         }
     }
 }
@@ -231,6 +236,11 @@ fn classify(ins: &Inst, f: &mut BTreeSet<Feature>) {
             f.insert(Feature::Exceptions);
         }
         Inst::TruncI32(..) => { f.insert(Feature::ScalarArith); }
+        Inst::ProcSpawn(..) | Inst::ProcSelf(..) | Inst::ProcSend(..) | Inst::ProcRecvIf(..) => {
+            f.insert(Feature::Processes);
+            // spawn takes a closure value.
+            f.insert(Feature::Closures);
+        }
     }
 }
 
@@ -242,4 +252,5 @@ pub const ALL_FEATURES: &[Feature] = &[
     Feature::Memory, Feature::Atomics, Feature::Fibers, Feature::Locals, Feature::Thunks,
     Feature::ExternLink, Feature::TypeTags, Feature::StringLength, Feature::Handles,
     Feature::Compaction, Feature::Exceptions, Feature::Coroutines, Feature::Floats,
+    Feature::Processes,
 ];

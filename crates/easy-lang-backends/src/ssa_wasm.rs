@@ -31,6 +31,6 @@ pub fn ssa_wasm_supported(p: &Program) -> bool {
             | Inst::ArrOp(..)
              | Inst::ObjRoot(..) | Inst::Schedule(..) | Inst::SendMsg(..) | Inst::RecvMsg(..) | Inst::RecvTag(..) | Inst::RecvAny(..) | Inst::MapOp(..)
             | Inst::HandleNew(..) | Inst::HandleGet(..) | Inst::GcCompact(..)
-            | Inst::Syscall(..) | Inst::MemLoad(..) | Inst::MemLoadN(..) | Inst::MemStore(..) | Inst::MemStoreN(..) | Inst::MemAlloc(..) | Inst::AtomicOp(..) | Inst::FnAddr(..) | Inst::CtxSwitch(..) | Inst::VecOp(..) | Inst::StrLenBytes(..) | Inst::StrCharCount(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..))))
+            | Inst::Syscall(..) | Inst::MemLoad(..) | Inst::MemLoadN(..) | Inst::MemStore(..) | Inst::MemStoreN(..) | Inst::MemAlloc(..) | Inst::AtomicOp(..) | Inst::FnAddr(..) | Inst::CtxSwitch(..) | Inst::VecOp(..) | Inst::StrLenBytes(..) | Inst::StrCharCount(..) | Inst::LocalAlloc(..) | Inst::LocalGet(..) | Inst::LocalSet(..) | Inst::ProcSpawn(..) | Inst::ProcSelf(..) | Inst::ProcSend(..) | Inst::ProcRecvIf(..))))
     })
 }

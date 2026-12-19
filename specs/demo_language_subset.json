@@ -281,19 +281,19 @@
         "map literals #{k => v} + maps:new/get/put/keys/values; case expressions; list patterns [H|T]; lists:seq/filter/foldl/join/flatten; records #rec{f=v} + #rec.f(R)",
         "send/receive with pattern binding (`self() ! E, receive X -> ...`) and tag receive",
         "binary construction and byte patterns (`<<A:8, B:8>>`), spawn(fun() -> ... end) (synchronous subset)",
-        "OTP gen_server behaviour callbacks (init/1, handle_call/3, handle_cast/2, terminate/2) driven by gen_server:start_link/call/cast/stop with state threaded across calls; tuple clause-head patterns ({add,N}, {ok,Pid})"
+        "OTP gen_server behaviour callbacks (init/1, handle_call/3, handle_cast/2, terminate/2) driven by gen_server:start_link/call/cast/stop with state threaded across calls; tuple clause-head patterns ({add,N}, {ok,Pid})",
+        "real lightweight-process concurrency: `spawn(fun)` starts asynchronous processes with private FIFO mailboxes, `self()` returns the process id, `Pid ! Msg` sends to a process, `receive Pat -> ... end` is a blocking selective receive with pattern clauses and tuple patterns; cooperative scheduler preserves per-process state across receive blocks"
       ],
-      "unsupported": [
-        "real processes/concurrency"
-      ],
+      "unsupported": [],
       "differential_tests": [
         "tests/diff_real_languages.rs::diff_erlang",
         "tests/diff_real_languages.rs::diff_beam_target",
         "tests/demo_syntax_diff.rs::erlang_receive_record_vs_erlc",
-        "tests/demo_syntax_diff.rs::erlang_gen_server_behaviour_vs_erlc"
+        "tests/demo_syntax_diff.rs::erlang_gen_server_behaviour_vs_erlc",
+        "tests/demo_syntax_diff.rs::erlang_real_processes_concurrency_vs_erlc"
       ],
       "out_of_scope": [
-        "real OS-level process scheduling and OTP supervisors (spawn/send/receive are supported in the single-VM synchronous/demo scheduler)"
+        "OS-level preemptive parallelism (processes are scheduled cooperatively in the single VM interpreter, not on separate OS threads/cores) and OTP supervisors beyond gen_server"
       ]
     },
     "jsomo": {

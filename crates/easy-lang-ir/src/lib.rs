@@ -316,6 +316,21 @@ pub enum Inst {
     /// Used to model a true 32-bit `int` (Java/C# `int` wraps on overflow). Appended at the END
     /// for tag stability.
     TruncI32(Reg, Reg),
+    /// `dst = spawn(closure)` — start a new lightweight process running `closure` with its
+    /// captured environment as arguments and an empty private mailbox; returns the new process
+    /// id (a small positive integer). The caller continues immediately (asynchronous spawn).
+    /// Appended at the END for tag stability.
+    ProcSpawn(Reg, Reg),
+    /// `dst = self()` — the current process id (1-based). Appended at the END for tag stability.
+    ProcSelf(Reg),
+    /// `send(pid, value)` — enqueue an arbitrary value into process `pid`'s private mailbox
+    /// (FIFO delivery; wakes a process blocked in `ProcRecvIf`). Appended at the END.
+    ProcSend(Reg, Reg),
+    /// `dst = recv_if(pred)` — blocking selective receive: scan this process's mailbox in FIFO
+    /// order for the first message `m` where `pred(m)` returns a non-zero clause index; remove
+    /// it and return `[index, m]`. If no message matches, the process suspends (resumable) until
+    /// another process sends. Appended at the END for tag stability.
+    ProcRecvIf(Reg, Reg),
 }
 
 /// Growable-vector operations (the stack IR's Vec*), stored in the cell arena as `SVal::Vec`.
@@ -454,6 +469,8 @@ impl Inst {
             Inst::Raise(_, _) => None,
             Inst::ExcPending(r) | Inst::ExcTakeValue(r) | Inst::ExcTakeTag(r) => Some(*r),
             Inst::TruncI32(r, _) => Some(*r),
+            Inst::ProcSpawn(r, _) | Inst::ProcSelf(r) | Inst::ProcRecvIf(r, _) => Some(*r),
+            Inst::ProcSend(_, _) => None,
         }
     }
 }
@@ -525,6 +542,10 @@ impl Inst {
             Inst::Raise(v, t) => alloc::vec![*v, *t],
             Inst::ExcPending(_) | Inst::ExcTakeValue(_) | Inst::ExcTakeTag(_) => alloc::vec![],
             Inst::TruncI32(_, a) => alloc::vec![*a],
+            Inst::ProcSpawn(_, c) => alloc::vec![*c],
+            Inst::ProcSelf(_) => alloc::vec![],
+            Inst::ProcSend(p, v) => alloc::vec![*p, *v],
+            Inst::ProcRecvIf(_, p) => alloc::vec![*p],
         }
     }
 
@@ -1211,6 +1232,28 @@ impl FnBuilder {
     pub fn recv_any(&mut self) -> Reg {
         let r = self.fresh(Ty::I64);
         self.push(Inst::RecvAny(r));
+        r
+    }
+    /// `dst = spawn(closure)` — start a new process running the closure (async); yields its pid.
+    pub fn proc_spawn(&mut self, clo: Reg) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::ProcSpawn(r, clo));
+        r
+    }
+    /// `dst = self()` — current process id.
+    pub fn proc_self(&mut self) -> Reg {
+        let r = self.fresh(Ty::I64);
+        self.push(Inst::ProcSelf(r));
+        r
+    }
+    /// `send(pid, value)` — enqueue a value into process `pid`'s private mailbox.
+    pub fn proc_send(&mut self, pid: Reg, val: Reg) {
+        self.push(Inst::ProcSend(pid, val));
+    }
+    /// `dst = recv_if(pred)` — blocking selective receive; yields `[index, message]`.
+    pub fn proc_recv_if(&mut self, pred: Reg) -> Reg {
+        let r = self.fresh(Ty::Unit);
+        self.push(Inst::ProcRecvIf(r, pred));
         r
     }
     /// dynamic list/dict op (Opal containers).

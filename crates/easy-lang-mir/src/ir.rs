@@ -412,6 +412,16 @@ pub enum Rt {
     LenDyn,
     /// `(v: I64) -> ()` — print a boolean as `true` / `false`.
     PrintBool,
+    /// `(closure: I64) -> I64` — spawn a lightweight process running `closure` (async); returns
+    /// the new process id. Appended at the END for tag stability.
+    ProcSpawn,
+    /// `() -> I64` — current process id (0 outside a process). Appended at the END.
+    ProcSelf,
+    /// `(pid: I64, val: I64) -> ()` — enqueue `val` into process `pid`'s private mailbox.
+    ProcSend,
+    /// `(pred: I64) -> I64` — blocking selective receive: returns `[clause_index, message]` for
+    /// the first mailbox message accepted by the predicate closure. Appended at the END.
+    ProcRecvIf,
 }
 
 impl Rt {
@@ -488,6 +498,10 @@ impl Rt {
             Rt::StrSplit | Rt::StrJoin => (&[I64, I64], Some(I64)),
             Rt::FloorDiv => (&[I64, I64], Some(I64)),
             Rt::KeyEq | Rt::KeyCmp | Rt::StrCmp => (&[I64, I64], Some(I64)),
+            Rt::ProcSpawn => (&[I64], Some(I64)),
+            Rt::ProcSelf => (&[], Some(I64)),
+            Rt::ProcSend => (&[I64, I64], None),
+            Rt::ProcRecvIf => (&[I64], Some(I64)),
         }
     }
 }

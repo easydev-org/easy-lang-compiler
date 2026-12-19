@@ -1301,6 +1301,26 @@ fn lower_inst(
             let dst = dst_reg(func, *r, MTy::I64);
             out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::MsgRecvTag), args: alloc::vec![tv] });
         }
+        // ---- lightweight processes (Erlang-style spawn/!/receive) ----
+        I::ProcSpawn(r, clo) => {
+            let cv = coerce(func, out, *clo as VReg, MTy::I64);
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::ProcSpawn), args: alloc::vec![cv] });
+        }
+        I::ProcSelf(r) => {
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::ProcSelf), args: Vec::new() });
+        }
+        I::ProcSend(pid, val) => {
+            let pv = coerce(func, out, *pid as VReg, MTy::I64);
+            let vv = coerce(func, out, *val as VReg, MTy::I64);
+            out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::ProcSend), args: alloc::vec![pv, vv] });
+        }
+        I::ProcRecvIf(r, pred) => {
+            let pv = coerce(func, out, *pred as VReg, MTy::I64);
+            let dst = dst_reg(func, *r, MTy::I64);
+            out.push(MInst::Call { dst: Some(dst), callee: Callee::Runtime(Rt::ProcRecvIf), args: alloc::vec![pv] });
+        }
 
         // ---- host syscall / atomics (runtime calls) ----
         I::Syscall(r, args) => {

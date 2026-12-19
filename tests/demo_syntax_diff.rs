@@ -1724,3 +1724,55 @@ fn chamo_async_task_scheduling_vs_mcs() {
         }
     }
 }
+
+/// eramo real lightweight-process concurrency vs real `erlc` + `erl`: `spawn(fun)` starts an
+/// asynchronous process with its own mailbox, `self()` returns the process id, `Pid ! Msg` sends
+/// to a specific process's mailbox, and `receive Pat -> ... end` is a blocking selective receive
+/// (non-matching messages stay queued; multiple clauses dispatch on message shape).
+#[test]
+fn erlang_real_processes_concurrency_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("spawn-send-receive",
+         "-module(d).\nmain() -> P = self(), spawn(fun() -> P ! hello end), receive X -> io:format(\"~p~n\", [X]) end.",
+         "hello"),
+        ("spawn-compute",
+         "-module(d).\nmain() -> P = self(), spawn(fun() -> P ! 42 end), receive X -> io:format(\"~p~n\", [X + 1]) end.",
+         "43"),
+        ("selective-order",
+         "-module(d).\nmain() -> P = self(), spawn(fun() -> P ! b, P ! a end), receive a -> io:format(\"~p~n\", [1]) end, receive b -> io:format(\"~p~n\", [2]) end.",
+         "1\n2"),
+        ("two-processes",
+         "-module(d).\nmain() -> P = self(), spawn(fun() -> P ! 1 end), spawn(fun() -> P ! 2 end), receive A -> receive B -> io:format(\"~p~n\", [A + B]) end end.",
+         "3"),
+        ("spawn-returns-pid",
+         "-module(d).\nmain() -> P = self(), Q = spawn(fun() -> P ! 7 end), io:format(\"~p~n\", [Q > 0]), receive X -> io:format(\"~p~n\", [X]) end.",
+         "true\n7"),
+        ("message-loop",
+         "-module(d).\nloop(S) -> receive {add, N} -> loop(S + N); {get, From} -> From ! S, loop(S) end.\nmain() -> P = self(), S = spawn(fun() -> loop(0) end), S ! {add, 20}, S ! {add, 22}, S ! {get, P}, receive X -> io:format(\"~p~n\", [X]) end.",
+         "42"),
+        ("child-selects",
+         "-module(d).\nchild(P) -> receive N -> P ! N * 2 end.\nmain() -> P = self(), C = spawn(fun() -> child(P) end), C ! 21, receive X -> io:format(\"~p~n\", [X]) end.",
+         "42"),
+        ("tuple-message",
+         "-module(d).\nmain() -> P = self(), spawn(fun() -> P ! {ok, 42} end), receive {ok, V} -> io:format(\"~p~n\", [V]) end.",
+         "42"),
+    ];
+    let erl = have("erlc") && have("erl");
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "eramo {tag}: interpreter");
+        if erl {
+            let dir = tmpdir("erlproc");
+            let real = format!("-module(m).\n-export([main/0]).\n{}", ours.replace("-module(d).\n", ""));
+            let f = format!("{dir}/m.erl");
+            std::fs::write(&f, &real).unwrap();
+            let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+            assert!(c.status.success(), "erlc failed for {tag}: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "eramo {tag}: our output != erlc+erl");
+        }
+    }
+}

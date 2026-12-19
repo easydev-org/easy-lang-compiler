@@ -255,6 +255,10 @@ pub struct Interp {
     pending_exc: Option<(SVal, String)>,
     /// Hosted objects created/used by `ext/jvm/...` external calls (see [`HostObj`]).
     host_objs: alloc::vec::Vec<HostObj>,
+    /// Task index of the currently running process (for `ProcSelf` / `ProcSend` targeting); None
+    /// outside a process scheduler run.
+    cur_proc: Option<usize>,
+    pub debug_proc: bool,
 }
 
 /// Hosted-object state for `ext/jvm/...` foreign calls in the reference interpreter: objects
@@ -278,6 +282,19 @@ pub const HOST_OBJ_TAG: i64 = 0x4000_0000_0000_0000;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step { Yielded, Done, Blocked }
 
+/// A suspended caller frame of a process task (stackless call stack). When a process blocks in
+/// `ProcRecvIf` inside a function call, every caller frame is preserved here so resumption
+/// continues at the exact call site with the callee's result.
+struct Frame {
+    func: u16,
+    regs: alloc::vec::Vec<SVal>,
+    cur: BlockId,
+    /// Resume point in the caller (instruction after the call).
+    pc: usize,
+    /// Register that receives the callee's return value.
+    dst: Option<Reg>,
+}
+
 struct Task {
     func: u16,
     regs: alloc::vec::Vec<SVal>,
@@ -289,11 +306,20 @@ struct Task {
     /// value passed out by the last `Yield`, and the value passed back in on resume.
     yielded: Option<SVal>,
     result: SVal,
+    /// True for a lightweight process (spawned by `ProcSpawn`): it has a private mailbox, a
+    /// stackless call-frame chain (`frames`), and blocks on `ProcRecvIf` without losing state.
+    is_proc: bool,
+    /// Private message mailbox (FIFO) of a process.
+    mailbox: alloc::vec::Vec<SVal>,
+    /// Suspended caller frames (process tasks only).
+    frames: alloc::vec::Vec<Frame>,
+    /// True while the process is blocked waiting for a matching message.
+    blocked: bool,
 }
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new() }
+        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new(), cur_proc: None, debug_proc: false }
     }
     /// Recursively replace cell references with their backing values (so prints/builtins see
     /// real nested lists/dicts rather than `Cell` handles).
@@ -1023,11 +1049,24 @@ impl Interp {
     /// Run a whole program (entry = func 0, called with no args). Returns printed output.
     pub fn run_program(prog: &Program) -> Result<Vec<String>, SsaError> {
         let mut it = Interp::new(50_000_000);
-        it.call(prog, 0, &[])?;
+        it.run_entry(prog)?;
         // Event loop: drain queued microtasks (FIFO) after the synchronous main body completes.
         // Microtask scheduling is a no-op for programs that never emit `Schedule`.
         it.drain_microtasks(prog)?;
         Ok(it.output)
+    }
+
+    /// Run the program entry (`funcs[0]`). If the program uses lightweight processes
+    /// (`ProcSpawn/ProcSelf/ProcSend/ProcRecvIf`), main runs as process #1 under the cooperative
+    /// scheduler and the other processes run until main returns; otherwise it is a plain call.
+    fn run_entry(&mut self, prog: &Program) -> Result<SVal, SsaError> {
+        if Interp::prog_uses_processes(prog) {
+            let main_tid = self.start_proc(prog, 0, &[])?;
+            self.run_process_scheduler(prog, main_tid)?;
+            Ok(self.tasks.get(main_tid).map(|t| t.result.clone()).unwrap_or(SVal::Unit))
+        } else {
+            self.call(prog, 0, &[])
+        }
     }
 
     /// Run an Opal program. Output uses the SAME value display as every other language
@@ -1043,14 +1082,15 @@ impl Interp {
     ) -> Result<Vec<String>, SsaError> {
         let mut it = Interp::new(50_000_000);
         it.host = Some(host);
-        it.call(prog, 0, &[])?;
+        it.run_entry(prog)?;
+        it.drain_microtasks(prog)?;
         Ok(it.output)
     }
 
     /// Run a program and return the interpreter (for runtime observability like live objects).
     pub fn run_program_full(prog: &Program) -> Result<Interp, SsaError> {
         let mut it = Interp::new(50_000_000);
-        it.call(prog, 0, &[])?;
+        it.run_entry(prog)?;
         Ok(it)
     }
 
@@ -1058,7 +1098,7 @@ impl Interp {
     /// runs a minor GC — the model Amber's `scheduleMicrotask` + generational GC relies on.
     pub fn run_program_eventloop(prog: &Program) -> Result<Interp, SsaError> {
         let mut it = Interp::new(50_000_000);
-        it.call(prog, 0, &[])?;
+        it.run_entry(prog)?;
         it.drain_microtasks(prog)?;
         it.collect_minor();
         Ok(it)
@@ -1131,7 +1171,7 @@ impl Interp {
     /// Run a program and return `(printed output, entry return value as i64)`.
     pub fn run_program_ret(prog: &Program) -> Result<(Vec<String>, i64), SsaError> {
         let mut it = Interp::new(50_000_000);
-        let v = it.call(prog, 0, &[])?;
+        let v = it.run_entry(prog)?;
         let r = match v { SVal::Int(i) => i, SVal::Bool(b) => if b { 1 } else { 0 }, _ => 0 };
         Ok((it.output, r))
     }
@@ -1140,7 +1180,7 @@ impl Interp {
     /// Returns the interpreter so the caller can read young/old generation counts.
     pub fn run_event_loop(prog: &Program) -> Result<Interp, SsaError> {
         let mut it = Interp::new(50_000_000);
-        it.call(prog, 0, &[])?;
+        it.run_entry(prog)?;
         it.drain_microtasks(prog)?;
         it.collect_minor();
         Ok(it)
@@ -1193,8 +1233,62 @@ impl Interp {
             let a = args.get(i).cloned().unwrap_or(SVal::Int(0));
             self.set(&mut regs, *p, a)?;
         }
-        self.tasks.push(Task { func: fidx, regs, cur: 0, pc: 0, started: false, done: false, yielded: None, result: SVal::Unit });
+        self.tasks.push(Task { func: fidx, regs, cur: 0, pc: 0, started: false, done: false, yielded: None, result: SVal::Unit, is_proc: false, mailbox: Vec::new(), frames: Vec::new(), blocked: false });
         Ok(self.tasks.len() - 1)
+    }
+
+    /// Create a new lightweight process running function `fidx` with `args` seeding its entry
+    /// block parameters; returns the task index (pid = index + 1).
+    fn start_proc(&mut self, prog: &Program, fidx: u16, args: &[SVal]) -> Result<usize, SsaError> {
+        let f = prog.funcs.get(fidx as usize).ok_or(SsaError::BadBlock(fidx as u32))?;
+        let mut regs: Vec<SVal> = alloc::vec![SVal::Unit; f.nregs()];
+        let entry = f.blocks.get(0).ok_or(SsaError::BadBlock(0))?;
+        for (i, p) in entry.params.iter().enumerate() {
+            let a = args.get(i).cloned().unwrap_or(SVal::Int(0));
+            self.set(&mut regs, *p, a)?;
+        }
+        self.tasks.push(Task { func: fidx, regs, cur: 0, pc: 0, started: false, done: false, yielded: None, result: SVal::Unit, is_proc: true, mailbox: Vec::new(), frames: Vec::new(), blocked: false });
+        Ok(self.tasks.len() - 1)
+    }
+
+    /// Does this program use lightweight processes (spawn/send/receive)?
+    pub fn prog_uses_processes(prog: &Program) -> bool {
+        prog.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
+            Inst::ProcSpawn(..) | Inst::ProcSelf(..) | Inst::ProcSend(..) | Inst::ProcRecvIf(..)))))
+    }
+
+    /// Cooperative multi-process scheduler: run every live process round-robin; a process blocked
+    /// in `ProcRecvIf` is skipped until a message arrives (`ProcSend` clears its `blocked` flag).
+    /// When the main process (task index `main_tid`) returns, the program halts (all other
+    /// processes are abandoned, matching Erlang VM halt on main return).
+    fn run_process_scheduler(&mut self, prog: &Program, main_tid: usize) -> Result<(), SsaError> {
+        let mut guard = 0u32;
+        loop {
+            guard += 1;
+            if guard > 2_000_000 { return Err(SsaError::Msg("process scheduler did not converge".into())); }
+            let mut any_runnable = false;
+            let mut tid = 0usize;
+            while tid < self.tasks.len() {
+                if !self.tasks[tid].is_proc || self.tasks[tid].done || self.tasks[tid].blocked { tid += 1; continue; }
+                any_runnable = true;
+                self.cur_proc = Some(tid);
+                let step_res = self.run_proc_task(prog, tid);
+                self.cur_proc = None;
+                match step_res? {
+                    Step::Blocked => { self.tasks[tid].blocked = true; }
+                    Step::Done => {
+                        if tid == main_tid { return Ok(()); }
+                    }
+                    Step::Yielded => {}
+                }
+                if self.tasks[main_tid].done { return Ok(()); }
+                tid += 1;
+            }
+            if !any_runnable {
+                if self.tasks[main_tid].done { return Ok(()); }
+                return Err(SsaError::Msg("deadlock: all processes blocked on empty mailboxes".into()));
+            }
+        }
     }
 
     /// Core task stepper. Runs task `tid` from its saved `(cur, pc)` until it yields a value,
@@ -1252,6 +1346,169 @@ impl Interp {
         }
     }
 
+    /// Stepper for a lightweight process task. Like `run_task`, but keeps an explicit stackless
+    /// call-frame chain: a `Call`/`CallInd`/`Apply` pushes the caller frame and switches to the
+    /// callee, so a `ProcRecvIf` block deep inside a call preserves the whole call chain and
+    /// resumes at the exact call site when a message arrives.
+    fn run_proc_task(&mut self, prog: &Program, tid: usize) -> Result<Step, SsaError> {
+        // Load top frame into working state.
+        let mut func = self.tasks[tid].func;
+        let mut regs = core::mem::take(&mut self.tasks[tid].regs);
+        let mut cur = self.tasks[tid].cur;
+        let mut pc = self.tasks[tid].pc;
+        macro_rules! save {
+            () => {
+                self.tasks[tid].func = func;
+                self.tasks[tid].regs = core::mem::take(&mut regs);
+                self.tasks[tid].cur = cur;
+                self.tasks[tid].pc = pc;
+            }
+        }
+        // push a frame for a call into function `fi` with `args`; current pc already advanced
+        // past the call instruction by the caller.
+        macro_rules! do_call {
+            ($fi:expr, $args:expr, $dst:expr) => {{
+                let fi: u16 = $fi;
+                let args: alloc::vec::Vec<SVal> = $args;
+                let dst: Option<Reg> = $dst;
+                let callee = prog.funcs.get(fi as usize).ok_or(SsaError::BadBlock(fi as u32))?.clone();
+                let mut nregs: Vec<SVal> = alloc::vec![SVal::Unit; callee.nregs()];
+                let entry = callee.blocks.get(0).ok_or(SsaError::BadBlock(0))?;
+                for (i, p) in entry.params.iter().enumerate() {
+                    let a = args.get(i).cloned().unwrap_or(SVal::Int(0));
+                    if (*p as usize) < nregs.len() { nregs[*p as usize] = a; }
+                }
+                let old_func = func;
+                let old_regs = core::mem::replace(&mut regs, nregs);
+                let old_cur = cur;
+                let old_pc = pc;
+                self.tasks[tid].frames.push(Frame { func: old_func, regs: old_regs, cur: old_cur, pc: old_pc, dst });
+                func = fi;
+                cur = 0;
+                pc = 0;
+            }};
+        }
+        'outer: loop {
+            if self.budget == 0 { save!(); return Err(SsaError::Msg("step budget exhausted".into())); }
+            self.budget -= 1;
+            let f = prog.funcs.get(func as usize).ok_or(SsaError::BadBlock(func as u32))?.clone();
+            let blk = f.blocks.get(cur as usize).ok_or(SsaError::BadBlock(cur))?.clone();
+            while pc < blk.insts.len() {
+                let ins = &blk.insts[pc];
+                // Handle call-like instructions iteratively (so a block deep inside the callee
+                // preserves the caller chain on the process task).
+                match ins {
+                    Inst::Call(r, fidx, args) => {
+                        let mut vals = Vec::with_capacity(args.len());
+                        for a in args { vals.push(self.get(&regs, *a)?.clone()); }
+                        pc += 1;
+                        do_call!(*fidx, vals, Some(*r));
+                        continue 'outer;
+                    }
+                    Inst::CallInd(r, freg, arg) => {
+                        let fv = self.get(&regs, *freg)?.clone();
+                        let a = self.get(&regs, *arg)?.clone();
+                        let (fi, mut args) = match fv {
+                            SVal::Clo(fi, caps) => (fi, caps),
+                            SVal::Str(name) => match prog.funcs.iter().position(|g| g.name == name) {
+                                Some(i) => (i as u16, Vec::new()),
+                                None => { save!(); return Err(SsaError::Type("apply non-closure".into())); }
+                            },
+                            _ => { save!(); return Err(SsaError::Type("apply non-closure".into())); }
+                        };
+                        args.push(a);
+                        pc += 1;
+                        do_call!(fi, args, Some(*r));
+                        continue 'outer;
+                    }
+                    Inst::CallInd2(r, freg, a1, a2) => {
+                        let fv = self.get(&regs, *freg)?.clone();
+                        let v1 = self.get(&regs, *a1)?.clone();
+                        let v2 = self.get(&regs, *a2)?.clone();
+                        let (fi, mut args) = match fv {
+                            SVal::Clo(fi, caps) => (fi, caps),
+                            _ => { save!(); return Err(SsaError::Type("apply non-closure".into())); }
+                        };
+                        args.push(v1); args.push(v2);
+                        pc += 1;
+                        do_call!(fi, args, Some(*r));
+                        continue 'outer;
+                    }
+                    Inst::Apply(r, freg, argexprs) => {
+                        let fv = self.get(&regs, *freg)?.clone();
+                        let mut vals = Vec::with_capacity(argexprs.len());
+                        for a in argexprs { vals.push(self.get(&regs, *a)?.clone()); }
+                        let (fi, mut args) = match fv {
+                            SVal::Clo(fi, caps) => (fi, caps),
+                            _ => { save!(); return Err(SsaError::Type("apply non-closure".into())); }
+                        };
+                        args.extend(vals);
+                        pc += 1;
+                        do_call!(fi, args, Some(*r));
+                        continue 'outer;
+                    }
+                    Inst::Yield(vr) => {
+                        let v = self.get(&regs, *vr)?.clone();
+                        pc += 1;
+                        save!();
+                        self.tasks[tid].started = true;
+                        self.tasks[tid].yielded = Some(v);
+                        return Ok(Step::Yielded);
+                    }
+                    _ => {}
+                }
+                match self.exec_inst(prog, &f.types, &mut regs, ins) {
+                    Ok(()) => { pc += 1; }
+                    Err(SsaError::Yield) => {
+                        // Blocked in ProcRecvIf: retry this same instruction on resume.
+                        save!();
+                        return Ok(Step::Blocked);
+                    }
+                    Err(e) => { let rl = regs.len(); save!(); return Err(match e { SsaError::Msg(m) => SsaError::Msg(alloc::format!("{} [proc tid {} in {} pc {} regs {}]", m, tid, f.name, pc, rl)), other => other }); }
+                }
+            }
+            // block terminator
+            match &blk.term {
+                Term::Jmp(t, a) => { self.bind_params(&f, &mut regs, *t, a)?; cur = *t; pc = 0; }
+                Term::Br(c, t, ta, fblk, fa) => {
+                    let cv = self.get(&regs, *c)?.clone();
+                    let (dst, dargs) = if cv.truthy() { (*t, ta.clone()) } else { (*fblk, fa.clone()) };
+                    self.bind_params(&f, &mut regs, dst, &dargs)?; cur = dst; pc = 0;
+                }
+                Term::Ret(r) => {
+                    let v = self.get(&regs, *r)?.clone();
+                    if let Some(fr) = self.tasks[tid].frames.pop() {
+                        // return to caller: restore its frame and deliver the result.
+                        func = fr.func;
+                        regs = fr.regs;
+                        cur = fr.cur;
+                        pc = fr.pc;
+                        if let Some(d) = fr.dst {
+                            if (d as usize) < regs.len() { regs[d as usize] = v; }
+                        }
+                    } else {
+                        save!();
+                        self.tasks[tid].done = true;
+                        self.tasks[tid].result = v;
+                        return Ok(Step::Done);
+                    }
+                }
+                Term::Halt => {
+                    let v = regs.last().cloned().unwrap_or(SVal::Unit);
+                    if let Some(fr) = self.tasks[tid].frames.pop() {
+                        func = fr.func; regs = fr.regs; cur = fr.cur; pc = fr.pc;
+                        if let Some(d) = fr.dst { if (d as usize) < regs.len() { regs[d as usize] = v; } }
+                    } else {
+                        save!();
+                        self.tasks[tid].done = true;
+                        self.tasks[tid].result = v;
+                        return Ok(Step::Done);
+                    }
+                }
+            }
+        }
+    }
+
     /// Resume task `tid`, running until it `Yield`s (returns `Ok(true)` with the value in
     /// `task.yielded`) or completes (returns `Ok(false)` with the result in `task.result`).
     /// A task that blocks on `recv` here (unexpected in generator/await contexts) is reported
@@ -1284,7 +1541,7 @@ impl Interp {
     }
 
     fn get<'a>(&self, regs: &'a [SVal], r: Reg) -> Result<&'a SVal, SsaError> {
-        regs.get(r as usize).ok_or(SsaError::BadReg(r))
+        regs.get(r as usize).ok_or_else(|| SsaError::Msg(alloc::format!("BadReg get {} (len {})", r, regs.len())))
     }
     fn set(&self, regs: &mut [SVal], r: Reg, v: SVal) -> Result<(), SsaError> {
         match regs.get_mut(r as usize) {
@@ -1292,7 +1549,7 @@ impl Interp {
                 *slot = v;
                 Ok(())
             }
-            None => Err(SsaError::BadReg(r)),
+            None => Err(SsaError::Msg(alloc::format!("BadReg set {} (len {})", r, regs.len()))),
         }
     }
 
@@ -1440,6 +1697,69 @@ impl Interp {
                     None => String::new(),
                 };
                 self.set(regs, *r, SVal::Str(t))
+            }
+            // ---- lightweight processes (Erlang-style spawn / ! / receive) ----
+            Inst::ProcSpawn(r, clo) => {
+                let cv = self.get(regs, *clo)?.clone();
+                let (fi, caps) = match cv {
+                    SVal::Clo(fi, caps) => (fi, caps),
+                    SVal::Str(name) => match prog.funcs.iter().position(|g| g.name == name) {
+                        Some(i) => (i as u16, Vec::new()),
+                        None => return Err(SsaError::Type("spawn non-closure".into())),
+                    },
+                    _ => return Err(SsaError::Type("spawn non-closure".into())),
+                };
+                let tid = self.start_proc(prog, fi, &caps)?;
+                self.set(regs, *r, SVal::Int((tid + 1) as i64))
+            }
+            Inst::ProcSelf(r) => {
+                let pid = match self.cur_proc { Some(t) => (t + 1) as i64, None => 0 };
+                self.set(regs, *r, SVal::Int(pid))
+            }
+            Inst::ProcSend(pid, val) => {
+                let p = self.get(regs, *pid)?.as_int()?;
+                let v = self.get(regs, *val)?.clone();
+                if p >= 1 {
+                    let t = (p - 1) as usize;
+                    if t < self.tasks.len() && self.tasks[t].is_proc {
+                        self.tasks[t].mailbox.push(v);
+                        self.tasks[t].blocked = false;
+                    }
+                }
+                Ok(())
+            }
+            Inst::ProcRecvIf(r, pred) => {
+                let pv = self.get(regs, *pred)?.clone();
+                let me = self.cur_proc;
+                // Snapshot mailbox length and scan FIFO for a message the predicate accepts.
+                let msgs = match me { Some(t) if t < self.tasks.len() => self.tasks[t].mailbox.clone(), _ => Vec::new() };
+                let mut chosen: Option<(usize, SVal, i64)> = None;
+                for (i, m) in msgs.iter().enumerate() {
+                    let idx = match pv.clone() {
+                        SVal::Clo(fi, caps) => {
+                            let mut args = caps.clone();
+                            args.push(m.clone());
+                            let rv = self.call(prog, fi, &args)?;
+                            match rv { SVal::Int(n) => n, SVal::Bool(b) => if b { 1 } else { 0 }, _ => 0 }
+                        }
+                        SVal::Str(name) => {
+                            if let Some(pos) = prog.funcs.iter().position(|g| g.name == name) {
+                                let rv = self.call(prog, pos as u16, &[m.clone()])?;
+                                match rv { SVal::Int(n) => n, SVal::Bool(b) => if b { 1 } else { 0 }, _ => 0 }
+                            } else { 0 }
+                        }
+                        _ => 0,
+                    };
+                    if idx != 0 { chosen = Some((i, m.clone(), idx)); break; }
+                }
+                match chosen {
+                    Some((i, m, idx)) => {
+                        if let Some(t) = me { self.tasks[t].mailbox.remove(i); }
+                        let out = SVal::List(alloc::vec![SVal::Int(idx), m]);
+                        self.set(regs, *r, out)
+                    }
+                    None => Err(SsaError::Yield), // no matching message: block until one arrives
+                }
             }
             Inst::Print(a) => {
                 let v = self.get(regs, *a)?.clone();

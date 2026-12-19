@@ -637,6 +637,10 @@ fn rename_inst_regs(ins: &mut Inst, map: &alloc::collections::BTreeMap<Reg, Reg>
         Inst::HandleGet(_, h) => rn(h),
         Inst::GcCompact(_, r) => rn(r),
         Inst::Raise(v, t) => { rn(v); rn(t); }
+        Inst::ProcSpawn(_, c) => rn(c),
+        Inst::ProcSelf(_) => {}
+        Inst::ProcSend(p, v) => { rn(p); rn(v); }
+        Inst::ProcRecvIf(_, p) => rn(p),
         Inst::I64(..) | Inst::F64(..) | Inst::Bool(..) | Inst::Str(..) | Inst::Null(..)
         | Inst::FnAddr(..) | Inst::Tick(..) | Inst::LocalAlloc(..) | Inst::ExcPending(..)
         | Inst::ExcTakeValue(..) | Inst::ExcTakeTag(..) => {}
@@ -659,7 +663,8 @@ fn set_dst(ins: &mut Inst, d: Reg) {
         | Inst::Syscall(r, _) | Inst::AtomicOp(r, _, _) | Inst::FnAddr(r, _) | Inst::LocalAlloc(r, _)
         | Inst::LocalGet(r, _, _) | Inst::RecvMsg(r) | Inst::RecvTag(r, _) | Inst::RecvAny(r)
         | Inst::Select(r, _, _, _) | Inst::HandleNew(r, _, _) | Inst::HandleGet(r, _) | Inst::GcCompact(r, _)
-        | Inst::ExcPending(r) | Inst::ExcTakeValue(r) | Inst::ExcTakeTag(r) => *r = d,
+        | Inst::ExcPending(r) | Inst::ExcTakeValue(r) | Inst::ExcTakeTag(r)
+        | Inst::ProcSpawn(r, _) | Inst::ProcSelf(r) | Inst::ProcRecvIf(r, _) => *r = d,
         _ => {}
     }
 }

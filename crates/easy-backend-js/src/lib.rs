@@ -337,6 +337,7 @@ fn variant_name(i: &Inst) -> &'static str {
         Inst::Null(..) => "Null", Inst::Print(..) => "Print", Inst::GenNew(..) => "GenNew", Inst::GenStep(..) => "GenStep",
         Inst::Yield(..) => "Yield", Inst::SpawnTask(..) => "SpawnTask", Inst::Await(..) => "Await", Inst::SpawnDyn(..) => "SpawnDyn",
         Inst::Raise(..) => "Raise", Inst::ExcPending(..) => "ExcPending", Inst::ExcTakeValue(..) => "ExcTakeValue", Inst::ExcTakeTag(..) => "ExcTakeTag", Inst::TruncI32(..) => "TruncI32",
+        Inst::ProcSpawn(..) => "ProcSpawn", Inst::ProcSelf(..) => "ProcSelf", Inst::ProcSend(..) => "ProcSend", Inst::ProcRecvIf(..) => "ProcRecvIf",
     }
 }
 

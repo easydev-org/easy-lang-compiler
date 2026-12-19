@@ -54,7 +54,9 @@ impl Backend for NativeSsaBackend {
     /// pending-exception unwind, so `Raise/Exc*` programs are rejected rather than miscompiled.
     fn supported_features(&self) -> alloc::collections::BTreeSet<easy_lang_backend_core::Feature> {
         use easy_lang_backend_core::Feature::*;
-        easy_lang_backend_core::features::ALL_FEATURES.iter().copied().filter(|f| *f != Exceptions).collect()
+        // Native has no lightweight-process runtime (spawn/!/receive is only modelled by the
+        // SSA interpreter's process scheduler), so it does not advertise `Processes`.
+        easy_lang_backend_core::features::ALL_FEATURES.iter().copied().filter(|f| *f != Exceptions && *f != Processes).collect()
         // ExternLink is included via ALL_FEATURES (native supports ext/native/... calls).
     }
 }

@@ -109,6 +109,7 @@ pub use easy_backend_clr as backend_clr;
 pub use easy_backend_beam as backend_beam;
 pub use easy_lang_backends::ssa_wasm;
 pub use easy_lang_backends::ssa_native;
+pub mod esm;
 pub mod lang0005;
 pub mod opal_ssa;
 pub mod lang0000_ssa;

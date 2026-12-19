@@ -335,7 +335,8 @@
         "ES-module surface: export function / export default / export const / import (single-module demo subset; imports are resolved within the same program)",
         "optional chaining `?.` (property/index/method), named function expressions with self-recursion (`const f = function g(n) {...}`), destructuring defaults for missing array elements",
         "string concatenation with string-typed list elements (`split(..)[0]`)",
-        "real Promise microtask scheduling: .then/.catch reactions, chaining, Promise.resolve/reject settlement, async/await continuation ordering, FIFO microtask queue matching the JS event loop (Schedule + drain_microtasks)"
+        "real Promise microtask scheduling: .then/.catch reactions, chaining, Promise.resolve/reject settlement, async/await continuation ordering, FIFO microtask queue matching the JS event loop (Schedule + drain_microtasks)",
+        "multi-file ES modules: recursive on-disk import resolution, named/default/namespace imports, `export { ... } from` re-exports, circular imports, default exports (functions/classes/arrow expressions), unknown-export errors"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -347,11 +348,10 @@
         "tests/demo_syntax_diff.rs::js_promise_then_await_vs_node",
         "tests/demo_syntax_diff.rs::jsomo_optional_chaining_named_fn_expr_and_destr_defaults_vs_node",
         "tests/demo_syntax_diff.rs::damo_chamo_jsomo_string_element_typing",
-        "tests/demo_syntax_diff.rs::js_promise_then_await_vs_node"
+        "tests/demo_syntax_diff.rs::js_promise_then_await_vs_node",
+        "tests/demo_syntax_diff.rs::jsomo_esm_multi_module_vs_node"
       ],
-      "out_of_scope": [
-        "multi-file ESM loader/circular module linking (imports are resolved within the single compiled program)"
-      ]
+      "out_of_scope": []
     },
     "cimo": {
       "reference": "C++ (g++)",

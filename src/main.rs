@@ -184,6 +184,31 @@ fn main() {
     // lower to shared IR -> run on the shared interpreter. Proves the plugin ABI end to end.
     if argv[0] == "--plugin-run" { cmd_plugin_run(&argv); return; }
 
+    // --demo-esm <name> <entry.js>: link a multi-file ES module graph from disk (jsomo), lower and
+    // run it. Resolves relative imports, named/default/namespace bindings, re-exports and cycles.
+    if argv[0] == "--demo-esm" {
+        let name = argv.get(1).cloned().unwrap_or_else(|| String::from("jsomo"));
+        let entry = match argv.get(2) { Some(f) => std::path::PathBuf::from(f), None => { eprintln!("usage: easyc --demo-esm <lang> <entry.js>"); std::process::exit(2); } };
+        let linked = link_esm_entry(&entry).unwrap_or_else(|e| { eprintln!("{}", e); std::process::exit(1); });
+        let prog = if let Some(lang) = easy_lang_frontends::plugin::builtin_by_name(&name) {
+            match lang.lower_ssa(&linked) {
+                Ok(p) => p,
+                Err(e) => { eprintln!("lower: {}", e); std::process::exit(1); }
+            }
+        } else {
+            let wasm_path = format!("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/{}.wasm", name);
+            let bytes = std::fs::read(&wasm_path).unwrap_or_else(|e| { eprintln!("language `{}` not built in and wasm unreadable ({}): {}", name, wasm_path, e); std::process::exit(2); });
+            let plugin = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, &name, "js", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap_or_else(|e| { eprintln!("load wasm: {}", e); std::process::exit(2); });
+            let l = easy_lang_frontends::plugin::Language::lower_ssa(&plugin, &linked).unwrap_or_else(|e| { eprintln!("lower: {}", e); std::process::exit(1); });
+            l
+        };
+        match easy_lang_frontends::ssa::Interp::run_program(&prog) {
+            Ok(lines) => { for l in lines { println!("{}", l); } }
+            Err(e) => { eprintln!("runtime: {}", e); std::process::exit(1); }
+        }
+        return;
+    }
+
     // --plugin-new <name>: scaffold a new WASM language plugin (SDK template + manifest) under
     // plugins/<name>/. Gives authors a ready-to-build starting point.
     if argv[0] == "--plugin-new" { cmd_plugin_new(&argv); return; }
@@ -932,6 +957,29 @@ fn cmd_gen_stubs(argv: &[String]) {
 /// Discover built core-language wasm plugins under `sdk/<id>-plugin/target/.../*.wasm`.
 /// Returns `(id, bytes)` for each that exists. This is how the CLI uses the "frontend in wasm"
 /// builds without them being part of the built-in registry.
+/// Host-side ES module loader: read `entry` and recursively resolve relative imports from disk
+/// (`./x.js`, `../y.js`, extensionless `./x` -> `.js`/`.mjs`), returning flattened source.
+fn link_esm_entry(entry: &std::path::Path) -> Result<String, String> {
+    let entry_src = std::fs::read_to_string(entry).map_err(|e| format!("esm: read {}: {}", entry.display(), e))?;
+    let base_dir = entry.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
+    let entry_path = entry.canonicalize().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| entry.to_string_lossy().into_owned());
+    let mut loader = move |importer: &str, spec: &str| -> Option<(String, String)> {
+        let importer_dir = std::path::Path::new(importer).parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
+        let dir = if spec.starts_with("./") || spec.starts_with("../") { importer_dir } else { base_dir.clone() };
+        let mut cand = dir.join(spec);
+        if !cand.exists() {
+            let js = dir.join(format!("{}.js", spec));
+            let mjs = dir.join(format!("{}.mjs", spec));
+            if js.exists() { cand = js; } else if mjs.exists() { cand = mjs; } else { return None; }
+        }
+        let canon = cand.canonicalize().ok()?;
+        let src = std::fs::read_to_string(&canon).ok()?;
+        Some((canon.to_string_lossy().into_owned(), src))
+    };
+    let linked = easy_lang_frontends::esm::link_esm(&entry_path, &entry_src, &mut loader)?;
+    Ok(linked.source)
+}
+
 fn discover_core_wasm_plugins() -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
     for id in easy_lang_frontends::plugin::CORE_LANGUAGES {

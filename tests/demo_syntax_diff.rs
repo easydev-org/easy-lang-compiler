@@ -1509,3 +1509,77 @@ fn erlang_gen_server_behaviour_vs_erlc() {
         assert_eq!(mine, theirs, "eramo gen_server: our output != erlc+erl");
     }
 }
+
+/// jsomo multi-file ES module loader: relative imports resolved from disk, named/default/namespace
+/// imports, re-exports, circular imports, top-level arrow/function-expression bindings and default
+/// exports of classes, verified file-by-file against `node`.
+#[test]
+fn jsomo_esm_multi_module_vs_node() {
+    let Some(l) = load("jsomo", "js") else { return; };
+    let dir = tmpdir("esm");
+    let write = |name: &str, body: &str| {
+        let p = format!("{dir}/{name}");
+        if let Some(parent) = std::path::Path::new(&p).parent() { let _ = std::fs::create_dir_all(parent); }
+        std::fs::write(&p, body).unwrap();
+    };
+    // Module graph 1: named + default + namespace imports, nested dependencies, re-export.
+    write("math.js", "export function add(a, b) { return a + b; }\nexport const PI = 3;\nexport default function mul(a, b) { return a * b; }\n");
+    write("util.js", "import mul, { add } from './math.js';\nexport function calc(x) { return add(mul(x, 2), 1); }\nexport const TAG = 'ok';\nexport { add } from './math.js';\n");
+    write("main.js", "import { calc, TAG, add } from './util.js';\nimport * as m from './math.js';\nfunction main() { console.log(calc(20)); console.log(add(1, 2)); console.log(TAG); console.log(m.PI); }\nmain();\n");
+    // Module graph 2: circular imports.
+    write("a.js", "export const X = 1;\nimport { Y } from './b.js';\nexport function ax() { return X + Y; }\n");
+    write("b.js", "import { X } from './a.js';\nexport const Y = 10;\nexport function by() { return X + 1; }\n");
+    write("cyc.js", "import { ax } from './a.js';\nimport { by } from './b.js';\nfunction main() { console.log(ax()); console.log(by()); }\nmain();\n");
+    // Module graph 3: default exports (arrow, named function, class), default expression.
+    write("one.js", "export default () => 42;\n");
+    write("two.js", "export default function add(a, b) { return a + b; }\n");
+    write("three.js", "class P { constructor(v) { this.v = v; } get() { return this.v; } }\nexport default P;\n");
+    write("defmain.js", "import one from './one.js';\nimport two from './two.js';\nimport P from './three.js';\nfunction main() { console.log(one()); console.log(two(20, 22)); console.log(new P(7).get()); }\nmain();\n");
+    // Module graph 4: missing export must be rejected.
+    write("bad.js", "import { nope } from './math.js';\nfunction main() { console.log(nope); }\nmain();\n");
+
+    let node = have("node");
+    let run_case = |entry: &str, expect: &str| {
+        let ep = format!("{dir}/{entry}");
+        let linked = link_esm_host(std::path::Path::new(&ep)).unwrap_or_else(|e| panic!("esm link {entry}: {e}"));
+        let p = l.lower_ssa(&linked).unwrap_or_else(|e| panic!("esm lower {entry}: {e}\n{linked}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("esm interp {entry}: {e}"));
+        assert_eq!(mine.join("\n"), expect, "esm {entry}: interpreter");
+        if node {
+            let o = std::process::Command::new("node").arg(&ep).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "esm {entry}: our output != node");
+        }
+    };
+    // Node needs `type: module` for ESM syntax; write package.json.
+    write("package.json", "{\"type\":\"module\"}\n");
+    run_case("main.js", "41\n3\nok\n3");
+    run_case("cyc.js", "11\n2");
+    run_case("defmain.js", "42\n42\n7");
+    // Unknown exported name is a link error.
+    let bad = link_esm_host(std::path::Path::new(&format!("{dir}/bad.js")));
+    assert!(bad.is_err(), "missing export must be rejected");
+    assert!(bad.unwrap_err().contains("does not provide export `nope`"));
+}
+
+/// Host-side ES module linking helper for tests (mirrors `easyc --demo-esm`).
+fn link_esm_host(entry: &std::path::Path) -> Result<String, String> {
+    let entry_src = std::fs::read_to_string(entry).map_err(|e| format!("read {}: {}", entry.display(), e))?;
+    let base_dir = entry.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
+    let entry_path = entry.canonicalize().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| entry.to_string_lossy().into_owned());
+    let mut loader = move |importer: &str, spec: &str| -> Option<(String, String)> {
+        let importer_dir = std::path::Path::new(importer).parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
+        let dir = if spec.starts_with("./") || spec.starts_with("../") { importer_dir } else { base_dir.clone() };
+        let mut cand = dir.join(spec);
+        if !cand.exists() {
+            let js = dir.join(format!("{}.js", spec));
+            let mjs = dir.join(format!("{}.mjs", spec));
+            if js.exists() { cand = js; } else if mjs.exists() { cand = mjs; } else { return None; }
+        }
+        let canon = cand.canonicalize().ok()?;
+        let src = std::fs::read_to_string(&canon).ok()?;
+        Some((canon.to_string_lossy().into_owned(), src))
+    };
+    let linked = easy_lang_frontends::esm::link_esm(&entry_path, &entry_src, &mut loader)?;
+    Ok(linked.source)
+}

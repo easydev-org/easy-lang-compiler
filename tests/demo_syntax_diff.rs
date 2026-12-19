@@ -1325,3 +1325,66 @@ fn komo_damo_list_and_string_library_completion() {
         }
     }
 }
+
+/// JS optional chaining (`?.`), named function expressions (self-recursion), and destructuring
+/// defaults for missing array elements — compared with node.
+#[test]
+fn jsomo_optional_chaining_named_fn_expr_and_destr_defaults_vs_node() {
+    let Some(l) = load("jsomo", "js") else { return; };
+    let cases: &[(&str, &str, &str, &str)] = &[
+        ("opt-prop",
+         "function main() { const o = {a: {b: 5}}; console.log(o?.a?.b); }",
+         "const o = {a: {b: 5}}; console.log(o?.a?.b);",
+         "5"),
+        ("opt-null-prop",
+         "function main() { const o = {a: 1, c: null}; console.log(o?.c ?? 7); }",
+         "const o = {a: 1, c: null}; console.log(o?.c ?? 7);",
+         "7"),
+        ("opt-null-root",
+         "function main() { const o = null; console.log(o?.a ?? 9); }",
+         "const o = null; console.log(o?.a ?? 9);",
+         "9"),
+        ("opt-missing-prop",
+         "function main() { const o = null; console.log(o?.missing ?? 4); }",
+         "const o = null; console.log(o?.missing ?? 4);",
+         "4"),
+        ("opt-str-length",
+         "function main() { const s = \"abc\"; console.log(s?.length ?? 0); }",
+         "const s = \"abc\"; console.log(s?.length ?? 0);",
+         "3"),
+        ("opt-index",
+         "function main() { const xs = [10, 20]; console.log(xs?.[1]); }",
+         "const xs = [10, 20]; console.log(xs?.[1]);",
+         "20"),
+        ("named-fn-expr",
+         "function main() { const f = function g(n) { if (n <= 1) { return 1; } return n * g(n - 1); }; console.log(f(5)); }",
+         "const f = function g(n) { if (n <= 1) { return 1; } return n * g(n - 1); }; console.log(f(5));",
+         "120"),
+        ("named-fn-expr-simple",
+         "function main() { const f = function g(n) { return n + 1; }; console.log(f(41)); }",
+         "const f = function g(n) { return n + 1; }; console.log(f(41));",
+         "42"),
+        ("destr-default-missing",
+         "function main() { const [a, b = 9] = [1]; console.log(a); console.log(b); }",
+         "const [a, b = 9] = [1]; console.log(a); console.log(b);",
+         "1\n9"),
+        ("destr-default-present",
+         "function main() { const [a, b = 9] = [1, 2]; console.log(a); console.log(b); }",
+         "const [a, b = 9] = [1, 2]; console.log(a); console.log(b);",
+         "1\n2"),
+    ];
+    let node = have("node");
+    for (tag, ours, real, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jsomo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jsomo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "jsomo {tag}: interpreter");
+        if node {
+            let dir = tmpdir("jsopt");
+            let f = format!("{dir}/a.js");
+            std::fs::write(&f, real).unwrap();
+            let o = std::process::Command::new("node").arg(&f).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "jsomo {tag}: our output != node");
+        }
+    }
+}

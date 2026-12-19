@@ -330,7 +330,8 @@
         "spread in array literals, object literals and call arguments",
         "object literal methods with `this`, static class methods, array concat/indexOf/some/every/find, Promise.reject().catch() / then, async function + await (synchronous subset)",
         "prototype methods (P.prototype.f = function() {...}) and classes declared inside functions",
-        "ES-module surface: export function / export default / export const / import (single-module demo subset; imports are resolved within the same program)"
+        "ES-module surface: export function / export default / export const / import (single-module demo subset; imports are resolved within the same program)",
+        "optional chaining `?.` (property/index/method), named function expressions with self-recursion (`const f = function g(n) {...}`), destructuring defaults for missing array elements"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -339,7 +340,8 @@
         "tests/demo_syntax_diff.rs::js_array_methods_vs_node",
         "tests/demo_syntax_diff.rs::jsomo_js_stdlib_and_map_vs_node",
         "tests/demo_syntax_diff.rs::erlang_cpp_stdlib_vs_toolchains",
-        "tests/demo_syntax_diff.rs::js_promise_then_await_vs_node"
+        "tests/demo_syntax_diff.rs::js_promise_then_await_vs_node",
+        "tests/demo_syntax_diff.rs::jsomo_optional_chaining_named_fn_expr_and_destr_defaults_vs_node"
       ],
       "out_of_scope": [
         "multi-file ESM loader/circular module linking (imports are resolved within the single compiled program)",

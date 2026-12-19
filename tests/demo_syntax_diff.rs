@@ -1865,3 +1865,96 @@ fn kotlin_coroutines_ref() -> Option<(String, String, String, String, String, St
     let an = find_in(&format!("{cache}/org.jetbrains/annotations"), "annotations-23")?;
     Some((kc, st, rf, sr, cp, an))
 }
+
+/// cimo compile-time template metaprogramming vs real `g++` (C++17): value template parameters
+/// (`template<int N>` / `template<bool B>`), recursive class/function template instantiation,
+/// `static const` class members, `if constexpr`, `sizeof`, `static_assert` (hard compile error on
+/// failure), top-level `const int` and `enum` template arguments, `constexpr` functions, and
+/// SFINAE overload selection via a `enable_if<...>::type` return type with `is_same<A,A>` trait
+/// partial specialization. Each program is lowered, interpreted, and compared line-by-line with
+/// the output of the same program compiled by g++.
+#[test]
+fn cimo_template_metaprogramming_sfinae_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("constexpr-fact-sum",
+         "template<int N> int sum() { if constexpr (N == 0) return 0; else return N + sum<N-1>(); }\nint main() { print(sum<10>()); return 0; }",
+         "55"),
+        ("constexpr-fact-mul",
+         "template<int N> int fact() { if constexpr (N <= 1) return 1; else return N * fact<N-1>(); }\nint main() { print(fact<6>()); return 0; }",
+         "720"),
+        ("constexpr-fib",
+         "template<int N> int fib() { if constexpr (N < 2) return N; else return fib<N-1>() + fib<N-2>(); }\nint main() { print(fib<10>()); return 0; }",
+         "55"),
+        ("struct-fact-zero-spec",
+         "template<int N> struct Fact { static const int value = N * Fact<N-1>::value; };\ntemplate<> struct Fact<0> { static const int value = 1; };\nint main() { print(Fact<5>::value); print(Fact<0>::value); return 0; }",
+         "120\n1"),
+        ("struct-fact-one-spec",
+         "template<int N> struct Fact { static const int value = N * Fact<N-1>::value; };\ntemplate<> struct Fact<1> { static const int value = 1; };\nint main() { print(Fact<1>::value); print(Fact<6>::value); return 0; }",
+         "1\n720"),
+        ("bool-param",
+         "template<bool B> int pick() { if constexpr (B) return 1; else return 2; }\nint main() { print(pick<true>()); print(pick<false>()); return 0; }",
+         "1\n2"),
+        ("enum-param",
+         "enum Color { RED, GREEN, BLUE };\ntemplate<int C> int code() { if constexpr (C == RED) return 10; else return 20; }\nint main() { print(code<RED>()); print(code<BLUE>()); return 0; }",
+         "10\n20"),
+        ("const-param",
+         "const int K = 3;\ntemplate<int N> struct A { static const int value = N * K; };\nint main() { print(A<4>::value); return 0; }",
+         "12"),
+        ("class-param-method",
+         "template<int N> struct Box { int v; Box(int x) : v(N + x) {} int get() { return v; } };\nint main() { Box<40> b(2); print(b.get()); return 0; }",
+         "42"),
+        ("mixed-type-value",
+         "template<typename T, int N> struct Arr { static const int size = N; int twice() { return N * 2; } };\nint main() { Arr<int, 21> a; print(a.twice()); print(Arr<int, 5>::size); return 0; }",
+         "42\n5"),
+        ("enable-if-basic",
+         "template<bool B, typename T = void> struct enable_if {};\ntemplate<typename T> struct enable_if<true, T> { typedef T type; };\ntemplate<typename T> typename enable_if<sizeof(T) == 4, int>::type f(T x) { return 1; }\nint main() { print(f(1)); return 0; }",
+         "1"),
+        ("enable-if-overloads",
+         "template<bool B, typename T = void> struct enable_if {};\ntemplate<typename T> struct enable_if<true, T> { typedef T type; };\ntemplate<typename A, typename B> struct is_same { static const bool value = false; };\ntemplate<typename A> struct is_same<A, A> { static const bool value = true; };\ntemplate<typename T> typename enable_if<is_same<T, int>::value, int>::type f(T x) { return 1; }\ntemplate<typename T> typename enable_if<!is_same<T, int>::value, int>::type f(T x) { return 2; }\nint main() { print(f(1)); print(f(2.5)); return 0; }",
+         "1\n2"),
+        ("sizeof-builtin",
+         "int main() { print(sizeof(int)); print(sizeof(char)); print(sizeof(double)); return 0; }",
+         "4\n1\n8"),
+        ("constexpr-fn",
+         "constexpr int sq(int x) { return x * x; }\nint main() { print(sq(7)); return 0; }",
+         "49"),
+        ("static-const-plain",
+         "struct M { static const int value = 42; };\nint main() { print(M::value); return 0; }",
+         "42"),
+    ];
+    let gpp = have("g++");
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("ctmpl");
+            let cf = format!("{dir}/a.cpp");
+            let binf = format!("{dir}/a.out");
+            let real = format!("#include <cstdio>\n#include <type_traits>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", ours);
+            std::fs::write(&cf, &real).unwrap();
+            let c = std::process::Command::new("g++").arg("-std=c++17").arg(&cf).arg("-o").arg(&binf).output().unwrap();
+            if !c.status.success() { panic!("g++ failed for {tag}: {}", String::from_utf8_lossy(&c.stderr)); }
+            let o = std::process::Command::new(&binf).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+    // `static_assert(false)` must be rejected at compile time (like g++). Our subset has no
+    // dynamic type-switch dispatch, so the failing condition is instantiated by a value param.
+    let bad = "template<int N> struct S { static_assert(N > 0, \"positive\"); static const int v = N; };\nint main() { print(S<0>::v); return 0; }";
+    assert!(l.lower_ssa(bad).is_err(), "cimo static_assert failure should be rejected");
+    let bad_plain = "static_assert(1 == 2, \"nope\");\nint main() { return 0; }";
+    assert!(l.lower_ssa(bad_plain).is_err(), "cimo non-template static_assert failure should be rejected");
+    let good_plain = "static_assert(1 == 1, \"ok\");\nint main() { return 0; }";
+    assert!(l.lower_ssa(good_plain).is_ok(), "cimo static_assert true should compile");
+    // SFINAE: when no overload's `enable_if` condition holds, compilation must fail.
+    let no_viable = "template<bool B, typename T = void> struct enable_if {};\ntemplate<typename T> struct enable_if<true, T> { typedef T type; };\ntemplate<typename T> typename enable_if<sizeof(T) == 4, int>::type g(T x) { return 1; }\nint main() { print(g(2.5)); return 0; }";
+    assert!(l.lower_ssa(no_viable).is_err(), "cimo SFINAE with no viable overload should be rejected");
+    // SFINAE selects among overloads by a trait partial specialization.
+    let trait_select = "template<bool B, typename T = void> struct enable_if {};\ntemplate<typename T> struct enable_if<true, T> { typedef T type; };\ntemplate<typename T> struct is_ptr { static const bool value = false; };\ntemplate<typename T> struct is_ptr<T*> { static const bool value = true; };\ntemplate<typename T> typename enable_if<is_ptr<T>::value, int>::type kind(T x) { return 1; }\ntemplate<typename T> typename enable_if<!is_ptr<T>::value, int>::type kind(T x) { return 2; }\nint main() { int v = 7; int *p = &v; print(kind(p)); print(kind(v)); return 0; }";
+    let p2 = l.lower_ssa(trait_select).expect("cimo trait overloads lower");
+    let out2 = easy_lang_frontends::ssa::Interp::run_program(&p2).expect("interp");
+    assert_eq!(out2.join("\n"), "1\n2", "cimo pointer trait overload selection");
+}

@@ -394,7 +394,8 @@
         "std::map iteration with kv.first/kv.second; std::reverse(v.begin(), v.end()); std::pair<A,B> with .first/.second",
         "vector front/back/clear/swap, string insert/find(char), map.at, std::swap, std::max_element/min_element, std::accumulate",
         "template argument deduction for function templates (`id(42)` deduces `T` -> i64)",
-        "class template partial specialization (Box<T*>), explicit class specialization (Box<int>), and function template full specialization with deduced/explicit arguments"
+        "class template partial specialization (Box<T*>), explicit class specialization (Box<int>), and function template full specialization with deduced/explicit arguments",
+        "compile-time template metaprogramming: value template parameters (`template<int N>` / `template<bool B>`), recursive class/function template instantiation with `static const` members, `if constexpr`, `sizeof`, `static_assert`, `constexpr` functions, top-level `const int` / `enum` template arguments, and SFINAE overload selection via `enable_if<...>::type` return types with trait partial specialization (`is_same<A,A>`, `is_ptr<T*>`)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -402,10 +403,11 @@
         "tests/diff_real_languages.rs::diff_c",
         "tests/demo_syntax_diff.rs::cpp_namespace_enum_vector_vs_gpp",
         "tests/demo_syntax_diff.rs::cimo_template_argument_deduction",
-        "tests/demo_syntax_diff.rs::cimo_template_partial_specialization_vs_gpp"
+        "tests/demo_syntax_diff.rs::cimo_template_partial_specialization_vs_gpp",
+        "tests/demo_syntax_diff.rs::cimo_template_metaprogramming_sfinae_vs_gpp"
       ],
       "out_of_scope": [
-        "arbitrary template metaprogramming / SFINAE (compile-time type-level computation)"
+        "full C++ template metaprogramming depth (arbitrary type-level computation, variadic templates, concepts)"
       ]
     },
     "komo": {

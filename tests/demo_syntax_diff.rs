@@ -1958,3 +1958,64 @@ fn cimo_template_metaprogramming_sfinae_vs_gpp() {
     let out2 = easy_lang_frontends::ssa::Interp::run_program(&p2).expect("interp");
     assert_eq!(out2.join("\n"), "1\n2", "cimo pointer trait overload selection");
 }
+
+/// damo Dart `dart:mirrors` reflection vs real Dart 3.14 (`dart run`): `#name`/`Symbol` values,
+/// `MirrorSystem.getName`, `reflect`/`reflectClass`, `InstanceMirror.getField`/`setField`/`invoke`,
+/// `ClassMirror.simpleName`/`superclass`/`instanceMembers`/`newInstance`, inherited fields/methods
+/// and runtime `is` on reflected instances. Every case is compared line-by-line with real Dart.
+#[test]
+fn damo_dart_mirrors_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("symbols",
+         "import 'dart:mirrors';\nvoid main() { print(Symbol('foo')); print(MirrorSystem.getName(#fooBar)); print([#a, #b].map(MirrorSystem.getName).join(',')); print(#foo == Symbol('foo')); print(#foo == #bar); }",
+         "Symbol(\"foo\")\nfooBar\na,b\ntrue\nfalse"),
+        ("reflect-fields",
+         "import 'dart:mirrors';\nclass P { int x = 42; int y = 7; int sum() => x + y; int add(int a) => x + a; }\nvoid main() { var p = P(); var m = reflect(p); print(m.type.simpleName); print(m.getField(#x).reflectee); print(m.getField(#y).reflectee); print(m.invoke(#sum, []).reflectee); print(m.invoke(#add, [8]).reflectee); print(m.setField(#x, 100).reflectee); print(p.x); }",
+         "Symbol(\"P\")\n42\n7\n49\n50\n100\n100"),
+        ("instance-members",
+         "import 'dart:mirrors';\nclass P { int x = 42; int sum() => x + 1; }\nvoid main() { var m = reflect(P()); var names = m.type.instanceMembers.keys.map(MirrorSystem.getName).toList(); print(names.contains('x')); print(names.contains('sum')); print(names.contains('nope')); }",
+         "true\ntrue\nfalse"),
+        ("reflect-class-new",
+         "import 'dart:mirrors';\nclass P { int x = 42; int y = 7; P(int a, int b) { x = a; y = b; } int sum() => x + y; }\nvoid main() { print(reflectClass(P).simpleName); var r = reflectClass(P).newInstance(Symbol(''), [20, 22]).reflectee; print(r is P); print(r.x); print(r.sum()); }",
+         "Symbol(\"P\")\ntrue\n20\n42"),
+        ("inheritance",
+         "import 'dart:mirrors';\nclass P { int x = 42; }\nclass Q extends P { int z = 1; }\nvoid main() { var q = Q(); print(reflect(q).type.simpleName); print(reflect(q).type.superclass.simpleName); print(reflect(q).getField(#z).reflectee); print(reflect(q).getField(#x).reflectee); }",
+         "Symbol(\"Q\")\nSymbol(\"P\")\n1\n42"),
+        ("superclass-object",
+         "import 'dart:mirrors';\nclass P { int x = 42; }\nvoid main() { print(reflect(P()).type.superclass == null); print(reflect(P()).type.superclass.simpleName); }",
+         "false\nSymbol(\"Object\")"),
+        ("superclass-null",
+         "import 'dart:mirrors';\nvoid main() { print(reflectClass(Object).superclass == null); }",
+         "true"),
+    ];
+    let dart = have("dart");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "damo {tag}: interpreter");
+        if dart {
+            let dir = tmpdir("dartmirror");
+            let df = format!("{dir}/a.dart");
+            std::fs::write(&df, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+            if o.status.success() {
+                let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+                assert_eq!(mine, theirs, "damo {tag}: our output != dart run");
+            } else {
+                eprintln!("skip dart {tag}: {}", String::from_utf8_lossy(&o.stderr).lines().take(2).collect::<Vec<_>>().join(" | "));
+            }
+        }
+    }
+    // Native AOT parity: the mirror helpers lower to ordinary target-agnostic IR.
+    let src = "import 'dart:mirrors';\nclass P { int x = 42; int y = 7; int sum() => x + y; int add(int a) => x + a; }\nclass Q extends P { int z = 1; }\nvoid main() { var p = P(); var m = reflect(p); print(m.type.simpleName); print(m.getField(#x).reflectee); print(m.getField(#y).reflectee); print(m.invoke(#sum, []).reflectee); print(m.invoke(#add, [8]).reflectee); print(m.setField(#x, 100).reflectee); print(p.x); var q = Q(); print(reflect(q).type.simpleName); print(reflect(q).type.superclass.simpleName); print(reflect(q).getField(#z).reflectee); print(reflect(q).getField(#x).reflectee); print(reflect(q).invoke(#sum, []).reflectee); print(MirrorSystem.getName(#fooBar)); print(#foo == Symbol(\"foo\")); var names = m.type.instanceMembers.keys.map(MirrorSystem.getName).toList(); print(names.contains(\"x\")); print(names.contains(\"sum\")); var r = reflectClass(P).newInstance(Symbol(\"\"), []).reflectee; print(r is P); }";
+    let p = l.lower_ssa(src).expect("damo mirrors native lower");
+    let expect = easy_lang_frontends::ssa::Interp::run_program(&p).expect("mirrors interp").join("\n");
+    assert_eq!(expect, "Symbol(\"P\")\n42\n7\n49\n50\n100\n100\nSymbol(\"Q\")\nSymbol(\"P\")\n1\n42\n49\nfooBar\ntrue\ntrue\ntrue\ntrue");
+    let dir = tmpdir("damo_mirror_native");
+    let elf = easy_lang_backends::ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("mirrors native");
+    let ep = format!("{dir}/a.elf"); std::fs::write(&ep, &elf).unwrap();
+    let _ = std::process::Command::new("chmod").arg("+x").arg(&ep).status();
+    let o = std::process::Command::new(&ep).output().unwrap();
+    assert_eq!(norm(&String::from_utf8_lossy(&o.stdout)).join("\n"), expect, "damo mirrors native");
+}

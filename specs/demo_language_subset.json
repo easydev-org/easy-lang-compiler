@@ -509,7 +509,8 @@
         "runtime `is` type tests with real class tags (`x is B`, `x is A` across inheritance)",
         "list toSet/dedup via the shared collection library",
         "string-typed collection elements: Dart single-quoted strings, `split`/`join` with string separators, sorting and `where` chains",
-        "async/Future microtask semantics: async functions return a Future box immediately, `await` resumes via microtask (sync prefix ordering), `Future.value`/`Future.delayed`/`Future.wait`/`scheduleMicrotask`"
+        "async/Future microtask semantics: async functions return a Future box immediately, `await` resumes via microtask (sync prefix ordering), `Future.value`/`Future.delayed`/`Future.wait`/`scheduleMicrotask`",
+        "Dart `dart:mirrors` reflection subset: `#name`/`Symbol` values with `==` and `MirrorSystem.getName`, `reflect`/`reflectClass`, `InstanceMirror.getField`/`setField`/`invoke` (by field/method name, inherited members included), `ClassMirror.simpleName`/`superclass`/`instanceMembers`/`newInstance ... .reflectee`, with `is` on reflected instances"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -518,10 +519,11 @@
         "tests/demo_syntax_diff.rs::komo_damo_chamo_jamo_runtime_type_tests",
         "tests/demo_syntax_diff.rs::komo_damo_list_and_string_library_completion",
         "tests/demo_syntax_diff.rs::damo_chamo_jsomo_string_element_typing",
-        "tests/demo_syntax_diff.rs::damo_async_future_microtask_vs_dart"
+        "tests/demo_syntax_diff.rs::damo_async_future_microtask_vs_dart",
+        "tests/demo_syntax_diff.rs::damo_dart_mirrors_vs_dart"
       ],
       "out_of_scope": [
-        "mirrors, generics runtime reification, and full dart: libraries beyond the documented subset"
+        "generic type reification (reified generics: `x is Box<int>`, `runtimeType` with type arguments) and full dart: libraries beyond the documented subset"
       ]
     }
   }

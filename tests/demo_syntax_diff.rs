@@ -1583,3 +1583,49 @@ fn link_esm_host(entry: &std::path::Path) -> Result<String, String> {
     let linked = easy_lang_frontends::esm::link_esm(&entry_path, &entry_src, &mut loader)?;
     Ok(linked.source)
 }
+
+/// Kotlin sealed-class `when` exhaustiveness: exhaustive `when` (all direct subclasses) compiles
+/// and runs, non-exhaustive `when` without `else` is rejected at compile time (like kotlinc).
+#[test]
+fn komo_sealed_when_exhaustiveness_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let good: &[(&str, &str, &str)] = &[
+        ("exhaustive", "sealed class S\nclass A(val x: Int) : S()\nclass B : S()\nfun main() { val s: S = A(5); val r = when (s) { is A -> s.x; is B -> 0 }; println(r) }", "5"),
+        ("with-else", "sealed class S\nclass A(val x: Int) : S()\nclass B : S()\nfun main() { val s: S = A(5); val r = when (s) { is A -> s.x; else -> 0 }; println(r) }", "5"),
+        ("nested-sealed", "sealed class S\nclass A : S()\nsealed class B : S()\nclass C : B()\nfun main() { val s: S = A(); println(when (s) { is A -> 1; is B -> 2 }) }", "1"),
+        ("non-sealed", "open class S\nclass A : S()\nclass B : S()\nfun main() { val s: S = A(); println(when (s) { is A -> 1 }) }", "1"),
+        ("stmt-exhaustive", "sealed class S\nclass A : S()\nclass B : S()\nfun main() { val s: S = A(); when (s) { is A -> println(1); is B -> println(2) } }", "1"),
+    ];
+    let bad: &[&str] = &[
+        "sealed class S\nclass A(val x: Int) : S()\nclass B : S()\nfun main() { val s: S = A(5); val r = when (s) { is A -> s.x }; println(r) }",
+        "sealed class S\nclass A : S()\nclass B : S()\nfun main() { val s: S = A(); val r = when (s) { is B -> 1 }; println(r) }",
+        "sealed class S\nclass A : S()\nclass B : S()\nfun main() { val s: S = A(); when (s) { is A -> println(1) } }",
+    ];
+    for (tag, src, expect) in good {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        assert_eq!(out.join("\n"), *expect, "komo {tag}");
+    }
+    for (i, src) in bad.iter().enumerate() {
+        assert!(l.lower_ssa(src).is_err(), "komo non-exhaustive when {i} must be rejected");
+    }
+    // Real kotlinc agrees: exhaustive compiles and prints 5; non-exhaustive fails to compile.
+    if have("kotlinc") && have("java") {
+        let dir = tmpdir("sealed");
+        let good_src = "sealed class S\nclass A(val x: Int) : S()\nclass B : S()\nfun main() { val s: S = A(5); val r = when (s) { is A -> s.x; is B -> 0 }; println(r) }";
+        let raw_src = good_src.replace("\\n", "\n");
+        let kf = format!("{dir}/Main.kt");
+        std::fs::write(&kf, &raw_src).unwrap();
+        let jar = format!("{dir}/main.jar");
+        let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+        assert!(c.status.success(), "kotlinc exhaustive failed: {}", String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+        assert_eq!(norm(&String::from_utf8_lossy(&o.stdout)), vec!["5"], "kotlinc exhaustive output");
+        let bad_src = bad[0].replace("\\n", "\n");
+        let bf = format!("{dir}/Bad.kt");
+        std::fs::write(&bf, &bad_src).unwrap();
+        let badjar = format!("{dir}/bad.jar");
+        let c2 = std::process::Command::new("kotlinc").args([&bf, "-d", &badjar]).output().unwrap();
+        assert!(!c2.status.success(), "kotlinc must reject non-exhaustive when");
+    }
+}

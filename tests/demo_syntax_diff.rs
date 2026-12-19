@@ -1475,3 +1475,25 @@ fn cimo_template_partial_specialization_vs_gpp() {
         }
     }
 }
+
+/// OTP `gen_server` behaviour: a module implementing `init/1`, `handle_call/3`, `handle_cast/2`
+/// and `terminate/2` is driven through `gen_server:start_link/call/cast/stop`, with state threaded
+/// across calls. Compared with real `erlc` + `erl` running the same module.
+#[test]
+fn erlang_gen_server_behaviour_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let src = "-module(gs3).\n-export([main/0]).\n-export([init/1, handle_call/3, handle_cast/2, terminate/2]).\ninit(N) -> {ok, N}.\nhandle_call({add, N}, _From, State) -> {reply, State + N, State + N};\nhandle_call(get, _From, State) -> {reply, State, State}.\nhandle_cast(reset, _State) -> {noreply, 0}.\nterminate(_Reason, _State) -> ok.\nmain() ->\n  {ok, P} = gen_server:start_link(gs3, 0, []),\n  io:format(\"~p~n\", [gen_server:call(P, get)]),\n  io:format(\"~p~n\", [gen_server:call(P, {add, 20})]),\n  io:format(\"~p~n\", [gen_server:call(P, {add, 22})]),\n  io:format(\"~p~n\", [gen_server:call(P, get)]),\n  gen_server:cast(P, reset),\n  io:format(\"~p~n\", [gen_server:call(P, get)]),\n  ok = gen_server:stop(P).";
+    let p = l.lower_ssa(src).expect("eramo gen_server lower");
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).expect("interp");
+    assert_eq!(mine.join("\n"), "0\n20\n42\n42\n0", "eramo gen_server");
+    if have("erlc") && have("erl") {
+        let dir = tmpdir("genserver");
+        let f = format!("{dir}/gs3.erl");
+        std::fs::write(&f, src).unwrap();
+        let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+        assert!(c.status.success(), "erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "gs3", "main", "-s", "init", "stop"]).output().unwrap();
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "eramo gen_server: our output != erlc+erl");
+    }
+}

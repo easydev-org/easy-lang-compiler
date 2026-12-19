@@ -506,7 +506,8 @@
         "cascades (P()..x = 42), nullable locals P? p with ?. safe access",
         "runtime `is` type tests with real class tags (`x is B`, `x is A` across inheritance)",
         "list toSet/dedup via the shared collection library",
-        "string-typed collection elements: Dart single-quoted strings, `split`/`join` with string separators, sorting and `where` chains"
+        "string-typed collection elements: Dart single-quoted strings, `split`/`join` with string separators, sorting and `where` chains",
+        "async/Future microtask semantics: async functions return a Future box immediately, `await` resumes via microtask (sync prefix ordering), `Future.value`/`Future.delayed`/`Future.wait`/`scheduleMicrotask`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -514,10 +515,10 @@
         "tests/diff_real_languages.rs::diff_dart",
         "tests/demo_syntax_diff.rs::komo_damo_chamo_jamo_runtime_type_tests",
         "tests/demo_syntax_diff.rs::komo_damo_list_and_string_library_completion",
-        "tests/demo_syntax_diff.rs::damo_chamo_jsomo_string_element_typing"
+        "tests/demo_syntax_diff.rs::damo_chamo_jsomo_string_element_typing",
+        "tests/demo_syntax_diff.rs::damo_async_future_microtask_vs_dart"
       ],
       "out_of_scope": [
-        "Zone/event-loop async scheduling and Isolate concurrency (async/await/Future are synchronous values in the demo subset)",
         "mirrors, generics runtime reification, and full dart: libraries beyond the documented subset"
       ]
     }

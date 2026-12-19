@@ -1629,3 +1629,53 @@ fn komo_sealed_when_exhaustiveness_vs_kotlinc() {
         assert!(!c2.status.success(), "kotlinc must reject non-exhaustive when");
     }
 }
+
+/// damo async/Future microtask semantics vs real `dart run`: async functions return a Future box
+/// immediately, `await` suspends and resumes via a microtask, `Future.value`, `Future.wait`,
+/// `Future.delayed`, `scheduleMicrotask` execute with Dart event-loop ordering.
+#[test]
+fn damo_async_future_microtask_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str, &str)] = &[
+        ("async-ordering",
+         "Future<int> f() async { print('a'); await Future.value(1); print('b'); return 42; }\nvoid main() async { print('1'); final x = f(); print('2'); print(await x); print('3'); }",
+         "import 'dart:async';\nFuture<int> f() async { print('a'); await Future.value(1); print('b'); return 42; }\nvoid main() async { print('1'); final x = f(); print('2'); print(await x); print('3'); }",
+         "1\na\n2\nb\n42\n3"),
+        ("await-value",
+         "void main() async { var x = await Future.value(42); print(x); }",
+         "import 'dart:async';\nvoid main() async { var x = await Future.value(42); print(x); }",
+         "42"),
+        ("two-awaits",
+         "Future<int> f() async { var a = await Future.value(20); var b = await Future.value(22); return a + b; }\nvoid main() async { print(await f()); }",
+         "import 'dart:async';\nFuture<int> f() async { var a = await Future.value(20); var b = await Future.value(22); return a + b; }\nvoid main() async { print(await f()); }",
+         "42"),
+        ("schedule-microtask",
+         "void main() async { scheduleMicrotask(() => print('m')); print('x'); }",
+         "import 'dart:async';\nvoid main() async { scheduleMicrotask(() => print('m')); print('x'); }",
+         "x\nm"),
+        ("future-wait",
+         "Future<void> work(String n) async { print('start ' + n); await Future.delayed(1); print('end ' + n); }\nvoid main() async { final a = work('a'); final b = work('b'); await Future.wait([a, b]); print('all'); }",
+         "import 'dart:async';\nFuture<void> work(String n) async { print('start ' + n); await Future.delayed(Duration(milliseconds: 1)); print('end ' + n); }\nvoid main() async { final a = work('a'); final b = work('b'); await Future.wait([a, b]); print('all'); }",
+         "start a\nstart b\nend a\nend b\nall"),
+        ("async-no-await",
+         "Future<int> f() async { return 42; }\nvoid main() async { print(await f()); }",
+         "import 'dart:async';\nFuture<int> f() async { return 42; }\nvoid main() async { print(await f()); }",
+         "42"),
+    ];
+    let dart = have("dart");
+    for (tag, ours, real, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "damo {tag}: interpreter");
+        if dart {
+            let dir = tmpdir("async_dart");
+            let df = format!("{dir}/a.dart");
+            std::fs::write(&df, real).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+            if o.status.success() {
+                let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+                assert_eq!(mine, theirs, "damo {tag}: our output != dart run");
+            }
+        }
+    }
+}

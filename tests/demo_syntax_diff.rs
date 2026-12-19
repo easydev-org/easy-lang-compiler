@@ -2503,3 +2503,91 @@ fn cimo_variadic_templates_and_concepts_vs_gpp() {
         }
     }
 }
+
+/// komo structured concurrency vs real kotlinx.coroutines (`kotlinc` + `kotlinx-coroutines`):
+/// suspension inside `for`/`while`/`if` loops and branches (CPS transformation so each iteration
+/// re-enters the scheduler with virtual-time ordering), `coroutineScope` awaiting its own body
+/// suspension and its child coroutines' continuations (result value preserved), `supervisorScope`,
+/// `withContext(Dispatchers.Default) { ... }` returning its body value, `withTimeoutOrNull(ms)`
+/// returning null (mapped via `?: -1`) when the deadline passes and the body value otherwise,
+/// `flowOf(...).map{}.collect{}` and `flow { emit(...) }.filter{}.collect{}`, `Channel` send/receive,
+/// `Mutex.withLock`, and cooperative cancellation running `try/finally` cleanup exactly once.
+/// Output compared line-by-line with real `kotlinc` + `kotlinx-coroutines`.
+#[test]
+fn komo_coroutine_structured_concurrency_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("for-loop-interleave",
+         "fun main() = runBlocking { launch { for (i in 1..3) { println(\"L$i\"); delay(1) } }; launch { println(\"A\"); delay(1); println(\"B\") }; delay(10); println(\"done\") }",
+         "L1\nA\nL2\nB\nL3\ndone"),
+        ("while-loop-interleave",
+         "fun main() = runBlocking { launch { var i = 0; while (i < 3) { println(i); i = i + 1; delay(1) } }; delay(10); println(\"done\") }",
+         "0\n1\n2\ndone"),
+        ("if-branch-suspend",
+         "fun main() = runBlocking { launch { if (true) { println(\"a\"); delay(1); println(\"b\") } }; println(\"m\") }",
+         "m\na\nb"),
+        ("scope-body-delay",
+         "fun main() = runBlocking { coroutineScope { println(\"a\"); delay(1); println(\"b\") }; println(\"c\") }",
+         "a\nb\nc"),
+        ("scope-result",
+         "fun main() = runBlocking { val x = coroutineScope { println(\"in\"); 42 }; println(x) }",
+         "in\n42"),
+        ("scope-child-await",
+         "fun main() = runBlocking { coroutineScope { launch { println(\"a\"); delay(5); println(\"b\") }; println(\"s\") }; println(\"c\") }",
+         "s\na\nb\nc"),
+        ("scope-nested-launch",
+         "fun main() = runBlocking { coroutineScope { launch { println(\"c1\"); delay(3); println(\"c2\") }; println(\"parent\") }; println(\"after\") }",
+         "parent\nc1\nc2\nafter"),
+        ("supervisor-scope",
+         "fun main() = runBlocking { supervisorScope { launch { println(\"a\") }; println(\"b\") }; println(\"c\") }",
+         "b\na\nc"),
+        ("with-context-value",
+         "fun main() = runBlocking { val x = withContext(Dispatchers.Default) { println(\"ctx\"); delay(3); 42 }; println(x) }",
+         "ctx\n42"),
+        ("timeout-null",
+         "fun main() = runBlocking { println(withTimeoutOrNull(5) { delay(20); 7 } ?: -1); println(withTimeoutOrNull(20) { delay(1); 8 }) }",
+         "-1\n8"),
+        ("flow-map-collect",
+         "fun main() = runBlocking { flowOf(1, 2, 3).map { it * 10 }.collect { println(it) } }",
+         "10\n20\n30"),
+        ("flow-builder-filter",
+         "fun main() = runBlocking { flow { emit(4); emit(5) }.filter { it > 4 }.collect { println(it) } }",
+         "5"),
+        ("channel-send-receive",
+         "fun main() = runBlocking { val ch = Channel<Int>(3); ch.send(7); ch.send(8); println(ch.receive()); println(ch.receive()); ch.close(); println(\"closed\") }",
+         "7\n8\nclosed"),
+        ("mutex-with-lock",
+         "fun main() = runBlocking { val m = Mutex(); m.withLock { println(\"locked\") }; println(\"after\") }",
+         "locked\nafter"),
+        ("cancel-try-finally",
+         "fun main() = runBlocking { val j = launch { try { println(\"start\"); delay(100); println(\"after\") } finally { println(\"cleanup\") } }; yield(); j.cancel(); j.join(); println(\"done\") }",
+         "start\ncleanup\ndone"),
+        ("combined",
+         "fun main() = runBlocking {\n  launch { for (i in 1..3) { println(\"L$i\"); delay(10) } }\n  launch { println(\"A\"); delay(20); println(\"B\") }\n  delay(100)\n  println(\"t2\")\n  launch { var i = 0; while (i < 3) { println(i); i = i + 1; delay(10) } }\n  delay(100)\n  println(\"t3\")\n  val v = coroutineScope { println(\"s1\"); delay(20); println(\"s2\"); 42 }\n  println(v)\n  coroutineScope { launch { println(\"c1\"); delay(30); println(\"c2\") }; println(\"parent\") }\n  println(\"after-scope\")\n  println(withTimeoutOrNull(10) { delay(100); 7 } ?: -1)\n  println(withTimeoutOrNull(100) { delay(10); 8 })\n  val x = withContext(Dispatchers.Default) { println(\"ctx\"); delay(30); 42 }\n  println(x)\n  supervisorScope { launch { println(\"sa\") }; println(\"sb\") }\n  flowOf(1, 2, 3).map { it * 10 }.collect { println(it) }\n  flow { emit(4); emit(5) }.filter { it > 4 }.collect { println(it) }\n  val ch = Channel<Int>(3)\n  ch.send(7); ch.send(8)\n  println(ch.receive()); println(ch.receive())\n  ch.close()\n  val m = Mutex()\n  m.withLock { println(\"locked\") }\n  launch { if (true) { println(\"if-a\"); delay(10); println(\"if-b\") } }\n  println(\"main\")\n  val j = launch { try { println(\"start\"); delay(1000); println(\"after\") } finally { println(\"cleanup\") } }\n  yield(); j.cancel(); j.join(); println(\"done\")\n}",
+         "L1\nA\nL2\nB\nL3\nt2\n0\n1\n2\nt3\ns1\ns2\n42\nparent\nc1\nc2\nafter-scope\n-1\n8\nctx\n42\nsb\nsa\n10\n20\n30\n5\n7\n8\nlocked\nmain\nif-a\nstart\ncleanup\ndone\nif-b"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "komo {tag}: interpreter");
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktcoro2");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\nimport kotlinx.coroutines.channels.*\nimport kotlinx.coroutines.flow.*\nimport kotlinx.coroutines.sync.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java")
+                .args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"])
+                .output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinx.coroutines");
+        }
+    }
+}

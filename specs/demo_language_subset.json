@@ -468,7 +468,8 @@
         "runtime `is` type tests with real class tags (subclass/interface chains) used by `when (s) { is A -> ... }` and `if (x is A)`",
         "list methods distinct/sortedDescending/drop/takeLast/lastIndexOf/removeAt/filterNot and string methods repeat/lastIndexOf/removePrefix/removeSuffix/trimStart/trimEnd/padStart/padEnd",
         "sealed class `when` exhaustiveness checking: non-exhaustive `when` over a sealed type without `else` is rejected at compile time (direct subclasses must all be covered; sealed subclasses cover their own children)",
-        "real cooperative coroutine scheduling: `runBlocking`/`launch`/`async`/`coroutineScope` + `delay`/`yield`/`await`/`join`/`cancel`/`isActive` and `suspend fun` suspension points with virtual-time ordering and FIFO tie-break, cooperative cancellation (ordering matches kotlinx.coroutines)"
+        "real cooperative coroutine scheduling: `runBlocking`/`launch`/`async`/`coroutineScope` + `delay`/`yield`/`await`/`join`/`cancel`/`isActive` and `suspend fun` suspension points with virtual-time ordering and FIFO tie-break, cooperative cancellation (ordering matches kotlinx.coroutines)",
+        "structured coroutine concurrency: suspension inside `for`/`while`/`if` loops and branches via a CPS transform (each iteration resumes through the virtual-time scheduler with FIFO tie-break, matching kotlinx.coroutines), `coroutineScope`/`supervisorScope`/`withContext(Dispatchers.Default)` awaiting the scope body's own suspensions and all descendant coroutines while preserving the body result value, `withTimeoutOrNull(ms)` deadline cancellation (null on timeout), `flowOf(...).map{}.collect{}` and `flow { emit(...) }.filter{}.collect{}`, `Channel` send/receive, `Mutex.withLock`, and cooperative cancellation running `try/finally` cleanup exactly once when cancelled while suspended"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -477,7 +478,8 @@
         "tests/demo_syntax_diff.rs::komo_damo_chamo_jamo_runtime_type_tests",
         "tests/demo_syntax_diff.rs::komo_damo_list_and_string_library_completion",
         "tests/demo_syntax_diff.rs::komo_sealed_when_exhaustiveness_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_coroutine_suspension_vs_kotlinx"
+        "tests/demo_syntax_diff.rs::komo_coroutine_suspension_vs_kotlinx",
+        "tests/demo_syntax_diff.rs::komo_coroutine_structured_concurrency_vs_kotlinx"
       ],
       "out_of_scope": [
         "multi-threaded dispatcher parallelism (coroutines are scheduled cooperatively on the interpreter's single virtual-time event loop, not on separate OS threads/cores)"

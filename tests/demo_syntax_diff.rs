@@ -1273,3 +1273,55 @@ fn cimo_template_argument_deduction() {
         assert_eq!(out.join("\n"), *expect, "cimo {tag}");
     }
 }
+
+/// Kotlin/Dart list & string library completion: distinct, sortedDescending, drop, takeLast,
+/// lastIndexOf, removeAt, filterNot, string repeat/lastIndexOf/padStart/removePrefix.
+#[test]
+fn komo_damo_list_and_string_library_completion() {
+    if let Some(l) = load("komo", "kt") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("distinct", "fun main() { val xs = listOf(3,1,2,1); println(xs.distinct().joinToString(\",\")) }", "3,1,2"),
+            ("sorted-desc", "fun main() { val xs = listOf(3,1,2); println(xs.sortedDescending().joinToString(\",\")) }", "3,2,1"),
+            ("drop", "fun main() { val xs = listOf(1,2,3); println(xs.drop(1).joinToString(\",\")) }", "2,3"),
+            ("take-last", "fun main() { val xs = listOf(1,2,3); println(xs.takeLast(2).joinToString(\",\")) }", "2,3"),
+            ("last-index", "fun main() { val xs = listOf(3,1,2,1); println(xs.lastIndexOf(1)) }", "3"),
+            ("str-last-index", "fun main() { println(\"banana\".lastIndexOf(\"na\")) }", "4"),
+            ("str-repeat", "fun main() { println(\"ab\".repeat(3)) }", "ababab"),
+            ("filter-not", "fun main() { val xs = listOf(1,2,3,4); println(xs.filterNot { it > 2 }.joinToString(\",\")) }", "1,2"),
+            ("remove-at", "fun main() { val xs = mutableListOf(1,2,3); val r = xs.removeAt(1); println(xs.joinToString(\",\")); println(r) }", "1,3\n2"),
+            ("str-remove-prefix", "fun main() { println(\"unhappy\".removePrefix(\"un\")) }", "happy"),
+            ("str-remove-suffix", "fun main() { println(\"unhappy\".removeSuffix(\"py\")) }", "unhap"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "komo {tag}");
+        }
+        // Cross-check a combined program against real kotlinc when available.
+        if have("kotlinc") && have("java") {
+            let src = "fun main() { val xs = listOf(3,1,2,1); println(xs.distinct().sortedDescending().drop(1).joinToString(\"-\")); println(\"ab\".repeat(3)); println(\"banana\".lastIndexOf(\"na\")) }";
+            let p = l.lower_ssa(src).expect("komo lib lower");
+            let mine = easy_lang_frontends::ssa::Interp::run_program(&p).expect("interp");
+            let dir = tmpdir("kotlib");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/main.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            if c.status.success() {
+                let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+                let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+                assert_eq!(mine, theirs, "komo library vs kotlinc");
+            }
+        }
+    }
+    if let Some(l) = load("damo", "dart") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("distinct", "void main() { var xs = [3,1,2,1]; print(xs.toSet().toList().join(\",\")); }", "3,1,2"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "damo {tag}");
+        }
+    }
+}

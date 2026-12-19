@@ -2408,3 +2408,98 @@ class M {
         }
     }
 }
+
+/// cimo C++ variadic templates (parameter packs) and C++20 concepts vs real `g++ -std=c++20`:
+/// `template<typename... Ts>` type packs with `sizeof...(Ts)`, function parameter packs
+/// `Ts... xs` with `sizeof...(xs)`, pack expansion in call arguments (`add3(xs...)`,
+/// `add3(dbl(xs)...)`, method calls `xs.get()...`), brace initializer lists `{xs...}` with
+/// `sizeof(a)/sizeof(int)`, fold expressions (unary right `(xs + ...)`, binary left
+/// `(0 + ... + xs)`, binary right `(xs + ... + 0)`, unary left `(... + xs)`, `(xs * ... * 1)`),
+/// class-template type packs (`Count<int, double, char>::value`), zero-element packs, and
+/// C++20 concepts: `template<typename T> concept C = sizeof(T) == 4;`, `requires(T a, T b) { a + b; }`,
+/// `requires(T a) { a.get(); }` with constrained template parameters `template<C T>` and concept
+/// overload selection. Every program is lowered, interpreted, and compared line-by-line with g++.
+#[test]
+fn cimo_variadic_templates_and_concepts_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let cases: &[(&str, &str, &str)] = &[
+        ("sizeof-type-pack",
+         "template<typename... Ts> struct Count { static const int value = sizeof...(Ts); };\nint main() { print(Count<int, double, char>::value); print(Count<int>::value); return 0; }",
+         "3\n1"),
+        ("sizeof-param-pack",
+         "template<typename... Ts> int count(Ts... xs) { return sizeof...(xs); }\nint main() { print(count(1, 2, 3)); print(count(7)); return 0; }",
+         "3\n1"),
+        ("zero-pack",
+         "template<typename... Ts> int count(Ts... xs) { return sizeof...(xs); }\ntemplate<typename... Ts> int sum(Ts... xs) { return (0 + ... + xs); }\nint main() { print(count()); print(sum()); return 0; }",
+         "0\n0"),
+        ("fold-unary-right",
+         "template<typename... Ts> int sum(Ts... xs) { return (xs + ...); }\nint main() { print(sum(1, 2, 3, 4)); return 0; }",
+         "10"),
+        ("fold-binary-left",
+         "template<typename... Ts> int sum(Ts... xs) { return (0 + ... + xs); }\nint main() { print(sum(1, 2, 3)); return 0; }",
+         "6"),
+        ("fold-binary-right",
+         "template<typename... Ts> int sum(Ts... xs) { return (xs + ... + 0); }\nint main() { print(sum(1, 2, 3)); return 0; }",
+         "6"),
+        ("fold-unary-left",
+         "template<typename... Ts> int sum(Ts... xs) { return (... + xs); }\nint main() { print(sum(1, 2, 3)); return 0; }",
+         "6"),
+        ("fold-mul-init",
+         "template<typename... Ts> int prod(Ts... xs) { return (xs * ... * 1); }\nint main() { print(prod(2, 3, 4)); print(prod()); return 0; }",
+         "24\n1"),
+        ("fold-init-first",
+         "template<typename... Ts> int prod(Ts... xs) { return (1 * ... * xs); }\nint main() { print(prod()); print(prod(2, 3)); return 0; }",
+         "1\n6"),
+        ("pack-expand-call",
+         "int add3(int a, int b, int c) { return a + b + c; }\ntemplate<typename... Ts> int f(Ts... xs) { return add3(xs...); }\nint main() { print(f(1, 2, 3)); return 0; }",
+         "6"),
+        ("pack-expand-nested-call",
+         "int dbl(int x) { return x * 2; }\nint add3(int a, int b, int c) { return a + b + c; }\ntemplate<typename... Ts> int f(Ts... xs) { return add3(dbl(xs)...); }\nint main() { print(f(1, 2, 3)); return 0; }",
+         "12"),
+        ("pack-expand-method",
+         "struct P { int x; int get() { return x; } };\nint sum3(int a, int b, int c) { return a + b + c; }\ntemplate<typename... Ts> int f(Ts... xs) { return sum3(xs.get()...); }\nint main() { P a; a.x = 1; P b; b.x = 2; P c; c.x = 3; print(f(a, b, c)); return 0; }",
+         "6"),
+        ("pack-init-list-size",
+         "template<typename... Ts> int count(Ts... xs) { int a[] = {xs...}; return sizeof(a)/sizeof(int); }\nint main() { print(count(1, 2, 3, 4)); return 0; }",
+         "4"),
+        ("mixed-fixed-and-pack",
+         "template<typename T, typename... Ts> int count2(T first, Ts... rest) { return 1 + sizeof...(rest); }\nint main() { print(count2(1)); print(count2(1, 2, 3)); return 0; }",
+         "1\n3"),
+        ("concept-const-expr",
+         "template<typename T> concept Integral = sizeof(T) == 4;\nint main() { print(Integral<int> ? 1 : 0); print(Integral<double> ? 1 : 0); return 0; }",
+         "1\n0"),
+        ("concept-constrained-fn",
+         "template<typename T> concept Integral = sizeof(T) == 4;\ntemplate<Integral T> T twice(T x) { return x + x; }\nint main() { print(twice(21)); return 0; }",
+         "42"),
+        ("concept-overloads",
+         "template<typename T> concept Integral = sizeof(T) == 4;\ntemplate<typename T> concept Floating = sizeof(T) == 8;\ntemplate<Integral T> int kind(T x) { return 1; }\ntemplate<Floating T> int kind(T x) { return 2; }\nint main() { print(kind(1)); print(kind(1.5)); return 0; }",
+         "1\n2"),
+        ("concept-requires-operator",
+         "template<typename T> concept Addable = requires(T a, T b) { a + b; };\ntemplate<Addable T> T add(T a, T b) { return a + b; }\nint main() { print(add(1, 2)); return 0; }",
+         "3"),
+        ("concept-requires-method",
+         "struct P { int x; int get() { return x; } };\ntemplate<typename T> concept Gettable = requires(T a) { a.get(); };\ntemplate<Gettable T> int val(T a) { return a.get(); }\nint main() { P p; p.x = 7; print(val(p)); return 0; }",
+         "7"),
+        ("concept-pack-and-fold",
+         "template<typename T> concept Integral = sizeof(T) == 4;\ntemplate<Integral... Ts> int sum_ints(Ts... xs) { return (xs + ...); }\nint main() { print(sum_ints(1, 2, 3, 4)); return 0; }",
+         "10"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("cvarc");
+            let cf = format!("{dir}/a.cpp");
+            let binf = format!("{dir}/a.out");
+            let real = format!("#include <cstdio>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", ours);
+            std::fs::write(&cf, &real).unwrap();
+            let c = std::process::Command::new("g++").arg("-std=c++20").arg(&cf).arg("-o").arg(&binf).output().unwrap();
+            assert!(c.status.success(), "g++ failed for {tag}: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new(&binf).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+}

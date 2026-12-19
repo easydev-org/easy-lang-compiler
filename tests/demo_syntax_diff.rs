@@ -1776,3 +1776,92 @@ fn erlang_real_processes_concurrency_vs_erlc() {
         }
     }
 }
+
+/// komo coroutine suspension/resumption vs real kotlinx.coroutines (Kotlin 2.2.20 compiler +
+/// kotlinx-coroutines-core-jvm 1.10.2): `runBlocking`/`launch`/`async`/`coroutineScope` start
+/// coroutines cooperatively, `delay`/`yield` suspend and resume at the back of the FIFO queue,
+/// `await`/`join` suspend the caller until the target completes, `cancel`/`isActive` implement
+/// cooperative cancellation, and `suspend fun` calls are real suspension points.
+#[test]
+fn komo_coroutine_suspension_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("launch-order", "fun main() = runBlocking { println(\"1\"); launch { println(\"2\") }; println(\"3\") }", "1\n3\n2"),
+        ("delay-order", "fun main() = runBlocking { launch { println(\"a\"); delay(10); println(\"b\") }; launch { println(\"c\") }; println(\"d\") }", "d\na\nc\nb"),
+        ("yield-order", "fun main() = runBlocking { launch { println(\"L1\"); yield(); println(\"L2\") }; println(\"main\"); yield(); println(\"main2\") }", "main\nL1\nmain2\nL2"),
+        ("async-order", "fun main() = runBlocking { val x = async { println(\"in async\"); 42 }; println(\"before\"); println(x.await()) }", "before\nin async\n42"),
+        ("async-sum", "fun main() { runBlocking { val a = async { 20 }; val b = async { 22 }; println(a.await() + b.await()) } }", "42"),
+        ("coroutine-scope", "fun main() = runBlocking { coroutineScope { launch { println(\"child\") }; println(\"scope\") }; println(\"end\") }", "scope\nchild\nend"),
+        ("suspend-fun", "suspend fun work(n: Int) { println(\"start\"); delay(1); println(\"end\") }\nfun main() = runBlocking { val j = launch { work(1) }; println(\"m\"); j.join(); println(\"done\") }", "m\nstart\nend\ndone"),
+        ("suspend-return", "suspend fun f(): Int { delay(1); return 42 }\nfun main() = runBlocking { println(f()) }", "42"),
+        ("suspend-in-launch", "suspend fun f(): Int { delay(1); return 42 }\nfun main() = runBlocking { val j = launch { println(f()) }; println(\"m\"); j.join(); println(\"done\") }", "m\n42\ndone"),
+        ("join-order", "fun main() = runBlocking { val a = launch { println(\"a1\"); delay(5); println(\"a2\") }; val b = launch { println(\"b1\"); delay(5); println(\"b2\") }; a.join(); b.join(); println(\"done\") }", "a1\nb1\na2\nb2\ndone"),
+        ("delay-fifo", "fun main() = runBlocking { launch { println(\"x1\"); delay(1); println(\"x2\") }; launch { println(\"y1\"); delay(1); println(\"y2\") }; delay(10); println(\"done\") }", "x1\ny1\nx2\ny2\ndone"),
+        ("cancel-active", "fun main() = runBlocking { val j = launch { println(\"run\") }; println(j.isActive); j.cancel(); println(j.isActive) }", "true\nfalse"),
+        ("cancel-suspended", "fun main() = runBlocking { val j = launch { println(\"a\"); delay(1); println(\"b\") }; yield(); j.cancel(); println(\"end\") }", "a\nend"),
+        ("await-expr", "fun main() = runBlocking { println(async { 20 }.await() + async { 22 }.await()) }", "42"),
+        ("three-launch", "fun main() = runBlocking { launch { println(1) }; launch { println(2) }; launch { println(3) }; println(0) }", "0\n1\n2\n3"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "komo {tag}: interpreter");
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktcoro");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            if c.status.success() {
+                let o = std::process::Command::new("java")
+                    .args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"])
+                    .output().unwrap();
+                if o.status.success() {
+                    let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+                    assert_eq!(mine, theirs, "komo {tag}: our output != kotlinx.coroutines");
+                }
+            }
+        }
+    }
+}
+
+/// Locate a Kotlin 2.x compiler + kotlinx-coroutines-core-jvm jars in the local Gradle cache
+/// (used as the reference toolchain for coroutine semantics). Returns None when unavailable.
+fn kotlin_coroutines_ref() -> Option<(String, String, String, String, String, String)> {
+    fn find_in(root: &str, needle: &str) -> Option<String> {
+        fn walk(dir: &std::path::Path, needle: &str, depth: usize) -> Option<String> {
+            if depth == 0 { return None; }
+            let rd = std::fs::read_dir(dir).ok()?;
+            let mut best: Option<(String, String)> = None;
+            for ent in rd.flatten() {
+                let p = ent.path();
+                let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if p.is_file() {
+                    if name.contains(needle) && name.ends_with(".jar") && !name.contains("sources") {
+                        let s = p.to_string_lossy().into_owned();
+                        if best.as_ref().map(|(b, _)| s > *b).unwrap_or(true) { best = Some((s, name.to_string())); }
+                    }
+                } else if p.is_dir() {
+                    if let Some(found) = walk(&p, needle, depth - 1) {
+                        if best.as_ref().map(|(b, _)| found > *b).unwrap_or(true) { best = Some((found, String::new())); }
+                    }
+                }
+            }
+            best.map(|(s, _)| s)
+        }
+        walk(std::path::Path::new(root), needle, 8)
+    }
+    let cache = "/root/.gradle/caches/modules-2/files-2.1";
+    let kc = find_in(&format!("{cache}/org.jetbrains.kotlin/kotlin-compiler-embeddable"), "kotlin-compiler-embeddable-2.")?;
+    let st = find_in(&format!("{cache}/org.jetbrains.kotlin/kotlin-stdlib"), "kotlin-stdlib-2.")?;
+    let rf = find_in(&format!("{cache}/org.jetbrains.kotlin/kotlin-reflect"), "kotlin-reflect-2.")?;
+    let sr = find_in(&format!("{cache}/org.jetbrains.kotlin/kotlin-script-runtime"), "kotlin-script-runtime-2.")?;
+    let cp = find_in(&format!("{cache}/org.jetbrains.kotlinx/kotlinx-coroutines-core-jvm"), "kotlinx-coroutines-core-jvm-")?;
+    let an = find_in(&format!("{cache}/org.jetbrains/annotations"), "annotations-23")?;
+    Some((kc, st, rf, sr, cp, an))
+}

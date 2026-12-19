@@ -315,6 +315,9 @@ struct Task {
     frames: alloc::vec::Vec<Frame>,
     /// True while the process is blocked waiting for a matching message.
     blocked: bool,
+    /// How a finished process ended: 1 = normal (return or reason `normal`/`shutdown`),
+    /// 2 = abnormal (killed with another reason). 0 while still running.
+    exit_kind: i64,
 }
 
 impl Interp {
@@ -1233,7 +1236,7 @@ impl Interp {
             let a = args.get(i).cloned().unwrap_or(SVal::Int(0));
             self.set(&mut regs, *p, a)?;
         }
-        self.tasks.push(Task { func: fidx, regs, cur: 0, pc: 0, started: false, done: false, yielded: None, result: SVal::Unit, is_proc: false, mailbox: Vec::new(), frames: Vec::new(), blocked: false });
+        self.tasks.push(Task { func: fidx, regs, cur: 0, pc: 0, started: false, done: false, yielded: None, result: SVal::Unit, is_proc: false, mailbox: Vec::new(), frames: Vec::new(), blocked: false, exit_kind: 0 });
         Ok(self.tasks.len() - 1)
     }
 
@@ -1247,7 +1250,7 @@ impl Interp {
             let a = args.get(i).cloned().unwrap_or(SVal::Int(0));
             self.set(&mut regs, *p, a)?;
         }
-        self.tasks.push(Task { func: fidx, regs, cur: 0, pc: 0, started: false, done: false, yielded: None, result: SVal::Unit, is_proc: true, mailbox: Vec::new(), frames: Vec::new(), blocked: false });
+        self.tasks.push(Task { func: fidx, regs, cur: 0, pc: 0, started: false, done: false, yielded: None, result: SVal::Unit, is_proc: true, mailbox: Vec::new(), frames: Vec::new(), blocked: false, exit_kind: 0 });
         Ok(self.tasks.len() - 1)
     }
 
@@ -1455,6 +1458,13 @@ impl Interp {
                         self.tasks[tid].yielded = Some(v);
                         return Ok(Step::Yielded);
                     }
+                    Inst::Builtin(rb, easy_lang_ir::B::ProcYield, _) => {
+                        pc += 1;
+                        save!();
+                        self.tasks[tid].started = true;
+                        self.tasks[tid].yielded = Some(SVal::Unit);
+                        return Ok(Step::Yielded);
+                    }
                     _ => {}
                 }
                 match self.exec_inst(prog, &f.types, &mut regs, ins) {
@@ -1488,6 +1498,7 @@ impl Interp {
                         }
                     } else {
                         save!();
+                        if !self.tasks[tid].done { self.tasks[tid].exit_kind = 1; }
                         self.tasks[tid].done = true;
                         self.tasks[tid].result = v;
                         return Ok(Step::Done);
@@ -1500,6 +1511,7 @@ impl Interp {
                         if let Some(d) = fr.dst { if (d as usize) < regs.len() { regs[d as usize] = v; } }
                     } else {
                         save!();
+                        if !self.tasks[tid].done { self.tasks[tid].exit_kind = 1; }
                         self.tasks[tid].done = true;
                         self.tasks[tid].result = v;
                         return Ok(Step::Done);
@@ -1550,6 +1562,50 @@ impl Interp {
                 Ok(())
             }
             None => Err(SsaError::Msg(alloc::format!("BadReg set {} (len {})", r, regs.len()))),
+        }
+    }
+
+
+    /// Handle the lightweight-process builtins (`ProcAlive`/`ProcExit`/`ProcExitKind`).
+    /// Returns `Some(value)` when `b` is one of them.
+    fn exec_proc_builtin(&mut self, regs: &mut [SVal], b: &easy_lang_ir::B, args: &[u32]) -> Result<Option<SVal>, SsaError> {
+        let pid_of = |it: &Self, r: u32| -> Result<i64, SsaError> {
+            Ok(match it.get(regs, r)? { SVal::Int(i) => *i, _ => 0 })
+        };
+        match b {
+            easy_lang_ir::B::ProcAlive => {
+                let pid = pid_of(self, args[0])?;
+                let alive = if pid >= 1 {
+                    let t = (pid - 1) as usize;
+                    t < self.tasks.len() && self.tasks[t].is_proc && !self.tasks[t].done
+                } else { false };
+                Ok(Some(SVal::Bool(alive)))
+            }
+            easy_lang_ir::B::ProcExit => {
+                let pid = pid_of(self, args[0])?;
+                let reason = match self.get(regs, args[1])? { SVal::Str(s) => s.clone(), _ => String::new() };
+                if pid >= 1 {
+                    let t = (pid - 1) as usize;
+                    if t < self.tasks.len() && self.tasks[t].is_proc && !self.tasks[t].done {
+                        self.tasks[t].done = true;
+                        self.tasks[t].blocked = false;
+                        self.tasks[t].exit_kind = if matches!(reason.as_str(), "normal" | "shutdown") { 1 } else { 2 };
+                    }
+                }
+                Ok(Some(SVal::Int(0)))
+            }
+            easy_lang_ir::B::ProcYield => Ok(Some(SVal::Int(0))),
+            easy_lang_ir::B::ProcExitKind => {
+                let pid = pid_of(self, args[0])?;
+                let k = if pid >= 1 {
+                    let t = (pid - 1) as usize;
+                    if t < self.tasks.len() && self.tasks[t].is_proc {
+                        if self.tasks[t].done { self.tasks[t].exit_kind } else { 0 }
+                    } else { 0 }
+                } else { 0 };
+                Ok(Some(SVal::Int(k)))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -1606,6 +1662,9 @@ impl Interp {
                 if matches!(b, easy_lang_ir::B::MicrotaskDrain) {
                     let n = self.drain_microtasks_count(prog)?;
                     return self.set(regs, *r, SVal::Int(n));
+                }
+                if let Some(v) = self.exec_proc_builtin(regs, b, args)? {
+                    return self.set(regs, *r, v);
                 }
                 self.exec_builtin(regs, *r, b, args)
             }
@@ -2502,6 +2561,10 @@ impl Interp {
 
     /// Interpreter for `Inst::Builtin` (split from `exec_inst` for readability).
     fn exec_builtin(&mut self, regs: &mut [SVal], r: u32, b: &easy_lang_ir::B, args: &[u32]) -> Result<(), SsaError> {
+                // Lightweight-process liveness/termination (usable from inside process tasks too).
+                if let Some(v) = self.exec_proc_builtin(regs, b, args)? {
+                    return self.set(regs, r, v);
+                }
                 // In-place list mutations operate on the cell-backed container directly.
                 match b {
                     easy_lang_ir::B::Append => {

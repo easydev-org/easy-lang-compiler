@@ -422,6 +422,14 @@ pub enum Rt {
     /// `(pred: I64) -> I64` — blocking selective receive: returns `[clause_index, message]` for
     /// the first mailbox message accepted by the predicate closure. Appended at the END.
     ProcRecvIf,
+    /// `(pid: I64) -> I64` — 1 if the lightweight process is alive, else 0. Appended at the END.
+    ProcAlive,
+    /// `(pid: I64, reason: I64) -> ()` — terminate a lightweight process. Appended at the END.
+    ProcExit,
+    /// `(pid: I64) -> I64` — exit classification (0 alive, 1 normal, 2 abnormal). Appended at END.
+    ProcExitKind,
+    /// `() -> I64` — cooperative yield from the current process. Appended at END.
+    ProcYield,
 }
 
 impl Rt {
@@ -502,6 +510,10 @@ impl Rt {
             Rt::ProcSelf => (&[], Some(I64)),
             Rt::ProcSend => (&[I64, I64], None),
             Rt::ProcRecvIf => (&[I64], Some(I64)),
+            Rt::ProcAlive => (&[I64], Some(I64)),
+            Rt::ProcExit => (&[I64, I64], None),
+            Rt::ProcExitKind => (&[I64], Some(I64)),
+            Rt::ProcYield => (&[], Some(I64)),
         }
     }
 }

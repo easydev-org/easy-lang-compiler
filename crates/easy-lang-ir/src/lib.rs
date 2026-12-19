@@ -2517,6 +2517,22 @@ pub enum B {
     /// Drain the runtime microtask queue (event-loop pump) until empty. Used by blocking
     /// waiters (`Task.Wait` / `.Result`) so queued continuations run before the caller resumes.
     MicrotaskDrain,
+    /// `(pid) -> i64` — 1 if lightweight process `pid` is alive (spawned and not yet finished or
+    /// exited), else 0. Appended at the END for tag stability.
+    ProcAlive,
+    /// `(pid, reason) -> i64` — terminate lightweight process `pid` (like Erlang `exit(Pid, R)`);
+    /// its mailbox stays but it is marked finished so the scheduler never resumes it. Appended at
+    /// the END for tag stability.
+    ProcExit,
+    /// `(pid) -> i64` — exit classification of a finished process: 0 = alive, 1 = exited normally
+    /// (returned normally, or terminated with reason `normal`/`shutdown`), 2 = abnormal exit.
+    /// Used by Erlang `transient` supervisor children to decide whether to restart. Appended at
+    /// the END for tag stability.
+    ProcExitKind,
+    /// `() -> i64` — cooperative yield from the current lightweight process: pause and let the
+    /// scheduler run other runnable processes before resuming here (Erlang `timer:sleep` / `yield`).
+    /// Appended at the END for tag stability.
+    ProcYield,
 }
 
 pub const CORE_STDLIB: &str = r#"

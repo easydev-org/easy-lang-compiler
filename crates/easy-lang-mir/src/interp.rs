@@ -407,7 +407,7 @@ impl Interp {
             Rt::Abs => Ok(Val::Int(ai(0).wrapping_abs())),
             Rt::UniqueInt => { self.uniq += 1; Ok(Val::Int(self.uniq)) }
             Rt::Spawn | Rt::Await | Rt::SpawnArgs => Err(format!("interp: rt {:?} not modeled", rt)),
-            Rt::ProcSpawn | Rt::ProcSend | Rt::ProcRecvIf => Err(format!("interp: rt {:?} not modeled (requires the process scheduler)", rt)),
+            Rt::ProcSpawn | Rt::ProcSend | Rt::ProcRecvIf | Rt::ProcAlive | Rt::ProcExit | Rt::ProcExitKind | Rt::ProcYield => Err(format!("interp: rt {:?} not modeled (requires the process scheduler)", rt)),
             Rt::ProcSelf => Ok(Val::Int(0)),
             Rt::CtxSwitch | Rt::Tick => Ok(Val::Int(0)),
             Rt::AggSet => Err(String::from("interp: rt AggSet should be linked as direct call")),

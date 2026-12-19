@@ -2088,3 +2088,87 @@ fn damo_reified_generics_vs_dart() {
         }
     }
 }
+
+/// eramo OTP `supervisor` behaviour vs real OTP 27 (`erlc` + `erl`): a supervisor started through
+/// `supervisor:start_link/2` is a real lightweight process running a message loop; it starts
+/// child workers via their `{Mod, Fun, Args}` start MFAs and implements `which_children` (reverse
+/// declaration order, `undefined` for stopped children), `count_children`
+/// (`[{specs,N},{active,A},{supervisors,S},{workers,W}]` — sorted), `terminate_child`,
+/// `restart_child`, `delete_child` (including `{error,running}` / `{error,not_found}` results and
+/// temporary-spec removal), `start_child` (including `{error,already_present}`),
+/// `get_callback_module`, `gen_server:stop/1` on the supervisor pid, plus restart policies
+/// (temporary removed on exit, transient kept and not restarted on normal exit, permanent
+/// restarted on abnormal exit) and child failures (`exit(boom)`) observed by the supervisor.
+/// Output is compared line-by-line with real `erl`.
+#[test]
+fn eramo_otp_supervisor_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let full = "-module(sup20).\n-behaviour(supervisor).\n-export([main/0, init/1, start_child/1, loop/1]).\ninit(_) ->\n  {ok, {#{strategy => one_for_one, intensity => 2, period => 5},\n        [#{id => a, start => {sup20, start_child, [a]}, restart => permanent},\n         #{id => b, start => {sup20, start_child, [b]}, restart => temporary},\n         #{id => c, start => {sup20, start_child, [c]}, restart => transient}]}}.\nstart_child(Id) -> {ok, spawn_link(fun() -> loop(Id) end)}.\nloop(Id) ->\n  receive\n    die_norm -> ok;\n    die_abn -> exit(boom);\n    {echo, From} -> From ! {echo, Id}, loop(Id)\n  end.\nmain() ->\n  process_flag(trap_exit, true),\n  {ok, S} = supervisor:start_link(sup20, []),\n  W0 = supervisor:which_children(S),\n  io:format(\"~p~n\", [[element(1, C) || C <- W0]]),\n  io:format(\"~p~n\", [[{element(1, C), is_pid(element(2, C)), element(3, C), element(4, C)} || C <- W0]]),\n  io:format(\"~p~n\", [[{K, proplists:get_value(K, supervisor:count_children(S))} || K <- [active, specs, supervisors, workers]]]),\n  [A] = [P || {a, P, _, _} <- W0],\n  A ! {echo, self()},\n  receive {echo, Id} -> io:format(\"~p~n\", [Id]) end,\n  io:format(\"~p~n\", [supervisor:terminate_child(S, a)]),\n  io:format(\"~p~n\", [supervisor:terminate_child(S, a)]),\n  W1 = supervisor:which_children(S),\n  io:format(\"~p~n\", [[{element(1, C), is_pid(element(2, C))} || C <- W1]]),\n  io:format(\"~p~n\", [[{K, proplists:get_value(K, supervisor:count_children(S))} || K <- [active, specs, supervisors, workers]]]),\n  R = supervisor:restart_child(S, a),\n  io:format(\"~p~n\", [case R of {ok, P} -> is_pid(P); Other -> Other end]),\n  io:format(\"~p~n\", [[{K, proplists:get_value(K, supervisor:count_children(S))} || K <- [active, specs, supervisors, workers]]]),\n  io:format(\"~p~n\", [supervisor:delete_child(S, a)]),\n  io:format(\"~p~n\", [supervisor:restart_child(S, a)]),\n  io:format(\"~p~n\", [supervisor:terminate_child(S, a)]),\n  io:format(\"~p~n\", [supervisor:delete_child(S, a)]),\n  io:format(\"~p~n\", [supervisor:delete_child(S, a)]),\n  io:format(\"~p~n\", [supervisor:restart_child(S, a)]),\n  io:format(\"~p~n\", [supervisor:terminate_child(S, nope)]),\n  io:format(\"~p~n\", [supervisor:delete_child(S, nope)]),\n  io:format(\"~p~n\", [supervisor:terminate_child(S, b)]),\n  W2 = supervisor:which_children(S),\n  io:format(\"~p~n\", [[element(1, C) || C <- W2]]),\n  io:format(\"~p~n\", [[{K, proplists:get_value(K, supervisor:count_children(S))} || K <- [active, specs, supervisors, workers]]]),\n  io:format(\"~p~n\", [supervisor:get_callback_module(S)]),\n  New = supervisor:start_child(S, #{id => d, start => {sup20, start_child, [d]}, restart => permanent}),\n  io:format(\"~p~n\", [case New of {ok, NP} -> is_pid(NP); Other2 -> Other2 end]),\n  io:format(\"~p~n\", [element(1, supervisor:start_child(S, #{id => d, start => {sup20, start_child, [d]}, restart => permanent}))]),\n  W3 = supervisor:which_children(S),\n  io:format(\"~p~n\", [[element(1, C) || C <- W3]]),\n  io:format(\"~p~n\", [[{K, proplists:get_value(K, supervisor:count_children(S))} || K <- [active, specs, supervisors, workers]]]),\n  io:format(\"~p~n\", [gen_server:stop(S)]),\n  timer:sleep(50),\n  io:format(\"~p~n\", [is_process_alive(S)]),\n  ok.";
+    let expect_full = "[c,b,a]\n[[c,true,worker,[sup20]],[b,true,worker,[sup20]],[a,true,worker,[sup20]]]\n[[active,3],[specs,3],[supervisors,0],[workers,3]]\na\nok\nok\n[[c,true],[b,true],[a,false]]\n[[active,2],[specs,3],[supervisors,0],[workers,3]]\ntrue\n[[active,3],[specs,3],[supervisors,0],[workers,3]]\n[error,running]\n[error,running]\nok\nok\n[error,not_found]\n[error,not_found]\n[error,not_found]\n[error,not_found]\nok\n[c]\n[[active,1],[specs,1],[supervisors,0],[workers,1]]\nsup20\ntrue\nerror\n[d,c]\n[[active,2],[specs,2],[supervisors,0],[workers,2]]\nok\nfalse";
+    // Real `~p` prints terms compactly (`[c,b,a]`, `{c,true,worker,[sup20]}`); our display uses
+    // `, ` between elements and Erlang `~p` wraps long lists over lines — normalize both.
+    // Erlang `~p` prints terms compactly with no space after commas (`[c,b,a]`) and wraps long
+    // lists over lines; our display uses `, ` and one line. Join wrapped lines and drop the spaces
+    // on both sides so the comparison is purely about values.
+    let norm_lines = |v: Vec<String>| -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for line in v {
+            if line.starts_with(',') || line.starts_with("       ") {
+                if let Some(last) = out.last_mut() { last.push_str(line.trim()); }
+            } else { out.push(line); }
+        }
+        out
+    };
+    // OTP logs SUPERVISOR REPORT blocks for abnormal child exits (boom); drop those log blocks
+    // from the reference output — only program prints are compared.
+    let drop_reports = |v: Vec<String>| -> Vec<String> {
+        let mut out = Vec::new();
+        let mut in_report = false;
+        for l in v {
+            let t = l.trim();
+            if t.starts_with("=SUPERVISOR REPORT") { in_report = true; continue; }
+            if in_report {
+                // Report body: `supervisor:`, `errorContext:`, `reason:`, `offender:` lines and
+                // wrapped continuation lines (starting with `{`), ending with `]`.
+                if t.starts_with("supervisor:") || t.starts_with("errorContext:") || t.starts_with("reason:") || t.starts_with("offender:") || t.starts_with('{') {
+                    continue;
+                }
+                in_report = false;
+            }
+            out.push(l);
+        }
+        out
+    };
+    let compact = |v: &[String]| v.join("\n").replace(", ", ",");
+    // Erlang tuples print as `{...}`; our dynamic-tuple representation is a list `[...]`.
+    let erl_to_ours = |s: &str| s.replace('{', "[").replace('}', "]");
+    let p = l.lower_ssa(full).expect("eramo supervisor lower");
+    let mine = norm_lines(easy_lang_frontends::ssa::Interp::run_program(&p).expect("eramo supervisor interp"));
+    assert_eq!(compact(&mine), expect_full, "eramo supervisor full API");
+    if have("erlc") && have("erl") {
+        let dir = tmpdir("otpsup");
+        let f = format!("{dir}/sup20.erl");
+        std::fs::write(&f, full).unwrap();
+        let c = std::process::Command::new("erlc").args(["-o", &dir, &f]).output().unwrap();
+        assert!(c.status.success(), "erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "sup20", "main", "-s", "init", "stop"]).output().unwrap();
+        let theirs = drop_reports(norm_lines(norm(&String::from_utf8_lossy(&o.stdout))));
+        assert_eq!(compact(&mine), erl_to_ours(&compact(&theirs)), "eramo supervisor: our output != erlc+erl");
+    }
+
+    let pol = "-module(sup21).\n-behaviour(supervisor).\n-export([main/0, init/1, start_child/1, loop/1]).\ninit(_) ->\n  {ok, {#{strategy => one_for_one, intensity => 5, period => 5},\n        [#{id => tr, start => {sup21, start_child, [tr]}, restart => transient},\n         #{id => tm, start => {sup21, start_child, [tm]}, restart => temporary},\n         #{id => pm, start => {sup21, start_child, [pm]}, restart => permanent}]}}.\nstart_child(Id) -> {ok, spawn_link(fun() -> loop(Id) end)}.\nloop(Id) ->\n  receive\n    {die, normal} -> ok;\n    {die, boom} -> exit(boom);\n    {ping, From} -> From ! {pong, Id}, loop(Id)\n  end.\nmain() ->\n  process_flag(trap_exit, true),\n  {ok, S} = supervisor:start_link(sup21, []),\n  W0 = supervisor:which_children(S),\n  io:format(\"~p~n\", [[element(1, C) || C <- W0]]),\n  [Tr] = [P || {tr, P, _, _} <- W0],\n  [Tm] = [P || {tm, P, _, _} <- W0],\n  [Pm] = [P || {pm, P, _, _} <- W0],\n  Tr ! {ping, self()},\n  receive {pong, Id} -> io:format(\"~p~n\", [Id]) end,\n  Tr ! {die, normal},\n  Tm ! {die, boom},\n  timer:sleep(50),\n  W1 = supervisor:which_children(S),\n  io:format(\"~p~n\", [[{element(1, C), is_pid(element(2, C))} || C <- W1]]),\n  io:format(\"~p~n\", [[{K, proplists:get_value(K, supervisor:count_children(S))} || K <- [active, specs, supervisors, workers]]]),\n  Pm ! {die, boom},\n  timer:sleep(50),\n  W2 = supervisor:which_children(S),\n  io:format(\"~p~n\", [[{element(1, C), is_pid(element(2, C))} || C <- W2]]),\n  io:format(\"~p~n\", [[{K, proplists:get_value(K, supervisor:count_children(S))} || K <- [active, specs, supervisors, workers]]]),\n  ok.";
+    let expect_pol = "[pm,tm,tr]\ntr\n[[pm,true],[tr,false]]\n[[active,1],[specs,2],[supervisors,0],[workers,2]]\n[[pm,true],[tr,false]]\n[[active,1],[specs,2],[supervisors,0],[workers,2]]";
+    let p = l.lower_ssa(pol).expect("eramo supervisor policies lower");
+    let mine = norm_lines(easy_lang_frontends::ssa::Interp::run_program(&p).expect("eramo supervisor policies interp"));
+    assert_eq!(compact(&mine), expect_pol, "eramo supervisor restart policies");
+    if have("erlc") && have("erl") {
+        let dir = tmpdir("otpsup2");
+        let f = format!("{dir}/sup21.erl");
+        std::fs::write(&f, pol).unwrap();
+        let c = std::process::Command::new("erlc").args(["-o", &dir, &f]).output().unwrap();
+        assert!(c.status.success(), "erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "sup21", "main", "-s", "init", "stop"]).output().unwrap();
+        let theirs = drop_reports(norm_lines(norm(&String::from_utf8_lossy(&o.stdout))));
+        assert_eq!(compact(&mine), erl_to_ours(&compact(&theirs)), "eramo supervisor policies: our output != erlc+erl");
+    }
+}

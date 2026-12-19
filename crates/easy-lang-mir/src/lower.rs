@@ -2313,6 +2313,28 @@ fn lower_builtin(
             let d = a64(func, out, r);
             out.push(MInst::Const { dst: d, ty: MTy::I64, val: 0 });
         }
+        B::ProcAlive => {
+            let p = a64(func, out, args[0]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::ProcAlive), args: alloc::vec![p] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::ProcExit => {
+            let p = a64(func, out, args[0]);
+            let rs = a64(func, out, args[1]);
+            out.push(MInst::Call { dst: None, callee: Callee::Runtime(Rt::ProcExit), args: alloc::vec![p, rs] });
+        }
+        B::ProcExitKind => {
+            let p = a64(func, out, args[0]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::ProcExitKind), args: alloc::vec![p] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::ProcYield => {
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::ProcYield), args: Vec::new() });
+            store_into(func, out, r, t, MTy::I64);
+        }
         other => {
             return Err(format!("mir: builtin {:?} not yet lowered", other));
         }

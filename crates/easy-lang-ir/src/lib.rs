@@ -1158,6 +1158,14 @@ impl FnBuilder {
         self.push(Inst::ObjGet(r, obj, String::from(name)));
         r
     }
+    /// `dst = obj.name` typed as `ty` (e.g. a string-valued hidden field such as a Dart reified
+    /// type-argument slot). No new instruction: only the destination register's static type
+    /// differs, so all backends word-copy the slot and string operations see `Ty::Str`.
+    pub fn obj_get_typed(&mut self, obj: Reg, name: &str, ty: Ty) -> Reg {
+        let r = self.fresh(ty);
+        self.push(Inst::ObjGet(r, obj, String::from(name)));
+        r
+    }
     /// `obj.name = val`.
     pub fn obj_set(&mut self, obj: Reg, name: &str, val: Reg) {
         self.push(Inst::ObjSet(obj, String::from(name), val));

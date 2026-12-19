@@ -162,7 +162,9 @@ fn lower_program_inner(p: &hir::Program, link: bool) -> Result<MProgram, String>
     }
     let mut prog = MProgram {
         globals, funcs, entry, exports,
-        fields: field_index.iter().filter(|f| f.as_str() != "__class").cloned().collect(),
+        // Hidden runtime metadata fields (`__class` tag, Dart reified type-argument slots) are
+        // not part of the host-visible record field table.
+        fields: field_index.iter().filter(|f| !matches!(f.as_str(), "__class" | "__types" | "__t0" | "__t1" | "__t2")).cloned().collect(),
         types: p.types.clone(),
         extern_sigs: p.extern_sigs.clone(),
         memory: p.memory,

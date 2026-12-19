@@ -2019,3 +2019,72 @@ fn damo_dart_mirrors_vs_dart() {
     let o = std::process::Command::new(&ep).output().unwrap();
     assert_eq!(norm(&String::from_utf8_lossy(&o.stdout)).join("\n"), expect, "damo mirrors native");
 }
+
+/// damo Dart reified generics vs real Dart 3.14 (`dart run`): generic class/function declarations
+/// (`class Box<T>`, `T id<T>(T x)`), monomorphized per type argument, with runtime-reified type
+/// arguments stored on instances. Covers `runtimeType` with type arguments (including nested
+/// `Box<Box<int>>` and raw inferred `Box(5)`), covariant `is Box<num>` / `is List<num>` /
+/// `is Map<String,int>` / `is Set<int>`, primitive `is` (`int`/`double`/`num`/`bool`/`String`),
+/// `$T`/`$A,$B` type-parameter interpolation inside generic methods, `x is T` inside a generic
+/// function (reified via monomorphization), and typed collection literals `<int>[...]` /
+/// `<String,int>{...}` / `<int>{...}`. Compared line-by-line with real `dart run`, plus native
+/// AOT parity on the interpreter output.
+#[test]
+fn damo_reified_generics_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    const SRC: &str = "class Box<T> { T v; Box(this.v); T get() => v; String toString() => \"Box($v)\"; }\nT id<T>(T x) => x;\nclass Pair<A,B> { A a; B b; Pair(this.a, this.b); String kind() => \"$A,$B\"; }\nbool intCheck<T>(T x) => x is T;\nvoid main() {\n  var a = Box<int>(42);\n  print(a.get()); print(a); print(a.runtimeType); print(a is Box<int>); print(a is Box<num>); print(a is Box<String>);\n  print(id<int>(7)); print(id(\"x\"));\n  var p = Pair<int,String>(1, \"a\"); print(p.kind()); print(p.runtimeType); print(p is Pair<int,String>); print(p is Pair<num,Object>);\n  print(intCheck<int>(42)); print(intCheck<String>(\"s\"));\n  var xs = <int>[1,2]; print(xs is List<int>); print(xs is List<String>); print(xs.runtimeType);\n  var ys = [1, 2.5]; print(ys.runtimeType); print(ys is List<num>);\n  var m = <String,int>{\"k\": 1}; print(m is Map<String,int>); print(m.runtimeType);\n  var raw = Box(5); print(raw.runtimeType); print(raw is Box<int>);\n  print(3 is num); print(2.5 is int); print(\"s\" is String); print(true is bool);\n}";
+    const EXPECT: &str = "42\nBox(42)\nBox<int>\ntrue\ntrue\nfalse\n7\nx\nint,String\nPair<int, String>\ntrue\ntrue\ntrue\ntrue\ntrue\nfalse\nList<int>\nList<num>\ntrue\ntrue\n_Map<String, int>\nBox<int>\ntrue\ntrue\nfalse\ntrue\ntrue";
+    let p = l.lower_ssa(SRC).expect("damo reified lower");
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).expect("damo reified interp");
+    assert_eq!(mine.join("\n"), EXPECT, "damo reified generics: interpreter");
+    if have("dart") {
+        let dir = tmpdir("dartreified");
+        let df = format!("{dir}/a.dart");
+        std::fs::write(&df, SRC).unwrap();
+        let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+        if o.status.success() {
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "damo reified generics: our output != dart run");
+        } else {
+            eprintln!("skip dart reified: {}", String::from_utf8_lossy(&o.stderr).lines().take(3).collect::<Vec<_>>().join(" | "));
+        }
+    }
+    // Native AOT parity: reified type arguments are ordinary object fields.
+    let dir = tmpdir("damo_reified_native");
+    let elf = easy_lang_backends::ssa_native::compile_program_elf_for(&p, easy_elf::Target::Linux).expect("reified native");
+    let ep = format!("{dir}/a.elf"); std::fs::write(&ep, &elf).unwrap();
+    let _ = std::process::Command::new("chmod").arg("+x").arg(&ep).status();
+    let o = std::process::Command::new(&ep).output().unwrap();
+    assert_eq!(norm(&String::from_utf8_lossy(&o.stdout)).join("\n"), EXPECT, "damo reified native");
+
+    // Focused edge cases, each checked against the interpreter expectation and real Dart.
+    let cases: &[(&str, &str, &str)] = &[
+        ("nested-generic",
+         "class Box<T> { T v; Box(this.v); }\nvoid main() { var b = Box<Box<int>>(Box<int>(1)); print(b.runtimeType); print(b is Box<Box<int>>); print(b is Box<Box<String>>); }",
+         "Box<Box<int>>\ntrue\nfalse"),
+        ("empty-and-dynamic",
+         "void main() { var e = []; print(e.runtimeType); print(e is List<int>); print(e is List<dynamic>); print(<int>[].runtimeType); }",
+         "List<dynamic>\nfalse\ntrue\nList<int>"),
+        ("set-literal",
+         "void main() { var s = <int>{1,2}; print(s is Set<int>); print(s is Set<num>); print(s.runtimeType); }",
+         "true\ntrue\n_Set<int>"),
+        ("mixed-literal",
+         "void main() { var xs = [1, \"a\"]; print(xs.runtimeType); print(xs is List<String>); print(xs is List<Object>); }",
+         "List<Object>\nfalse\ntrue"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "damo {tag}: interpreter");
+        if have("dart") {
+            let dir = tmpdir("dartreified2");
+            let df = format!("{dir}/a.dart");
+            std::fs::write(&df, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+            if o.status.success() {
+                let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+                assert_eq!(mine, theirs, "damo {tag}: our output != dart run");
+            }
+        }
+    }
+}

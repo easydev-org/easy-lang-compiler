@@ -510,7 +510,8 @@
         "list toSet/dedup via the shared collection library",
         "string-typed collection elements: Dart single-quoted strings, `split`/`join` with string separators, sorting and `where` chains",
         "async/Future microtask semantics: async functions return a Future box immediately, `await` resumes via microtask (sync prefix ordering), `Future.value`/`Future.delayed`/`Future.wait`/`scheduleMicrotask`",
-        "Dart `dart:mirrors` reflection subset: `#name`/`Symbol` values with `==` and `MirrorSystem.getName`, `reflect`/`reflectClass`, `InstanceMirror.getField`/`setField`/`invoke` (by field/method name, inherited members included), `ClassMirror.simpleName`/`superclass`/`instanceMembers`/`newInstance ... .reflectee`, with `is` on reflected instances"
+        "Dart `dart:mirrors` reflection subset: `#name`/`Symbol` values with `==` and `MirrorSystem.getName`, `reflect`/`reflectClass`, `InstanceMirror.getField`/`setField`/`invoke` (by field/method name, inherited members included), `ClassMirror.simpleName`/`superclass`/`instanceMembers`/`newInstance ... .reflectee`, with `is` on reflected instances",
+        "Dart reified generics: generic classes (`class Box<T>`) and generic functions (`T id<T>(T x)`) monomorphized per type argument, with runtime-reified type arguments stored on instances (`__types`/`__t0..2`): `runtimeType` with type arguments (`Box<int>`, `Pair<int, String>`, nested `Box<Box<int>>`, raw inferred `Box(5)`, `List<num>`, `_Map<String, int>`, `_Set<int>`), covariant `is Box<num>` / `is List<num>` / `is Map<String,int>` / `is Set<int>`, primitive `is` (`int`/`double`/`num`/`bool`/`String`), `x is T` in generic functions, `$T` type-parameter interpolation, typed collection literals `<int>[...]`, `<String,int>{...}`, `<int>{...}`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -520,10 +521,11 @@
         "tests/demo_syntax_diff.rs::komo_damo_list_and_string_library_completion",
         "tests/demo_syntax_diff.rs::damo_chamo_jsomo_string_element_typing",
         "tests/demo_syntax_diff.rs::damo_async_future_microtask_vs_dart",
-        "tests/demo_syntax_diff.rs::damo_dart_mirrors_vs_dart"
+        "tests/demo_syntax_diff.rs::damo_dart_mirrors_vs_dart",
+        "tests/demo_syntax_diff.rs::damo_reified_generics_vs_dart"
       ],
       "out_of_scope": [
-        "generic type reification (reified generics: `x is Box<int>`, `runtimeType` with type arguments) and full dart: libraries beyond the documented subset"
+        "full dart: libraries beyond the documented subset"
       ]
     }
   }

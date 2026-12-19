@@ -1388,3 +1388,47 @@ fn jsomo_optional_chaining_named_fn_expr_and_destr_defaults_vs_node() {
         }
     }
 }
+
+/// String-typed collection elements: Dart single-quoted strings are strings (not char codes) so
+/// `'a,b'.Split(',')` / `.join(',')` / `.where(...)` work; C# string concatenation with a
+/// string-typed list element (`p[0]`, `kv.Key`) stringifies the integer side instead of failing.
+#[test]
+fn damo_chamo_jsomo_string_element_typing() {
+    if let Some(l) = load("damo", "dart") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("join-literal", "void main() { print([3,1,2].join(',')); }", "3,1,2"),
+            ("join-var", "void main() { var xs = [3,1,2]; print(xs.join(',')); }", "3,1,2"),
+            ("map-join", "void main() { print([1,2,3].map((x) => x * 2).join(',')); }", "2,4,6"),
+            ("sort-join", "void main() { var xs = [3,1,2]; xs.sort(); print(xs.join(',')); }", "1,2,3"),
+            ("split-index", "void main() { var s = 'a,b,c'.split(','); print(s.length); print(s[1]); }", "3\nb"),
+            ("split-join", "void main() { var s = 'a,b,c'.split(','); print(s.join('-')); }", "a-b-c"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "damo {tag}");
+        }
+    }
+    if let Some(l) = load("chamo", "cs") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("split-concat", "using System; class P { static void Main() { string s = \"a,b,c\"; var p = s.Split(','); Console.WriteLine(p.Length + p[0]); } }", "3a"),
+            ("split-array-concat", "using System; class P { static void Main() { string s = \"a,b,c\"; string[] p = s.Split(','); Console.WriteLine(p.Length + p[0]); } }", "3a"),
+            ("kv-concat", "using System; using System.Collections.Generic; class P { static void Main() { var d = new Dictionary<string,int>(); d[\"a\"] = 1; foreach (var kv in d) { Console.WriteLine(kv.Key + kv.Value); } } }", "a1"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("chamo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("chamo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "chamo {tag}");
+        }
+    }
+    if let Some(l) = load("jsomo", "js") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("split-concat", "function main() { const s = 'a,b,c'; const p = s.split(','); console.log(p.length + p[0]); }", "3a"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("jsomo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jsomo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "jsomo {tag}");
+        }
+    }
+}

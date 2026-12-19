@@ -161,7 +161,8 @@ fn lower_program_inner(p: &hir::Program, link: bool) -> Result<MProgram, String>
         }
     }
     let mut prog = MProgram {
-        globals, funcs, entry, exports, fields: field_index.clone(),
+        globals, funcs, entry, exports,
+        fields: field_index.iter().filter(|f| f.as_str() != "__class").cloned().collect(),
         types: p.types.clone(),
         extern_sigs: p.extern_sigs.clone(),
         memory: p.memory,

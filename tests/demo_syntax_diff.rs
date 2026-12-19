@@ -2236,3 +2236,73 @@ fn eramo_otp_supervisor_strategies_vs_erlc() {
         }
     }
 }
+
+/// eramo OTP supervisor nested supervisor trees and `simple_one_for_one` vs real OTP 27
+/// (`erlc` + `erl`):
+///  * a top-level `one_for_all` supervisor with a child supervisor (`type => supervisor`,
+///    `start => {Mod, start_sub, []}`) and a worker: `which_children` reports
+///    `{subsup, Pid, supervisor, [Mod]}`/`{topw, Pid, worker, [Mod]}`, `count_children` counts the
+///    sub-supervisor separately (`supervisors=1`), the sub-supervisor's own `which_children`/
+///    `count_children` work on its pid, a worker inside it restarts under its own strategy, and
+///    killing the top-level worker restarts the whole tree (old sub-supervisor pid dead, new live
+///    sub-supervisor with fresh children).
+///  * `simple_one_for_one`: one template spec reported by `count_children` (`specs=1`,
+///    `active=0`), dynamic children added via `start_child(Sup, ExtraArgs)` shown as
+///    `{undefined, Pid, worker, [Mod]}` in `which_children`, per-pid `terminate_child(Sup, Pid)`,
+///    permanent children relaunched on abnormal exit while `restart_child`/`delete_child`/
+///    unknown-pid `terminate_child` return `{error, simple_one_for_one}`.
+#[test]
+fn eramo_otp_supervisor_nested_and_sof_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let norm_lines = |v: Vec<String>| -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for line in v {
+            if line.starts_with(',') || line.starts_with("       ") {
+                if let Some(last) = out.last_mut() { last.push_str(line.trim()); }
+            } else { out.push(line); }
+        }
+        out
+    };
+    let drop_reports = |v: Vec<String>| -> Vec<String> {
+        let mut out = Vec::new();
+        let mut in_report = false;
+        for l in v {
+            let t = l.trim();
+            if t.starts_with("=SUPERVISOR REPORT") { in_report = true; continue; }
+            if in_report {
+                if t.starts_with("supervisor:") || t.starts_with("errorContext:") || t.starts_with("reason:") || t.starts_with("offender:") || t.starts_with('{') {
+                    continue;
+                }
+                in_report = false;
+            }
+            out.push(l);
+        }
+        out
+    };
+    let compact = |v: &[String]| v.join("\n").replace(", ", ",");
+    let erl_to_ours = |s: &str| s.replace('{', "[").replace('}', "]");
+    let cases: &[(&str, &str, &str)] = &[
+        ("nested",
+         "-module(nest).\n-behaviour(supervisor).\n-export([main/0, init/1, start_child/1, loop/1, start_top/0, start_sub/0]).\nstart_top() -> supervisor:start_link(nest, top).\nstart_sub() -> supervisor:start_link(nest, sub).\ninit(top) ->\n  {ok, {#{strategy => one_for_all, intensity => 5, period => 5},\n        [#{id => subsup, start => {nest, start_sub, []}, restart => permanent, type => supervisor},\n         #{id => topw, start => {nest, start_child, [topw]}, restart => permanent}]}};\ninit(sub) ->\n  {ok, {#{strategy => one_for_one, intensity => 5, period => 5},\n        [#{id => w1, start => {nest, start_child, [w1]}, restart => permanent},\n         #{id => w2, start => {nest, start_child, [w2]}, restart => temporary}]}}.\nstart_child(Id) -> {ok, spawn_link(fun() -> loop(Id) end)}.\nloop(Id) -> receive {die, R} -> exit(R); {ping, From} -> From ! {pong, Id}, loop(Id) end.\nmain() ->\n  process_flag(trap_exit, true),\n  {ok, Sup} = start_top(),\n  W = supervisor:which_children(Sup),\n  io:format(\"~p~n\", [[{element(1,C), element(3,C), element(4,C), is_pid(element(2,C))} || C <- W]]),\n  [{subsup, SubPid, _, _}] = [C || C <- W, element(1, C) == subsup],\n  SW = supervisor:which_children(SubPid),\n  io:format(\"~p~n\", [[{element(1,C), element(3,C), is_pid(element(2,C))} || C <- SW]]),\n  [{w1, W1, _, _}] = [C || C <- SW, element(1, C) == w1],\n  W1 ! {ping, self()},\n  receive {pong, Id} -> io:format(\"~p~n\", [Id]) end,\n  io:format(\"~p~n\", [[{K, proplists:get_value(K, supervisor:count_children(Sup))} || K <- [active, specs, supervisors, workers]]]),\n  io:format(\"~p~n\", [[{K, proplists:get_value(K, supervisor:count_children(SubPid))} || K <- [active, specs, supervisors, workers]]]),\n  W1 ! {die, boom},\n  timer:sleep(60),\n  SW2 = supervisor:which_children(SubPid),\n  [{w1, W1b, _, _}] = [C || C <- SW2, element(1, C) == w1],\n  io:format(\"~p~n\", [W1b =/= W1]),\n  [{topw, TopW, _, _}] = [C || C <- supervisor:which_children(Sup), element(1, C) == topw],\n  TopW ! {die, boom},\n  timer:sleep(60),\n  WTop = supervisor:which_children(Sup),\n  io:format(\"~p~n\", [is_process_alive(SubPid)]),\n  [{subsup, SubPid2, _, _}] = [C || C <- WTop, element(1, C) == subsup],\n  io:format(\"~p~n\", [SubPid2 =/= SubPid andalso is_process_alive(SubPid2)]),\n  SW3 = supervisor:which_children(SubPid2),\n  W1c = [P || {w1, P, _, _} <- SW3],\n  io:format(\"~p~n\", [length(W1c) == 1 andalso hd(W1c) =/= W1b]),\n  io:format(\"~p~n\", [is_process_alive(Sup)]),\n  ok.",
+         "[[topw,worker,[nest],true],[subsup,supervisor,[nest],true]]\n[[w2,worker,true],[w1,worker,true]]\nw1\n[[active,2],[specs,2],[supervisors,1],[workers,1]]\n[[active,2],[specs,2],[supervisors,0],[workers,2]]\ntrue\nfalse\ntrue\ntrue\ntrue"),
+        ("simple_one_for_one",
+         "-module(sof).\n-behaviour(supervisor).\n-export([main/0, init/1, start_child/1, loop/1]).\ninit(_) ->\n  {ok, {#{strategy => simple_one_for_one, intensity => 5, period => 5},\n        [#{id => worker, start => {sof, start_child, []}, restart => permanent, type => worker}]}}.\nstart_child(Id) -> {ok, spawn_link(fun() -> loop(Id) end)}.\nloop(Id) -> receive {die, R} -> exit(R); {ping, From} -> From ! {pong, Id}, loop(Id) end.\nmain() ->\n  process_flag(trap_exit, true),\n  {ok, S} = supervisor:start_link(sof, []),\n  io:format(\"~p~n\", [supervisor:which_children(S)]),\n  io:format(\"~p~n\", [[{K, proplists:get_value(K, supervisor:count_children(S))} || K <- [active, specs, supervisors, workers]]]),\n  {ok, P1} = supervisor:start_child(S, [w1]),\n  {ok, P2} = supervisor:start_child(S, [w2]),\n  io:format(\"~p~n\", [[{K, proplists:get_value(K, supervisor:count_children(S))} || K <- [active, specs, supervisors, workers]]]),\n  P1 ! {ping, self()},\n  receive {pong, Id} -> io:format(\"~p~n\", [Id]) end,\n  io:format(\"~p~n\", [[{element(1,C), is_pid(element(2,C)), element(3,C)} || C <- supervisor:which_children(S)]]),\n  P1 ! {die, boom},\n  timer:sleep(60),\n  io:format(\"~p~n\", [[{K, proplists:get_value(K, supervisor:count_children(S))} || K <- [active, specs, supervisors, workers]]]),\n  io:format(\"~p~n\", [supervisor:terminate_child(S, P2)]),\n  timer:sleep(30),\n  io:format(\"~p~n\", [[{K, proplists:get_value(K, supervisor:count_children(S))} || K <- [active, specs, supervisors, workers]]]),\n  io:format(\"~p~n\", [supervisor:terminate_child(S, 999999)]),\n  io:format(\"~p~n\", [supervisor:restart_child(S, P2)]),\n  io:format(\"~p~n\", [supervisor:delete_child(S, P2)]),\n  ok.",
+         "[]\n[[active,0],[specs,1],[supervisors,0],[workers,0]]\n[[active,2],[specs,1],[supervisors,0],[workers,2]]\nw1\n[[undefined,true,worker],[undefined,true,worker]]\n[[active,2],[specs,1],[supervisors,0],[workers,2]]\nok\n[[active,1],[specs,1],[supervisors,0],[workers,1]]\n[error,simple_one_for_one]\n[error,simple_one_for_one]\n[error,simple_one_for_one]"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine = norm_lines(easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}")));
+        assert_eq!(compact(&mine), *expect, "eramo {tag}: interpreter");
+        if have("erlc") && have("erl") {
+            let dir = tmpdir("otpsupnest");
+            let m = src.split("-module(").nth(1).and_then(|x| x.split(')').next()).unwrap_or("m").to_string();
+            let f = format!("{dir}/{m}.erl");
+            std::fs::write(&f, src).unwrap();
+            let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+            assert!(c.status.success(), "erlc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", &m, "main", "-s", "init", "stop"]).output().unwrap();
+            let theirs = drop_reports(norm_lines(norm(&String::from_utf8_lossy(&o.stdout))));
+            assert_eq!(compact(&mine), erl_to_ours(&compact(&theirs)), "eramo {tag}: our output != erlc+erl");
+        }
+    }
+}

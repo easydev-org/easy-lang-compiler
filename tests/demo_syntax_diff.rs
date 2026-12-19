@@ -1432,3 +1432,46 @@ fn damo_chamo_jsomo_string_element_typing() {
         }
     }
 }
+
+/// C++ template specializations vs g++: class partial specialization (`Box<T*>`), explicit class
+/// specialization (`Box<int>`), generic fallback (`Box<double>`), explicit function specialization
+/// with explicit and deduced call arguments.
+#[test]
+fn cimo_template_partial_specialization_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let cases: &[(&str, &str, &str, &str)] = &[
+        ("class-partial-ptr",
+         "#include <cstdio>\ntemplate<typename T> class Box { public: T v; Box(T x) : v(x) {} int k() { return 1; } };\ntemplate<typename T> class Box<T*> { public: T* v; Box(T* x) : v(x) {} int k() { return 2; } };\ntemplate<> class Box<int> { public: int v; Box(int x) : v(x) {} int k() { return 3; } };\nint main() { int x = 7; int *p = &x; Box<int> a(1); Box<int*> b(p); Box<double> c(2.5); print(a.k()); print(b.k()); print(c.k()); return 0; }",
+         "#include <cstdio>\ntemplate<typename T> class Box { public: T v; Box(T x) : v(x) {} int k() { return 1; } };\ntemplate<typename T> class Box<T*> { public: T* v; Box(T* x) : v(x) {} int k() { return 2; } };\ntemplate<> class Box<int> { public: int v; Box(int x) : v(x) {} int k() { return 3; } };\nint main() { int x = 7; int *p = &x; Box<int> a(1); Box<int*> b(p); Box<double> c(2.5); printf(\"%d\\n%d\\n%d\\n\", a.k(), b.k(), c.k()); return 0; }",
+         "3\n2\n1"),
+        ("class-partial-value",
+         "#include <cstdio>\ntemplate<typename T> class Box { public: T v; Box(T x) : v(x) {} int k() { return 1; } };\ntemplate<typename T> class Box<T*> { public: T* v; Box(T* x) : v(x) {} int k() { return 2; } };\ntemplate<> class Box<int> { public: int v; Box(int x) : v(x) {} int k() { return 3; } };\nint main() { int x = 42; int *p = &x; Box<int> a(1); Box<int*> b(p); print(a.v + b.k()); return 0; }",
+         "#include <cstdio>\ntemplate<typename T> class Box { public: T v; Box(T x) : v(x) {} int k() { return 1; } };\ntemplate<typename T> class Box<T*> { public: T* v; Box(T* x) : v(x) {} int k() { return 2; } };\ntemplate<> class Box<int> { public: int v; Box(int x) : v(x) {} int k() { return 3; } };\nint main() { int x = 42; int *p = &x; Box<int> a(1); Box<int*> b(p); printf(\"%d\\n\", a.v + b.k()); return 0; }",
+         "3"),
+        ("fn-full-explicit",
+         "#include <cstdio>\ntemplate<typename T> T id(T a) { return a; }\ntemplate<> int id<int>(int a) { return a + 1; }\nint main() { print(id<int>(41)); print(id(3)); return 0; }",
+         "#include <cstdio>\ntemplate<typename T> T id(T a) { return a; }\ntemplate<> int id<int>(int a) { return a + 1; }\nint main() { printf(\"%d\\n%d\\n\", id<int>(41), id(3)); return 0; }",
+         "42\n4"),
+        ("fn-full-deduced",
+         "#include <cstdio>\ntemplate<typename T> int pick(T a) { return 1; }\ntemplate<> int pick<int>(int a) { return 2; }\ntemplate<> int pick<string>(string a) { return 3; }\nint main() { print(pick(1)); print(pick(\"s\")); print(pick(2.5)); return 0; }",
+         "#include <cstdio>\n#include <string>\ntemplate<typename T> int pick(T a) { return 1; }\ntemplate<> int pick<int>(int a) { return 2; }\ntemplate<> int pick<std::string>(std::string a) { return 3; }\nint main() { printf(\"%d\\n%d\\n%d\\n\", pick(1), pick(std::string(\"s\")), pick(2.5)); return 0; }",
+         "2\n3\n1"),
+    ];
+    let gpp = have("g++");
+    for (tag, ours, real, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("spec");
+            let cf = format!("{dir}/a.cpp");
+            let binf = format!("{dir}/a.out");
+            std::fs::write(&cf, real).unwrap();
+            let c = std::process::Command::new("g++").arg("-std=c++17").arg(&cf).arg("-o").arg(&binf).output().unwrap();
+            if !c.status.success() { panic!("g++ failed for {tag}: {}", String::from_utf8_lossy(&c.stderr)); }
+            let o = std::process::Command::new(&binf).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+}

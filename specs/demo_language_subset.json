@@ -394,19 +394,18 @@
         "STL algorithm idioms: std::find/std::count with begin()/end(), std::sort with std::greater<int>() comparator",
         "std::map iteration with kv.first/kv.second; std::reverse(v.begin(), v.end()); std::pair<A,B> with .first/.second",
         "vector front/back/clear/swap, string insert/find(char), map.at, std::swap, std::max_element/min_element, std::accumulate",
-        "template argument deduction for function templates (`id(42)` deduces `T` -> i64)"
+        "template argument deduction for function templates (`id(42)` deduces `T` -> i64)",
+        "class template partial specialization (Box<T*>), explicit class specialization (Box<int>), and function template full specialization with deduced/explicit arguments"
       ],
-      "unsupported": [
-        "partial template specialization"
-      ],
+      "unsupported": [],
       "differential_tests": [
         "tests/diff_real_languages.rs::diff_cpp_methods",
         "tests/diff_real_languages.rs::diff_c",
         "tests/demo_syntax_diff.rs::cpp_namespace_enum_vector_vs_gpp",
-        "tests/demo_syntax_diff.rs::cimo_template_argument_deduction"
+        "tests/demo_syntax_diff.rs::cimo_template_argument_deduction",
+        "tests/demo_syntax_diff.rs::cimo_template_partial_specialization_vs_gpp"
       ],
       "out_of_scope": [
-        "partial template specialization beyond explicit full specialization (recorded as unsupported; explicit `template<>` full specialization is supported)",
         "arbitrary template metaprogramming / SFINAE (compile-time type-level computation)"
       ]
     },

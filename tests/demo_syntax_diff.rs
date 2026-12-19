@@ -1199,3 +1199,77 @@ fn chamo_async_await_and_task_helpers_vs_mcs() {
         }
     }
 }
+
+/// Runtime class-tag semantics: `is` / `when (x) { is T -> ... }` / `instanceof` distinguish real
+/// classes (including inheritance and interface satisfaction) instead of only checking non-null.
+#[test]
+fn komo_damo_chamo_jamo_runtime_type_tests() {
+    if let Some(l) = load("komo", "kt") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("when-is-distinct", "sealed class S\nclass A(val x: Int) : S()\nclass B(val y: Int) : S()\nfun main() { val s: S = B(7); val r = when (s) { is A -> 1; is B -> 2 }; println(r) }", "2"),
+            ("is-false", "class A\nclass B\nfun main() { val a: Any = A(); println(a is A); println(a is B); println(a is Any) }", "true\nfalse\ntrue"),
+            ("is-inherit", "open class Base\nclass Sub : Base()\nfun main() { val s = Sub(); println(s is Base); println(s is Sub) }", "true\ntrue"),
+            ("is-interface", "interface I { fun f(): Int }\nclass A : I { override fun f() = 3 }\nclass B\nfun main() { val a: Any = A(); val b: Any = B(); println(a is I); println(b is I) }", "true\nfalse"),
+            ("is-if", "class A\nclass B\nfun main() { val x: Any = B(); if (x is A) { println(1) } else { println(2) } }", "2"),
+            ("is-chain", "open class Base\nclass Mid : Base()\nclass Leaf : Mid()\nfun main() { val x: Any = Leaf(); println(x is Base); println(x is Mid); println(x is Leaf) }", "true\ntrue\ntrue"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "komo {tag}");
+        }
+    }
+    if let Some(l) = load("chamo", "cs") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("is-distinct", "using System; class A {} class B : A {} class P { static void Main() { A x = new B(); Console.WriteLine(x is B); Console.WriteLine(x is A); } }", "true\ntrue"),
+            ("is-not", "using System; class A {} class B {} class P { static void Main() { object x = new B(); Console.WriteLine(x is A); } }", "false"),
+            ("is-base", "using System; class A {} class B : A {} class P { static void Main() { object x = new A(); Console.WriteLine(x is B); } }", "false"),
+            ("is-if", "using System; class A {} class B {} class P { static void Main() { object x = new B(); if (x is A) { Console.WriteLine(1); } else { Console.WriteLine(2); } } }", "2"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("chamo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("chamo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "chamo {tag}");
+        }
+    }
+    if let Some(l) = load("jamo", "java") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("instanceof-distinct", "class A {} class B extends A {} class P { static void main() { Object x = new B(); System.out.println(x instanceof B); System.out.println(x instanceof A); } }", "true\ntrue"),
+            ("instanceof-false", "class A {} class B {} class P { static void main() { Object x = new B(); System.out.println(x instanceof A); } }", "false"),
+            ("instanceof-if", "class A {} class B {} class P { static void main() { Object x = new B(); if (x instanceof A) { System.out.println(1); } else { System.out.println(2); } } }", "2"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "jamo {tag}");
+        }
+    }
+    if let Some(l) = load("damo", "dart") {
+        let cases: &[(&str, &str, &str)] = &[
+            ("is-distinct", "class A {} class B extends A {}\nvoid main() { var x = B(); print(x is B); print(x is A); }", "true\ntrue"),
+            ("is-false", "class A {} class B {}\nvoid main() { var x = B(); print(x is A); }", "false"),
+        ];
+        for (tag, src, expect) in cases {
+            let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+            let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+            assert_eq!(out.join("\n"), *expect, "damo {tag}");
+        }
+    }
+}
+
+/// C++ template argument deduction: calling a function template without explicit `<T>` deduces
+/// the template parameters from the call arguments (monomorphized per instantiation).
+#[test]
+fn cimo_template_argument_deduction() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("deduce-int", "template<typename T> T id(T x) { return x; }\nint main() { print(id(42)); return 0; }", "42"),
+        ("deduce-double", "template<typename T> T twice(T x) { return x + x; }\nint main() { print(twice(21)); return 0; }", "42"),
+        ("deduce-two", "template<typename T> T add(T a, T b) { return a + b; }\nint main() { print(add(19, 23)); return 0; }", "42"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let out = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(out.join("\n"), *expect, "cimo {tag}");
+    }
+}

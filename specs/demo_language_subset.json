@@ -183,7 +183,8 @@
         "Stream pipelines (stream().filter().map().mapToInt().sum())",
         "anonymous classes (new F() { public int apply(int x) { ... } })",
         "text blocks (\"\"\" ... \"\"\")",
-        "Collections.sort / Arrays.asList / String.join; int+string concatenation; keySet/list for-each loops"
+        "Collections.sort / Arrays.asList / String.join; int+string concatenation; keySet/list for-each loops",
+        "runtime `instanceof` checking real class tags across inheritance (`x instanceof B`)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -192,7 +193,11 @@
         "tests/demo_syntax_diff.rs::jamo_jvm_stdlib_calls_real_jdk",
         "tests/diff_real_languages.rs::diff_jvm_target",
         "tests/diff_real_languages.rs::diff_clr_target",
-        "tests/demo_syntax_diff.rs::jamo_overload_generic_list_annotation_vs_javac"
+        "tests/demo_syntax_diff.rs::jamo_overload_generic_list_annotation_vs_javac",
+        "tests/demo_syntax_diff.rs::komo_damo_chamo_jamo_runtime_type_tests"
+      ],
+      "out_of_scope": [
+        "full JDK class library / reflection / annotations processing beyond the hosted stdlib calls and documented idioms"
       ]
     },
     "chamo": {
@@ -225,7 +230,8 @@
         "generic methods (id<T>) and constraint clauses (where T : IComparable<T>) with CompareTo",
         "LINQ OrderByDescending; nullable value types int?; is operator; struct types; using (...) statements",
         "delegate type declarations (`delegate int D(int x)`) and events (`event Action E`, `E += handler`, `E()`) using real host delegates",
-        "async/await methods returning Task<T>, Task.Run(lambda), Task.FromResult(v), Task.Delay (synchronous resolution; differential vs mcs+mono)"
+        "async/await methods returning Task<T>, Task.Run(lambda), Task.FromResult(v), Task.Delay (synchronous resolution; differential vs mcs+mono)",
+        "runtime `is` operator checking real class tags across inheritance (`x is B`, `x is A`)"
       ],
       "unsupported": [
         "full async scheduling"
@@ -236,7 +242,8 @@
         "tests/demo_syntax_diff.rs::chamo_linq_query_vs_mcs",
         "tests/demo_syntax_diff.rs::chamo_clr_stdlib_calls_real_dotnet",
         "tests/demo_syntax_diff.rs::chamo_async_task_vs_mcs",
-        "tests/demo_syntax_diff.rs::chamo_property_and_linq_operators_vs_mcs"
+        "tests/demo_syntax_diff.rs::chamo_property_and_linq_operators_vs_mcs",
+        "tests/demo_syntax_diff.rs::komo_damo_chamo_jamo_runtime_type_tests"
       ],
       "out_of_scope": [
         "preemptive async/await scheduling with a real thread pool (async methods/await are lowered synchronously; Task/Thread/async are supported in the synchronous subset)"
@@ -335,7 +342,8 @@
         "tests/demo_syntax_diff.rs::js_promise_then_await_vs_node"
       ],
       "out_of_scope": [
-        "multi-file ESM loader/circular module linking (imports are resolved within the single compiled program)"
+        "multi-file ESM loader/circular module linking (imports are resolved within the single compiled program)",
+        "event-loop Promise scheduling / microtask ordering (then/catch run synchronously)"
       ]
     },
     "cimo": {
@@ -379,7 +387,8 @@
         "function-like macro stringize (#x) and token paste (a##b); vector insert; string empty()",
         "STL algorithm idioms: std::find/std::count with begin()/end(), std::sort with std::greater<int>() comparator",
         "std::map iteration with kv.first/kv.second; std::reverse(v.begin(), v.end()); std::pair<A,B> with .first/.second",
-        "vector front/back/clear/swap, string insert/find(char), map.at, std::swap, std::max_element/min_element, std::accumulate"
+        "vector front/back/clear/swap, string insert/find(char), map.at, std::swap, std::max_element/min_element, std::accumulate",
+        "template argument deduction for function templates (`id(42)` deduces `T` -> i64)"
       ],
       "unsupported": [
         "partial template specialization"
@@ -387,7 +396,8 @@
       "differential_tests": [
         "tests/diff_real_languages.rs::diff_cpp_methods",
         "tests/diff_real_languages.rs::diff_c",
-        "tests/demo_syntax_diff.rs::cpp_namespace_enum_vector_vs_gpp"
+        "tests/demo_syntax_diff.rs::cpp_namespace_enum_vector_vs_gpp",
+        "tests/demo_syntax_diff.rs::cimo_template_argument_deduction"
       ],
       "out_of_scope": [
         "partial template specialization beyond explicit full specialization (recorded as unsupported; explicit `template<>` full specialization is supported)",
@@ -438,12 +448,18 @@
         "with/apply/run inline scope blocks with bare receiver method calls",
         "operator overloading (plus, get via operator fun)",
         "property get()/set() accessors with backing field; lateinit; try as an expression",
-        "coroutine builders runBlocking/launch/async/coroutineScope with await and delay (synchronous subset)"
+        "coroutine builders runBlocking/launch/async/coroutineScope with await and delay (synchronous subset)",
+        "runtime `is` type tests with real class tags (subclass/interface chains) used by `when (s) { is A -> ... }` and `if (x is A)`"
       ],
       "unsupported": [],
       "differential_tests": [
         "tests/demo_syntax_diff.rs::komo_kotlin_syntax_vs_kotlinc_and_all_backends",
-        "tests/diff_real_languages.rs::diff_kotlin"
+        "tests/diff_real_languages.rs::diff_kotlin",
+        "tests/demo_syntax_diff.rs::komo_damo_chamo_jamo_runtime_type_tests"
+      ],
+      "out_of_scope": [
+        "JVM-level coroutine suspension/resumption and thread dispatch (runBlocking/launch/async/coroutineScope/delay are lowered synchronously in the demo subset)",
+        "sealed class exhaustiveness compile errors and reflection/KClass metadata (runtime `is` checks real class tags for inheritance/interfaces)"
       ]
     },
     "damo": {
@@ -478,12 +494,18 @@
         "named arguments bound by parameter name (f(b: 40)) with defaults",
         "async functions and await/Future.value (synchronous subset)",
         "mixins (mixin M / class P with M) and extension on T methods",
-        "cascades (P()..x = 42), nullable locals P? p with ?. safe access"
+        "cascades (P()..x = 42), nullable locals P? p with ?. safe access",
+        "runtime `is` type tests with real class tags (`x is B`, `x is A` across inheritance)"
       ],
       "unsupported": [],
       "differential_tests": [
         "tests/demo_syntax_diff.rs::damo_dart_syntax_vs_dart_and_all_backends",
-        "tests/diff_real_languages.rs::diff_dart"
+        "tests/diff_real_languages.rs::diff_dart",
+        "tests/demo_syntax_diff.rs::komo_damo_chamo_jamo_runtime_type_tests"
+      ],
+      "out_of_scope": [
+        "Zone/event-loop async scheduling and Isolate concurrency (async/await/Future are synchronous values in the demo subset)",
+        "mirrors, generics runtime reification, and full dart: libraries beyond the documented subset"
       ]
     }
   }

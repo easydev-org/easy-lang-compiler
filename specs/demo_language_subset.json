@@ -283,7 +283,8 @@
         "binary construction and byte patterns (`<<A:8, B:8>>`), spawn(fun() -> ... end) (synchronous subset)",
         "OTP gen_server behaviour callbacks (init/1, handle_call/3, handle_cast/2, terminate/2) driven by gen_server:start_link/call/cast/stop with state threaded across calls; tuple clause-head patterns ({add,N}, {ok,Pid})",
         "real lightweight-process concurrency: `spawn(fun)` starts asynchronous processes with private FIFO mailboxes, `self()` returns the process id, `Pid ! Msg` sends to a process, `receive Pat -> ... end` is a blocking selective receive with pattern clauses and tuple patterns; cooperative scheduler preserves per-process state across receive blocks",
-        "OTP `supervisor` behaviour: `supervisor:start_link/2` runs a real lightweight supervisor process with a message loop and `init/1 -> {ok, {Flags, ChildSpecs}}`; children start via `{Mod, Fun, Args}` MFAs and are tracked by pid; `which_children/1` (reverse declaration order, `undefined` for stopped pids), `count_children/1` (`specs`/`active`/`supervisors`/`workers`), `terminate_child/2`, `restart_child/2`, `delete_child/2` (incl. `{error, running}` / `{error, not_found}`, temporary-spec removal), `start_child/2` (incl. `{error, already_present}`), `get_callback_module/1`, `supervisor:stop/1` / `gen_server:stop/1` on the supervisor pid; restart policies temporary/transient/permanent driven by real abnormal exit reasons (`exit/1,2`, `is_process_alive/1`, `exit_kind/1`) and intensity-limited restarts; `spawn_link/1`, `timer:sleep/1` cooperative yield, `proplists:get_value/2`, list comprehensions `[E || Pat <- L, Cond]`, `andalso`/`orelse`, `++`, `element/2`, `tuple_size/1`, `is_pid`/`is_process_alive`"
+        "OTP `supervisor` behaviour: `supervisor:start_link/2` runs a real lightweight supervisor process with a message loop and `init/1 -> {ok, {Flags, ChildSpecs}}`; children start via `{Mod, Fun, Args}` MFAs and are tracked by pid; `which_children/1` (reverse declaration order, `undefined` for stopped pids), `count_children/1` (`specs`/`active`/`supervisors`/`workers`), `terminate_child/2`, `restart_child/2`, `delete_child/2` (incl. `{error, running}` / `{error, not_found}`, temporary-spec removal), `start_child/2` (incl. `{error, already_present}`), `get_callback_module/1`, `supervisor:stop/1` / `gen_server:stop/1` on the supervisor pid; restart policies temporary/transient/permanent driven by real abnormal exit reasons (`exit/1,2`, `is_process_alive/1`, `exit_kind/1`) and intensity-limited restarts; `spawn_link/1`, `timer:sleep/1` cooperative yield, `proplists:get_value/2`, list comprehensions `[E || Pat <- L, Cond]`, `andalso`/`orelse`, `++`, `element/2`, `tuple_size/1`, `is_pid`/`is_process_alive`",
+        "OTP supervisor restart strategies: `one_for_all` (terminate and relaunch every non-temporary child when any child needs a restart; temporary specs removed; a transient normal exit triggers no restart) and `rest_for_one` (relaunch the failed child and all children started after it, removing temporary ones and leaving older children untouched) alongside `one_for_one`, with `which_children`/`count_children` reflecting the resulting state"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -292,7 +293,8 @@
         "tests/demo_syntax_diff.rs::erlang_receive_record_vs_erlc",
         "tests/demo_syntax_diff.rs::erlang_gen_server_behaviour_vs_erlc",
         "tests/demo_syntax_diff.rs::erlang_real_processes_concurrency_vs_erlc",
-        "tests/demo_syntax_diff.rs::eramo_otp_supervisor_vs_erlc"
+        "tests/demo_syntax_diff.rs::eramo_otp_supervisor_vs_erlc",
+        "tests/demo_syntax_diff.rs::eramo_otp_supervisor_strategies_vs_erlc"
       ],
       "out_of_scope": [
         "OS-level preemptive parallelism (processes are scheduled cooperatively in the single VM interpreter, not on separate OS threads/cores)"

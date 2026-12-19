@@ -232,11 +232,10 @@
         "delegate type declarations (`delegate int D(int x)`) and events (`event Action E`, `E += handler`, `E()`) using real host delegates",
         "async/await methods returning Task<T>, Task.Run(lambda), Task.FromResult(v), Task.Delay (synchronous resolution; differential vs mcs+mono)",
         "runtime `is` operator checking real class tags across inheritance (`x is B`, `x is A`)",
-        "string concatenation with string-typed collection elements (`Split(..)[0]`, dictionary `kv.Key`)"
+        "string concatenation with string-typed collection elements (`Split(..)[0]`, dictionary `kv.Key`)",
+        "real async/Task scheduling: async methods return a Task box immediately, `await Task.Delay`/`Task.Yield`/`Task.Run` suspend and resume via microtasks, `Task.FromResult`/`Task.CompletedTask`, and `.Result`/`.Wait()` pump the queue until settled (ordering matches mcs+mono)"
       ],
-      "unsupported": [
-        "full async scheduling"
-      ],
+      "unsupported": [],
       "differential_tests": [
         "tests/diff_real_languages.rs::diff_csharp",
         "tests/diff_real_languages.rs::diff_clr_target",
@@ -245,11 +244,10 @@
         "tests/demo_syntax_diff.rs::chamo_async_task_vs_mcs",
         "tests/demo_syntax_diff.rs::chamo_property_and_linq_operators_vs_mcs",
         "tests/demo_syntax_diff.rs::komo_damo_chamo_jamo_runtime_type_tests",
-        "tests/demo_syntax_diff.rs::damo_chamo_jsomo_string_element_typing"
+        "tests/demo_syntax_diff.rs::damo_chamo_jsomo_string_element_typing",
+        "tests/demo_syntax_diff.rs::chamo_async_task_scheduling_vs_mcs"
       ],
-      "out_of_scope": [
-        "preemptive async/await scheduling with a real thread pool (async methods/await are lowered synchronously; Task/Thread/async are supported in the synchronous subset)"
-      ]
+      "out_of_scope": []
     },
     "eramo": {
       "reference": "Erlang (erlc/erl)",

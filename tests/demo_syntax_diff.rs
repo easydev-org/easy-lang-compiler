@@ -1679,3 +1679,48 @@ fn damo_async_future_microtask_vs_dart() {
         }
     }
 }
+
+/// chamo real C# async/Task scheduling vs mcs+mono: async methods return a Task box immediately
+/// (sync prefix runs before the caller continues), `await Task.Delay`/`Task.Yield`/`Task.Run`
+/// suspend and resume via microtasks, and `.Result` / `.Wait()` pump the queue until settled.
+#[test]
+fn chamo_async_task_scheduling_vs_mcs() {
+    let Some(l) = load("chamo", "cs") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("await-delay-order",
+         "using System; using System.Threading.Tasks; class P { static async Task f() { Console.WriteLine(\"a\"); await Task.Delay(1); Console.WriteLine(\"b\"); } static void Main() { var t = f(); Console.WriteLine(\"c\"); t.Wait(); } }",
+         "a\nc\nb"),
+        ("await-result",
+         "using System; using System.Threading.Tasks; class P { static async Task<int> f() { await Task.Delay(1); return 42; } static void Main() { var t = f(); Console.WriteLine(t.Result); } }",
+         "42"),
+        ("task-run",
+         "using System; using System.Threading.Tasks; class P { static void Main() { var t = Task.Run(() => 42); Console.WriteLine(t.Result); } }",
+         "42"),
+        ("from-result",
+         "using System; using System.Threading.Tasks; class P { static void Main() { var t = Task.FromResult(42); Console.WriteLine(t.Result); } }",
+         "42"),
+        ("await-in-async",
+         "using System; using System.Threading.Tasks; class P { static async Task<int> f() { await Task.Yield(); return 42; } static async Task Main() { var x = await f(); Console.WriteLine(x); } }",
+         "42"),
+        ("multi-await",
+         "using System; using System.Threading.Tasks; class P { static async Task<int> f() { var a = await Task.Run(() => 20); var b = await Task.Run(() => 22); return a + b; } static void Main() { Console.WriteLine(f().Result); } }",
+         "42"),
+    ];
+    let mcs = have("mcs") && have("mono");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("chamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("chamo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "chamo {tag}: interpreter");
+        if mcs {
+            let dir = tmpdir("cs_async");
+            let f = format!("{dir}/P.cs");
+            std::fs::write(&f, src).unwrap();
+            let c = std::process::Command::new("mcs").arg(format!("-out:{dir}/P.exe")).arg(&f).output().unwrap();
+            if c.status.success() {
+                let o = std::process::Command::new("mono").arg(format!("{dir}/P.exe")).output().unwrap();
+                let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+                assert_eq!(mine, theirs, "chamo {tag}: our output != mcs+mono");
+            }
+        }
+    }
+}

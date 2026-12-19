@@ -977,16 +977,22 @@ impl Interp {
     }
     /// Drain the microtask queue (FIFO), giving the event loop its microtask phase.
     pub fn drain_microtasks(&mut self, prog: &Program) -> Result<(), SsaError> {
+        self.drain_microtasks_count(prog).map(|_| ())
+    }
+    /// Drain the microtask queue until empty, returning how many tasks ran.
+    pub fn drain_microtasks_count(&mut self, prog: &Program) -> Result<i64, SsaError> {
+        let mut n = 0i64;
         while !self.microtasks.is_empty() {
             let task = self.microtasks.remove(0);
             if let SVal::Clo(fi, caps) = task {
                 self.call(prog, fi, &caps)?;
+                n += 1;
                 // Release the strong refs the closure env held on captured identity objects now
                 // that the message has run (balances MakeClosure's retain).
                 for c in &caps { self.release_val(c); }
             }
         }
-        Ok(())
+        Ok(n)
     }
     /// ARC retain of an identity-object value (no-op for non-objects).
     fn retain_val(&mut self, v: &SVal) {
@@ -1339,7 +1345,13 @@ impl Interp {
                 };
                 self.set(regs, *r, out)
             }
-            Inst::Builtin(r, b, args) => self.exec_builtin(regs, *r, b, args),
+            Inst::Builtin(r, b, args) => {
+                if matches!(b, easy_lang_ir::B::MicrotaskDrain) {
+                    let n = self.drain_microtasks_count(prog)?;
+                    return self.set(regs, *r, SVal::Int(n));
+                }
+                self.exec_builtin(regs, *r, b, args)
+            }
             Inst::CallExtern(r, name, args) => {
                 if name.starts_with("ext/js/") {
                     let mut vals = Vec::with_capacity(args.len());

@@ -2463,6 +2463,9 @@ pub enum B {
     // network host builtins (via Interp.host; None => Err/-1)
     NetConnect, NetClose, NetRecvLine, NetTryRecv, // 1
     NetSend, // 2
+    /// Drain the runtime microtask queue (event-loop pump) until empty. Used by blocking
+    /// waiters (`Task.Wait` / `.Result`) so queued continuations run before the caller resumes.
+    MicrotaskDrain,
 }
 
 pub const CORE_STDLIB: &str = r#"

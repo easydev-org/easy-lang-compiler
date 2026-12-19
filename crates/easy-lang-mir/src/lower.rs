@@ -2285,6 +2285,12 @@ fn lower_builtin(
             let l = a64(func, out, args[0]);
             store_into(func, out, r, l, MTy::I64);
         }
+        // Event-loop pump: only the SSA interpreter models microtasks; MIR targets treat it as
+        // a no-op (returns 0 tasks drained).
+        B::MicrotaskDrain => {
+            let d = a64(func, out, r);
+            out.push(MInst::Const { dst: d, ty: MTy::I64, val: 0 });
+        }
         other => {
             return Err(format!("mir: builtin {:?} not yet lowered", other));
         }

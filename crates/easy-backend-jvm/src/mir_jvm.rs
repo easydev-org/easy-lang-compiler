@@ -1501,7 +1501,7 @@ fn lower_jvm_ext(
                 let n = ps.len();
                 if n > 0 { desc_param_type(&desc, n - 1) } else { String::new() }
             };
-            let last_param_is_objarr = last_arr_ty.starts_with("[Ljava/lang/");
+            let last_param_is_objarr = last_arr_ty.starts_with("[Ljava/");
             let varargs_pack = last_param_is_objarr && args.len() > ps.len().saturating_sub(1);
             if last_param_is_objarr {
                 // descriptor has: fixed params (ps[..n-1]) then a reference-array varargs parameter

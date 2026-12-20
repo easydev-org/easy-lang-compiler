@@ -28,6 +28,7 @@
 extern crate alloc;
 
 pub mod dartlib;
+pub mod javatimelib;
 pub mod host;
 pub mod managed;
 pub mod nodule;
@@ -314,6 +315,33 @@ pub enum HostObj {
     HashSet(alloc::vec::Vec<SVal>),
     Deque(alloc::collections::VecDeque<SVal>),
     Optional(Option<SVal>),
+    /// `java.time` / `java.nio.file` values (`LocalDate`, `Duration`, `Path`, ...).
+    Time(TimeObj),
+}
+
+/// A `java.time` / `java.nio.file` host value (see [`crate::javatimelib`]).
+#[derive(Clone, Debug)]
+pub enum TimeObj {
+    /// Epoch day (days since 1970-01-01).
+    LocalDate(i64),
+    /// Nanoseconds since midnight.
+    LocalTime(i64),
+    /// (epoch day, nanoseconds since midnight).
+    LocalDateTime(i64, i64),
+    /// (epoch second, nano-of-second 0..1_000_000_000).
+    Instant(i64, i32),
+    /// Normalized (seconds, positive nano).
+    Duration(i64, i32),
+    /// (years, months, days).
+    Period(i32, i32, i32),
+    /// ISO day-of-week 1 (Monday) .. 7 (Sunday).
+    DayOfWeek(i64),
+    /// Month 1..12.
+    Month(i64),
+    /// A `java.nio.file.Path`.
+    Path(String),
+    /// A `java.util.List<String>` returned by `Files.readAllLines`.
+    JavaList(alloc::vec::Vec<String>),
 }
 
 /// Tag bit marking a value as a hosted-object handle.
@@ -390,8 +418,34 @@ impl Interp {
             Some(HostObj::HashSet(items)) => { let parts: Vec<String> = items.iter().map(|x| self.val_to_string(x)).collect(); Some(alloc::format!("[{}]", parts.join(", "))) }
             Some(HostObj::Deque(dq)) => { let parts: Vec<String> = dq.iter().map(|x| self.val_to_string(x)).collect(); Some(alloc::format!("[{}]", parts.join(", "))) }
             Some(HostObj::Optional(opt)) => Some(match opt { Some(x) => alloc::format!("Optional[{}]", self.val_to_string(x)), None => String::from("Optional.empty") }),
+            Some(HostObj::Time(t)) => Some(self.time_string(t)),
             _ => None,
         }
+    }
+    fn time_string(&self, t: &TimeObj) -> String {
+        use crate::javatimelib as jt;
+        match t {
+            TimeObj::LocalDate(d) => jt::format_date(*d),
+            TimeObj::LocalTime(n) => jt::format_time(*n),
+            TimeObj::LocalDateTime(d, n) => jt::format_datetime(*d, *n),
+            TimeObj::Instant(s, n) => jt::format_instant(*s, *n),
+            TimeObj::Duration(s, n) => jt::format_duration(*s, *n),
+            TimeObj::Period(y, m, d) => jt::format_period(*y, *m, *d),
+            TimeObj::DayOfWeek(d) => String::from(match d { 1 => "MONDAY", 2 => "TUESDAY", 3 => "WEDNESDAY", 4 => "THURSDAY", 5 => "FRIDAY", 6 => "SATURDAY", _ => "SUNDAY" }),
+            TimeObj::Month(m) => String::from(jt::month_name(*m)),
+            TimeObj::Path(p) => p.clone(),
+            TimeObj::JavaList(xs) => alloc::format!("[{}]", xs.join(", ")),
+        }
+    }
+    fn time_arg(&self, vals: &[SVal], i: usize) -> Option<TimeObj> {
+        let v = vals.get(i)?;
+        let idx = Self::host_idx(v)?;
+        match self.host_objs.get(idx) { Some(HostObj::Time(t)) => Some(t.clone()), _ => None }
+    }
+    fn time_opt_arg(&self, vals: &[SVal], i: usize) -> Option<TimeObj> {
+        let v = vals.get(i)?;
+        if let SVal::Str(s) = v { return Some(TimeObj::Path(s.clone())); }
+        self.time_arg(vals, i)
     }
     fn val_to_string(&self, v: &SVal) -> String {
         if let Some(s) = self.host_obj_string(v) { return s; }
@@ -448,6 +502,426 @@ impl Interp {
         }
         v.clone()
     }
+    fn time_date(&mut self, days: i64) -> SVal { self.host_new(HostObj::Time(TimeObj::LocalDate(days))) }
+    fn time_datetime(&mut self, days: i64, nanos: i64) -> SVal { self.host_new(HostObj::Time(TimeObj::LocalDateTime(days, nanos))) }
+    fn time_instant(&mut self, sec: i64, nano: i32) -> SVal { self.host_new(HostObj::Time(TimeObj::Instant(sec, nano))) }
+    fn time_duration(&mut self, sec: i64, nano: i32) -> SVal { self.host_new(HostObj::Time(TimeObj::Duration(sec, nano))) }
+    fn time_period(&mut self, y: i32, m: i32, d: i32) -> SVal { self.host_new(HostObj::Time(TimeObj::Period(y, m, d))) }
+
+    fn int_arg(vals: &[SVal], i: usize) -> i64 {
+        vals.get(i).map(|v| match v { SVal::Int(x) => *x, SVal::Float(f) => *f as i64, SVal::Bool(b) => if *b { 1 } else { 0 }, _ => 0 }).unwrap_or(0)
+    }
+
+    /// Format a date/time value with a `DateTimeFormatter` pattern (subset: yyyy, MM, dd, HH, mm, ss).
+    fn format_pattern(&self, pat: &str, days: i64, nanos_of_day: Option<i64>, instant: Option<(i64, i32)>) -> String {
+        use crate::javatimelib as jt;
+        let (y, mo, d) = jt::civil_from_days(days);
+        let n = nanos_of_day.unwrap_or(0);
+        let total_secs = n / jt::NANOS_PER_SEC;
+        let h = total_secs / 3600;
+        let mi = (total_secs % 3600) / 60;
+        let s = total_secs % 60;
+        let mut out = String::new();
+        let b: Vec<char> = pat.chars().collect();
+        let mut i = 0usize;
+        while i < b.len() {
+            let c = b[i];
+            let run = |i: usize, ch: char| -> usize { let mut j = i; while j < b.len() && b[j] == ch { j += 1; } j - i };
+            let cnt = run(i, c);
+            match c {
+                'y' if cnt >= 4 => { out.push_str(&alloc::format!("{:04}", y)); i += cnt; }
+                'y' => { out.push_str(&alloc::format!("{:02}", y % 100)); i += cnt; }
+                'M' if cnt == 1 => { out.push_str(&alloc::format!("{}", mo)); i += 1; }
+                'M' if cnt >= 3 => { out.push_str(jt::month_name(mo)); i += cnt; }
+                'M' => { out.push_str(&alloc::format!("{:02}", mo)); i += 2; }
+                'd' if cnt == 1 => { out.push_str(&alloc::format!("{}", d)); i += 1; }
+                'd' => { out.push_str(&alloc::format!("{:02}", d)); i += 2; }
+                'H' => { out.push_str(&alloc::format!("{:02}", h)); i += cnt; }
+                'm' => { out.push_str(&alloc::format!("{:02}", mi)); i += cnt; }
+                's' => { out.push_str(&alloc::format!("{:02}", s)); i += cnt; }
+                'S' => {
+                    let frac = alloc::format!("{:09}", n % jt::NANOS_PER_SEC);
+                    let take = cnt.min(9);
+                    out.push_str(&frac[..take]);
+                    i += cnt;
+                }
+                _ => { out.push(c); i += 1; }
+            }
+        }
+        let _ = instant;
+        out
+    }
+
+    /// `java.time` / `java.nio.file` static factories (`LocalDate.of`, `Duration.ofSeconds`,
+    /// `Paths.get`, `Files.readString`, `DateTimeFormatter.ofPattern`, ...).
+    fn time_type_method(&mut self, owner: &str, m: &str, vals: &[SVal]) -> Result<Option<SVal>, SsaError> {
+        use crate::javatimelib as jt;
+        let str_arg = |i: usize| -> String { match vals.get(i) { Some(SVal::Str(s)) => s.clone(), Some(v) => self.val_to_string(v), None => String::new() } };
+        let res: Option<SVal> = match (owner, m) {
+            ("LocalDate", "of") => Some(self.time_date(jt::date_of(Self::int_arg(vals, 0), Self::int_arg(vals, 1), Self::int_arg(vals, 2)))),
+            ("LocalDate", "parse") => { let s = str_arg(0); jt::parse_date(&s).map(|d| self.time_date(d)) }
+            ("LocalDate", "ofEpochDay") => Some(self.time_date(Self::int_arg(vals, 0))),
+            ("LocalTime", "of") => {
+                let h = Self::int_arg(vals, 0); let mi = Self::int_arg(vals, 1);
+                let s = if vals.len() > 2 { Self::int_arg(vals, 2) } else { 0 };
+                let n = if vals.len() > 3 { Self::int_arg(vals, 3) } else { 0 };
+                Some(self.host_new(HostObj::Time(TimeObj::LocalTime(jt::time_of(h, mi, s, n)))))
+            }
+            ("LocalTime", "parse") => { let s = str_arg(0); jt::parse_time(&s).map(|n| self.host_new(HostObj::Time(TimeObj::LocalTime(n)))) }
+            ("LocalDateTime", "of") => {
+                let (y, mo, d) = (Self::int_arg(vals, 0), Self::int_arg(vals, 1), Self::int_arg(vals, 2));
+                let h = Self::int_arg(vals, 3); let mi = Self::int_arg(vals, 4);
+                let s = if vals.len() > 5 { Self::int_arg(vals, 5) } else { 0 };
+                let n = if vals.len() > 6 { Self::int_arg(vals, 6) } else { 0 };
+                Some(self.time_datetime(jt::date_of(y, mo, d), jt::time_of(h, mi, s, n)))
+            }
+            ("LocalDateTime", "parse") => { let s = str_arg(0); jt::parse_datetime(&s).map(|(d, n)| self.time_datetime(d, n)) }
+            ("Instant", "ofEpochSecond") => {
+                let s = Self::int_arg(vals, 0); let n = if vals.len() > 1 { Self::int_arg(vals, 1) } else { 0 };
+                let (sec, nano) = jt::instant_of_epoch_second(s, n);
+                Some(self.time_instant(sec, nano))
+            }
+            ("Instant", "ofEpochMilli") => { let (sec, nano) = jt::instant_of_epoch_milli(Self::int_arg(vals, 0)); Some(self.time_instant(sec, nano)) }
+            ("Instant", "parse") => { let s = str_arg(0); jt::parse_instant(&s).map(|(sec, nano)| self.time_instant(sec, nano)) }
+            ("Duration", "ofSeconds") | ("Duration", "ofMillis") | ("Duration", "ofNanos") | ("Duration", "ofMinutes") | ("Duration", "ofHours") | ("Duration", "ofDays") => {
+                let v = Self::int_arg(vals, 0);
+                let extra = if vals.len() > 1 { Self::int_arg(vals, 1) } else { 0 };
+                let (sec, nano) = match m {
+                    "ofSeconds" => jt::normalize_duration(v, extra),
+                    "ofMillis" => jt::normalize_duration(0, v.wrapping_mul(1_000_000)),
+                    "ofNanos" => jt::normalize_duration(0, v),
+                    "ofMinutes" => jt::normalize_duration(v.wrapping_mul(60), 0),
+                    "ofHours" => jt::normalize_duration(v.wrapping_mul(3600), 0),
+                    _ => jt::normalize_duration(v.wrapping_mul(86400), 0),
+                };
+                Some(self.time_duration(sec, nano))
+            }
+            ("Duration", "parse") => { let s = str_arg(0); jt::parse_duration(&s).map(|(sec, nano)| self.time_duration(sec, nano)) }
+            ("Duration", "between") => {
+                match (self.time_arg(vals, 0), self.time_arg(vals, 1)) {
+                    (Some(TimeObj::Instant(s1, n1)), Some(TimeObj::Instant(s2, n2))) => {
+                        let (sec, nano) = jt::normalize_duration(s2.wrapping_sub(s1), (n2 as i64) - (n1 as i64));
+                        Some(self.time_duration(sec, nano))
+                    }
+                    _ => Some(self.time_duration(0, 0)),
+                }
+            }
+            ("Period", "of") => Some(self.time_period(Self::int_arg(vals, 0) as i32, Self::int_arg(vals, 1) as i32, Self::int_arg(vals, 2) as i32)),
+            ("Period", "ofDays") => Some(self.time_period(0, 0, Self::int_arg(vals, 0) as i32)),
+            ("Period", "ofWeeks") => Some(self.time_period(0, 0, (Self::int_arg(vals, 0) * 7) as i32)),
+            ("Period", "ofMonths") => Some(self.time_period(0, Self::int_arg(vals, 0) as i32, 0)),
+            ("Period", "ofYears") => Some(self.time_period(Self::int_arg(vals, 0) as i32, 0, 0)),
+            ("Period", "parse") => { let s = str_arg(0); jt::parse_period(&s).map(|(y, mo, d)| self.time_period(y, mo, d)) }
+            ("DayOfWeek", "of") => Some(self.host_new(HostObj::Time(TimeObj::DayOfWeek(Self::int_arg(vals, 0).clamp(1, 7))))),
+            ("Month", "of") => Some(self.host_new(HostObj::Time(TimeObj::Month(Self::int_arg(vals, 0).clamp(1, 12))))),
+            ("DateTimeFormatter", "ofPattern") => Some(self.host_new(HostObj::Other(alloc::format!("__fmt:{}", str_arg(0))))),
+            ("Paths", "get") | ("Path", "of") => {
+                let parts: Vec<String> = (0..vals.len()).map(|i| str_arg(i)).filter(|x| !x.is_empty()).collect();
+                Some(self.host_new(HostObj::Time(TimeObj::Path(parts.join("/")))))
+            }
+            ("Files", "exists") => {
+                let p = match self.time_arg(vals, 0) { Some(TimeObj::Path(p)) => p, _ => str_arg(0) };
+                Some(SVal::Bool(crate::dartlib::file_exists(&p) || crate::dartlib::dir_exists(&p)))
+            }
+            ("Files", "readString") => {
+                let p = self.time_arg(vals, 0).and_then(|t| match t { TimeObj::Path(p) => Some(p), _ => None }).unwrap_or_else(|| str_arg(0));
+                Some(SVal::Str(crate::dartlib::file_read(&p)))
+            }
+            ("Files", "writeString") => {
+                let p = self.time_arg(vals, 0).and_then(|t| match t { TimeObj::Path(p) => Some(p), _ => None }).unwrap_or_else(|| str_arg(0));
+                let data = str_arg(1);
+                let _ = crate::dartlib::file_write(&p, &data, false);
+                Some(self.host_new(HostObj::Time(TimeObj::Path(p))))
+            }
+            ("Files", "readAllLines") => {
+                let p = self.time_arg(vals, 0).and_then(|t| match t { TimeObj::Path(p) => Some(p), _ => None }).unwrap_or_else(|| str_arg(0));
+                Some(self.host_new(HostObj::Time(TimeObj::JavaList(crate::dartlib::file_lines(&p)))))
+            }
+            ("Files", "createDirectories") | ("Files", "createDirectory") => {
+                let p = self.time_arg(vals, 0).and_then(|t| match t { TimeObj::Path(p) => Some(p), _ => None }).unwrap_or_else(|| str_arg(0));
+                let _ = crate::dartlib::dir_create(&p, m == "createDirectories");
+                Some(self.host_new(HostObj::Time(TimeObj::Path(p))))
+            }
+            ("Files", "delete") | ("Files", "deleteIfExists") => {
+                let p = self.time_arg(vals, 0).and_then(|t| match t { TimeObj::Path(p) => Some(p), _ => None }).unwrap_or_else(|| str_arg(0));
+                let ok = crate::dartlib::file_delete(&p) || crate::dartlib::dir_delete(&p, false);
+                Some(SVal::Bool(ok))
+            }
+            ("Files", "createFile") => {
+                let p = self.time_arg(vals, 0).and_then(|t| match t { TimeObj::Path(p) => Some(p), _ => None }).unwrap_or_else(|| str_arg(0));
+                if !crate::dartlib::file_exists(&p) { let _ = crate::dartlib::file_write(&p, "", false); }
+                Some(self.host_new(HostObj::Time(TimeObj::Path(p))))
+            }
+            _ => None,
+        };
+        Ok(res)
+    }
+
+    /// `java.time` / `java.nio.file` instance methods on hosted `Time` values.
+    fn time_obj_method(&mut self, idx: usize, t: TimeObj, m: &str, args: &[SVal]) -> Result<SVal, SsaError> {
+        use crate::javatimelib as jt;
+        let ia = |i: usize| Self::int_arg(args, i);
+        let other = |this: &Self, i: usize| -> Option<TimeObj> { this.time_arg(args, i) };
+        let str_a = |this: &Self, i: usize| -> String { match args.get(i) { Some(SVal::Str(s)) => s.clone(), Some(v) => this.val_to_string(v), None => String::new() } };
+        let out: SVal = match &t {
+            TimeObj::LocalDate(d) => {
+                let d = *d;
+                match m {
+                    "getYear" => SVal::Int(jt::civil_from_days(d).0),
+                    "getMonthValue" => SVal::Int(jt::civil_from_days(d).1),
+                    "getDayOfMonth" => SVal::Int(jt::civil_from_days(d).2),
+                    "getDayOfYear" => { let (y, mo, dd) = jt::civil_from_days(d); SVal::Int(d - jt::days_from_civil(y, 1, 1) + 1) }
+                    "getDayOfWeek" => self.host_new(HostObj::Time(TimeObj::DayOfWeek(jt::day_of_week(d)))),
+                    "getMonth" => self.host_new(HostObj::Time(TimeObj::Month(jt::civil_from_days(d).1))),
+                    "plusDays" => self.time_date(d + ia(0)),
+                    "minusDays" => self.time_date(d - ia(0)),
+                    "plusWeeks" => self.time_date(d + ia(0) * 7),
+                    "minusWeeks" => self.time_date(d - ia(0) * 7),
+                    "plusMonths" => self.time_date(jt::add_months(d, ia(0))),
+                    "minusMonths" => self.time_date(jt::add_months(d, -ia(0))),
+                    "plusYears" => self.time_date(jt::add_months(d, ia(0) * 12)),
+                    "minusYears" => self.time_date(jt::add_months(d, -ia(0) * 12)),
+                    "plus" => match other(self, 0) {
+                        Some(TimeObj::Period(y, mo, dd)) => self.time_date(jt::add_months(d, (y as i64) * 12 + mo as i64) + dd as i64),
+                        _ => self.time_date(d),
+                    },
+                    "minus" => match other(self, 0) {
+                        Some(TimeObj::Period(y, mo, dd)) => self.time_date(jt::add_months(d, -((y as i64) * 12 + mo as i64)) - dd as i64),
+                        _ => self.time_date(d),
+                    },
+                    "isLeapYear" => { let (y, _, _) = jt::civil_from_days(d); SVal::Bool(jt::is_leap(y)) }
+                    "lengthOfMonth" => { let (y, mo, _) = jt::civil_from_days(d); SVal::Int(jt::length_of_month(y, mo)) }
+                    "lengthOfYear" => { let (y, _, _) = jt::civil_from_days(d); SVal::Int(jt::length_of_year(y)) }
+                    "isBefore" | "isAfter" | "isEqual" | "compareTo" => {
+                        let o = match other(self, 0) { Some(TimeObj::LocalDate(x)) => x, _ => d };
+                        if m == "compareTo" { SVal::Int(if d < o { -1 } else if d > o { 1 } else { 0 }) } else { SVal::Bool(if m == "isBefore" { d < o } else if m == "isAfter" { d > o } else { d == o }) }
+                    }
+                    "atStartOfDay" => self.time_datetime(d, 0),
+                    "atTime" => {
+                        let h = ia(0); let mi = ia(1);
+                        let s = if args.len() > 2 { ia(2) } else { 0 };
+                        let n = if args.len() > 3 { ia(3) } else { 0 };
+                        self.time_datetime(d, jt::time_of(h, mi, s, n))
+                    }
+                    "format" => {
+                        let pat = match Self::host_idx(args.first().unwrap_or(&SVal::Unit)).and_then(|j| self.host_objs.get(j)) {
+                            Some(HostObj::Other(s)) => s.strip_prefix("__fmt:").map(|x| x.to_string()).unwrap_or_else(|| s.clone()),
+                            _ => str_a(self, 0),
+                        };
+                        SVal::Str(self.format_pattern(&pat, d, None, None))
+                    }
+                    "toString" => SVal::Str(jt::format_date(d)),
+                    _ => SVal::Str(jt::format_date(d)),
+                }
+            }
+            TimeObj::LocalTime(n0) => {
+                let n = *n0;
+                match m {
+                    "getHour" => SVal::Int(n / jt::NANOS_PER_SEC / 3600),
+                    "getMinute" => SVal::Int((n / jt::NANOS_PER_SEC % 3600) / 60),
+                    "getSecond" => SVal::Int((n / jt::NANOS_PER_SEC) % 60),
+                    "getNano" => SVal::Int(n % jt::NANOS_PER_SEC),
+                    "plusHours" => self.host_new(HostObj::Time(TimeObj::LocalTime((n + ia(0) * 3600 * jt::NANOS_PER_SEC).rem_euclid(jt::NANOS_PER_DAY)))),
+                    "minusHours" => self.host_new(HostObj::Time(TimeObj::LocalTime((n - ia(0) * 3600 * jt::NANOS_PER_SEC).rem_euclid(jt::NANOS_PER_DAY)))),
+                    "plusMinutes" => self.host_new(HostObj::Time(TimeObj::LocalTime((n + ia(0) * 60 * jt::NANOS_PER_SEC).rem_euclid(jt::NANOS_PER_DAY)))),
+                    "minusMinutes" => self.host_new(HostObj::Time(TimeObj::LocalTime((n - ia(0) * 60 * jt::NANOS_PER_SEC).rem_euclid(jt::NANOS_PER_DAY)))),
+                    "plusSeconds" => self.host_new(HostObj::Time(TimeObj::LocalTime((n + ia(0) * jt::NANOS_PER_SEC).rem_euclid(jt::NANOS_PER_DAY)))),
+                    "minusSeconds" => self.host_new(HostObj::Time(TimeObj::LocalTime((n - ia(0) * jt::NANOS_PER_SEC).rem_euclid(jt::NANOS_PER_DAY)))),
+                    "plusNanos" => self.host_new(HostObj::Time(TimeObj::LocalTime((n + ia(0)).rem_euclid(jt::NANOS_PER_DAY)))),
+                    "minusNanos" => self.host_new(HostObj::Time(TimeObj::LocalTime((n - ia(0)).rem_euclid(jt::NANOS_PER_DAY)))),
+                    "isBefore" | "isAfter" | "compareTo" => {
+                        let o = match other(self, 0) { Some(TimeObj::LocalTime(x)) => x, _ => n };
+                        if m == "compareTo" { SVal::Int(if n < o { -1 } else if n > o { 1 } else { 0 }) } else { SVal::Bool(if m == "isBefore" { n < o } else { n > o }) }
+                    }
+                    "toString" => SVal::Str(jt::format_time(n)),
+                    _ => SVal::Str(jt::format_time(n)),
+                }
+            }
+            TimeObj::LocalDateTime(d0, n0) => {
+                let (d, n) = (*d0, *n0);
+                let split = |total: i64| -> (i64, i64) { (total.div_euclid(jt::NANOS_PER_DAY), total.rem_euclid(jt::NANOS_PER_DAY)) };
+                let total = d * jt::NANOS_PER_DAY + n;
+                match m {
+                    "toLocalDate" => self.time_date(d + n.div_euclid(jt::NANOS_PER_DAY)),
+                    "toLocalTime" => self.host_new(HostObj::Time(TimeObj::LocalTime(n.rem_euclid(jt::NANOS_PER_DAY)))),
+                    "getYear" => SVal::Int(jt::civil_from_days(d).0),
+                    "getMonthValue" => SVal::Int(jt::civil_from_days(d).1),
+                    "getDayOfMonth" => SVal::Int(jt::civil_from_days(d).2),
+                    "getHour" => SVal::Int(n / jt::NANOS_PER_SEC / 3600),
+                    "getMinute" => SVal::Int((n / jt::NANOS_PER_SEC % 3600) / 60),
+                    "getSecond" => SVal::Int((n / jt::NANOS_PER_SEC) % 60),
+                    "getNano" => SVal::Int(n % jt::NANOS_PER_SEC),
+                    "plusHours" => { let (a, b) = split(total + ia(0) * 3600 * jt::NANOS_PER_SEC); self.time_datetime(a, b) }
+                    "minusHours" => { let (a, b) = split(total - ia(0) * 3600 * jt::NANOS_PER_SEC); self.time_datetime(a, b) }
+                    "plusMinutes" => { let (a, b) = split(total + ia(0) * 60 * jt::NANOS_PER_SEC); self.time_datetime(a, b) }
+                    "minusMinutes" => { let (a, b) = split(total - ia(0) * 60 * jt::NANOS_PER_SEC); self.time_datetime(a, b) }
+                    "plusSeconds" => { let (a, b) = split(total + ia(0) * jt::NANOS_PER_SEC); self.time_datetime(a, b) }
+                    "minusSeconds" => { let (a, b) = split(total - ia(0) * jt::NANOS_PER_SEC); self.time_datetime(a, b) }
+                    "plusNanos" => { let (a, b) = split(total + ia(0)); self.time_datetime(a, b) }
+                    "plusDays" => self.time_datetime(d + ia(0), n % jt::NANOS_PER_DAY),
+                    "minusDays" => self.time_datetime(d - ia(0), n % jt::NANOS_PER_DAY),
+                    "plusWeeks" => self.time_datetime(d + ia(0) * 7, n % jt::NANOS_PER_DAY),
+                    "plusMonths" => self.time_datetime(jt::add_months(d, ia(0)), n % jt::NANOS_PER_DAY),
+                    "minusMonths" => self.time_datetime(jt::add_months(d, -ia(0)), n % jt::NANOS_PER_DAY),
+                    "plusYears" => self.time_datetime(jt::add_months(d, ia(0) * 12), n % jt::NANOS_PER_DAY),
+                    "minusYears" => self.time_datetime(jt::add_months(d, -ia(0) * 12), n % jt::NANOS_PER_DAY),
+                    "plus" => match other(self, 0) {
+                        Some(TimeObj::Period(y, mo, dd)) => self.time_datetime(jt::add_months(d, (y as i64) * 12 + mo as i64) + dd as i64, n),
+                        Some(TimeObj::Duration(sec, nano)) => {
+                            let t2 = total + sec as i64 * jt::NANOS_PER_SEC + nano as i64;
+                            let (a, b2) = (t2.div_euclid(jt::NANOS_PER_DAY), t2.rem_euclid(jt::NANOS_PER_DAY));
+                            self.time_datetime(a, b2)
+                        }
+                        _ => self.time_datetime(d, n),
+                    },
+                    "minus" => match other(self, 0) {
+                        Some(TimeObj::Period(y, mo, dd)) => self.time_datetime(jt::add_months(d, -((y as i64) * 12 + mo as i64)) - dd as i64, n),
+                        Some(TimeObj::Duration(sec, nano)) => {
+                            let t2 = total - sec as i64 * jt::NANOS_PER_SEC - nano as i64;
+                            let (a, b2) = (t2.div_euclid(jt::NANOS_PER_DAY), t2.rem_euclid(jt::NANOS_PER_DAY));
+                            self.time_datetime(a, b2)
+                        }
+                        _ => self.time_datetime(d, n),
+                    },
+                    "isBefore" | "isAfter" | "isEqual" | "compareTo" => {
+                        let o = match other(self, 0) { Some(TimeObj::LocalDateTime(a, b)) => a * jt::NANOS_PER_DAY + b, _ => total };
+                        if m == "compareTo" { SVal::Int(if total < o { -1 } else if total > o { 1 } else { 0 }) } else { SVal::Bool(if m == "isBefore" { total < o } else if m == "isAfter" { total > o } else { total == o }) }
+                    }
+                    "format" => {
+                        let pat = match Self::host_idx(args.first().unwrap_or(&SVal::Unit)).and_then(|j| self.host_objs.get(j)) {
+                            Some(HostObj::Other(s)) => s.strip_prefix("__fmt:").map(|x| x.to_string()).unwrap_or_else(|| s.clone()),
+                            _ => str_a(self, 0),
+                        };
+                        SVal::Str(self.format_pattern(&pat, d, Some(n), None))
+                    }
+                    "toString" => SVal::Str(jt::format_datetime(d, n)),
+                    _ => SVal::Str(jt::format_datetime(d, n)),
+                }
+            }
+            TimeObj::Instant(sec0, nano0) => {
+                let (sec, nano) = (*sec0, *nano0);
+                let add_dur = |sec: i64, nano: i32, ds: i64, dn: i64| -> (i64, i32) {
+                    let total = sec as i128 * jt::NANOS_PER_SEC as i128 + nano as i128 + ds as i128 * jt::NANOS_PER_SEC as i128 + dn as i128;
+                    (total.div_euclid(jt::NANOS_PER_SEC as i128) as i64, total.rem_euclid(jt::NANOS_PER_SEC as i128) as i32)
+                };
+                match m {
+                    "getEpochSecond" => SVal::Int(sec),
+                    "getNano" => SVal::Int(nano as i64),
+                    "toEpochMilli" => SVal::Int(jt::instant_to_epoch_milli(sec, nano)),
+                    "plusSeconds" => { let (a, b) = add_dur(sec, nano, ia(0), 0); self.time_instant(a, b) }
+                    "minusSeconds" => { let (a, b) = add_dur(sec, nano, -ia(0), 0); self.time_instant(a, b) }
+                    "plusMillis" => { let (a, b) = add_dur(sec, nano, 0, ia(0) * 1_000_000); self.time_instant(a, b) }
+                    "plusNanos" => { let (a, b) = add_dur(sec, nano, 0, ia(0)); self.time_instant(a, b) }
+                    "plus" => match other(self, 0) {
+                        Some(TimeObj::Duration(ds, dn)) => { let (a, b) = add_dur(sec, nano, ds, dn as i64); self.time_instant(a, b) }
+                        _ => self.time_instant(sec, nano),
+                    },
+                    "minus" => match other(self, 0) {
+                        Some(TimeObj::Duration(ds, dn)) => { let (a, b) = add_dur(sec, nano, -ds, -(dn as i64)); self.time_instant(a, b) }
+                        _ => self.time_instant(sec, nano),
+                    },
+                    "isBefore" | "isAfter" | "compareTo" => {
+                        let o = match other(self, 0) { Some(TimeObj::Instant(a, b)) => a as i128 * jt::NANOS_PER_SEC as i128 + b as i128, _ => sec as i128 * jt::NANOS_PER_SEC as i128 + nano as i128 };
+                        let this = sec as i128 * jt::NANOS_PER_SEC as i128 + nano as i128;
+                        if m == "compareTo" { SVal::Int(if this < o { -1 } else if this > o { 1 } else { 0 }) } else { SVal::Bool(if m == "isBefore" { this < o } else { this > o }) }
+                    }
+                    "toString" => SVal::Str(jt::format_instant(sec, nano)),
+                    _ => SVal::Str(jt::format_instant(sec, nano)),
+                }
+            }
+            TimeObj::Duration(sec0, nano0) => {
+                let (sec, nano) = (*sec0, *nano0);
+                let total_nanos = sec as i128 * jt::NANOS_PER_SEC as i128 + nano as i128;
+                macro_rules! from_total { ($t:expr) => {{ let tt: i128 = $t; let (a, b) = jt::normalize_duration(tt.div_euclid(jt::NANOS_PER_SEC as i128) as i64, tt.rem_euclid(jt::NANOS_PER_SEC as i128) as i64); self.time_duration(a, b) }}; }
+                match m {
+                    "getSeconds" => SVal::Int(sec),
+                    "getNano" => SVal::Int(nano as i64),
+                    "toMillis" => SVal::Int((total_nanos / 1_000_000) as i64),
+                    "toNanos" => SVal::Int(total_nanos as i64),
+                    "toSeconds" => SVal::Int(sec),
+                    "toMinutes" => SVal::Int(sec / 60),
+                    "toHours" => SVal::Int(sec / 3600),
+                    "toDays" => SVal::Int(sec / 86400),
+                    "plus" => match other(self, 0) { Some(TimeObj::Duration(s2, n2)) => from_total!(total_nanos + s2 as i128 * jt::NANOS_PER_SEC as i128 + n2 as i128), _ => self.time_duration(sec, nano) },
+                    "minus" => match other(self, 0) { Some(TimeObj::Duration(s2, n2)) => from_total!(total_nanos - s2 as i128 * jt::NANOS_PER_SEC as i128 - n2 as i128), _ => self.time_duration(sec, nano) },
+                    "plusSeconds" => from_total!(total_nanos + ia(0) as i128 * jt::NANOS_PER_SEC as i128),
+                    "plusMinutes" => from_total!(total_nanos + ia(0) as i128 * 60 * jt::NANOS_PER_SEC as i128),
+                    "plusHours" => from_total!(total_nanos + ia(0) as i128 * 3600 * jt::NANOS_PER_SEC as i128),
+                    "plusDays" => from_total!(total_nanos + ia(0) as i128 * jt::NANOS_PER_DAY as i128),
+                    "minusSeconds" => from_total!(total_nanos - ia(0) as i128 * jt::NANOS_PER_SEC as i128),
+                    "plusMillis" => from_total!(total_nanos + ia(0) as i128 * 1_000_000),
+                    "plusNanos" => from_total!(total_nanos + ia(0) as i128),
+                    "multipliedBy" => from_total!(total_nanos * ia(0) as i128),
+                    "dividedBy" => from_total!(total_nanos / (ia(0).max(1) as i128)),
+                    "negated" => from_total!(-total_nanos),
+                    "abs" => from_total!(total_nanos.abs()),
+                    "isNegative" => SVal::Bool(total_nanos < 0),
+                    "isZero" => SVal::Bool(total_nanos == 0),
+                    "toString" => SVal::Str(jt::format_duration(sec, nano)),
+                    _ => SVal::Str(jt::format_duration(sec, nano)),
+                }
+            }
+            TimeObj::Period(y0, m0, d0) => {
+                let (y, mo, d) = (*y0, *m0, *d0);
+                match m {
+                    "getYears" => SVal::Int(y as i64),
+                    "getMonths" => SVal::Int(mo as i64),
+                    "getDays" => SVal::Int(d as i64),
+                    "plus" => match other(self, 0) { Some(TimeObj::Period(y2, m2, d2)) => self.time_period(y + y2, mo + m2, d + d2), _ => self.time_period(y, mo, d) },
+                    "minus" => match other(self, 0) { Some(TimeObj::Period(y2, m2, d2)) => self.time_period(y - y2, mo - m2, d - d2), _ => self.time_period(y, mo, d) },
+                    "negated" => self.time_period(-y, -mo, -d),
+                    "multipliedBy" => { let k = ia(0) as i32; self.time_period(y * k, mo * k, d * k) }
+                    "isNegative" => SVal::Bool(y < 0 || mo < 0 || d < 0),
+                    "isZero" => SVal::Bool(y == 0 && mo == 0 && d == 0),
+                    "toString" => SVal::Str(jt::format_period(y, mo, d)),
+                    _ => SVal::Str(jt::format_period(y, mo, d)),
+                }
+            }
+            TimeObj::DayOfWeek(n) => match m {
+                "getValue" => SVal::Int(*n),
+                "toString" | "name" => SVal::Str(String::from(jt::day_of_week_name(*n))),
+                "plus" => self.host_new(HostObj::Time(TimeObj::DayOfWeek((*n - 1 + ia(0)).rem_euclid(7) + 1))),
+                "minus" => self.host_new(HostObj::Time(TimeObj::DayOfWeek((*n - 1 - ia(0)).rem_euclid(7) + 1))),
+                _ => SVal::Str(String::from(jt::day_of_week_name(*n))),
+            },
+            TimeObj::Month(n) => match m {
+                "getValue" => SVal::Int(*n),
+                "toString" | "name" => SVal::Str(String::from(jt::month_name(*n))),
+                _ => SVal::Str(String::from(jt::month_name(*n))),
+            },
+            TimeObj::Path(p) => match m {
+                "toString" => SVal::Str(p.clone()),
+                "getFileName" => {
+                    let last = p.rsplit('/').next().unwrap_or(p).to_string();
+                    self.host_new(HostObj::Time(TimeObj::Path(last)))
+                }
+                "resolve" => {
+                    let seg = str_a(self, 0);
+                    let joined = if seg.starts_with('/') { seg } else if p.ends_with('/') { alloc::format!("{}{}", p, seg) } else { alloc::format!("{}/{}", p, seg) };
+                    self.host_new(HostObj::Time(TimeObj::Path(joined)))
+                }
+                "getParent" => {
+                    let parent = p.rsplit_once('/').map(|(a, _)| a.to_string()).unwrap_or_default();
+                    self.host_new(HostObj::Time(TimeObj::Path(parent)))
+                }
+                _ => {
+                    let _ = idx;
+                    SVal::Str(p.clone())
+                }
+            },
+            TimeObj::JavaList(xs) => match m {
+                "size" => SVal::Int(xs.len() as i64),
+                "isEmpty" => SVal::Bool(xs.is_empty()),
+                "get" => SVal::Str(xs.get(ia(0).max(0) as usize).cloned().unwrap_or_default()),
+                "contains" => SVal::Bool(xs.iter().any(|x| x == &str_a(self, 0))),
+                "toString" => SVal::Str(alloc::format!("[{}]", xs.join(", "))),
+                _ => SVal::Str(alloc::format!("[{}]", xs.join(", "))),
+            },
+        };
+        self.host_objs[idx] = HostObj::Time(t);
+        Ok(out)
+    }
+
     /// Execute a hosted `ext/jvm/...` call in the reference interpreter (mirrors the JVM backend's
     /// semantics for the JDK classes used by jamo: String.format/valueOf, StringBuilder, HashMap,
     /// Arrays.sort/toString, Integer boxing).
@@ -455,6 +929,9 @@ impl Interp {
         let (form, owner, member) = Self::jvm_split_sym(name);
         if form == "box-int" || form == "box" {
             let v = vals.first().cloned().unwrap_or(SVal::Int(0));
+            // Already a tagged hosted object (Time/Collection/...): pass the handle through so
+            // object-valued arguments (`Period`, `Duration`, `Instant`) stay hosted objects.
+            if Self::host_idx(&v).is_some() { return Ok(v); }
             return Ok(self.host_new(HostObj::IntBox(match v { SVal::Int(x) => x, _ => 0 })));
         }
         if form == "unbox" || form == "unbox-str" {
@@ -635,7 +1112,10 @@ impl Interp {
                         Ok(SVal::Int(a.min(b)))
                     }
                     ("Math", "abs") => Ok(SVal::Int(vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0).abs())),
-                    _ => Err(SsaError::Msg(alloc::format!("interp: ext/jvm type-method `{}` not implemented", name))),
+                    _ => {
+                        if let Some(r) = self.time_type_method(owner.rsplit('/').next().unwrap_or(""), mname.as_str(), vals)? { return Ok(r); }
+                        Err(SsaError::Msg(alloc::format!("interp: ext/jvm type-method `{}` not implemented", name)))
+                    }
                 }
             }
             "static" => {
@@ -811,6 +1291,7 @@ impl Interp {
                         "toString" => SVal::Str(alloc::format!("{}", i)),
                         _ => SVal::Int(i),
                     }),
+                    Some(HostObj::Time(t)) => self.time_obj_method(idx, t, mname.as_str(), args),
                     Some(HostObj::Other(_)) | None => Ok(SVal::Int(0)),
                 }
             }

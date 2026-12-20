@@ -3104,3 +3104,96 @@ fn damo_dart_io_filesystem_platform_vs_dart() {
         }
     }
 }
+
+
+/// jamo `java.time` / `java.nio.file` coverage vs real `javac` + `java`: `LocalDate`
+/// (`of`/`parse`/`ofEpochDay`, `plusDays`/`plusMonths`/`plusYears`/`plus(Period)`, leap-year /
+/// length-of-month predicates, `getYear`/`getDayOfWeek`/`getMonth`, `isBefore`), `LocalTime`,
+/// `LocalDateTime` (fields, arithmetic, `toLocalDate`/`toLocalTime`, `parse`, `format`),
+/// `Instant` (`ofEpochSecond`/`ofEpochMilli`/`parse`/`plus(Duration)`/`toEpochMilli`),
+/// `Duration` (normalized negative values, parsing, arithmetic, `between`), `Period`
+/// (`of`/`ofWeeks`/`parse`/`plus`/`minus`/`multipliedBy`), `DateTimeFormatter.ofPattern`, and
+/// `java.nio.file` (`Paths.get`/`Path.resolve`, `Files.exists`/`createDirectories`/`writeString`/
+/// `readString`/`readAllLines`/`deleteIfExists`). Every case is run through the reference
+/// interpreter and through the JVM target (jasmin + real `java`) and compared line-by-line with
+/// `javac` + `java`.
+#[test]
+fn jamo_jdk_time_nio_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo time diff: no javac"); return; }
+    if !have("jasmin") { eprintln!("skip jamo time JVM: no jasmin"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let prep = |body: &str| format!("import java.time.*; import java.time.format.*; import java.nio.file.*; import java.util.*; class P {{ static void main() {{ {body} }} }}");
+    let real_of = |ours: &str| -> String {
+        ours.replacen("class P { static void main() {", "class P { public static void main(String[] a) throws Exception {", 1)
+    };
+    let cases: &[(&str, &str, &str)] = &[
+        ("local-date",
+         "LocalDate d = LocalDate.of(2024, 2, 29); System.out.println(d); System.out.println(d.plusDays(1)); System.out.println(d.plusMonths(12)); System.out.println(d.plusYears(1)); System.out.println(d.minusDays(30)); System.out.println(d.getYear()); System.out.println(d.getMonthValue()); System.out.println(d.getDayOfMonth()); System.out.println(d.getDayOfYear()); System.out.println(d.getDayOfWeek()); System.out.println(d.getMonth()); System.out.println(d.isLeapYear()); System.out.println(LocalDate.of(1900, 1, 1).isLeapYear()); System.out.println(d.lengthOfMonth()); System.out.println(d.lengthOfYear()); System.out.println(d.isBefore(LocalDate.of(2024, 3, 1))); System.out.println(LocalDate.parse(\"2024-12-31\").plusDays(1)); System.out.println(LocalDate.ofEpochDay(19782));",
+         "2024-02-29\n2024-03-01\n2025-02-28\n2025-02-28\n2024-01-30\n2024\n2\n29\n60\nTHURSDAY\nFEBRUARY\ntrue\nfalse\n29\n366\ntrue\n2025-01-01\n2024-02-29"),
+        ("local-date-period-clamp",
+         "System.out.println(LocalDate.of(2024, 1, 31).plusMonths(1)); System.out.println(LocalDate.of(2024, 3, 31).minusMonths(1)); System.out.println(LocalDate.of(2024, 1, 31).plus(Period.ofMonths(1))); System.out.println(LocalDate.of(2024, 3, 1).plus(Period.of(1, 1, 2))); System.out.println(LocalDate.of(2024, 3, 1).minus(Period.of(0, 1, 2))); System.out.println(LocalDate.of(2024, 1, 2).atStartOfDay()); System.out.println(LocalDate.of(2024, 1, 2).atTime(5, 6));",
+         "2024-02-29\n2024-02-29\n2024-02-29\n2025-04-03\n2024-01-30\n2024-01-02T00:00\n2024-01-02T05:06"),
+        ("local-time",
+         "System.out.println(LocalTime.of(3, 4)); System.out.println(LocalTime.of(3, 4, 5)); System.out.println(LocalTime.of(3, 4, 5, 123000000)); System.out.println(LocalTime.of(23, 59, 59, 999999999).plusNanos(1)); System.out.println(LocalTime.of(3, 4).getHour()); System.out.println(LocalTime.of(3, 4).getMinute()); System.out.println(LocalTime.of(3, 4, 5).getSecond()); System.out.println(LocalTime.parse(\"12:30\"));",
+         "03:04\n03:04:05\n03:04:05.123\n00:00\n3\n4\n5\n12:30"),
+        ("local-date-time",
+         "LocalDateTime dt = LocalDateTime.of(2024, 1, 2, 3, 4, 5); System.out.println(dt); System.out.println(LocalDateTime.of(2024, 1, 2, 3, 4)); System.out.println(LocalDateTime.of(2024, 1, 2, 3, 4, 5, 600000000)); System.out.println(dt.plusHours(23)); System.out.println(dt.plusMinutes(62)); System.out.println(dt.minusDays(3)); System.out.println(dt.toLocalDate()); System.out.println(dt.toLocalTime()); System.out.println(dt.getYear()); System.out.println(dt.getHour()); System.out.println(LocalDateTime.parse(\"2024-01-02T03:04:05.600\")); System.out.println(dt.isBefore(LocalDateTime.of(2024, 1, 2, 3, 4, 6)));",
+         "2024-01-02T03:04:05\n2024-01-02T03:04\n2024-01-02T03:04:05.600\n2024-01-03T02:04:05\n2024-01-02T04:06:05\n2023-12-30T03:04:05\n2024-01-02\n03:04:05\n2024\n3\n2024-01-02T03:04:05.600\ntrue"),
+        ("duration",
+         "Duration x = Duration.ofSeconds(3661); System.out.println(x); System.out.println(Duration.ofSeconds(0)); System.out.println(Duration.ofSeconds(1)); System.out.println(Duration.ofSeconds(-61)); System.out.println(Duration.ofSeconds(-3661)); System.out.println(Duration.ofMillis(-500)); System.out.println(Duration.ofSeconds(3661, 500000000)); System.out.println(Duration.ofSeconds(0, 1000000)); System.out.println(Duration.parse(\"PT1H30M\")); System.out.println(Duration.parse(\"P2DT3H4M5S\")); System.out.println(Duration.parse(\"-PT1M\")); System.out.println(x.plusMinutes(30)); System.out.println(x.minusSeconds(1)); System.out.println(x.toMinutes()); System.out.println(x.toSeconds()); System.out.println(x.multipliedBy(2)); System.out.println(x.negated()); System.out.println(Duration.ofSeconds(90).isNegative());",
+         "PT1H1M1S\nPT0S\nPT1S\nPT-1M-1S\nPT-1H-1M-1S\nPT-0.5S\nPT1H1M1.5S\nPT0.001S\nPT1H30M\nPT51H4M5S\nPT-1M\nPT1H31M1S\nPT1H1M\n61\n3661\nPT2H2M2S\nPT-1H-1M-1S\nfalse"),
+        ("instant",
+         "Instant i = Instant.ofEpochSecond(0, 500000000); System.out.println(i); System.out.println(Instant.ofEpochSecond(0)); System.out.println(Instant.ofEpochSecond(-1, 500000000)); System.out.println(Instant.ofEpochMilli(1704067200000L)); System.out.println(Instant.ofEpochMilli(-1)); System.out.println(Instant.parse(\"2024-01-02T03:04:05.500Z\").getEpochSecond()); System.out.println(Instant.parse(\"2024-01-02T03:04:05.500Z\").toEpochMilli()); System.out.println(i.plus(Duration.ofSeconds(50))); System.out.println(Instant.ofEpochSecond(0).minusSeconds(1)); System.out.println(Duration.between(Instant.ofEpochSecond(10), Instant.ofEpochSecond(25))); System.out.println(i.getEpochSecond()); System.out.println(i.getNano());",
+         "1970-01-01T00:00:00.500Z\n1970-01-01T00:00:00Z\n1969-12-31T23:59:59.500Z\n2024-01-01T00:00:00Z\n1969-12-31T23:59:59.999Z\n1704164645\n1704164645500\n1970-01-01T00:00:50.500Z\n1969-12-31T23:59:59Z\nPT15S\n0\n500000000"),
+        ("period",
+         "System.out.println(Period.of(1, 2, 3)); System.out.println(Period.of(0, 0, 0)); System.out.println(Period.ofDays(5)); System.out.println(Period.ofWeeks(3)); System.out.println(Period.ofMonths(14)); System.out.println(Period.ofYears(-1)); System.out.println(Period.parse(\"P1Y2M3D\")); System.out.println(Period.parse(\"-P1Y2M-3D\")); System.out.println(Period.of(1, 2, 3).plus(Period.ofDays(4))); System.out.println(Period.of(1, 2, 3).minus(Period.ofDays(4))); System.out.println(Period.of(1, 2, 3).multipliedBy(2)); System.out.println(Period.ofDays(-5).isNegative());",
+         "P1Y2M3D\nP0D\nP5D\nP21D\nP14M\nP-1Y\nP1Y2M3D\nP-1Y-2M3D\nP1Y2M7D\nP1Y2M-1D\nP2Y4M6D\ntrue"),
+        ("formatter",
+         "LocalDate d = LocalDate.of(2024, 1, 5); System.out.println(d.format(DateTimeFormatter.ofPattern(\"yyyy/MM/dd\"))); System.out.println(LocalDateTime.of(2024, 12, 31, 23, 5, 7).format(DateTimeFormatter.ofPattern(\"yyyy-MM-dd HH:mm:ss\"))); System.out.println(LocalDate.of(2024, 3, 9).format(DateTimeFormatter.ofPattern(\"dd.MM.yyyy\")));",
+         "2024/01/05\n2024-12-31 23:05:07\n09.03.2024"),
+        ("nio-files",
+         "Path dir = Paths.get(\"/tmp/jamo_nio_diff_test\"); Files.createDirectories(dir); Path f = dir.resolve(\"a.txt\"); System.out.println(Files.exists(f)); Files.writeString(f, \"hello\\nworld\\n\"); System.out.println(Files.exists(f)); System.out.println(Files.readString(f).trim()); List<String> lines = Files.readAllLines(f); System.out.println(lines.size()); System.out.println(lines.get(0)); System.out.println(lines.get(1)); System.out.println(lines.contains(\"world\")); System.out.println(Files.deleteIfExists(f)); System.out.println(Files.exists(f));",
+         "false\ntrue\nhello\nworld\n2\nhello\nworld\ntrue\ntrue\nfalse"),
+    ];
+    let mut combined = String::new();
+    for (tag, body, expect) in cases {
+        let ours = prep(body);
+        let real = real_of(&ours);
+        let p = l.lower_ssa(&ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let interp_lines: Vec<String> = interp.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+        // reference javac + java
+        let dir = tmpdir("jamo_time");
+        let jf = format!("{dir}/P.java");
+        std::fs::write(&jf, &real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(interp_lines, theirs, "jamo {tag}: interpreter output != javac+java\nours: {ours}\nreal: {real}");
+        assert_eq!(interp_lines.join("\n"), *expect, "jamo {tag}: expected snapshot");
+        // JVM target: jasmin + real java
+        let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm)
+            .unwrap_or_else(|e| panic!("jamo {tag}: jvm compile: {e}"));
+        let asm_s = String::from_utf8_lossy(&asm).to_string();
+        let jdir = format!("{dir}/j");
+        std::fs::create_dir_all(&jdir).unwrap();
+        std::fs::write(format!("{jdir}/EasyProgram.j"), &asm).unwrap();
+        let jc = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&jdir).output().unwrap();
+        assert!(jc.status.success(), "jamo {tag}: jasmin failed: {}", String::from_utf8_lossy(&jc.stderr));
+        let jo = std::process::Command::new("java").arg("-cp").arg(&jdir).arg("EasyProgram").output().unwrap();
+        assert!(jo.status.success(), "jamo {tag}: java EasyProgram failed: {}", String::from_utf8_lossy(&jo.stderr));
+        let jvm_out = norm(&String::from_utf8_lossy(&jo.stdout));
+        assert_eq!(jvm_out, theirs, "jamo {tag}: JVM output != javac+java\nours: {ours}\nreal: {real}");
+        combined.push_str(&asm_s);
+    }
+    for expect in [
+        "java/time/LocalDate/of", "java/time/LocalDate/plusDays", "java/time/LocalTime/of",
+        "java/time/LocalDateTime/of", "java/time/Instant/ofEpochSecond", "java/time/Duration/ofSeconds",
+        "java/time/Period/of", "java/time/format/DateTimeFormatter/ofPattern",
+        "java/nio/file/Paths/get", "java/nio/file/Files/readString", "java/nio/file/Files/writeString",
+    ] {
+        assert!(combined.contains(expect), "jamo java.time/NIO: emitted bytecode lacks real JDK reference `{expect}`");
+    }
+}

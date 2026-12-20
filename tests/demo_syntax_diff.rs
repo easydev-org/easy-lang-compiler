@@ -2545,7 +2545,7 @@ fn komo_coroutine_structured_concurrency_vs_kotlinx() {
          "fun main() = runBlocking { val x = withContext(Dispatchers.Default) { println(\"ctx\"); delay(3); 42 }; println(x) }",
          "ctx\n42"),
         ("timeout-null",
-         "fun main() = runBlocking { println(withTimeoutOrNull(5) { delay(20); 7 } ?: -1); println(withTimeoutOrNull(20) { delay(1); 8 }) }",
+         "fun main() = runBlocking { println(withTimeoutOrNull(50) { delay(1000); 7 } ?: -1); println(withTimeoutOrNull(2000) { delay(1); 8 }) }",
          "-1\n8"),
         ("flow-map-collect",
          "fun main() = runBlocking { flowOf(1, 2, 3).map { it * 10 }.collect { println(it) } }",
@@ -3681,6 +3681,50 @@ fn komo_select_expressions_vs_kotlinx() {
             let dir = tmpdir("ktsel");
             let kf = format!("{dir}/Main.kt");
             let full = format!("import kotlinx.coroutines.*\nimport kotlinx.coroutines.selects.*\nimport kotlinx.coroutines.channels.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java")
+                .args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"])
+                .output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinx.coroutines");
+        }
+    }
+}
+
+
+/// komo hot-flow broadcast/conflation vs real kotlinc + kotlinx.coroutines (`flow`):
+/// `MutableSharedFlow` hot broadcast to multiple concurrent `collect`ors (replay=1/2/0, buffered
+/// vs rendezvous emit scheduling, late collector receiving the replay cache), `MutableStateFlow`
+/// (`value` / `update`) conflation to multiple collectors, duplicate-value suppression, and
+/// `replayCache` contents. Every case is compared line-by-line with real `kotlinc` +
+/// `kotlinx-coroutines-core`.
+#[test]
+fn komo_sharedflow_broadcast_stateflow_conflation_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("sharedflow-broadcast-replay1", "fun main() = runBlocking { val sf = MutableSharedFlow<Int>(replay = 1); val j1 = launch { sf.collect { println(\"c1:$it\") } }; val j2 = launch { sf.collect { println(\"c2:$it\") } }; yield(); println(\"emit1\"); sf.emit(1); yield(); println(\"emit2\"); sf.emit(2); yield(); println(\"replay=${sf.replayCache}\"); j1.cancel(); j2.cancel() }", "emit1\nc1:1\nc2:1\nemit2\nc1:2\nc2:2\nreplay=[2]"),
+        ("stateflow-conflation", "fun main() = runBlocking { val s = MutableStateFlow(0); val k1 = launch { s.collect { println(\"s1:$it\") } }; yield(); s.value = 1; yield(); s.value = 2; s.value = 3; yield(); println(\"sv=${s.value}\"); k1.cancel() }", "s1:0\ns1:1\ns1:3\nsv=3"),
+        ("stateflow-two-collectors", "fun main() = runBlocking { val s = MutableStateFlow(\"a\"); val k1 = launch { s.collect { println(\"A:$it\") } }; val k2 = launch { s.collect { println(\"B:$it\") } }; yield(); s.value = \"b\"; yield(); s.value = \"b\"; yield(); s.value = \"c\"; yield(); k1.cancel(); k2.cancel(); println(\"end\") }", "A:a\nB:a\nA:b\nB:b\nA:c\nB:c\nend"),
+        ("sharedflow-rendezvous", "fun main() = runBlocking { val sf2 = MutableSharedFlow<Int>(); val j3 = launch { sf2.collect { println(\"d:$it\") } }; yield(); sf2.emit(10); yield(); sf2.emit(20); yield(); println(\"done\"); j3.cancel() }", "d:10\nd:20\ndone"),
+        ("sharedflow-replay2-late-collector", "fun main() = runBlocking { val sf = MutableSharedFlow<Int>(replay = 2); sf.emit(1); sf.emit(2); sf.emit(3); val j = launch { sf.collect { println(\"late:$it\") } }; yield(); sf.emit(4); yield(); println(\"replay=${sf.replayCache}\"); j.cancel() }", "late:2\nlate:3\nlate:4\nreplay=[3, 4]"),
+        ("stateflow-update", "fun main() = runBlocking { val s = MutableStateFlow(0); val k = launch { s.collect { println(\"u:$it\") } }; yield(); s.update { it + 5 }; yield(); println(\"v=${s.value}\"); k.cancel() }", "u:0\nu:5\nv=5"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "komo {tag}: interpreter");
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktshared");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\nimport kotlinx.coroutines.flow.*\n{src}");
             std::fs::write(&kf, full).unwrap();
             let jar = format!("{dir}/out.jar");
             let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");

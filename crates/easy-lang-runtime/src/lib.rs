@@ -311,6 +311,8 @@ pub struct Interp {
     /// outside a process scheduler run.
     cur_proc: Option<usize>,
     pub debug_proc: bool,
+    /// Program pointer for invoking closures from host-callback externs (streams etc.).
+    cur_prog: Option<*const Program>,
 }
 
 /// Hosted-object state for `ext/jvm/...` foreign calls in the reference interpreter: objects
@@ -327,6 +329,18 @@ pub enum HostObj {
     Optional(Option<SVal>),
     /// `java.time` / `java.nio.file` values (`LocalDate`, `Duration`, `Path`, ...).
     Time(TimeObj),
+    /// `java.util.stream.Stream` / `IntStream` element buffer.
+    JdkStream(Vec<SVal>),
+    /// A JDK `List`/`Set` produced by `Collectors.toList/toSet` (or `__jdk_list`).
+    JdkList(Vec<SVal>),
+    /// A closure wrapped as a JDK functional-interface adapter (`stream-adapter`).
+    JdkFn(SVal),
+    /// A `java.util.stream.Collector` descriptor: kind (`toList`/`toSet`/`joining`) + separator.
+    JdkCollector(String, String),
+    /// A JDK `Optional` produced by `findFirst`/`reduce` without identity.
+    JdkOptional(Option<SVal>),
+    /// A JDK `OptionalInt`/`OptionalLong` produced by `IntStream.max`/`min`.
+    JdkOptionalInt(Option<SVal>),
 }
 
 /// A `java.time` / `java.nio.file` host value (see [`crate::javatimelib`]).
@@ -407,7 +421,7 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new(), cur_proc: None, debug_proc: false }
+        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new(), cur_proc: None, debug_proc: false, cur_prog: None }
     }
     /// Recursively replace cell references with their backing values (so prints/builtins see
     /// real nested lists/dicts rather than `Cell` handles).
@@ -429,6 +443,11 @@ impl Interp {
             Some(HostObj::Deque(dq)) => { let parts: Vec<String> = dq.iter().map(|x| self.val_to_string(x)).collect(); Some(alloc::format!("[{}]", parts.join(", "))) }
             Some(HostObj::Optional(opt)) => Some(match opt { Some(x) => alloc::format!("Optional[{}]", self.val_to_string(x)), None => String::from("Optional.empty") }),
             Some(HostObj::Time(t)) => Some(self.time_string(t)),
+            Some(HostObj::JdkList(xs)) => { let parts: Vec<String> = xs.iter().map(|x| self.val_to_string(x)).collect(); Some(alloc::format!("[{}]", parts.join(", "))) }
+            Some(HostObj::JdkStream(xs)) => { let parts: Vec<String> = xs.iter().map(|x| self.val_to_string(x)).collect(); Some(alloc::format!("[{}]", parts.join(", "))) }
+            Some(HostObj::JdkOptional(opt)) => Some(match opt { Some(x) => alloc::format!("Optional[{}]", self.val_to_string(x)), None => String::from("Optional.empty") }),
+            Some(HostObj::JdkOptionalInt(opt)) => Some(match opt { Some(x) => alloc::format!("OptionalInt[{}]", self.val_to_string(x)), None => String::from("OptionalInt.empty") }),
+            Some(HostObj::JdkCollector(k, sep)) => Some(alloc::format!("Collector[{}{}]", k, sep)),
             _ => None,
         }
     }
@@ -473,7 +492,7 @@ impl Interp {
         let rest = name.strip_prefix("ext/jvm/").unwrap_or(name);
         if let Some(lp) = rest.find('(') {
             let f = &rest[..lp];
-            if matches!(f, "unbox" | "box-str" | "box-int" | "unbox-str" | "list-from-obj" | "box" | "null-obj" | "list-to-str" | "map-to-str") {
+            if matches!(f, "unbox" | "box-str" | "box-int" | "unbox-str" | "list-from-obj" | "box" | "null-obj" | "list-to-str" | "map-to-str" | "stream-list" | "stream-adapter" | "obj-to-str" | "stream-intof" | "stream-range") {
                 return (f.to_string(), String::new(), rest.to_string());
             }
         }
@@ -932,6 +951,287 @@ impl Interp {
         Ok(out)
     }
 
+    /// Resolve a host handle to an item list for stream/list operations.
+    fn host_list_items(&self, v: &SVal) -> Vec<SVal> {
+        if let Some(idx) = Self::host_idx(v) {
+            match self.host_objs.get(idx) {
+                Some(HostObj::JdkStream(xs)) | Some(HostObj::JdkList(xs)) => return xs.clone(),
+                Some(HostObj::HashMap(kv)) => return kv.iter().map(|(k, v)| SVal::List(alloc::vec![self.host_value(k), self.host_value(v)])).collect(),
+                Some(HostObj::HashSet(xs)) => return xs.clone(),
+                Some(HostObj::JdkOptional(Some(x))) | Some(HostObj::JdkOptionalInt(Some(x))) => return alloc::vec![x.clone()],
+                _ => {}
+            }
+        }
+        let r = self.deep_resolve(v);
+        match r { SVal::List(xs) => xs, SVal::Tuple(xs) => xs, other => alloc::vec![other] }
+    }
+
+    fn jvm_call_closure(&mut self, prog: &Program, clo: &SVal, args: &[SVal]) -> Result<SVal, SsaError> {
+        let (fi, mut full) = match clo {
+            SVal::Clo(fi, caps) => (*fi, caps.clone()),
+            SVal::Thunk(fi, caps) => (*fi, caps.clone()),
+            SVal::Str(name) => match prog.funcs.iter().position(|g| g.name == *name) {
+                Some(i) => (i as u16, Vec::new()),
+                None => return Err(SsaError::Type("apply non-closure".into())),
+            },
+            _ => return Err(SsaError::Type("apply non-closure".into())),
+        };
+        full.extend(args.iter().cloned());
+        self.call(prog, fi, &full)
+    }
+
+    fn jvm_word(v: &SVal) -> SVal {
+        match v {
+            SVal::Unit => SVal::Int(0),
+            other => other.clone(),
+        }
+    }
+
+    /// Hosted `java.util.stream.Stream` / `IntStream` / `Collectors` simulation for the reference
+    /// interpreter (mirrors the real JDK calls emitted on the JVM target).
+    fn jvm_stream_extern(&mut self, prog: &Program, name: &str, vals: &[SVal]) -> Result<SVal, SsaError> {
+        let (form, owner, member) = Self::jvm_split_sym(name);
+        let short_owner = owner.rsplit('/').next().unwrap_or(owner.as_str()).to_string();
+        if form == "stream-list" {
+            let items = self.host_list_items(vals.first().unwrap_or(&SVal::Unit));
+            return Ok(self.host_new(HostObj::JdkList(items)));
+        }
+        if form == "stream-adapter" {
+            let clo = vals.first().cloned().unwrap_or(SVal::Unit);
+            return Ok(self.host_new(HostObj::JdkFn(clo)));
+        }
+        if form == "obj-to-str" {
+            let v = vals.first().cloned().unwrap_or(SVal::Unit);
+            return Ok(SVal::Str(self.host_obj_string(&v).unwrap_or_else(|| self.val_to_string(&v))));
+        }
+        if form == "stream-range" {
+            let a = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+            let bb = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+            let closed = vals.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0) != 0;
+            let end = if closed { bb + 1 } else { bb };
+            let xs: Vec<SVal> = (a..end).map(SVal::Int).collect();
+            return Ok(self.host_new(HostObj::JdkStream(xs)));
+        }
+        if form == "stream-intof" {
+            let n = vals.get(4).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+            let xs: Vec<SVal> = (0..n.min(4)).map(|i| vals.get(i).cloned().unwrap_or(SVal::Int(0))).collect();
+            return Ok(self.host_new(HostObj::JdkStream(xs)));
+        }
+        if form == "type-method" {
+            let m = match member.find('(') { Some(p) => member[..p].to_string(), None => member.clone() };
+            match (short_owner.as_str(), m.as_str()) {
+                ("Collectors", "toList") => return Ok(self.host_new(HostObj::JdkCollector(String::from("toList"), String::new()))),
+                ("Collectors", "toSet") => return Ok(self.host_new(HostObj::JdkCollector(String::from("toSet"), String::new()))),
+                ("Collectors", "joining") => {
+                    let sep = vals.first().map(|v| self.val_to_string(v)).unwrap_or_default();
+                    return Ok(self.host_new(HostObj::JdkCollector(String::from("joining"), sep)));
+                }
+                ("Collectors", "counting") => return Ok(self.host_new(HostObj::JdkCollector(String::from("counting"), String::new()))),
+                ("IntStream", "range") | ("IntStream", "rangeClosed") => {
+                    let a = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                    let b = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                    let end = if m == "rangeClosed" { b + 1 } else { b };
+                    let xs: Vec<SVal> = (a..end).map(SVal::Int).collect();
+                    return Ok(self.host_new(HostObj::JdkStream(xs)));
+                }
+                ("IntStream", "of") => {
+                    let xs: Vec<SVal> = vals.iter().cloned().collect();
+                    return Ok(self.host_new(HostObj::JdkStream(xs)));
+                }
+                ("Comparator", "reverseOrder") | ("Collections", "reverseOrder") => return Ok(self.host_new(HostObj::JdkCollector(String::from("reverseOrder"), String::new()))),
+                ("Comparator", "naturalOrder") => return Ok(self.host_new(HostObj::JdkCollector(String::from("naturalOrder"), String::new()))),
+                _ => {}
+            }
+            return self.jvm_extern(name, vals);
+        }
+        if form == "iface-method" && short_owner == "Collection" {
+            let m = match member.find('(') { Some(p) => member[..p].to_string(), None => member.clone() };
+            if m == "stream" {
+                let items = self.host_list_items(vals.first().unwrap_or(&SVal::Unit));
+                return Ok(self.host_new(HostObj::JdkStream(items)));
+            }
+        }
+        if form == "obj-method" || form == "iface-method" || form == "static" {
+            let m = match member.find('(') { Some(p) => member[..p].to_string(), None => member.clone() };
+            if short_owner == "Stream" || short_owner == "IntStream" || short_owner == "BaseStream" {
+                let recv = vals.first().cloned().unwrap_or(SVal::Unit);
+                let args = &vals[1..];
+                let items = self.host_list_items(&recv);
+                let call_fn = |this: &mut Self, fnv: &SVal, a: &[SVal]| -> Result<SVal, SsaError> {
+                    if let Some(idx) = Self::host_idx(fnv) {
+                        if let Some(HostObj::JdkFn(clo)) = this.host_objs.get(idx).cloned() {
+                            if let SVal::Clo(fi, _) = &clo {
+                                if *fi == u16::MAX {
+                                    let x = a.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                                    let y = a.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                                    return Ok(SVal::Int(if x < y { 1 } else if x > y { -1 } else { 0 }));
+                                }
+                            }
+                            return this.jvm_call_closure(prog, &clo, a);
+                        }
+                    }
+                    this.jvm_call_closure(prog, fnv, a)
+                };
+                match m.as_str() {
+                    "filter" | "mapToInt" | "mapToLong" | "map" | "peek" => {
+                        let f = args.first().cloned().unwrap_or(SVal::Unit);
+                        let mut out = Vec::new();
+                        for x in items {
+                            let r = Self::jvm_word(&call_fn(self, &f, &[x.clone()])?);
+                            if m == "filter" {
+                                if !matches!(r, SVal::Int(0) | SVal::Unit | SVal::Bool(false)) { out.push(x); }
+                            } else if m == "peek" { out.push(x); }
+                            else { out.push(r); }
+                        }
+                        return Ok(self.host_new(HostObj::JdkStream(out)));
+                    }
+                    "sorted" => {
+                        let mut out = items;
+                        if let Some(cmp) = args.first() {
+                            let mut reverse = false;
+                            if let Some(ci) = Self::host_idx(cmp) {
+                                if let Some(HostObj::JdkCollector(k, _)) = self.host_objs.get(ci) { if k == "reverseOrder" { reverse = true; } }
+                            }
+                            if reverse {
+                                out.sort_by(|a, b| crate::cmp_vals(&self.deep_resolve(b), &self.deep_resolve(a)));
+                            } else {
+                                for i in 1..out.len() {
+                                    let mut j = i;
+                                    while j > 0 {
+                                        let r = Self::jvm_word(&call_fn(self, cmp, &[out[j - 1].clone(), out[j].clone()])?);
+                                        let gt = match r { SVal::Int(n) => n > 0, SVal::Bool(b) => b, SVal::Float(f) => f > 0.0, _ => false };
+                                        if gt { out.swap(j - 1, j); j -= 1; } else { break; }
+                                    }
+                                }
+                            }
+                        } else {
+                            out.sort_by(|a, b| crate::cmp_vals(&self.deep_resolve(a), &self.deep_resolve(b)));
+                        }
+                        return Ok(self.host_new(HostObj::JdkStream(out)));
+                    }
+                    "distinct" => {
+                        let mut out: Vec<SVal> = Vec::new();
+                        for x in items { if !out.iter().any(|y| crate::cmp_vals(&self.deep_resolve(y), &self.deep_resolve(&x)) == core::cmp::Ordering::Equal) { out.push(x); } }
+                        return Ok(self.host_new(HostObj::JdkStream(out)));
+                    }
+                    "limit" | "skip" => {
+                        let n = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                        let out = if m == "limit" { items.into_iter().take(n).collect() } else { items.into_iter().skip(n).collect() };
+                        return Ok(self.host_new(HostObj::JdkStream(out)));
+                    }
+                    "boxed" => return Ok(self.host_new(HostObj::JdkStream(items))),
+                    "count" => return Ok(SVal::Int(items.len() as i64)),
+                    "sum" => {
+                        let mut s = 0i64;
+                        for x in items { s += x.as_int().unwrap_or(0); }
+                        return Ok(SVal::Int(s));
+                    }
+                    "collect" => {
+                        let col = args.first().cloned().unwrap_or(SVal::Unit);
+                        if let Some(idx) = Self::host_idx(&col) {
+                            if let Some(HostObj::JdkCollector(kind, sep)) = self.host_objs.get(idx).cloned() {
+                                match kind.as_str() {
+                                    "toList" => return Ok(self.host_new(HostObj::JdkList(items))),
+                                    "toSet" => {
+                                        let mut out: Vec<SVal> = Vec::new();
+                                        for x in items { if !out.iter().any(|y| crate::cmp_vals(y, &x) == core::cmp::Ordering::Equal) { out.push(x); } }
+                                        return Ok(self.host_new(HostObj::JdkList(out)));
+                                    }
+                                    "joining" => {
+                                        let parts: Vec<String> = items.iter().map(|x| self.val_to_string(&self.host_value(x))).collect();
+                                        return Ok(SVal::Str(parts.join(&sep)));
+                                    }
+                                    "counting" => return Ok(SVal::Int(items.len() as i64)),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        return Ok(self.host_new(HostObj::JdkList(items)));
+                    }
+                    "anyMatch" | "allMatch" | "noneMatch" => {
+                        let f = args.first().cloned().unwrap_or(SVal::Unit);
+                        let mut any = false; let mut all = true;
+                        for x in &items {
+                            let r = Self::jvm_word(&call_fn(self, &f, &[x.clone()])?);
+                            let truthy = !matches!(r, SVal::Int(0) | SVal::Unit | SVal::Bool(false));
+                            if truthy { any = true; } else { all = false; }
+                        }
+                        let res = match m.as_str() { "anyMatch" => any, "allMatch" => all, _ => !any };
+                        return Ok(SVal::Bool(res));
+                    }
+                    "findFirst" => return Ok(self.host_new(HostObj::JdkOptional(items.into_iter().next()))),
+                    "reduce" if args.len() == 2 => {
+                        let init = args[0].clone();
+                        let f = args[1].clone();
+                        let mut acc = init;
+                        for x in items { acc = Self::jvm_word(&call_fn(self, &f, &[acc, x])?); }
+                        return Ok(acc);
+                    }
+                    "reduce" if args.len() == 1 => {
+                        let f = args[0].clone();
+                        let mut it = items.into_iter();
+                        let mut acc = it.next().unwrap_or(SVal::Unit);
+                        for x in it { acc = Self::jvm_word(&call_fn(self, &f, &[acc, x])?); }
+                        return Ok(self.host_new(HostObj::JdkOptional(Some(acc))));
+                    }
+                    "forEach" => {
+                        let f = args.first().cloned().unwrap_or(SVal::Unit);
+                        for x in items { let _ = call_fn(self, &f, &[x])?; }
+                        return Ok(SVal::Unit);
+                    }
+                    "toList" | "toArray" => return Ok(self.host_new(HostObj::JdkList(items))),
+                    "max" | "min" => {
+                        let mut best = items.first().cloned().unwrap_or(SVal::Unit);
+                        for x in items.iter().skip(1) {
+                            let ord = crate::cmp_vals(&self.deep_resolve(x), &self.deep_resolve(&best));
+                            let take = if m == "max" { ord == core::cmp::Ordering::Greater } else { ord == core::cmp::Ordering::Less };
+                            if take { best = x.clone(); }
+                        }
+                        return Ok(self.host_new(HostObj::JdkOptionalInt(Some(best))));
+                    }
+                    "mapToObj" => {
+                        let f = args.first().cloned().unwrap_or(SVal::Unit);
+                        let mut out = Vec::new();
+                        for x in items { out.push(Self::jvm_word(&call_fn(self, &f, &[x])?)); }
+                        return Ok(self.host_new(HostObj::JdkStream(out)));
+                    }
+                    _ => {}
+                }
+            }
+            if short_owner == "OptionalInt" || short_owner == "Optional" || short_owner == "OptionalLong" {
+                let recv = vals.first().cloned().unwrap_or(SVal::Unit);
+                let is_jdk_opt = Self::host_idx(&recv).map(|idx| matches!(self.host_objs.get(idx), Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)))).unwrap_or(false);
+                if is_jdk_opt && matches!(m.as_str(), "getAsInt" | "getAsLong" | "get" | "orElse") {
+                    let items = self.host_list_items(&recv);
+                    return Ok(items.first().cloned().unwrap_or_else(|| vals.get(1).cloned().unwrap_or(SVal::Int(0))));
+                }
+                if is_jdk_opt && m == "isPresent" { return Ok(SVal::Bool(!self.host_list_items(&recv).is_empty())); }
+            }
+            if short_owner == "List" || short_owner == "Collection" || short_owner == "Set" || short_owner == "JdkList" || short_owner == "ArrayList" || short_owner == "LinkedList" || short_owner == "HashSet" {
+                let recv = vals.first().cloned().unwrap_or(SVal::Unit);
+                let is_jdk_items = Self::host_idx(&recv).map(|idx| matches!(self.host_objs.get(idx), Some(HostObj::JdkList(_)) | Some(HostObj::JdkStream(_)))).unwrap_or(false);
+                if is_jdk_items {
+                    let items = self.host_list_items(&recv);
+                    match m.as_str() {
+                        "size" => return Ok(SVal::Int(items.len() as i64)),
+                        "isEmpty" => return Ok(SVal::Bool(items.is_empty())),
+                        "get" => { let i = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize; return Ok(items.get(i).cloned().unwrap_or(SVal::Unit)); }
+                        "contains" => { let x = vals.get(1).cloned().unwrap_or(SVal::Unit); return Ok(SVal::Bool(items.iter().any(|y| crate::cmp_vals(y, &x) == core::cmp::Ordering::Equal))); }
+                        "toString" => { let parts: Vec<String> = items.iter().map(|x| self.val_to_string(&self.host_value(x))).collect(); return Ok(SVal::Str(alloc::format!("[{}]", parts.join(", ")))); }
+                        "add" => {
+                            if let Some(idx) = Self::host_idx(&recv) {
+                                if let Some(HostObj::JdkList(xs)) = self.host_objs.get_mut(idx) { xs.push(vals.get(1).cloned().unwrap_or(SVal::Unit)); }
+                            }
+                            return Ok(SVal::Bool(true));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        self.jvm_extern(name, vals)
+    }
+
     /// Execute a hosted `ext/jvm/...` call in the reference interpreter (mirrors the JVM backend's
     /// semantics for the JDK classes used by jamo: String.format/valueOf, StringBuilder, HashMap,
     /// Arrays.sort/toString, Integer boxing).
@@ -950,6 +1250,9 @@ impl Interp {
                 match self.host_objs.get(idx) {
                     Some(HostObj::IntBox(x)) => return Ok(SVal::Int(*x)),
                     Some(HostObj::StrBuilder(s)) => return Ok(SVal::Str(s.clone())),
+                    Some(HostObj::JdkOptional(Some(x))) | Some(HostObj::JdkOptionalInt(Some(x))) => return Ok(x.clone()),
+                    Some(HostObj::JdkOptional(None)) | Some(HostObj::JdkOptionalInt(None)) => return Ok(SVal::Unit),
+                    Some(HostObj::JdkCollector(k, _)) => return Ok(SVal::Str(k.clone())),
                     _ => {}
                 }
             }
@@ -962,7 +1265,17 @@ impl Interp {
             return Ok(SVal::Unit);
         }
         if form == "list-from-obj" {
-            // map keySet()/values() return a list cell in the interpreter already
+            if let Some(v) = vals.first() {
+                if let Some(idx) = Self::host_idx(v) {
+                    match self.host_objs.get(idx) {
+                        Some(HostObj::JdkList(xs)) | Some(HostObj::JdkStream(xs)) => {
+                            self.cells.push(SVal::List(xs.clone()));
+                            return Ok(SVal::Cell(self.cells.len() - 1));
+                        }
+                        _ => {}
+                    }
+                }
+            }
             return Ok(vals.first().cloned().unwrap_or(SVal::Unit));
         }
         if form == "list-to-str" || form == "map-to-str" {
@@ -1302,6 +1615,7 @@ impl Interp {
                         _ => SVal::Int(i),
                     }),
                     Some(HostObj::Time(t)) => self.time_obj_method(idx, t, mname.as_str(), args),
+                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) => Ok(SVal::Unit),
                     Some(HostObj::Other(_)) | None => Ok(SVal::Int(0)),
                 }
             }
@@ -2379,7 +2693,22 @@ impl Interp {
                 if name.starts_with("ext/jvm/") {
                     let mut vals = Vec::with_capacity(args.len());
                     for a in args { vals.push(self.get(regs, *a)?.clone()); }
-                    let out = self.jvm_extern(name, &vals)?;
+                    let is_stream = name.starts_with("ext/jvm/stream-") || name.starts_with("ext/jvm/obj-to-str")
+                        || name.contains("/stream/") || name.contains("/Stream/") || name.contains("/IntStream/")
+                        || name.contains("/Collectors/") || name.contains("/Comparator/") || name.contains("/Collections/")
+                        || name.contains("/Object/toString") || name.contains("/Object/equals")
+                        || name.contains("/List/") || name.contains("/Set/") || name.contains("/Collection/")
+                        || name.contains("/ArrayList/") || name.contains("/HashSet/") || name.contains("/LinkedList/")
+                        || name.contains("/String/valueOf") || name.contains("/String/format");
+                    let out = if is_stream {
+                        let prev = self.cur_prog;
+                        self.cur_prog = Some(prog as *const Program);
+                        let res = self.jvm_stream_extern(prog, name, &vals);
+                        self.cur_prog = prev;
+                        res?
+                    } else {
+                        self.jvm_extern(name, &vals)?
+                    };
                     return self.set(regs, *r, out);
                 }
                 let fidx = prog.find(name).ok_or_else(|| SsaError::Msg(alloc::format!("unresolved extern fn `{}`", name)))?;

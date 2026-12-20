@@ -3322,3 +3322,74 @@ fn komo_flow_operators_stateflow_sharedflow_vs_kotlinx() {
         }
     }
 }
+
+
+/// jamo `java.util.stream` / `Collectors` coverage vs real `javac` + `java`: `Stream` pipelines
+/// (`filter`/`map`/`mapToInt`/`peek`/`sorted`/`sorted(Comparator.reverseOrder())`/`distinct`/
+/// `limit`/`skip`/`count`/`sum`/`anyMatch`/`allMatch`/`noneMatch`/`findFirst`/`forEach`/
+/// `reduce(identity, op)`/`reduce(op)`/`collect(Collectors.toList/toSet/joining/counting)`),
+/// `IntStream.range`/`rangeClosed`/`of`/`boxed`/`map`/`filter`/`sum`/`max`/`mapToObj`, and
+/// `List.stream()` on `Arrays.asList` lists. Every case is compared line-by-line with real
+/// `javac` + `java`, on both the reference interpreter and the JVM target (jasmin + `java`),
+/// and the emitted bytecode is asserted to reference the real JDK stream classes.
+#[test]
+fn jamo_jdk_streams_collectors_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo stream diff: no javac"); return; }
+    if !have("jasmin") { eprintln!("skip jamo stream JVM: no jasmin"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let prep = |body: &str| format!("import java.util.*; import java.util.stream.*; class P {{ static void main() {{ {body} }} }}");
+    let real_of = |ours: &str| -> String {
+        ours.replacen("class P { static void main() {", "class P { public static void main(String[] a) {", 1)
+    };
+    let cases: &[(&str, &str, &str)] = &[
+        ("filter-map", "List<Integer> xs = Arrays.asList(5, 3, 8, 1, 3); System.out.println(xs.stream().filter(x -> x > 2).collect(Collectors.toList())); System.out.println(xs.stream().map(x -> x * 10).collect(Collectors.toList()));", "[5, 3, 8, 3]\n[50, 30, 80, 10, 30]"),
+        ("sorted-distinct-limit-skip", "List<Integer> xs = Arrays.asList(5, 3, 8, 1, 3); System.out.println(xs.stream().sorted().collect(Collectors.toList())); System.out.println(xs.stream().distinct().collect(Collectors.toList())); System.out.println(xs.stream().limit(3).collect(Collectors.toList())); System.out.println(xs.stream().skip(2).collect(Collectors.toList()));", "[1, 3, 3, 5, 8]\n[5, 3, 8, 1]\n[5, 3, 8]\n[8, 1, 3]"),
+        ("joining", "List<Integer> xs = Arrays.asList(5, 3, 8, 1, 3); System.out.println(xs.stream().map(x -> x.toString()).collect(Collectors.joining(\",\"))); System.out.println(xs.stream().map(x -> \"v\" + x).collect(Collectors.joining(\"|\"))); List<String> words = Arrays.asList(\"banana\", \"apple\", \"cherry\"); System.out.println(words.stream().collect(Collectors.joining())); System.out.println(words.stream().collect(Collectors.joining(\" - \")));", "5,3,8,1,3\nv5|v3|v8|v1|v3\nbananaapplecherry\nbanana - apple - cherry"),
+        ("chained-filter-map-sorted", "List<Integer> xs = Arrays.asList(5, 3, 8, 1, 3); System.out.println(xs.stream().filter(x -> x % 2 == 1).map(x -> x * x).sorted().collect(Collectors.toList())); System.out.println(xs.stream().sorted(Comparator.reverseOrder()).collect(Collectors.toList()));", "[1, 9, 9, 25]\n[8, 5, 3, 3, 1]"),
+        ("to-set-count-sum-max", "List<Integer> xs = Arrays.asList(5, 3, 8, 1, 3); System.out.println(xs.stream().collect(Collectors.toSet()).size()); System.out.println(xs.stream().count()); System.out.println(xs.stream().mapToInt(x -> x).sum()); System.out.println(xs.stream().mapToInt(x -> x).max());", "4\n5\n20\nOptionalInt[8]"),
+        ("matches-findfirst-reduce", "List<Integer> xs = Arrays.asList(5, 3, 8, 1, 3); System.out.println(xs.stream().anyMatch(x -> x > 7)); System.out.println(xs.stream().allMatch(x -> x > 0)); System.out.println(xs.stream().noneMatch(x -> x > 9)); System.out.println(xs.stream().findFirst()); System.out.println(xs.stream().reduce(0, (acc, x) -> acc + x)); System.out.println(xs.stream().reduce((p, q) -> p + q));", "true\ntrue\ntrue\nOptional[5]\n20\nOptional[20]"),
+        ("int-stream-range", "System.out.println(IntStream.range(1, 5).boxed().collect(Collectors.toList())); System.out.println(IntStream.rangeClosed(1, 4).sum()); System.out.println(IntStream.of(3, 1, 2).sorted().boxed().collect(Collectors.toList())); System.out.println(IntStream.of(3, 1, 2).filter(x -> x > 1).map(x -> x + 10).sum()); System.out.println(IntStream.range(1, 4).mapToObj(x -> \"n\" + x).collect(Collectors.toList()));", "[1, 2, 3, 4]\n10\n[1, 2, 3]\n25\n[n1, n2, n3]"),
+        ("words-pipeline", "List<String> words = Arrays.asList(\"banana\", \"apple\", \"cherry\"); System.out.println(words.stream().sorted().collect(Collectors.toList())); System.out.println(words.stream().filter(w -> w.length() > 5).count()); System.out.println(words.stream().map(w -> w.length()).reduce(0, (x, y) -> x + y)); System.out.println(words.stream().anyMatch(w -> w.startsWith(\"ch\")));", "[apple, banana, cherry]\n2\n17\ntrue"),
+        ("peek-foreach", "List<Integer> xs = Arrays.asList(1, 2, 3); System.out.println(xs.stream().peek(x -> System.out.println(\"p\" + x)).collect(Collectors.toList())); xs.stream().forEach(x -> System.out.println(x));", "p1\np2\np3\n[1, 2, 3]\n1\n2\n3"),
+    ];
+    let mut combined = String::new();
+    for (tag, body, expect) in cases {
+        let ours = prep(body);
+        let real = real_of(&ours);
+        let p = l.lower_ssa(&ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let interp_lines: Vec<String> = interp.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+        let dir = tmpdir("jamo_stream");
+        let jf = format!("{dir}/P.java");
+        std::fs::write(&jf, &real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(interp_lines, theirs, "jamo {tag}: interpreter output != javac+java\nours: {ours}\nreal: {real}");
+        assert_eq!(interp_lines.join("\n"), *expect, "jamo {tag}: expected snapshot");
+        let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm)
+            .unwrap_or_else(|e| panic!("jamo {tag}: jvm compile: {e}"));
+        let asm_s = String::from_utf8_lossy(&asm).to_string();
+        let jdir = format!("{dir}/j");
+        std::fs::create_dir_all(&jdir).unwrap();
+        std::fs::write(format!("{jdir}/EasyProgram.j"), &asm).unwrap();
+        let jc = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&jdir).output().unwrap();
+        assert!(jc.status.success(), "jamo {tag}: jasmin failed: {}", String::from_utf8_lossy(&jc.stderr));
+        let jo = std::process::Command::new("java").arg("-cp").arg(&jdir).arg("EasyProgram").output().unwrap();
+        assert!(jo.status.success(), "jamo {tag}: java EasyProgram failed: {}", String::from_utf8_lossy(&jo.stderr));
+        let jvm_out = norm(&String::from_utf8_lossy(&jo.stdout));
+        assert_eq!(jvm_out, theirs, "jamo {tag}: JVM output != javac+java\nours: {ours}\nreal: {real}");
+        combined.push_str(&asm_s);
+    }
+    for expect in [
+        "java/util/stream/Stream/filter", "java/util/stream/Stream/map", "java/util/stream/Stream/sorted",
+        "java/util/stream/Stream/collect", "java/util/stream/Collectors/toList",
+        "java/util/stream/Collectors/toSet", "java/util/stream/Collectors/joining",
+        "java/util/stream/IntStream/boxed", "java/util/stream/IntStream/sum",
+        "java/util/function/Predicate", "java/util/function/Function",
+    ] {
+        assert!(combined.contains(expect), "jamo streams: emitted bytecode lacks real JDK reference `{expect}`");
+    }
+}

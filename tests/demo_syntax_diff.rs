@@ -2967,8 +2967,25 @@ fn komo_dispatcher_context_and_atomics_vs_kotlinx() {
                 .output().unwrap();
             assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
             let o = std::process::Command::new("java").args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"]).output().unwrap();
-            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
-            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+kotlinx");
+            let theirs_raw = norm(&String::from_utf8_lossy(&o.stdout));
+            // The real DefaultDispatcher picks an arbitrary worker id (worker-1/worker-2/...)
+            // depending on scheduling; normalize the worker index before comparing.
+            let norm_worker = |lines: &[String]| -> Vec<String> {
+                lines.iter().map(|l| {
+                    let mut out = l.clone();
+                    while let Some(p) = out.find("DefaultDispatcher-worker-") {
+                        let start = p + "DefaultDispatcher-worker-".len();
+                        let mut end = start;
+                        while end < out.len() && out.as_bytes()[end].is_ascii_digit() { end += 1; }
+                        if end > start { out.replace_range(start..end, "N"); }
+                        break;
+                    }
+                    out
+                }).collect()
+            };
+            let theirs = norm_worker(&theirs_raw);
+            let mine_n = norm_worker(&mine);
+            assert_eq!(mine_n, theirs, "komo {tag}: our output != kotlinc+kotlinx");
         }
     }
 }
@@ -3391,5 +3408,81 @@ fn jamo_jdk_streams_collectors_vs_javac() {
         "java/util/function/Predicate", "java/util/function/Function",
     ] {
         assert!(combined.contains(expect), "jamo streams: emitted bytecode lacks real JDK reference `{expect}`");
+    }
+}
+
+
+/// jamo `java.util.concurrent` coverage vs real `javac` + `java`: atomics (`AtomicInteger`/
+/// `AtomicLong`/`AtomicBoolean`/`AtomicReference` get/set/getAndSet/increment/add/compareAndSet),
+/// `CountDownLatch` (countDown/getCount/await/await(timeout, TimeUnit)), `ConcurrentHashMap`
+/// (put/get/getOrDefault/putIfAbsent/computeIfAbsent/containsKey/remove/size), copy-on-write and
+/// concurrent collections (`CopyOnWriteArrayList`/`CopyOnWriteArraySet`/`ConcurrentLinkedQueue`/
+/// `LinkedBlockingQueue` add/get/set/remove/peek/poll/take), `ReentrantLock` (lock/unlock/
+/// isLocked/getHoldCount/tryLock), `Semaphore` (acquire/release/tryAcquire/availablePermits), and
+/// `ThreadLocal.withInitial` (get/set/remove). Every case is compared line-by-line with real
+/// `javac` + `java` on both the reference interpreter and the JVM target (jasmin + `java`), and
+/// the bytecode is asserted to reference the real `java/util/concurrent` classes.
+#[test]
+fn jamo_jdk_concurrent_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo concurrent diff: no javac"); return; }
+    if !have("jasmin") { eprintln!("skip jamo concurrent JVM: no jasmin"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let prep = |body: &str| format!("import java.util.*; import java.util.concurrent.*; import java.util.concurrent.atomic.*; import java.util.concurrent.locks.*; class P {{ static void main() {{ {body} }} }}");
+    let real_of = |ours: &str| -> String {
+        ours.replacen("class P { static void main() {", "class P { public static void main(String[] a) throws Exception {", 1)
+    };
+    let cases: &[(&str, &str, &str)] = &[
+        ("atomic-int", "AtomicInteger ai = new AtomicInteger(0); System.out.println(ai.get()); System.out.println(ai.incrementAndGet()); System.out.println(ai.addAndGet(5)); System.out.println(ai.getAndIncrement()); System.out.println(ai.getAndAdd(3)); System.out.println(ai.get()); ai.set(10); System.out.println(ai.getAndSet(20)); System.out.println(ai.compareAndSet(20, 25)); System.out.println(ai.compareAndSet(99, 0)); System.out.println(ai.get()); System.out.println(ai.decrementAndGet()); System.out.println(ai.getAndDecrement());", "0\n1\n6\n6\n7\n10\n10\ntrue\nfalse\n25\n24\n24"),
+        ("atomic-long-bool-ref", "AtomicLong al = new AtomicLong(5); System.out.println(al.addAndGet(10)); System.out.println(al.incrementAndGet()); AtomicBoolean ab = new AtomicBoolean(false); System.out.println(ab.get()); System.out.println(ab.compareAndSet(false, true)); System.out.println(ab.getAndSet(false)); System.out.println(ab.get()); AtomicReference<String> ar = new AtomicReference<>(\"x\"); System.out.println(ar.get()); ar.set(\"y\"); System.out.println(ar.getAndSet(\"z\")); System.out.println(ar.compareAndSet(\"z\", \"w\")); System.out.println(ar.get());", "15\n16\nfalse\ntrue\ntrue\nfalse\nx\ny\ntrue\nw"),
+        ("countdown-latch", "CountDownLatch latch = new CountDownLatch(2); System.out.println(latch.getCount()); latch.countDown(); System.out.println(latch.getCount()); latch.countDown(); latch.await(); System.out.println(latch.getCount());", "2\n1\n0"),
+        ("concurrent-hashmap", "ConcurrentHashMap<String, Integer> map = new ConcurrentHashMap<>(); map.put(\"a\", 1); map.put(\"b\", 2); System.out.println(map.get(\"a\")); System.out.println(map.getOrDefault(\"c\", 99)); System.out.println(map.containsKey(\"b\")); System.out.println(map.size()); System.out.println(map.put(\"a\", 10)); System.out.println(map.get(\"a\")); System.out.println(map.remove(\"b\")); System.out.println(map.size()); System.out.println(map.get(\"b\") == null); map.putIfAbsent(\"a\", 100); map.putIfAbsent(\"c\", 7); System.out.println(map.get(\"a\")); System.out.println(map.get(\"c\")); System.out.println(map.computeIfAbsent(\"d\", k -> 4)); System.out.println(map.get(\"d\"));", "1\n99\ntrue\n2\n1\n10\n2\n1\ntrue\n10\n7\n4\n4"),
+        ("copy-on-write-list", "CopyOnWriteArrayList<Integer> list = new CopyOnWriteArrayList<>(); list.add(1); list.add(2); list.add(3); System.out.println(list.size()); System.out.println(list); System.out.println(list.get(1)); System.out.println(list.contains(2)); list.remove(Integer.valueOf(2)); System.out.println(list); list.add(0, 9); System.out.println(list); System.out.println(list.set(1, 8)); System.out.println(list);", "3\n[1, 2, 3]\n2\ntrue\n[1, 3]\n[9, 1, 3]\n1\n[9, 8, 3]"),
+        ("concurrent-sets-queues", "CopyOnWriteArraySet<Integer> set = new CopyOnWriteArraySet<>(); set.add(1); set.add(2); set.add(1); System.out.println(set.size()); System.out.println(set.contains(2)); System.out.println(set); ConcurrentLinkedQueue<Integer> q = new ConcurrentLinkedQueue<>(); q.offer(1); q.offer(2); System.out.println(q.peek()); System.out.println(q.poll()); System.out.println(q.size()); System.out.println(q.isEmpty()); LinkedBlockingQueue<Integer> bq = new LinkedBlockingQueue<>(4); bq.put(1); bq.put(2); System.out.println(bq.take()); System.out.println(bq.size());", "2\ntrue\n[1, 2]\n1\n1\n1\nfalse\n1\n1"),
+        ("reentrant-lock-semaphore", "ReentrantLock lock = new ReentrantLock(); System.out.println(lock.isLocked()); lock.lock(); System.out.println(lock.isLocked()); System.out.println(lock.getHoldCount()); lock.unlock(); System.out.println(lock.isLocked()); Semaphore sem = new Semaphore(2); System.out.println(sem.availablePermits()); sem.acquire(); System.out.println(sem.availablePermits()); sem.release(); System.out.println(sem.tryAcquire());", "false\ntrue\n1\nfalse\n2\n1\ntrue"),
+        ("timeunit-threadlocal", "CountDownLatch l2 = new CountDownLatch(1); System.out.println(l2.await(10, TimeUnit.MILLISECONDS)); l2.countDown(); System.out.println(l2.await(10, TimeUnit.MILLISECONDS)); ThreadLocal<Integer> tl = ThreadLocal.withInitial(() -> 5); System.out.println(tl.get()); tl.set(7); System.out.println(tl.get()); tl.remove(); System.out.println(tl.get());", "false\ntrue\n5\n7\n5"),
+    ];
+    let mut combined = String::new();
+    for (tag, body, expect) in cases {
+        let ours = prep(body);
+        let real = real_of(&ours);
+        let p = l.lower_ssa(&ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let interp_lines: Vec<String> = interp.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+        let dir = tmpdir("jamo_conc");
+        let jf = format!("{dir}/P.java");
+        std::fs::write(&jf, &real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(interp_lines, theirs, "jamo {tag}: interpreter output != javac+java\nours: {ours}\nreal: {real}");
+        assert_eq!(interp_lines.join("\n"), *expect, "jamo {tag}: expected snapshot");
+        let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm)
+            .unwrap_or_else(|e| panic!("jamo {tag}: jvm compile: {e}"));
+        let asm_s = String::from_utf8_lossy(&asm).to_string();
+        let jdir = format!("{dir}/j");
+        std::fs::create_dir_all(&jdir).unwrap();
+        std::fs::write(format!("{jdir}/EasyProgram.j"), &asm).unwrap();
+        let jc = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&jdir).output().unwrap();
+        assert!(jc.status.success(), "jamo {tag}: jasmin failed: {}", String::from_utf8_lossy(&jc.stderr));
+        let jo = std::process::Command::new("java").arg("-cp").arg(&jdir).arg("EasyProgram").output().unwrap();
+        assert!(jo.status.success(), "jamo {tag}: java EasyProgram failed: {}", String::from_utf8_lossy(&jo.stderr));
+        let jvm_out = norm(&String::from_utf8_lossy(&jo.stdout));
+        assert_eq!(jvm_out, theirs, "jamo {tag}: JVM output != javac+java\nours: {ours}\nreal: {real}");
+        combined.push_str(&asm_s);
+    }
+    for expect in [
+        "java/util/concurrent/atomic/AtomicInteger/incrementAndGet",
+        "java/util/concurrent/atomic/AtomicReference/compareAndSet",
+        "java/util/concurrent/CountDownLatch/countDown",
+        "java/util/concurrent/ConcurrentHashMap/put",
+        "java/util/concurrent/CopyOnWriteArrayList/add",
+        "java/util/concurrent/CopyOnWriteArraySet/add",
+        "java/util/concurrent/locks/ReentrantLock/lock",
+        "java/util/concurrent/Semaphore/acquire",
+        "java/lang/ThreadLocal/withInitial",
+    ] {
+        assert!(combined.contains(expect), "jamo concurrent: emitted bytecode lacks real JDK reference `{expect}`");
     }
 }

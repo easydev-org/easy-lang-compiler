@@ -341,6 +341,20 @@ pub enum HostObj {
     JdkOptional(Option<SVal>),
     /// A JDK `OptionalInt`/`OptionalLong` produced by `IntStream.max`/`min`.
     JdkOptionalInt(Option<SVal>),
+    /// `java.util.concurrent.atomic.*` value: kind ("int"/"long"/"bool"/"ref") + current value.
+    JdkAtomic(String, SVal),
+    /// `java.util.concurrent.CountDownLatch` remaining count.
+    JdkLatch(i64),
+    /// `java.util.concurrent.ConcurrentHashMap` entries.
+    JdkMap(Vec<(SVal, SVal)>),
+    /// `java.util.concurrent.locks.ReentrantLock` (locked, hold count).
+    JdkLock(bool, i64),
+    /// `java.util.concurrent.Semaphore` available permits.
+    JdkSemaphore(i64),
+    /// `java.lang.ThreadLocal`: cached value + initial-value closure (None = unset).
+    JdkThreadLocal(Option<SVal>, SVal),
+    /// `java.util.concurrent.TimeUnit` constant (name).
+    JdkTimeUnit(String),
 }
 
 /// A `java.time` / `java.nio.file` host value (see [`crate::javatimelib`]).
@@ -448,6 +462,16 @@ impl Interp {
             Some(HostObj::JdkOptional(opt)) => Some(match opt { Some(x) => alloc::format!("Optional[{}]", self.val_to_string(x)), None => String::from("Optional.empty") }),
             Some(HostObj::JdkOptionalInt(opt)) => Some(match opt { Some(x) => alloc::format!("OptionalInt[{}]", self.val_to_string(x)), None => String::from("OptionalInt.empty") }),
             Some(HostObj::JdkCollector(k, sep)) => Some(alloc::format!("Collector[{}{}]", k, sep)),
+            Some(HostObj::JdkAtomic(kind, v)) => Some(match kind.as_str() {
+                "bool" => match v { SVal::Bool(true) | SVal::Int(1) => String::from("true"), _ => String::from("false") },
+                _ => self.val_to_string(&self.host_value(v)),
+            }),
+            Some(HostObj::JdkMap(kv)) => {
+                let parts: Vec<String> = kv.iter().map(|(k, v)| alloc::format!("{}={}", self.val_to_string(&self.host_value(k)), self.val_to_string(&self.host_value(v)))).collect();
+                Some(alloc::format!("{{{}}}", parts.join(", ")))
+            }
+            Some(HostObj::JdkThreadLocal(Some(v), _)) => Some(self.val_to_string(&self.host_value(v))),
+            Some(HostObj::JdkTimeUnit(n)) => Some(n.clone()),
             _ => None,
         }
     }
@@ -492,8 +516,17 @@ impl Interp {
         let rest = name.strip_prefix("ext/jvm/").unwrap_or(name);
         if let Some(lp) = rest.find('(') {
             let f = &rest[..lp];
-            if matches!(f, "unbox" | "box-str" | "box-int" | "unbox-str" | "list-from-obj" | "box" | "null-obj" | "list-to-str" | "map-to-str" | "stream-list" | "stream-adapter" | "obj-to-str" | "stream-intof" | "stream-range") {
+            if matches!(f, "unbox" | "box-str" | "box-int" | "unbox-str" | "list-from-obj" | "box" | "null-obj" | "list-to-str" | "map-to-str" | "stream-list" | "stream-adapter" | "obj-to-str" | "stream-intof" | "stream-range"
+                | "list-new" | "int-array-of" | "field-get" | "field-set" | "map-put" | "map-compute"
+                | "list-get" | "list-set" | "list-remove-obj" | "list-remove-idx" | "list-add-idx") {
                 return (f.to_string(), String::new(), rest.to_string());
+            }
+        }
+        if let Some(body) = rest.strip_prefix("static-field/") {
+            if let Some((head, desc)) = body.split_once('|') {
+                if let Some(sl) = head.rfind('/') {
+                    return (String::from("static-field"), head[..sl].to_string(), alloc::format!("{}|{}", &head[sl + 1..], desc));
+                }
             }
         }
         let (form, rest2) = match rest.split_once('/') {
@@ -526,6 +559,8 @@ impl Interp {
             match self.host_objs.get(idx) {
                 Some(HostObj::IntBox(x)) => return SVal::Int(*x),
                 Some(HostObj::StrBuilder(s)) => return SVal::Str(s.clone()),
+                Some(HostObj::JdkAtomic(_, x)) => return self.host_value(x),
+                Some(HostObj::JdkThreadLocal(Some(x), _)) => return self.host_value(x),
                 _ => {}
             }
         }
@@ -951,6 +986,14 @@ impl Interp {
         Ok(out)
     }
 
+    fn coerce_atomic(kind: &str, v: SVal) -> SVal {
+        match kind {
+            "bool" => SVal::Bool(match v { SVal::Bool(b) => b, SVal::Int(i) => i != 0, _ => false }),
+            "ref" => v,
+            _ => SVal::Int(match v { SVal::Int(i) => i, SVal::Bool(b) => if b { 1 } else { 0 }, _ => 0 }),
+        }
+    }
+
     /// Resolve a host handle to an item list for stream/list operations.
     fn host_list_items(&self, v: &SVal) -> Vec<SVal> {
         if let Some(idx) = Self::host_idx(v) {
@@ -1000,6 +1043,83 @@ impl Interp {
             let clo = vals.first().cloned().unwrap_or(SVal::Unit);
             return Ok(self.host_new(HostObj::JdkFn(clo)));
         }
+        if form == "list-new" {
+            return Ok(self.host_new(HostObj::JdkList(Vec::new())));
+        }
+        if form == "field-get" || form == "field-set" {
+            let recv = vals.first().cloned().unwrap_or(SVal::Unit);
+            if let Some(idx) = Self::host_idx(&recv) {
+                if let Some(HostObj::JdkAtomic(kind, cur)) = self.host_objs.get(idx).cloned() {
+                    if form == "field-get" { return Ok(self.host_value(&cur)); }
+                    let v = vals.get(1).cloned().unwrap_or(SVal::Unit);
+                    let nv = Self::coerce_atomic(&kind, v);
+                    self.host_objs[idx] = HostObj::JdkAtomic(kind, nv);
+                    return Ok(SVal::Unit);
+                }
+            }
+            return Ok(SVal::Unit);
+        }
+        if form == "static-field" {
+            let fname = member.split('|').next().unwrap_or("").to_string();
+            if short_owner == "TimeUnit" {
+                return Ok(self.host_new(HostObj::JdkTimeUnit(fname)));
+            }
+            return Ok(SVal::Int(0));
+        }
+        if form == "map-put" {
+            let map = vals.first().cloned().unwrap_or(SVal::Unit);
+            let k = vals.get(1).map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+            let v = vals.get(2).map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+            if let Some(idx) = Self::host_idx(&map) {
+                let mut d = match self.host_objs.get(idx) { Some(HostObj::JdkMap(d)) => d.clone(), _ => Vec::new() };
+                let old = d.iter().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal).map(|(_, vv)| vv.clone());
+                if let Some(slot) = d.iter_mut().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal) { slot.1 = v; }
+                else { d.push((k, v)); }
+                self.host_objs[idx] = HostObj::JdkMap(d);
+                return Ok(old.unwrap_or(SVal::Unit));
+            }
+            return Ok(SVal::Unit);
+        }
+        if form == "map-compute" {
+            let map = vals.first().cloned().unwrap_or(SVal::Unit);
+            let k = vals.get(1).map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+            let fnv = vals.get(2).cloned().unwrap_or(SVal::Unit);
+            if let Some(idx) = Self::host_idx(&map) {
+                let d = match self.host_objs.get(idx) { Some(HostObj::JdkMap(d)) => d.clone(), _ => Vec::new() };
+                let existing = d.iter().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal).map(|(_, v)| v.clone());
+                if let Some(v) = existing {
+                    self.host_objs[idx] = HostObj::JdkMap(d);
+                    return Ok(self.host_value(&v));
+                }
+                let clo = if let Some(fi) = Self::host_idx(&fnv) {
+                    match self.host_objs.get(fi) { Some(HostObj::JdkFn(c)) => c.clone(), _ => fnv.clone() }
+                } else { fnv.clone() };
+                let rv = self.jvm_call_closure(prog, &clo, &[k.clone()])?;
+                let nv = self.host_value(&rv);
+                let mut d2 = d;
+                d2.push((k, nv.clone()));
+                self.host_objs[idx] = HostObj::JdkMap(d2);
+                return Ok(nv);
+            }
+            return Ok(SVal::Unit);
+        }
+        if form == "list-get" || form == "list-set" || form == "list-remove-obj" || form == "list-remove-idx" || form == "list-add-idx" {
+            let recv = vals.first().cloned().unwrap_or(SVal::Unit);
+            if let Some(idx) = Self::host_idx(&recv) {
+                if let Some(HostObj::JdkList(mut items)) = self.host_objs.get(idx).cloned() {
+                    let res = match form.as_str() {
+                        "list-get" => { let i = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize; self.host_value(&items.get(i).cloned().unwrap_or(SVal::Unit)) }
+                        "list-set" => { let i = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize; let nv = vals.get(2).map(|v| self.host_value(v)).unwrap_or(SVal::Unit); let old = items.get(i).cloned().unwrap_or(SVal::Unit); if i < items.len() { items[i] = nv; } self.host_value(&old) }
+                        "list-remove-obj" => { let x = vals.get(1).map(|v| self.host_value(v)).unwrap_or(SVal::Unit); let pos = items.iter().position(|y| crate::cmp_vals(y, &x) == core::cmp::Ordering::Equal); if let Some(p) = pos { items.remove(p); } SVal::Bool(pos.is_some()) }
+                        "list-remove-idx" => { let i = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize; let old = if i < items.len() { items.remove(i) } else { SVal::Unit }; self.host_value(&old) }
+                        _ => { let i = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize; let nv = vals.get(2).map(|v| self.host_value(v)).unwrap_or(SVal::Unit); if i <= items.len() { items.insert(i, nv); } SVal::Unit }
+                    };
+                    self.host_objs[idx] = HostObj::JdkList(items);
+                    return Ok(res);
+                }
+            }
+            return Ok(SVal::Unit);
+        }
         if form == "obj-to-str" {
             let v = vals.first().cloned().unwrap_or(SVal::Unit);
             return Ok(SVal::Str(self.host_obj_string(&v).unwrap_or_else(|| self.val_to_string(&v))));
@@ -1039,6 +1159,13 @@ impl Interp {
                     return Ok(self.host_new(HostObj::JdkStream(xs)));
                 }
                 ("Comparator", "reverseOrder") | ("Collections", "reverseOrder") => return Ok(self.host_new(HostObj::JdkCollector(String::from("reverseOrder"), String::new()))),
+                ("ThreadLocal", "withInitial") => {
+                    let clo = vals.first().cloned().unwrap_or(SVal::Unit);
+                    let init = if let Some(fi) = Self::host_idx(&clo) {
+                        match self.host_objs.get(fi) { Some(HostObj::JdkFn(c)) => c.clone(), _ => clo.clone() }
+                    } else { clo.clone() };
+                    return Ok(self.host_new(HostObj::JdkThreadLocal(None, init)));
+                }
                 ("Comparator", "naturalOrder") => return Ok(self.host_new(HostObj::JdkCollector(String::from("naturalOrder"), String::new()))),
                 _ => {}
             }
@@ -1053,6 +1180,17 @@ impl Interp {
         }
         if form == "obj-method" || form == "iface-method" || form == "static" {
             let m = match member.find('(') { Some(p) => member[..p].to_string(), None => member.clone() };
+            if short_owner == "Object" && m == "toString" {
+                let v = vals.first().cloned().unwrap_or(SVal::Unit);
+                let is_jdk_host = Self::host_idx(&v).map(|idx| matches!(self.host_objs.get(idx),
+                    Some(HostObj::JdkList(_)) | Some(HostObj::JdkStream(_)) | Some(HostObj::JdkMap(_)) | Some(HostObj::JdkAtomic(..))
+                    | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkCollector(..))
+                    | Some(HostObj::JdkThreadLocal(..)) | Some(HostObj::JdkTimeUnit(_)))).unwrap_or(false);
+                if is_jdk_host {
+                    return Ok(SVal::Str(self.host_obj_string(&v).unwrap_or_else(|| self.val_to_string(&v))));
+                }
+                return self.jvm_extern(name, vals);
+            }
             if short_owner == "Stream" || short_owner == "IntStream" || short_owner == "BaseStream" {
                 let recv = vals.first().cloned().unwrap_or(SVal::Unit);
                 let args = &vals[1..];
@@ -1207,6 +1345,56 @@ impl Interp {
                 }
                 if is_jdk_opt && m == "isPresent" { return Ok(SVal::Bool(!self.host_list_items(&recv).is_empty())); }
             }
+            if matches!(short_owner.as_str(), "CopyOnWriteArrayList" | "CopyOnWriteArraySet" | "ConcurrentLinkedQueue" | "LinkedBlockingQueue" | "ArrayBlockingQueue" | "ConcurrentLinkedDeque") {
+                let recv = vals.first().cloned().unwrap_or(SVal::Unit);
+                let args = &vals[1..];
+                if let Some(idx) = Self::host_idx(&recv) {
+                    if let Some(HostObj::JdkList(mut items)) = self.host_objs.get(idx).cloned() {
+                        let is_set = short_owner == "CopyOnWriteArraySet";
+                        let is_q = matches!(short_owner.as_str(), "ConcurrentLinkedQueue" | "LinkedBlockingQueue" | "ArrayBlockingQueue" | "ConcurrentLinkedDeque");
+                        let res = match m.as_str() {
+                            "add" | "offer" | "put" => {
+                                let v = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                                if is_set && items.iter().any(|y| crate::cmp_vals(y, &v) == core::cmp::Ordering::Equal) {
+                                    if is_q { SVal::Bool(false) } else { SVal::Bool(false) }
+                                } else {
+                                    items.push(v);
+                                    if is_q { SVal::Bool(true) } else { SVal::Unit }
+                                }
+                            }
+                            "get" => { let i = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize; self.host_value(&items.get(i).cloned().unwrap_or(SVal::Unit)) }
+                            "set" => { let i = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize; let nv = args.get(1).map(|v| self.host_value(v)).unwrap_or(SVal::Unit); let old = items.get(i).cloned().unwrap_or(SVal::Unit); if i < items.len() { items[i] = nv; } self.host_value(&old) }
+                            "remove" => {
+                                if args.len() == 1 {
+                                    let a0 = args.first().cloned().unwrap_or(SVal::Unit);
+                                    let is_int_idx = matches!(a0, SVal::Int(_));
+                                    if is_int_idx {
+                                        let i = a0.as_int().unwrap_or(0).max(0) as usize;
+                                        let old = if i < items.len() { items.remove(i) } else { SVal::Unit };
+                                        self.host_value(&old)
+                                    } else {
+                                        let x = self.host_value(&a0);
+                                        let pos = items.iter().position(|y| crate::cmp_vals(y, &x) == core::cmp::Ordering::Equal);
+                                        if let Some(p) = pos { items.remove(p); }
+                                        SVal::Bool(pos.is_some())
+                                    }
+                                } else { SVal::Unit }
+                            }
+                            "size" => SVal::Int(items.len() as i64),
+                            "isEmpty" => SVal::Bool(items.is_empty()),
+                            "contains" => { let x = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit); SVal::Bool(items.iter().any(|y| crate::cmp_vals(y, &x) == core::cmp::Ordering::Equal)) }
+                            "clear" => { items.clear(); SVal::Unit }
+                            "peek" => self.host_value(&items.first().cloned().unwrap_or(SVal::Unit)),
+                            "poll" => { let v = if items.is_empty() { SVal::Unit } else { items.remove(0) }; self.host_value(&v) }
+                            "take" => { let v = if items.is_empty() { SVal::Unit } else { items.remove(0) }; self.host_value(&v) }
+                            "toString" => { let parts: Vec<String> = items.iter().map(|x| self.val_to_string(x)).collect(); SVal::Str(alloc::format!("[{}]", parts.join(", "))) }
+                            _ => SVal::Unit,
+                        };
+                        self.host_objs[idx] = HostObj::JdkList(items);
+                        return Ok(res);
+                    }
+                }
+            }
             if short_owner == "List" || short_owner == "Collection" || short_owner == "Set" || short_owner == "JdkList" || short_owner == "ArrayList" || short_owner == "LinkedList" || short_owner == "HashSet" {
                 let recv = vals.first().cloned().unwrap_or(SVal::Unit);
                 let is_jdk_items = Self::host_idx(&recv).map(|idx| matches!(self.host_objs.get(idx), Some(HostObj::JdkList(_)) | Some(HostObj::JdkStream(_)))).unwrap_or(false);
@@ -1313,6 +1501,34 @@ impl Interp {
                         let v = match vals.first() { Some(v) => v.as_int().unwrap_or(0), None => 0 };
                         Ok(self.host_new(HostObj::IntBox(v)))
                     }
+                    "AtomicInteger" => {
+                        let v = vals.first().map(|v| self.host_value(v)).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                        Ok(self.host_new(HostObj::JdkAtomic(String::from("int"), SVal::Int(v))))
+                    }
+                    "AtomicLong" => {
+                        let v = vals.first().map(|v| self.host_value(v)).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                        Ok(self.host_new(HostObj::JdkAtomic(String::from("long"), SVal::Int(v))))
+                    }
+                    "AtomicBoolean" => {
+                        let v = vals.first().map(|v| self.host_value(v)).map(|v| match v { SVal::Bool(b) => b, SVal::Int(i) => i != 0, _ => false }).unwrap_or(false);
+                        Ok(self.host_new(HostObj::JdkAtomic(String::from("bool"), SVal::Bool(v))))
+                    }
+                    "AtomicReference" => {
+                        let v = vals.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                        Ok(self.host_new(HostObj::JdkAtomic(String::from("ref"), v)))
+                    }
+                    "CountDownLatch" => {
+                        let n = vals.first().map(|v| self.host_value(v)).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                        Ok(self.host_new(HostObj::JdkLatch(n)))
+                    }
+                    "ConcurrentHashMap" => Ok(self.host_new(HostObj::JdkMap(Vec::new()))),
+                    "CopyOnWriteArrayList" | "CopyOnWriteArraySet" | "ConcurrentLinkedQueue" | "LinkedBlockingQueue" | "ConcurrentLinkedDeque" | "ArrayBlockingQueue" => Ok(self.host_new(HostObj::JdkList(Vec::new()))),
+                    "ReentrantLock" => Ok(self.host_new(HostObj::JdkLock(false, 0))),
+                    "Semaphore" => {
+                        let n = vals.first().map(|v| self.host_value(v)).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                        Ok(self.host_new(HostObj::JdkSemaphore(n)))
+                    }
+                    "ThreadLocal" => Ok(self.host_new(HostObj::JdkThreadLocal(None, SVal::Unit))),
                     _ => Ok(self.host_new(HostObj::Other(owner.clone()))),
                 }
             }
@@ -1615,7 +1831,156 @@ impl Interp {
                         _ => SVal::Int(i),
                     }),
                     Some(HostObj::Time(t)) => self.time_obj_method(idx, t, mname.as_str(), args),
-                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) => Ok(SVal::Unit),
+                    Some(HostObj::JdkAtomic(kind, cur)) => {
+                        let ia = |i: usize| args.get(i).map(|v| self.host_value(v)).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                        let to_cur = |v: SVal| Self::coerce_atomic(kind.as_str(), v);
+                        let val_word = |this: &Self, v: &SVal| -> i64 { this.host_value(v).as_int().unwrap_or(0) };
+                        match mname.as_str() {
+                            "get" => Ok(self.host_value(&cur)),
+                            "set" => {
+                                let v = args.first().cloned().unwrap_or(SVal::Unit);
+                                let nv = to_cur(v);
+                                self.host_objs[idx] = HostObj::JdkAtomic(kind, nv);
+                                Ok(SVal::Unit)
+                            }
+                            "getAndSet" => {
+                                let v = args.first().cloned().unwrap_or(SVal::Unit);
+                                let old = cur.clone();
+                                let nv = to_cur(v);
+                                self.host_objs[idx] = HostObj::JdkAtomic(kind, nv);
+                                Ok(self.host_value(&old))
+                            }
+                            "incrementAndGet" | "getAndIncrement" | "decrementAndGet" | "getAndDecrement" | "addAndGet" | "getAndAdd" => {
+                                let delta = match mname.as_str() {
+                                    "incrementAndGet" | "getAndIncrement" => 1,
+                                    "decrementAndGet" | "getAndDecrement" => -1,
+                                    "addAndGet" | "getAndAdd" => ia(0),
+                                    _ => 0,
+                                };
+                                let old_n = val_word(self, &cur);
+                                let new_n = old_n + delta;
+                                self.host_objs[idx] = HostObj::JdkAtomic(kind.clone(), Self::coerce_atomic(&kind, SVal::Int(new_n)));
+                                let ret = if mname.starts_with("getAnd") { old_n } else { new_n };
+                                Ok(Self::coerce_atomic(&kind, SVal::Int(ret)))
+                            }
+                            "compareAndSet" | "weakCompareAndSet" => {
+                                let exp = args.first().cloned().unwrap_or(SVal::Unit);
+                                let upd = args.get(1).cloned().unwrap_or(SVal::Unit);
+                                let eq = crate::cmp_vals(&self.host_value(&cur), &self.host_value(&exp)) == core::cmp::Ordering::Equal;
+                                if eq { self.host_objs[idx] = HostObj::JdkAtomic(kind.clone(), to_cur(upd)); }
+                                Ok(SVal::Bool(eq))
+                            }
+                            "getAndUpdate" | "updateAndGet" => {
+                                let f = args.first().cloned().unwrap_or(SVal::Unit);
+                                let clo = if let Some(fi) = Self::host_idx(&f) {
+                                    match self.host_objs.get(fi) { Some(HostObj::JdkFn(c)) => c.clone(), _ => f.clone() }
+                                } else { f.clone() };
+                                let old = self.host_value(&cur);
+                                let nv = if let Some(prog) = self.cur_prog { unsafe { self.jvm_call_closure(&*prog, &clo, &[old.clone()])? } } else { old.clone() };
+                                self.host_objs[idx] = HostObj::JdkAtomic(kind.clone(), to_cur(nv.clone()));
+                                Ok(if mname == "getAndUpdate" { old } else { self.host_value(&nv) })
+                            }
+                            _ => Ok(self.host_value(&cur)),
+                        }
+                    }
+                    Some(HostObj::JdkLatch(n)) => match mname.as_str() {
+                        "countDown" => { if n > 0 { self.host_objs[idx] = HostObj::JdkLatch(n - 1); } Ok(SVal::Unit) }
+                        "getCount" => Ok(SVal::Int(n)),
+                        "await" => {
+                            let timed = args.len() >= 2;
+                            Ok(SVal::Bool(if timed { n == 0 } else { true }))
+                        }
+                        _ => Ok(SVal::Int(n)),
+                    },
+                    Some(HostObj::JdkMap(d)) => {
+                        let key = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                        match mname.as_str() {
+                            "put" => {
+                                let v = args.get(1).map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                                let mut dd = d;
+                                let old = dd.iter().find(|(kk, _)| crate::cmp_vals(kk, &key) == core::cmp::Ordering::Equal).map(|(_, vv)| vv.clone());
+                                if let Some(slot) = dd.iter_mut().find(|(kk, _)| crate::cmp_vals(kk, &key) == core::cmp::Ordering::Equal) { slot.1 = v; }
+                                else { dd.push((key, v)); }
+                                self.host_objs[idx] = HostObj::JdkMap(dd);
+                                Ok(old.map(|x| self.host_value(&x)).unwrap_or(SVal::Unit))
+                            }
+                            "get" => Ok(d.iter().find(|(kk, _)| crate::cmp_vals(kk, &key) == core::cmp::Ordering::Equal).map(|(_, vv)| self.host_value(vv)).unwrap_or(SVal::Unit)),
+                            "getOrDefault" => {
+                                let dflt = args.get(1).map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                                Ok(d.iter().find(|(kk, _)| crate::cmp_vals(kk, &key) == core::cmp::Ordering::Equal).map(|(_, vv)| self.host_value(vv)).unwrap_or(dflt))
+                            }
+                            "putIfAbsent" => {
+                                let v = args.get(1).map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                                let mut dd = d;
+                                if let Some((_, old)) = dd.iter().find(|(kk, _)| crate::cmp_vals(kk, &key) == core::cmp::Ordering::Equal) { let r = old.clone(); self.host_objs[idx] = HostObj::JdkMap(dd); return Ok(self.host_value(&r)); }
+                                dd.push((key, v));
+                                self.host_objs[idx] = HostObj::JdkMap(dd);
+                                Ok(SVal::Unit)
+                            }
+                            "containsKey" => Ok(SVal::Bool(d.iter().any(|(kk, _)| crate::cmp_vals(kk, &key) == core::cmp::Ordering::Equal))),
+                            "containsValue" => { let v = args.first().map(|x| self.host_value(x)).unwrap_or(SVal::Unit); Ok(SVal::Bool(d.iter().any(|(_, vv)| crate::cmp_vals(vv, &v) == core::cmp::Ordering::Equal))) }
+                            "remove" => {
+                                let mut dd = d;
+                                let pos = dd.iter().position(|(kk, _)| crate::cmp_vals(kk, &key) == core::cmp::Ordering::Equal);
+                                let old = pos.map(|p| dd.remove(p).1);
+                                self.host_objs[idx] = HostObj::JdkMap(dd);
+                                Ok(old.map(|x| self.host_value(&x)).unwrap_or(SVal::Unit))
+                            }
+                            "size" => Ok(SVal::Int(d.len() as i64)),
+                            "isEmpty" => Ok(SVal::Bool(d.is_empty())),
+                            "clear" => { self.host_objs[idx] = HostObj::JdkMap(Vec::new()); Ok(SVal::Unit) }
+                            "keySet" => { let ks: Vec<SVal> = d.iter().map(|(k, _)| self.host_value(k)).collect(); self.cells.push(SVal::List(ks)); Ok(SVal::Cell(self.cells.len() - 1)) }
+                            "values" => { let vs: Vec<SVal> = d.iter().map(|(_, v)| self.host_value(v)).collect(); self.cells.push(SVal::List(vs)); Ok(SVal::Cell(self.cells.len() - 1)) }
+                            "toString" => { let parts: Vec<String> = d.iter().map(|(k, v)| alloc::format!("{}={}", self.val_to_string(&self.host_value(k)), self.val_to_string(&self.host_value(v)))).collect(); Ok(SVal::Str(alloc::format!("{{{}}}", parts.join(", ")))) }
+                            _ => Ok(SVal::Unit),
+                        }
+                    }
+                    Some(HostObj::JdkLock(locked, holds)) => match mname.as_str() {
+                        "lock" | "lockInterruptibly" => { self.host_objs[idx] = HostObj::JdkLock(true, holds + 1); Ok(SVal::Unit) }
+                        "unlock" => { let nh = (holds - 1).max(0); self.host_objs[idx] = HostObj::JdkLock(nh > 0, nh); Ok(SVal::Unit) }
+                        "tryLock" => { if !locked { self.host_objs[idx] = HostObj::JdkLock(true, holds + 1); Ok(SVal::Bool(true)) } else { Ok(SVal::Bool(false)) } }
+                        "isLocked" => Ok(SVal::Bool(locked)),
+                        "isHeldByCurrentThread" => Ok(SVal::Bool(holds > 0)),
+                        "getHoldCount" => Ok(SVal::Int(holds)),
+                        _ => Ok(SVal::Unit),
+                    },
+                    Some(HostObj::JdkSemaphore(permits)) => match mname.as_str() {
+                        "acquire" | "acquireUninterruptibly" => {
+                            let n = args.first().and_then(|v| v.as_int().ok()).unwrap_or(1);
+                            self.host_objs[idx] = HostObj::JdkSemaphore(permits - n);
+                            Ok(SVal::Unit)
+                        }
+                        "tryAcquire" => {
+                            let n = args.first().and_then(|v| v.as_int().ok()).unwrap_or(1);
+                            if permits >= n { self.host_objs[idx] = HostObj::JdkSemaphore(permits - n); Ok(SVal::Bool(true)) } else { Ok(SVal::Bool(false)) }
+                        }
+                        "release" => {
+                            let n = args.first().and_then(|v| v.as_int().ok()).unwrap_or(1);
+                            self.host_objs[idx] = HostObj::JdkSemaphore(permits + n);
+                            Ok(SVal::Unit)
+                        }
+                        "availablePermits" => Ok(SVal::Int(permits)),
+                        _ => Ok(SVal::Int(permits)),
+                    },
+                    Some(HostObj::JdkThreadLocal(cur, init)) => match mname.as_str() {
+                        "get" => {
+                            if let Some(v) = cur { return Ok(self.host_value(&v)); }
+                            let clo = init.clone();
+                            let v = if let Some(prog) = self.cur_prog {
+                                if matches!(&clo, SVal::Unit | SVal::Int(0)) { SVal::Unit } else { unsafe { self.jvm_call_closure(&*prog, &clo, &[])? } }
+                            } else { SVal::Unit };
+                            self.host_objs[idx] = HostObj::JdkThreadLocal(Some(v.clone()), init);
+                            Ok(self.host_value(&v))
+                        }
+                        "set" => {
+                            let v = args.first().cloned().unwrap_or(SVal::Unit);
+                            self.host_objs[idx] = HostObj::JdkThreadLocal(Some(v), init);
+                            Ok(SVal::Unit)
+                        }
+                        "remove" => { self.host_objs[idx] = HostObj::JdkThreadLocal(None, init); Ok(SVal::Unit) }
+                        _ => Ok(self.host_value(&cur.unwrap_or(SVal::Unit))),
+                    },
+                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) => Ok(SVal::Unit),
                     Some(HostObj::Other(_)) | None => Ok(SVal::Int(0)),
                 }
             }
@@ -2694,6 +3059,10 @@ impl Interp {
                     let mut vals = Vec::with_capacity(args.len());
                     for a in args { vals.push(self.get(regs, *a)?.clone()); }
                     let is_stream = name.starts_with("ext/jvm/stream-") || name.starts_with("ext/jvm/obj-to-str")
+                        || name.starts_with("ext/jvm/map-") || name.starts_with("ext/jvm/list-") || name.starts_with("ext/jvm/field-")
+                        || name.starts_with("ext/jvm/static-field/") || name.starts_with("ext/jvm/int-array-of")
+                        || name.contains("/ThreadLocal/") || name.contains("/CopyOnWrite") || name.contains("/ConcurrentLinked")
+                        || name.contains("/LinkedBlockingQueue/") || name.contains("/ArrayBlockingQueue/")
                         || name.contains("/stream/") || name.contains("/Stream/") || name.contains("/IntStream/")
                         || name.contains("/Collectors/") || name.contains("/Comparator/") || name.contains("/Collections/")
                         || name.contains("/Object/toString") || name.contains("/Object/equals")

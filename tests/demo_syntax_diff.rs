@@ -2765,3 +2765,53 @@ fn jamo_jdk_stdlib_collections_vs_javac() {
         assert!(combined.contains(expect), "jamo JDK stdlib: emitted bytecode lacks real JDK reference `{expect}`");
     }
 }
+
+
+/// Erlang preemptive scheduling (BEAM reduction counting): a CPU-bound process that never calls
+/// `timer:sleep`/`receive` is still preempted after a bounded number of reductions, so a peer
+/// process spawned later runs and delivers its message first; long recursion/loops resume with
+/// state intact; ping-pong between two processes completes under preemption. Compared line-by-line
+/// with real `erlc` + `erl` (which preempts on the same fairness contract).
+#[test]
+fn erlang_preemptive_scheduling_fairness_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let erl = have("erlc") && have("erl");
+    let cases: &[(&str, &str, &str)] = &[
+        // A CPU hog spawned before a peer: the peer's message must arrive first (fair preemption).
+        ("cpu-hog-preempt",
+         "-module(d).\n-export([main/0]).\nhog(0, P) -> P ! a_done;\nhog(N, P) -> hog(N - 1, P).\nmain() -> P = self(), spawn(fun() -> hog(500000, P) end), spawn(fun() -> P ! b_done end), receive X -> io:format(\"~p~n\", [X]) end, receive Y -> io:format(\"~p~n\", [Y]) end.",
+         "b_done\na_done"),
+        // Preemption resumes deep recursion with its accumulator intact.
+        ("recursion-state-preserved",
+         "-module(d).\n-export([main/0]).\nsum(0, A) -> A;\nsum(N, A) -> sum(N - 1, A + N).\nmain() -> P = self(), spawn(fun() -> P ! {sum, sum(20000, 0)} end), spawn(fun() -> P ! peer end), receive peer -> io:format(\"~p~n\", [peer]) end, receive {sum, S} -> io:format(\"~p~n\", [S]) end.",
+         "peer\n200010000"),
+        // Two CPU-bound workers interleaved by the preemptive scheduler both finish correctly.
+        ("two-cpu-workers",
+         "-module(d).\n-export([main/0]).\nwork(Id, 0, P, S) -> P ! {done, Id, S};\nwork(Id, N, P, S) -> work(Id, N - 1, P, S + N).\nmain() -> P = self(), spawn(fun() -> work(1, 30000, P, 0) end), spawn(fun() -> work(2, 20000, P, 0) end), receive {done, Id1, A} -> receive {done, Id2, B} -> io:format(\"~p~n\", [A + B]) end end.",
+         "650025000"),
+        // Ping-pong round trips between two processes under preemption.
+        ("ping-pong",
+         "-module(d).\n-export([main/0]).\nping(0, _Pong, P) -> P ! done;\nping(N, Pong, P) -> Pong ! {ping, self()}, receive pong -> ping(N - 1, Pong, P) end.\npong() -> receive {ping, From} -> From ! pong, pong() end.\nmain() -> P = self(), Pong = spawn(fun() -> pong() end), spawn(fun() -> ping(1000, Pong, P) end), receive done -> io:format(\"~p~n\", [done]) end.",
+         "done"),
+        // Selective receive keeps the running process alive while a hog is preempted.
+        ("selective-receive-under-load",
+         "-module(d).\n-export([main/0]).\nhog(0, P) -> P ! {done, 777};\nhog(N, P) -> hog(N - 1, P).\nmain() -> P = self(), spawn(fun() -> hog(100000, P) end), spawn(fun() -> P ! skip end), receive {done, V} -> io:format(\"~p~n\", [V]) end, receive skip -> io:format(\"~p~n\", [skip]) end.",
+         "777\nskip"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "eramo {tag}: interpreter");
+        if erl {
+            let dir = tmpdir("erlpreempt");
+            let real = format!("-module(m).\n-export([main/0]).\n{}", ours.replace("-module(d).\n-export([main/0]).\n", ""));
+            let f = format!("{dir}/m.erl");
+            std::fs::write(&f, &real).unwrap();
+            let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+            assert!(c.status.success(), "erlc failed for {tag}: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "eramo {tag}: our output != erlc+erl");
+        }
+    }
+}

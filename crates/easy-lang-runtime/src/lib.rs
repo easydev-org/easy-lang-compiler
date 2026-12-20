@@ -362,6 +362,9 @@ struct Task {
     /// How a finished process ended: 1 = normal (return or reason `normal`/`shutdown`),
     /// 2 = abnormal (killed with another reason). 0 while still running.
     exit_kind: i64,
+    /// Preemption counter (BEAM-style reductions): decremented at safe points in the process
+    /// stepper; when it reaches zero the process yields to the scheduler and is recharged.
+    reductions: i64,
 }
 
 impl Interp {
@@ -1413,7 +1416,7 @@ impl Interp {
             let a = args.get(i).cloned().unwrap_or(SVal::Int(0));
             self.set(&mut regs, *p, a)?;
         }
-        self.tasks.push(Task { func: fidx, regs, cur: 0, pc: 0, started: false, done: false, yielded: None, result: SVal::Unit, is_proc: false, mailbox: Vec::new(), frames: Vec::new(), blocked: false, exit_kind: 0 });
+        self.tasks.push(Task { func: fidx, regs, cur: 0, pc: 0, started: false, done: false, yielded: None, result: SVal::Unit, is_proc: false, mailbox: Vec::new(), frames: Vec::new(), blocked: false, exit_kind: 0, reductions: 2000 });
         Ok(self.tasks.len() - 1)
     }
 
@@ -1427,7 +1430,7 @@ impl Interp {
             let a = args.get(i).cloned().unwrap_or(SVal::Int(0));
             self.set(&mut regs, *p, a)?;
         }
-        self.tasks.push(Task { func: fidx, regs, cur: 0, pc: 0, started: false, done: false, yielded: None, result: SVal::Unit, is_proc: true, mailbox: Vec::new(), frames: Vec::new(), blocked: false, exit_kind: 0 });
+        self.tasks.push(Task { func: fidx, regs, cur: 0, pc: 0, started: false, done: false, yielded: None, result: SVal::Unit, is_proc: true, mailbox: Vec::new(), frames: Vec::new(), blocked: false, exit_kind: 0, reductions: 2000 });
         Ok(self.tasks.len() - 1)
     }
 
@@ -1459,7 +1462,10 @@ impl Interp {
                     Step::Done => {
                         if tid == main_tid { return Ok(()); }
                     }
-                    Step::Yielded => {}
+                    Step::Yielded => {
+                        // A preempted process (reductions exhausted) is recharged for its next slice.
+                        if self.tasks[tid].reductions <= 0 { self.tasks[tid].reductions = 2000; }
+                    }
                 }
                 if self.tasks[main_tid].done { return Ok(()); }
                 tid += 1;
@@ -1571,9 +1577,21 @@ impl Interp {
         'outer: loop {
             if self.budget == 0 { save!(); return Err(SsaError::Msg("step budget exhausted".into())); }
             self.budget -= 1;
+            // BEAM-style preemption: each process runs for a bounded number of reductions
+            // (instructions / back-edges) before yielding to the scheduler. This guarantees
+            // fairness for CPU-bound processes: a non-yielding loop cannot starve its peers.
+            if self.tasks[tid].reductions <= 0 {
+                save!();
+                return Ok(Step::Yielded);
+            }
             let f = prog.funcs.get(func as usize).ok_or(SsaError::BadBlock(func as u32))?.clone();
             let blk = f.blocks.get(cur as usize).ok_or(SsaError::BadBlock(cur))?.clone();
             while pc < blk.insts.len() {
+                self.tasks[tid].reductions -= 1;
+                if self.tasks[tid].reductions <= 0 {
+                    save!();
+                    return Ok(Step::Yielded);
+                }
                 let ins = &blk.insts[pc];
                 // Handle call-like instructions iteratively (so a block deep inside the callee
                 // preserves the caller chain on the process task).
@@ -1654,9 +1672,13 @@ impl Interp {
                     Err(e) => { let rl = regs.len(); save!(); return Err(match e { SsaError::Msg(m) => SsaError::Msg(alloc::format!("{} [proc tid {} in {} pc {} regs {}]", m, tid, f.name, pc, rl)), other => other }); }
                 }
             }
-            // block terminator
+            // block terminator; loop back-edges cost extra reductions (BEAM charges a loop
+            // iteration rather than every instruction, so tight loops still preempt promptly).
             match &blk.term {
-                Term::Jmp(t, a) => { self.bind_params(&f, &mut regs, *t, a)?; cur = *t; pc = 0; }
+                Term::Jmp(t, a) => {
+                    if *t <= cur { self.tasks[tid].reductions -= 4; }
+                    self.bind_params(&f, &mut regs, *t, a)?; cur = *t; pc = 0;
+                }
                 Term::Br(c, t, ta, fblk, fa) => {
                     let cv = self.get(&regs, *c)?.clone();
                     let (dst, dargs) = if cv.truthy() { (*t, ta.clone()) } else { (*fblk, fa.clone()) };

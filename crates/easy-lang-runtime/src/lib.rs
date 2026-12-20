@@ -29,6 +29,7 @@ extern crate alloc;
 
 pub mod dartlib;
 pub mod javatimelib;
+pub mod jnetlib;
 pub mod host;
 pub mod managed;
 pub mod nodule;
@@ -355,6 +356,16 @@ pub enum HostObj {
     JdkThreadLocal(Option<SVal>, SVal),
     /// `java.util.concurrent.TimeUnit` constant (name).
     JdkTimeUnit(String),
+    /// `java.net.URI` raw string.
+    JdkUri(String),
+    /// `java.net.URL` raw string.
+    JdkUrl(String),
+    /// `java.sql.Date` epoch millis (UTC).
+    JdkSqlDate(i64),
+    /// `java.sql.Time` epoch millis (UTC).
+    JdkSqlTime(i64),
+    /// `java.sql.Timestamp` (epoch millis, nanos).
+    JdkSqlTimestamp(i64, i32),
 }
 
 /// A `java.time` / `java.nio.file` host value (see [`crate::javatimelib`]).
@@ -472,6 +483,11 @@ impl Interp {
             }
             Some(HostObj::JdkThreadLocal(Some(v), _)) => Some(self.val_to_string(&self.host_value(v))),
             Some(HostObj::JdkTimeUnit(n)) => Some(n.clone()),
+            Some(HostObj::JdkUri(u)) => Some(u.clone()),
+            Some(HostObj::JdkUrl(u)) => Some(u.clone()),
+            Some(HostObj::JdkSqlDate(ms)) => Some(crate::jnetlib::format_date_millis(*ms)),
+            Some(HostObj::JdkSqlTime(ms)) => Some(crate::jnetlib::format_time_millis(*ms)),
+            Some(HostObj::JdkSqlTimestamp(ms, ns)) => Some(crate::jnetlib::format_timestamp(*ms, *ns)),
             _ => None,
         }
     }
@@ -1136,6 +1152,156 @@ impl Interp {
             let n = vals.get(4).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
             let xs: Vec<SVal> = (0..n.min(4)).map(|i| vals.get(i).cloned().unwrap_or(SVal::Int(0))).collect();
             return Ok(self.host_new(HostObj::JdkStream(xs)));
+        }
+        if short_owner == "URLEncoder" || short_owner == "URLDecoder" || short_owner == "URI" || short_owner == "URL"
+            || short_owner == "Date" || short_owner == "Time" || short_owner == "Timestamp" {
+            let s2 = |i: usize| -> String { match vals.get(i) { Some(SVal::Str(x)) => x.clone(), Some(v) => self.val_to_string(v), None => String::new() } };
+            let int_a = |i: usize| -> i64 { vals.get(i).and_then(|v| v.as_int().ok()).unwrap_or(0) };
+            let m = match member.find('(') { Some(p) => member[..p].to_string(), None => member.clone() };
+            if short_owner == "URLEncoder" && m == "encode" {
+                return Ok(SVal::Str(crate::jnetlib::url_encode(&s2(0), true)));
+            }
+            if short_owner == "URLDecoder" && m == "decode" {
+                return Ok(SVal::Str(crate::jnetlib::url_decode(&s2(0))));
+            }
+            if short_owner == "URI" && (m == "create" || m == "of") {
+                return Ok(self.host_new(HostObj::JdkUri(s2(0))));
+            }
+            if short_owner == "URI" && form == "new" {
+                if vals.len() == 1 {
+                    let u = crate::jnetlib::parse_uri(&s2(0));
+                    let norm = crate::jnetlib::uri_to_string(&u);
+                    return Ok(self.host_new(HostObj::JdkUri(norm)));
+                }
+                let mut parts = crate::jnetlib::UriParts { scheme: String::new(), authority: String::new(), host: String::new(), port: -1, path: String::new(), query: None, fragment: None, raw: String::new() };
+                if vals.len() == 5 {
+                    parts.scheme = s2(0); parts.host = s2(1); parts.path = crate::jnetlib::encode_component(&s2(2)); parts.query = Some(crate::jnetlib::encode_component(&s2(3))); parts.fragment = Some(crate::jnetlib::encode_component(&s2(4)));
+                } else if vals.len() == 4 {
+                    parts.scheme = s2(0); parts.host = s2(1); parts.path = crate::jnetlib::encode_component(&s2(2)); parts.fragment = Some(crate::jnetlib::encode_component(&s2(3)));
+                } else if vals.len() == 3 {
+                    parts.scheme = s2(0); parts.host = s2(1); parts.path = crate::jnetlib::encode_component(&s2(2));
+                } else if vals.len() == 6 {
+                    parts.scheme = s2(0); parts.host = s2(1); parts.path = crate::jnetlib::encode_component(&s2(3)); parts.query = Some(crate::jnetlib::encode_component(&s2(4))); parts.fragment = Some(crate::jnetlib::encode_component(&s2(5)));
+                }
+                let norm = crate::jnetlib::uri_to_string(&parts);
+                return Ok(self.host_new(HostObj::JdkUri(norm)));
+            }
+            if short_owner == "URL" && form == "new" {
+                return Ok(self.host_new(HostObj::JdkUrl(s2(0))));
+            }
+            if short_owner == "Date" && m == "valueOf" {
+                return Ok(self.host_new(HostObj::JdkSqlDate(crate::jnetlib::parse_date_ms(&s2(0)))));
+            }
+            if short_owner == "Time" && m == "valueOf" {
+                return Ok(self.host_new(HostObj::JdkSqlTime(crate::jnetlib::parse_time_ms(&s2(0)))));
+            }
+            if short_owner == "Timestamp" && m == "valueOf" {
+                let (ms, ns) = crate::jnetlib::parse_timestamp(&s2(0));
+                return Ok(self.host_new(HostObj::JdkSqlTimestamp(ms, ns)));
+            }
+            if form == "new" {
+                if short_owner == "URI" || short_owner == "URL" {
+                    if vals.len() == 1 {
+                        let raw = s2(0);
+                        if short_owner == "URI" {
+                            let u = crate::jnetlib::parse_uri(&raw);
+                            let norm = crate::jnetlib::uri_to_string(&u);
+                            return Ok(self.host_new(HostObj::JdkUri(norm)));
+                        }
+                        return Ok(self.host_new(HostObj::JdkUrl(raw)));
+                    }
+                    if short_owner == "URI" {
+                        let mut parts = crate::jnetlib::UriParts { scheme: String::new(), authority: String::new(), host: String::new(), port: -1, path: String::new(), query: None, fragment: None, raw: String::new() };
+                        if vals.len() == 5 {
+                            parts.scheme = s2(0); parts.host = s2(1); parts.path = crate::jnetlib::encode_component(&s2(2)); parts.query = Some(crate::jnetlib::encode_component(&s2(3))); parts.fragment = Some(crate::jnetlib::encode_component(&s2(4)));
+                        } else if vals.len() == 4 {
+                            parts.scheme = s2(0); parts.host = s2(1); parts.path = crate::jnetlib::encode_component(&s2(2)); parts.fragment = Some(crate::jnetlib::encode_component(&s2(3)));
+                        } else if vals.len() == 3 {
+                            parts.scheme = s2(0); parts.host = s2(1); parts.path = crate::jnetlib::encode_component(&s2(2));
+                        } else if vals.len() == 6 {
+                            parts.scheme = s2(0); parts.host = s2(1); parts.path = crate::jnetlib::encode_component(&s2(3)); parts.query = Some(crate::jnetlib::encode_component(&s2(4))); parts.fragment = Some(crate::jnetlib::encode_component(&s2(5)));
+                        }
+                        let norm = crate::jnetlib::uri_to_string(&parts);
+                        return Ok(self.host_new(HostObj::JdkUri(norm)));
+                    }
+                }
+                if short_owner == "Date" && vals.len() == 1 { return Ok(self.host_new(HostObj::JdkSqlDate(int_a(0)))); }
+                if short_owner == "Time" && vals.len() == 1 { return Ok(self.host_new(HostObj::JdkSqlTime(int_a(0)))); }
+                if short_owner == "Timestamp" && vals.len() == 1 { return Ok(self.host_new(HostObj::JdkSqlTimestamp(int_a(0), 0))); }
+            }
+            if form == "obj-method" || form == "iface-method" {
+                let recv = vals.first().cloned().unwrap_or(SVal::Unit);
+                if let Some(idx) = Self::host_idx(&recv) {
+                    match self.host_objs.get(idx).cloned() {
+                        Some(HostObj::JdkUri(raw)) => {
+                            let u = crate::jnetlib::parse_uri(&raw);
+                            let res = match m.as_str() {
+                                "getScheme" | "getProtocol" => SVal::Str(u.scheme.clone()),
+                                "getHost" => SVal::Str(u.host.clone()),
+                                "getPort" => SVal::Int(u.port),
+                                "getPath" | "getRawPath" => SVal::Str(u.path.clone()),
+                                "getQuery" | "getRawQuery" => match &u.query { Some(q) => SVal::Str(q.clone()), None => SVal::Unit },
+                                "getFragment" | "getRawFragment" => match &u.fragment { Some(f) => SVal::Str(f.clone()), None => SVal::Unit },
+                                "getAuthority" | "getRawAuthority" => if u.authority.is_empty() { SVal::Unit } else { SVal::Str(u.authority.clone()) },
+                                "isAbsolute" => SVal::Bool(!u.scheme.is_empty()),
+                                "isOpaque" => SVal::Bool(!u.scheme.is_empty() && u.authority.is_empty() && u.host.is_empty() && !u.path.starts_with('/')),
+                                "toString" | "toASCIIString" => SVal::Str(raw.clone()),
+                                "normalize" => { let mut n = u.clone(); n.path = crate::jnetlib::remove_dot_segments(&u.path); SVal::Str(crate::jnetlib::uri_to_string(&n)) }
+                                "resolve" => {
+                                    let r = match vals.get(1) { Some(SVal::Str(x)) => x.clone(), _ => String::new() };
+                                    let rp = crate::jnetlib::parse_uri(&r);
+                                    let out = crate::jnetlib::uri_resolve(&u, &rp);
+                                    SVal::Str(crate::jnetlib::uri_to_string(&out))
+                                }
+                                "toURL" => SVal::Str(raw.clone()),
+                                _ => SVal::Str(raw.clone()),
+                            };
+                            return Ok(res);
+                        }
+                        Some(HostObj::JdkUrl(raw)) => {
+                            let u = crate::jnetlib::parse_uri(&raw);
+                            let res = match m.as_str() {
+                                "getProtocol" | "getScheme" => SVal::Str(u.scheme.clone()),
+                                "getHost" => SVal::Str(u.host.clone()),
+                                "getPort" => SVal::Int(u.port),
+                                "getDefaultPort" => SVal::Int(match u.scheme.as_str() { "http" => 80, "https" => 443, _ => -1 }),
+                                "getPath" => SVal::Str(u.path.clone()),
+                                "getQuery" => match &u.query { Some(q) => SVal::Str(q.clone()), None => SVal::Unit },
+                                "getFile" => SVal::Str(match &u.query { Some(q) => alloc::format!("{}?{}", u.path, q), None => u.path.clone() }),
+                                "getRef" => match &u.fragment { Some(f) => SVal::Str(f.clone()), None => SVal::Unit },
+                                "toString" | "toExternalForm" => SVal::Str(raw.clone()),
+                                "getAuthority" => if u.authority.is_empty() { SVal::Unit } else { SVal::Str(u.authority.clone()) },
+                                _ => SVal::Str(raw.clone()),
+                            };
+                            return Ok(res);
+                        }
+                        Some(HostObj::JdkSqlDate(ms)) => {
+                            let res = match m.as_str() {
+                                "getTime" => SVal::Int(ms),
+                                _ => SVal::Str(crate::jnetlib::format_date_millis(ms)),
+                            };
+                            return Ok(res);
+                        }
+                        Some(HostObj::JdkSqlTime(ms)) => {
+                            let res = match m.as_str() {
+                                "getTime" => SVal::Int(ms),
+                                _ => SVal::Str(crate::jnetlib::format_time_millis(ms)),
+                            };
+                            return Ok(res);
+                        }
+                        Some(HostObj::JdkSqlTimestamp(ms, ns)) => {
+                            let res = match m.as_str() {
+                                "getTime" => SVal::Int(ms + (ns as i64) / 1_000_000),
+                                "getNanos" => SVal::Int(ns as i64),
+                                "setNanos" => { let n = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0) as i32; self.host_objs[idx] = HostObj::JdkSqlTimestamp(ms, n); SVal::Unit }
+                                _ => SVal::Str(crate::jnetlib::format_timestamp(ms, ns)),
+                            };
+                            return Ok(res);
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
         if form == "type-method" {
             let m = match member.find('(') { Some(p) => member[..p].to_string(), None => member.clone() };
@@ -1980,7 +2146,7 @@ impl Interp {
                         "remove" => { self.host_objs[idx] = HostObj::JdkThreadLocal(None, init); Ok(SVal::Unit) }
                         _ => Ok(self.host_value(&cur.unwrap_or(SVal::Unit))),
                     },
-                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) => Ok(SVal::Unit),
+                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) => Ok(SVal::Unit),
                     Some(HostObj::Other(_)) | None => Ok(SVal::Int(0)),
                 }
             }
@@ -3063,6 +3229,8 @@ impl Interp {
                         || name.starts_with("ext/jvm/static-field/") || name.starts_with("ext/jvm/int-array-of")
                         || name.contains("/ThreadLocal/") || name.contains("/CopyOnWrite") || name.contains("/ConcurrentLinked")
                         || name.contains("/LinkedBlockingQueue/") || name.contains("/ArrayBlockingQueue/")
+                        || name.contains("java/net/") || name.contains("java/sql/") || name.contains("URLEncoder/") || name.contains("URLDecoder/") || name.contains("URI/") || name.contains("URL/")
+                        || name.contains("java/net/") || name.contains("java/sql/") || name.contains("URLEncoder/") || name.contains("URLDecoder/") || name.contains("URI/") || name.contains("URL/")
                         || name.contains("/stream/") || name.contains("/Stream/") || name.contains("/IntStream/")
                         || name.contains("/Collectors/") || name.contains("/Comparator/") || name.contains("/Collections/")
                         || name.contains("/Object/toString") || name.contains("/Object/equals")

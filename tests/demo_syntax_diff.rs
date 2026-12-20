@@ -3538,3 +3538,81 @@ fn damo_dart_io_process_environment_vs_dart() {
         }
     }
 }
+
+
+/// jamo `java.net` (`URLEncoder`/`URLDecoder`, `URI`, `URL`) and `java.sql` (`Date`/`Time`/
+/// `Timestamp`) coverage vs real `javac` + `java` (run with `TZ=UTC`): URL form encoding/decoding,
+/// `URI.create` component accessors (`getScheme`/`getHost`/`getPort`/`getPath`/`getQuery`/
+/// `getFragment`/`getAuthority`/`isAbsolute`), multi-arg `new URI(scheme, host, path, query,
+/// fragment)` percent-encoding, RFC 3986 `resolve` (relative `../g`, `g`, absolute `/g`) and
+/// `normalize`, `URL` accessors (`getProtocol`/`getHost`/`getPort`/`getPath`/`getQuery`/
+/// `getFile`/`toString`), and `java.sql.Date`/`Time`/`Timestamp` `valueOf` parsing, millisecond
+/// `getTime`, `getNanos`, constructor from epoch millis and `toString` formatting. Every case is
+/// compared line-by-line with real `javac` + `java` on both the reference interpreter and the JVM
+/// target (jasmin + `java`), and the bytecode is asserted to reference the real JDK classes.
+#[test]
+fn jamo_jdk_net_sql_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo net/sql diff: no javac"); return; }
+    if !have("jasmin") { eprintln!("skip jamo net/sql JVM: no jasmin"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let prep = |body: &str| format!("import java.util.*; import java.net.*; class P {{ static void main() {{ {body} }} }}");
+    let real_of = |ours: &str| -> String {
+        ours.replacen("class P { static void main() {", "class P { public static void main(String[] a) throws Exception {", 1)
+    };
+    let cases: &[(&str, &str, &str)] = &[
+        ("url-encode-decode",
+         "System.out.println(URLEncoder.encode(\"a b&c=d/e?f\", \"UTF-8\")); System.out.println(URLDecoder.decode(\"a+b%26c%3Dd\", \"UTF-8\"));",
+         "a+b%26c%3Dd%2Fe%3Ff\na b&c=d"),
+        ("uri-parts",
+         "URI u = URI.create(\"https://example.com:8080/a/b?x=1&y=2#frag\"); System.out.println(u); System.out.println(u.getScheme()); System.out.println(u.getHost()); System.out.println(u.getPort()); System.out.println(u.getPath()); System.out.println(u.getQuery()); System.out.println(u.getFragment()); System.out.println(u.getRawPath()); System.out.println(u.getRawQuery()); System.out.println(u.getAuthority()); System.out.println(u.isAbsolute());",
+         "https://example.com:8080/a/b?x=1&y=2#frag\nhttps\nexample.com\n8080\n/a/b\nx=1&y=2\nfrag\n/a/b\nx=1&y=2\nexample.com:8080\ntrue"),
+        ("uri-construct-resolve-normalize",
+         "URI u2 = new URI(\"https\", \"example.com\", \"/p q\", \"k=v\", \"f\"); System.out.println(u2); System.out.println(u2.toASCIIString()); System.out.println(URI.create(\"http://a/b/c/d;p?q\").resolve(\"../g\")); System.out.println(URI.create(\"http://a/b/c/d;p?q\").resolve(\"g\")); System.out.println(URI.create(\"http://a/b/c/d;p?q\").resolve(\"/g\")); System.out.println(URI.create(\"http://a/b/c/./g/../h\").normalize()); System.out.println(URI.create(\"a/b\").getPath());",
+         "https://example.com/p%20q?k=v#f\nhttps://example.com/p%20q?k=v#f\nhttp://a/b/g\nhttp://a/b/c/g\nhttp://a/g\nhttp://a/b/c/h\na/b"),
+        ("url-parts",
+         "URL url = new URL(\"https://example.com:9090/x/y?z=3\"); System.out.println(url.getProtocol()); System.out.println(url.getHost()); System.out.println(url.getPort()); System.out.println(url.getPath()); System.out.println(url.getQuery()); System.out.println(url.getFile()); System.out.println(url.toString());",
+         "https\nexample.com\n9090\n/x/y\nz=3\n/x/y?z=3\nhttps://example.com:9090/x/y?z=3"),
+        ("sql-date-time-timestamp",
+         "System.out.println(java.sql.Date.valueOf(\"2024-01-02\")); System.out.println(java.sql.Time.valueOf(\"03:04:05\")); System.out.println(java.sql.Timestamp.valueOf(\"2024-01-02 03:04:05.123\")); System.out.println(java.sql.Timestamp.valueOf(\"2024-01-02 03:04:05.123\").getTime()); System.out.println(java.sql.Date.valueOf(\"1970-01-02\").getTime()); System.out.println(java.sql.Timestamp.valueOf(\"2024-01-02 03:04:05\").getNanos()); System.out.println(new java.sql.Timestamp(1700000000000L)); System.out.println(new java.sql.Date(0)); System.out.println(java.sql.Timestamp.valueOf(\"2024-01-02 03:04:05.5\").getNanos());",
+         "2024-01-02\n03:04:05\n2024-01-02 03:04:05.123\n1704164645123\n86400000\n0\n2023-11-14 22:13:20.0\n1970-01-01\n500000000"),
+    ];
+    let mut combined = String::new();
+    for (tag, body, expect) in cases {
+        let ours = prep(body);
+        let real = real_of(&ours);
+        let p = l.lower_ssa(&ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let interp_lines: Vec<String> = interp.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+        let dir = tmpdir("jamo_net");
+        let jf = format!("{dir}/P.java");
+        std::fs::write(&jf, &real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").env("TZ", "UTC").arg("-cp").arg(&dir).arg("P").output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(interp_lines, theirs, "jamo {tag}: interpreter output != javac+java\nours: {ours}\nreal: {real}");
+        assert_eq!(interp_lines.join("\n"), *expect, "jamo {tag}: expected snapshot");
+        let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm)
+            .unwrap_or_else(|e| panic!("jamo {tag}: jvm compile: {e}"));
+        let asm_s = String::from_utf8_lossy(&asm).to_string();
+        let jdir = format!("{dir}/j");
+        std::fs::create_dir_all(&jdir).unwrap();
+        std::fs::write(format!("{jdir}/EasyProgram.j"), &asm).unwrap();
+        let jc = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&jdir).output().unwrap();
+        assert!(jc.status.success(), "jamo {tag}: jasmin failed: {}", String::from_utf8_lossy(&jc.stderr));
+        let jo = std::process::Command::new("java").env("TZ", "UTC").arg("-cp").arg(&jdir).arg("EasyProgram").output().unwrap();
+        assert!(jo.status.success(), "jamo {tag}: java EasyProgram failed: {}", String::from_utf8_lossy(&jo.stderr));
+        let jvm_out = norm(&String::from_utf8_lossy(&jo.stdout));
+        assert_eq!(jvm_out, theirs, "jamo {tag}: JVM output != javac+java\nours: {ours}\nreal: {real}");
+        combined.push_str(&asm_s);
+    }
+    for expect in [
+        "java/net/URLEncoder/encode", "java/net/URLDecoder/decode", "java/net/URI/create",
+        "java/net/URI/resolve", "java/net/URI/normalize", "java/net/URL/getProtocol",
+        "java/sql/Date/valueOf", "java/sql/Time/valueOf", "java/sql/Timestamp/valueOf",
+        "java/sql/Timestamp/getNanos",
+    ] {
+        assert!(combined.contains(expect), "jamo net/sql: emitted bytecode lacks real JDK reference `{expect}`");
+    }
+}

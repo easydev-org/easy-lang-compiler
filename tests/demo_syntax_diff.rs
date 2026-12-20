@@ -3741,3 +3741,44 @@ fn komo_sharedflow_broadcast_stateflow_conflation_vs_kotlinx() {
         }
     }
 }
+
+
+/// damo `dart:io` HTTP client/server coverage vs real Dart 3.14 (`dart run`): a loopback
+/// `HttpServer.bind(InternetAddress.loopbackIPv4, 0)` with `server.listen((req) async { ... })`
+/// handling `req.uri.path` / `req.uri.queryParameters`, `req.response.write` / `.statusCode =` /
+/// `await req.response.close()`, and a real `HttpClient()` performing `getUrl(Uri.parse(...))`
+/// over a loopback TCP connection, `await req.close()`, `resp.statusCode`, and
+/// `await resp.transform(utf8.decoder).join()` for the response body. Every case is compared
+/// line-by-line with real `dart run` (both processes use real loopback sockets).
+#[test]
+fn damo_dart_io_http_server_client_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("http-query-param",
+         "import 'dart:io';\nimport 'dart:convert';\nvoid main() async { var server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0); server.listen((req) async { req.response.write('hello ' + (req.uri.queryParameters['name'] ?? 'x')); await req.response.close(); }); var client = HttpClient(); var req = await client.getUrl(Uri.parse('http://127.0.0.1:${server.port}/?name=bob')); var resp = await req.close(); print(resp.statusCode); print(await resp.transform(utf8.decoder).join()); client.close(); await server.close(); }",
+         "200\nhello bob"),
+        ("http-path-routing-status",
+         "import 'dart:io';\nimport 'dart:convert';\nvoid main() async { var server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0); server.listen((req) async { if (req.uri.path == '/hi') { req.response.write('ok'); } else { req.response.statusCode = 404; req.response.write('nf'); } await req.response.close(); }); var client = HttpClient(); var req = await client.getUrl(Uri.parse('http://127.0.0.1:${server.port}/hi')); var resp = await req.close(); print('${resp.statusCode} ' + await resp.transform(utf8.decoder).join()); var req2 = await client.getUrl(Uri.parse('http://127.0.0.1:${server.port}/no')); var resp2 = await req2.close(); print('${resp2.statusCode} ' + await resp2.transform(utf8.decoder).join()); client.close(); await server.close(); }",
+         "200 ok\n404 nf"),
+        ("http-two-queries",
+         "import 'dart:io';\nimport 'dart:convert';\nvoid main() async { var server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0); server.listen((req) async { req.response.write(req.uri.path + ':' + (req.uri.queryParameters['k'] ?? '-')); await req.response.close(); }); var client = HttpClient(); var r1 = await (await client.getUrl(Uri.parse('http://127.0.0.1:${server.port}/a?k=1'))).close(); print(await r1.transform(utf8.decoder).join()); var r2 = await (await client.getUrl(Uri.parse('http://127.0.0.1:${server.port}/b'))).close(); print(await r2.transform(utf8.decoder).join()); client.close(); await server.close(); }",
+         "/a:1\n/b:-"),
+    ];
+    let dart = have("dart");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        let mine_lines: Vec<String> = mine.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+        let exp_lines: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+        assert_eq!(mine_lines, exp_lines, "damo {tag}: interpreter snapshot");
+        if dart {
+            let dir = tmpdir("darthttp");
+            let df = format!("{dir}/a.dart");
+            std::fs::write(&df, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+            assert!(o.status.success(), "damo {tag}: dart run failed: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine_lines, theirs, "damo {tag}: our output != dart run");
+        }
+    }
+}

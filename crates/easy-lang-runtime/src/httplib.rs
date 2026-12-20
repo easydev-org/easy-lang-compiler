@@ -1,0 +1,156 @@
+//! Minimal real-socket HTTP support for the Dart (`dart:io`) subset: a loopback `HttpServer`
+//! (`TcpListener` + handler closure) and a synchronous `HttpClient` request performed over a real
+//! `TcpStream` to the bound listener. Only non-wasm targets perform I/O; wasm builds return
+//! inert stubs.
+use alloc::string::String;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod imp {
+    extern crate std;
+    use alloc::string::{String, ToString};
+    use alloc::vec::Vec;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    pub struct Listener(pub std::sync::Arc<TcpListener>);
+    pub struct Stream {
+        pub sock: Option<TcpStream>,
+        pub listener: Option<std::sync::Arc<TcpListener>>,
+    }
+
+    pub fn bind(port: i64) -> Option<(i64, Listener)> {
+        let l = TcpListener::bind(("127.0.0.1", port as u16)).ok()?;
+        let p = l.local_addr().ok()?.port() as i64;
+        Some((p, Listener(std::sync::Arc::new(l))))
+    }
+
+    pub fn connect(host: &str, port: i64) -> Option<Stream> {
+        TcpStream::connect((host, port as u16)).ok().map(|s| Stream { sock: Some(s), listener: None })
+    }
+
+    pub fn accept(l: &Listener) -> Option<Stream> {
+        l.0.accept().ok().map(|(s, _)| Stream { sock: Some(s), listener: None })
+    }
+
+    pub fn send_all(s: &mut Stream, data: &[u8]) -> bool {
+        match &mut s.sock { Some(sock) => sock.write_all(data).is_ok(), None => false }
+    }
+
+    pub fn close(s: &mut Stream) { s.sock = None; }
+
+    pub fn read_request(s: &mut Stream) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> {
+        let sock = s.sock.as_mut()?;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut tmp = [0u8; 4096];
+        loop {
+            let n = sock.read(&mut tmp).ok()?;
+            if n == 0 { break; }
+            buf.extend_from_slice(&tmp[..n]);
+            if find_hdr_end(&buf).is_some() { break; }
+            if buf.len() > 1 << 20 { break; }
+        }
+        let (head, body) = split_head_body(&buf);
+        let head_s = String::from_utf8_lossy(head).into_owned();
+        let mut lines = head_s.split("\r\n");
+        let first = lines.next().unwrap_or("");
+        let mut parts = first.split(' ');
+        let method = parts.next().unwrap_or("GET").to_string();
+        let target = parts.next().unwrap_or("/").to_string();
+        let mut headers: Vec<(String, String)> = Vec::new();
+        for l in lines {
+            if let Some((k, v)) = l.split_once(':') {
+                headers.push((k.trim().to_ascii_lowercase().to_string(), v.trim().to_string()));
+            }
+        }
+        let want: usize = headers.iter().find(|(k, _)| k == "content-length").and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
+        let mut body = body.to_vec();
+        while body.len() < want {
+            let n = sock.read(&mut tmp).unwrap_or(0);
+            if n == 0 { break; }
+            body.extend_from_slice(&tmp[..n]);
+        }
+        Some((method, target, headers, body))
+    }
+
+    pub fn find_hdr_end(buf: &[u8]) -> Option<usize> {
+        buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4)
+    }
+
+    pub fn split_head_body(buf: &[u8]) -> (&[u8], &[u8]) {
+        match find_hdr_end(buf) {
+            Some(p) => (&buf[..p - 4], &buf[p..]),
+            None => (buf, &[]),
+        }
+    }
+
+    pub fn read_response(s: &mut Stream) -> Option<(i64, Vec<(String, String)>, Vec<u8>)> {
+        let sock = s.sock.as_mut()?;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut tmp = [0u8; 4096];
+        loop {
+            let n = sock.read(&mut tmp).ok()?;
+            if n == 0 { break; }
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(_pos) = find_hdr_end(&buf) {
+                let (head, body) = split_head_body(&buf);
+                let head_s = String::from_utf8_lossy(head).into_owned();
+                let want: usize = head_s.lines().find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    if k.trim().eq_ignore_ascii_case("content-length") { v.trim().parse().ok() } else { None }
+                }).unwrap_or(0);
+                if body.len() >= want { break; }
+            }
+            if buf.len() > 4 << 20 { break; }
+        }
+        let (head, body) = split_head_body(&buf);
+        let head_s = String::from_utf8_lossy(head).into_owned();
+        let mut lines = head_s.split("\r\n");
+        let first = lines.next().unwrap_or("");
+        let status: i64 = first.split(' ').nth(1).and_then(|x| x.parse().ok()).unwrap_or(0);
+        let mut headers: Vec<(String, String)> = Vec::new();
+        for l in lines {
+            if let Some((k, v)) = l.split_once(':') {
+                headers.push((k.trim().to_ascii_lowercase().to_string(), v.trim().to_string()));
+            }
+        }
+        Some((status, headers, body.to_vec()))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod imp {
+    use alloc::string::String;
+    use alloc::vec::Vec;
+    pub struct Listener;
+    pub struct Stream;
+    pub fn bind(_port: i64) -> Option<(i64, Listener)> { None }
+    pub fn connect(_host: &str, _port: i64) -> Option<Stream> { None }
+    pub fn accept(_l: &Listener) -> Option<Stream> { None }
+    pub fn send_all(_s: &mut Stream, _d: &[u8]) -> bool { false }
+    pub fn close(_s: &mut Stream) {}
+    pub fn read_request(_s: &mut Stream) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> { None }
+    pub fn read_response(_s: &mut Stream) -> Option<(i64, Vec<(String, String)>, Vec<u8>)> { None }
+}
+
+pub use imp::*;
+
+/// Build an HTTP/1.1 request head.
+pub fn request_head(method: &str, path: &str, host: &str, port: i64) -> String {
+    alloc::format!("{} {} HTTP/1.1\r\nHost: {}:{}\r\nConnection: close\r\n\r\n", method, path, host, port)
+}
+
+/// Build an HTTP/1.1 response for a status code and body.
+pub fn response_bytes(status: i64, body: &str) -> alloc::vec::Vec<u8> {
+    let mut out = alloc::format!("HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", status, status_text(status), body.len());
+    out.push_str(body);
+    out.into_bytes()
+}
+
+pub fn status_text(status: i64) -> &'static str {
+    match status {
+        200 => "OK", 201 => "Created", 204 => "No Content", 301 => "Moved Permanently",
+        302 => "Found", 400 => "Bad Request", 403 => "Forbidden", 404 => "Not Found",
+        405 => "Method Not Allowed", 500 => "Internal Server Error", 503 => "Service Unavailable",
+        _ => "OK",
+    }
+}

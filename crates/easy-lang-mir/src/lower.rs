@@ -2430,7 +2430,8 @@ fn lower_builtin(
         | B::IoPlatformOs | B::IoPlatformEnv | B::IoPlatformSep | B::IoSystemTemp
         | B::Base64UrlEncode | B::Base64UrlDecode | B::AsciiEncode | B::AsciiDecode | B::LineSplit | B::JsonEncodeIndent
         | B::DartNullStr | B::RegexMatchField | B::RegexStringMatch | B::RegexMatchPrefix | B::RegexReplace | B::RegexSplit | B::RegexNamedGroup | B::RegexMatchGroup
-        | B::IoProcessRunSync | B::IoEnvMap => {
+        | B::IoProcessRunSync | B::IoEnvMap | B::IoHttpBind | B::IoHttpAccept | B::IoHttpRequest
+        | B::IoHttpClose | B::IoHttpClientClose | B::IoHttpConnWrite | B::IoHttpConnStatus | B::IoHttpConnClose | B::IoHttpNoop | B::IoHttpListen => {
             // These dart: library helpers are only modeled in the reference interpreter; other
             // backends fall back on the runtime's "not implemented" error.
             return Err(format!("mir: builtin {:?} not yet lowered", b));

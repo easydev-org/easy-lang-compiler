@@ -2645,6 +2645,26 @@ pub enum B {
     IoProcessRunSync,
     /// `() -> map<str,str>` — Dart `Platform.environment` snapshot.
     IoEnvMap,
+    /// `(port) -> [server_obj, actual_port]` — Dart `HttpServer.bind` on loopback.
+    IoHttpBind,
+    /// `(server_obj) -> [method, path, query, headers_list, body]` — accept one request.
+    IoHttpAccept,
+    /// `(client_obj, method, url) -> [status, headers_list, body]` — real loopback HTTP request.
+    IoHttpRequest,
+    /// `(server_obj) -> 0` — close the listening socket.
+    IoHttpClose,
+    /// `(client_obj) -> 0` — close the client.
+    IoHttpClientClose,
+    /// `(conn_obj, data) -> 0` — write bytes/string to an accepted connection's response.
+    IoHttpConnWrite,
+    /// `(conn_obj, status) -> 0` — set the response status code.
+    IoHttpConnStatus,
+    /// `(conn_obj) -> 0` — flush the response to the client socket.
+    IoHttpConnClose,
+    /// `(listener_obj, ...) -> conn_obj` — stub (unused; server listen is host-driven).
+    IoHttpNoop,
+    /// `(server_obj, handler_closure) -> 0` — register the request handler on a bound server.
+    IoHttpListen,
 }
 
 pub const CORE_STDLIB: &str = r#"

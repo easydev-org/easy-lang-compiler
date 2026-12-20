@@ -30,6 +30,7 @@ extern crate alloc;
 pub mod dartlib;
 pub mod javatimelib;
 pub mod jnetlib;
+pub mod httplib;
 pub mod host;
 pub mod managed;
 pub mod nodule;
@@ -314,6 +315,10 @@ pub struct Interp {
     pub debug_proc: bool,
     /// Program pointer for invoking closures from host-callback externs (streams etc.).
     cur_prog: Option<*const Program>,
+    /// Dart `HttpServer` listeners (loopback `TcpListener`s) and accepted/client `TcpStream`s.
+    http_listeners: Vec<Option<crate::httplib::Listener>>,
+    http_streams: Vec<Option<crate::httplib::Stream>>,
+    http_handler_for_sid: BTreeMap<i64, SVal>,
 }
 
 /// Hosted-object state for `ext/jvm/...` foreign calls in the reference interpreter: objects
@@ -446,7 +451,7 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new(), cur_proc: None, debug_proc: false, cur_prog: None }
+        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new(), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new() }
     }
     /// Recursively replace cell references with their backing values (so prints/builtins see
     /// real nested lists/dicts rather than `Cell` handles).
@@ -3203,6 +3208,12 @@ impl Interp {
                     let n = self.drain_microtasks_count(prog)?;
                     return self.set(regs, *r, SVal::Int(n));
                 }
+                if matches!(b, easy_lang_ir::B::IoHttpBind | easy_lang_ir::B::IoHttpClose | easy_lang_ir::B::IoHttpConnClose | easy_lang_ir::B::IoHttpConnWrite | easy_lang_ir::B::IoHttpAccept | easy_lang_ir::B::IoHttpRequest | easy_lang_ir::B::IoHttpListen | easy_lang_ir::B::IoHttpConnStatus | easy_lang_ir::B::IoHttpClientClose) {
+                    let mut vals = Vec::with_capacity(args.len());
+                    for a in args { vals.push(self.get(regs, *a)?.clone()); }
+                    let out = self.exec_http_builtin(prog, b, &vals)?;
+                    return self.set(regs, *r, out);
+                }
                 if let Some(v) = self.exec_proc_builtin(regs, b, args)? {
                     return self.set(regs, *r, v);
                 }
@@ -4119,6 +4130,227 @@ impl Interp {
                     }
         };
         self.set(regs, r, out)
+    }
+
+    fn ival_obj_get(&self, o: &SVal, name: &str) -> SVal {
+        if let SVal::Obj(i) = o {
+            if let Some(m) = self.objs.get(*i) {
+                if let Some((_, v)) = m.iter().find(|(k, _)| k == name) { return v.clone(); }
+            }
+        }
+        SVal::Unit
+    }
+    fn ival_obj_set(&mut self, o: &SVal, name: &str, val: SVal) {
+        if let SVal::Obj(i) = o {
+            if let Some(m) = self.objs.get_mut(*i) {
+                match m.iter_mut().find(|(k, _)| k == name) { Some(s) => s.1 = val, None => m.push((String::from(name), val)) }
+            }
+        }
+    }
+    fn ival_new_obj(&mut self, fields: alloc::vec::Vec<(&str, SVal)>) -> SVal {
+        let init: alloc::vec::Vec<(String, SVal)> = fields.into_iter().map(|(k, v)| (String::from(k), v)).collect();
+        self.objs.push(init);
+        self.obj_live.push(true);
+        self.obj_rc.push(1);
+        self.obj_old.push(false);
+        self.obj_roots.push(true);
+        SVal::Obj(self.objs.len() - 1)
+    }
+    fn ival_obj_has(&self, o: &SVal, name: &str) -> bool {
+        if let SVal::Obj(i) = o {
+            if let Some(m) = self.objs.get(*i) { return m.iter().any(|(k, _)| k == name); }
+        }
+        false
+    }
+    fn ival_http_perform(&mut self, prog: &Program, req_obj: &SVal) -> Result<SVal, SsaError> {
+        let method = match self.ival_obj_get(req_obj, "__method") { SVal::Str(s) => s, _ => String::from("GET") };
+        let uri = self.ival_obj_get(req_obj, "__uri");
+        let (host, port, path) = match &uri {
+            SVal::List(xs) => {
+                let h = match xs.get(1) { Some(SVal::Str(s)) if !s.is_empty() => s.clone(), _ => String::from("127.0.0.1") };
+                let p = xs.get(2).and_then(|v| v.as_int().ok()).unwrap_or(80);
+                let mut path = match xs.get(3) { Some(SVal::Str(s)) => s.clone(), _ => String::from("/") };
+                if let Some(SVal::Dict(qp)) = xs.get(4) {
+                    if !qp.is_empty() {
+                        let mut parts: alloc::vec::Vec<String> = Vec::new();
+                        for (k, v) in qp { parts.push(alloc::format!("{}={}", k.show(), v.show())); }
+                        path.push('?');
+                        path.push_str(&parts.join("&"));
+                    }
+                }
+                (h, p, path)
+            }
+            _ => (String::from("127.0.0.1"), 80, String::from("/")),
+        };
+        let mut stream = match crate::httplib::connect(&host, port) { Some(s) => s, None => {
+            return Ok(SVal::List(alloc::vec![SVal::Int(0), SVal::List(Vec::new()), SVal::Str(String::new())]));
+        } };
+        let head = crate::httplib::request_head(&method, &path, &host, port);
+        crate::httplib::send_all(&mut stream, head.as_bytes());
+        let _ = self.ival_serve_once(prog, port)?;
+        let (status, headers, body) = match crate::httplib::read_response(&mut stream) {
+            Some(r) => r, None => (0, Vec::new(), Vec::new()) };
+        crate::httplib::close(&mut stream);
+        let hdrs: alloc::vec::Vec<SVal> = headers.iter().map(|(k, v)| SVal::List(alloc::vec![SVal::Str(k.clone()), SVal::Str(v.clone())])).collect();
+        let body_s = String::from_utf8_lossy(&body).into_owned();
+        Ok(SVal::List(alloc::vec![SVal::Int(status), SVal::List(hdrs), SVal::Str(body_s)]))
+    }
+    fn listener_port(&self, l: &crate::httplib::Listener) -> i64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        { l.0.local_addr().ok().map(|a| a.port() as i64).unwrap_or(0) }
+        #[cfg(target_arch = "wasm32")]
+        { let _ = l; 0 }
+    }
+    /// Handle one loopback HTTP request on the listener bound to `port`: accept a connection,
+    /// build the request object, invoke the handler closure, return the accepted stream index.
+    fn ival_serve_once(&mut self, prog: &Program, port: i64) -> Result<Option<usize>, SsaError> {
+        let sid = match self.http_listeners.iter().position(|l| l.is_some() && self.listener_port(l.as_ref().unwrap()) == port) {
+            Some(i) => i,
+            None => return Ok(None),
+        };
+        let handler = self.http_handler_for_sid.get(&(sid as i64)).cloned().unwrap_or(SVal::Unit);
+        let mut stream = {
+            let l = self.http_listeners[sid].as_ref().unwrap();
+            crate::httplib::accept(l)
+        }.ok_or_else(|| SsaError::Msg(String::from("http accept failed")))?;
+        let (method, target, headers, body) = crate::httplib::read_request(&mut stream).ok_or_else(|| SsaError::Msg(String::from("http read failed")))?;
+        let (path, query) = match target.find('?') { Some(i) => (target[..i].to_string(), target[i + 1..].to_string()), None => (target.clone(), String::new()) };
+        let mut qp: alloc::vec::Vec<(SVal, SVal)> = Vec::new();
+        for part in query.split('&') {
+            if part.is_empty() { continue; }
+            match part.split_once('=') {
+                Some((k, v)) => qp.push((SVal::Str(k.to_string()), SVal::Str(v.to_string()))),
+                None => qp.push((SVal::Str(part.to_string()), SVal::Str(String::new()))),
+            }
+        }
+        let uri_obj = self.ival_new_obj(alloc::vec![
+            ("scheme", SVal::Str(String::from("http"))),
+            ("host", SVal::Str(String::from("127.0.0.1"))),
+            ("port", SVal::Int(port)),
+            ("path", SVal::Str(path)),
+            ("queryParameters", SVal::Dict(qp)),
+        ]);
+        self.http_streams.push(Some(stream));
+        let cid = (self.http_streams.len() - 1) as i64;
+        let resp_obj = self.ival_new_obj(alloc::vec![
+            ("__cid", SVal::Int(cid)),
+            ("statusCode", SVal::Int(200)),
+            ("body", SVal::Str(String::new())),
+            ("__closed", SVal::Int(0)),
+        ]);
+        let hdrs: alloc::vec::Vec<SVal> = headers.iter().map(|(k, v)| SVal::List(alloc::vec![SVal::Str(k.clone()), SVal::Str(v.clone())])).collect();
+        let req_obj = self.ival_new_obj(alloc::vec![
+            ("method", SVal::Str(method)),
+            ("uri", uri_obj),
+            ("response", resp_obj.clone()),
+            ("headers", SVal::List(hdrs)),
+            ("body", SVal::Str(String::from_utf8_lossy(&body).into_owned())),
+        ]);
+        if !matches!(handler, SVal::Unit | SVal::Int(0)) {
+            let _ = self.jvm_call_closure(prog, &handler, &[req_obj])?;
+        }
+        // Auto-flush the response if the handler did not close it explicitly.
+        let closed = self.ival_obj_get(&resp_obj, "__closed").as_int().unwrap_or(0);
+        if closed == 0 {
+            let status = self.ival_obj_get(&resp_obj, "statusCode").as_int().unwrap_or(200);
+            let body_s = match self.ival_obj_get(&resp_obj, "body") { SVal::Str(s) => s, other => other.show() };
+            if cid >= 0 && (cid as usize) < self.http_streams.len() {
+                if let Some(st) = self.http_streams[cid as usize].as_mut() {
+                    let bytes = crate::httplib::response_bytes(status, &body_s);
+                    crate::httplib::send_all(st, &bytes);
+                    crate::httplib::close(st);
+                }
+            }
+            self.ival_obj_set(&resp_obj, "__closed", SVal::Int(1));
+        }
+        Ok(Some(cid as usize))
+    }
+    fn exec_http_builtin(&mut self, prog: &Program, b: &easy_lang_ir::B, vals: &[SVal]) -> Result<SVal, SsaError> {
+        use easy_lang_ir::B::*;
+        match b {
+            IoHttpBind => {
+                let port = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                match crate::httplib::bind(port) {
+                    Some((p, l)) => {
+                        self.http_listeners.push(Some(l));
+                        let sid = (self.http_listeners.len() - 1) as i64;
+                        Ok(self.ival_new_obj(alloc::vec![("sid", SVal::Int(sid)), ("port", SVal::Int(p)), ("handler", SVal::Unit)]))
+                    }
+                    None => Ok(self.ival_new_obj(alloc::vec![("sid", SVal::Int(-1)), ("port", SVal::Int(0)), ("handler", SVal::Unit)])),
+                }
+            }
+            IoHttpClose => {
+                let srv = vals.first().cloned().unwrap_or(SVal::Unit);
+                let sid = self.ival_obj_get(&srv, "sid").as_int().unwrap_or(-1);
+                if sid >= 0 && (sid as usize) < self.http_listeners.len() { self.http_listeners[sid as usize] = None; }
+                self.http_handler_for_sid.remove(&sid);
+                Ok(SVal::Int(0))
+            }
+            IoHttpConnWrite => {
+                let resp = vals.first().cloned().unwrap_or(SVal::Unit);
+                let data = match vals.get(1) { Some(SVal::Str(s)) => s.clone(), Some(v) => v.show(), None => String::new() };
+                let cur = match self.ival_obj_get(&resp, "body") { SVal::Str(s) => s, _ => String::new() };
+                self.ival_obj_set(&resp, "body", SVal::Str(alloc::format!("{}{}", cur, data)));
+                Ok(SVal::Int(0))
+            }
+            IoHttpConnStatus => {
+                let resp = vals.first().cloned().unwrap_or(SVal::Unit);
+                let code = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(200);
+                self.ival_obj_set(&resp, "statusCode", SVal::Int(code));
+                Ok(SVal::Int(0))
+            }
+            IoHttpConnClose => {
+                let obj = vals.first().cloned().unwrap_or(SVal::Unit);
+                if self.ival_obj_has(&obj, "__is_http_req") {
+                    return self.ival_http_perform(prog, &obj);
+                }
+                if self.ival_obj_has(&obj, "__cid") {
+                    if self.ival_obj_get(&obj, "__closed").as_int().unwrap_or(0) == 1 { return Ok(SVal::Int(0)); }
+                    let cid = self.ival_obj_get(&obj, "__cid").as_int().unwrap_or(-1);
+                    let status = self.ival_obj_get(&obj, "statusCode").as_int().unwrap_or(200);
+                    let body = match self.ival_obj_get(&obj, "body") { SVal::Str(s) => s, other => other.show() };
+                    if cid >= 0 && (cid as usize) < self.http_streams.len() {
+                        if let Some(st) = self.http_streams[cid as usize].as_mut() {
+                            let bytes = crate::httplib::response_bytes(status, &body);
+                            crate::httplib::send_all(st, &bytes);
+                            crate::httplib::close(st);
+                        }
+                    }
+                    self.ival_obj_set(&obj, "__closed", SVal::Int(1));
+                    return Ok(SVal::Int(0));
+                }
+                if self.ival_obj_has(&obj, "sid") {
+                    let sid = self.ival_obj_get(&obj, "sid").as_int().unwrap_or(-1);
+                    if sid >= 0 && (sid as usize) < self.http_listeners.len() { self.http_listeners[sid as usize] = None; }
+                    self.http_handler_for_sid.remove(&sid);
+                    return Ok(SVal::Int(0));
+                }
+                Ok(SVal::Int(0))
+            }
+            IoHttpClientClose => { Ok(SVal::Int(0)) }
+            IoHttpListen => {
+                let srv = vals.first().cloned().unwrap_or(SVal::Unit);
+                let sid = self.ival_obj_get(&srv, "sid").as_int().unwrap_or(-1);
+                let handler = vals.get(1).cloned().unwrap_or(SVal::Unit);
+                self.ival_obj_set(&srv, "handler", handler.clone());
+                self.http_handler_for_sid.insert(sid, handler);
+                Ok(SVal::Int(0))
+            }
+            IoHttpAccept => {
+                let srv = vals.first().cloned().unwrap_or(SVal::Unit);
+                let sid = self.ival_obj_get(&srv, "sid").as_int().unwrap_or(-1);
+                let port = self.ival_obj_get(&srv, "port").as_int().unwrap_or(0);
+                let handler = self.ival_obj_get(&srv, "handler");
+                if !matches!(handler, SVal::Unit | SVal::Int(0)) { self.http_handler_for_sid.insert(sid, handler); }
+                let _ = self.ival_serve_once(prog, port)?;
+                Ok(SVal::Int(0))
+            }
+            IoHttpRequest => {
+                let req = vals.first().cloned().unwrap_or(SVal::Unit);
+                self.ival_http_perform(prog, &req)
+            }
+            _ => Ok(SVal::Int(0)),
+        }
     }
 
     /// Interpreter for `Inst::Builtin` (split from `exec_inst` for readability).

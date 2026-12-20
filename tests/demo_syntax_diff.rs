@@ -3782,3 +3782,40 @@ fn damo_dart_io_http_server_client_vs_dart() {
         }
     }
 }
+
+
+/// damo `dart:io` raw `ServerSocket`/`Socket` TCP coverage vs real Dart 3.14 (`dart run`):
+/// `ServerSocket.bind(InternetAddress.loopbackIPv4, 0)` + `server.listen((sock) { sock.listen((data) { ... }); sock.write(...); sock.close(); })`,
+/// `Socket.connect('127.0.0.1', server.port)` with `client.listen((data) { print(...); })`,
+/// `client.write(...)`, `client.close()`, `Future.delayed` to let the event loop drain, and
+/// `await server.close()`. The interpreter uses real loopback TCP sockets; every case is
+/// compared line-by-line with real `dart run`.
+#[test]
+fn damo_dart_io_raw_socket_server_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("socket-echo-uppercase",
+         "import 'dart:io';\nimport 'dart:convert';\nvoid main() async { var server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0); server.listen((sock) { sock.listen((data) { var msg = utf8.decode(data); sock.write(msg.toUpperCase()); sock.close(); }); }); var client = await Socket.connect('127.0.0.1', server.port); client.listen((data) { print('got:' + utf8.decode(data)); }); client.write('hello'); client.close(); await Future.delayed(Duration(milliseconds: 100)); await server.close(); }",
+         "got:HELLO"),
+        ("socket-two-connections",
+         "import 'dart:io';\nimport 'dart:convert';\nvoid main() async { var server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0); server.listen((sock) { sock.listen((data) { var msg = utf8.decode(data); sock.write('echo:' + msg); sock.close(); }); }); var c1 = await Socket.connect('127.0.0.1', server.port); c1.listen((data) { print('c1 ' + utf8.decode(data)); }); c1.write('one'); c1.close(); await Future.delayed(Duration(milliseconds: 100)); var c2 = await Socket.connect('127.0.0.1', server.port); c2.listen((data) { print('c2 ' + utf8.decode(data)); }); c2.write('two'); c2.close(); await Future.delayed(Duration(milliseconds: 100)); await server.close(); }",
+         "c1 echo:one\nc2 echo:two"),
+    ];
+    let dart = have("dart");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        let mine_lines: Vec<String> = mine.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+        let exp_lines: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+        assert_eq!(mine_lines, exp_lines, "damo {tag}: interpreter snapshot");
+        if dart {
+            let dir = tmpdir("dartsock");
+            let df = format!("{dir}/a.dart");
+            std::fs::write(&df, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+            assert!(o.status.success(), "damo {tag}: dart run failed: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine_lines, theirs, "damo {tag}: our output != dart run");
+        }
+    }
+}

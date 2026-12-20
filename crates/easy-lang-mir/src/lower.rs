@@ -2431,7 +2431,9 @@ fn lower_builtin(
         | B::Base64UrlEncode | B::Base64UrlDecode | B::AsciiEncode | B::AsciiDecode | B::LineSplit | B::JsonEncodeIndent
         | B::DartNullStr | B::RegexMatchField | B::RegexStringMatch | B::RegexMatchPrefix | B::RegexReplace | B::RegexSplit | B::RegexNamedGroup | B::RegexMatchGroup
         | B::IoProcessRunSync | B::IoEnvMap | B::IoHttpBind | B::IoHttpAccept | B::IoHttpRequest
-        | B::IoHttpClose | B::IoHttpClientClose | B::IoHttpConnWrite | B::IoHttpConnStatus | B::IoHttpConnClose | B::IoHttpNoop | B::IoHttpListen => {
+        | B::IoHttpClose | B::IoHttpClientClose | B::IoHttpConnWrite | B::IoHttpConnStatus | B::IoHttpConnClose | B::IoHttpNoop | B::IoHttpListen
+        | B::IoServerSocketBind | B::IoServerSocketListen | B::IoServerSocketClose
+        | B::IoSocketConnect | B::IoSocketListen | B::IoSocketWrite | B::IoSocketClose => {
             // These dart: library helpers are only modeled in the reference interpreter; other
             // backends fall back on the runtime's "not implemented" error.
             return Err(format!("mir: builtin {:?} not yet lowered", b));

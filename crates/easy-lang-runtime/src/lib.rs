@@ -319,6 +319,7 @@ pub struct Interp {
     http_listeners: Vec<Option<crate::httplib::Listener>>,
     http_streams: Vec<Option<crate::httplib::Stream>>,
     http_handler_for_sid: BTreeMap<i64, SVal>,
+    http_sock_objs: BTreeMap<i64, SVal>,
 }
 
 /// Hosted-object state for `ext/jvm/...` foreign calls in the reference interpreter: objects
@@ -451,7 +452,7 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new(), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new() }
+        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new(), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new() }
     }
     /// Recursively replace cell references with their backing values (so prints/builtins see
     /// real nested lists/dicts rather than `Cell` handles).
@@ -3208,7 +3209,9 @@ impl Interp {
                     let n = self.drain_microtasks_count(prog)?;
                     return self.set(regs, *r, SVal::Int(n));
                 }
-                if matches!(b, easy_lang_ir::B::IoHttpBind | easy_lang_ir::B::IoHttpClose | easy_lang_ir::B::IoHttpConnClose | easy_lang_ir::B::IoHttpConnWrite | easy_lang_ir::B::IoHttpAccept | easy_lang_ir::B::IoHttpRequest | easy_lang_ir::B::IoHttpListen | easy_lang_ir::B::IoHttpConnStatus | easy_lang_ir::B::IoHttpClientClose) {
+                if matches!(b, easy_lang_ir::B::IoHttpBind | easy_lang_ir::B::IoHttpClose | easy_lang_ir::B::IoHttpConnClose | easy_lang_ir::B::IoHttpConnWrite | easy_lang_ir::B::IoHttpAccept | easy_lang_ir::B::IoHttpRequest | easy_lang_ir::B::IoHttpListen | easy_lang_ir::B::IoHttpConnStatus | easy_lang_ir::B::IoHttpClientClose
+                    | easy_lang_ir::B::IoServerSocketBind | easy_lang_ir::B::IoServerSocketListen | easy_lang_ir::B::IoServerSocketClose
+                    | easy_lang_ir::B::IoSocketConnect | easy_lang_ir::B::IoSocketListen | easy_lang_ir::B::IoSocketWrite | easy_lang_ir::B::IoSocketClose) {
                     let mut vals = Vec::with_capacity(args.len());
                     for a in args { vals.push(self.get(regs, *a)?.clone()); }
                     let out = self.exec_http_builtin(prog, b, &vals)?;
@@ -4195,6 +4198,51 @@ impl Interp {
         let body_s = String::from_utf8_lossy(&body).into_owned();
         Ok(SVal::List(alloc::vec![SVal::Int(status), SVal::List(hdrs), SVal::Str(body_s)]))
     }
+    /// Accept one pending connection on each registered raw `ServerSocket` listener, wrap the
+    /// accepted stream as a server-side socket object and invoke its listen handler with the
+    /// connection. Non-blocking-ish: only accepts if a connection is already queued (short
+    /// timeout).
+    fn ival_pump_sockets(&mut self, prog: &Program) -> Result<(), SsaError> {
+        let n = self.http_listeners.len();
+        for sid in 0..n {
+            let Some(l) = self.http_listeners[sid].as_ref() else { continue };
+            let accepted = {
+                #[cfg(not(target_arch = "wasm32"))]
+                { let _ = l; crate::httplib::accept(l) }
+                #[cfg(target_arch = "wasm32")]
+                { let _ = l; None }
+            };
+            let Some(st) = accepted else { continue };
+            self.http_streams.push(Some(st));
+            let cid = (self.http_streams.len() - 1) as i64;
+            let handler = self.http_handler_for_sid.get(&(sid as i64)).cloned().unwrap_or(SVal::Unit);
+            let srv_obj = self.ival_new_obj(alloc::vec![("__sock_id", SVal::Int(cid)), ("__listener", SVal::Unit), ("__closed", SVal::Int(0))]);
+            self.http_sock_objs.insert(cid, srv_obj.clone());
+            if !matches!(handler, SVal::Unit | SVal::Int(0)) {
+                let _ = self.jvm_call_closure(prog, &handler, &[srv_obj])?;
+            }
+        }
+        Ok(())
+    }
+    /// Deliver any pending bytes on registered raw sockets to their listen callbacks.
+    fn ival_pump_socket_reads(&mut self, prog: &Program) -> Result<(), SsaError> {
+        let ids: alloc::vec::Vec<i64> = self.http_sock_objs.keys().copied().collect();
+        for cid in ids {
+            let Some(obj) = self.http_sock_objs.get(&cid).cloned() else { continue };
+            let cb = self.ival_obj_get(&obj, "__listener");
+            if matches!(cb, SVal::Unit | SVal::Int(0)) { continue; }
+            if self.ival_obj_get(&obj, "__closed").as_int().unwrap_or(0) == 1 { continue; }
+            let data = {
+                let Some(slot) = self.http_streams.get_mut(cid as usize) else { continue };
+                match slot.as_mut() { Some(st) => crate::httplib::read_available(st, 60), None => continue }
+            };
+            if !data.is_empty() {
+                let bytes: alloc::vec::Vec<SVal> = data.iter().map(|b| SVal::Int(*b as i64)).collect();
+                let _ = self.jvm_call_closure(prog, &cb, &[SVal::List(bytes)])?;
+            }
+        }
+        Ok(())
+    }
     fn listener_port(&self, l: &crate::httplib::Listener) -> i64 {
         #[cfg(not(target_arch = "wasm32"))]
         { l.0.local_addr().ok().map(|a| a.port() as i64).unwrap_or(0) }
@@ -4328,6 +4376,87 @@ impl Interp {
                 Ok(SVal::Int(0))
             }
             IoHttpClientClose => { Ok(SVal::Int(0)) }
+            IoServerSocketBind => {
+                let port = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                match crate::httplib::bind(port) {
+                    Some((p, l)) => {
+                        self.http_listeners.push(Some(l));
+                        let sid = (self.http_listeners.len() - 1) as i64;
+                        Ok(SVal::List(alloc::vec![SVal::Int(sid), SVal::Int(p)]))
+                    }
+                    None => Ok(SVal::List(alloc::vec![SVal::Int(-1), SVal::Int(0)])),
+                }
+            }
+            IoServerSocketListen => {
+                let srv = vals.first().cloned().unwrap_or(SVal::Unit);
+                let handler = vals.get(1).cloned().unwrap_or(SVal::Unit);
+                let sid = self.ival_obj_get(&srv, "sid").as_int().unwrap_or(-1);
+                self.ival_obj_set(&srv, "handler", handler.clone());
+                self.http_handler_for_sid.insert(sid, handler);
+                Ok(SVal::Int(0))
+            }
+            IoServerSocketClose => {
+                let srv = vals.first().cloned().unwrap_or(SVal::Unit);
+                let sid = self.ival_obj_get(&srv, "sid").as_int().unwrap_or(-1);
+                if sid >= 0 && (sid as usize) < self.http_listeners.len() { self.http_listeners[sid as usize] = None; }
+                self.http_handler_for_sid.remove(&sid);
+                Ok(SVal::Int(0))
+            }
+            IoSocketConnect => {
+                let host = match vals.first() { Some(SVal::Str(s)) => s.clone(), _ => String::from("127.0.0.1") };
+                let port = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                match crate::httplib::connect(&host, port) {
+                    Some(st) => {
+                        self.http_streams.push(Some(st));
+                        let cid = (self.http_streams.len() - 1) as i64;
+                        let obj = self.ival_new_obj(alloc::vec![("__sock_id", SVal::Int(cid)), ("__listener", SVal::Unit), ("__closed", SVal::Int(0))]);
+                        self.http_sock_objs.insert(cid, obj.clone());
+                        Ok(obj)
+                    }
+                    None => Ok(self.ival_new_obj(alloc::vec![("__sock_id", SVal::Int(-1)), ("__listener", SVal::Unit), ("__closed", SVal::Int(1))])),
+                }
+            }
+            IoSocketListen => {
+                let sock = vals.first().cloned().unwrap_or(SVal::Unit);
+                let cb = vals.get(1).cloned().unwrap_or(SVal::Unit);
+                // A ServerSocket object carries `sid`/`port`: register its connection handler.
+                if self.ival_obj_has(&sock, "sid") {
+                    let sid = self.ival_obj_get(&sock, "sid").as_int().unwrap_or(-1);
+                    self.ival_obj_set(&sock, "handler", cb.clone());
+                    self.http_handler_for_sid.insert(sid, cb);
+                    return Ok(SVal::Int(0));
+                }
+                self.ival_obj_set(&sock, "__listener", cb);
+                let cid = self.ival_obj_get(&sock, "__sock_id").as_int().unwrap_or(-1);
+                if cid >= 0 { self.http_sock_objs.insert(cid, sock.clone()); }
+                self.ival_pump_socket_reads(prog)?;
+                Ok(SVal::Int(0))
+            }
+            IoSocketWrite => {
+                let sock = vals.first().cloned().unwrap_or(SVal::Unit);
+                let data = vals.get(1).cloned().unwrap_or(SVal::Unit);
+                let bytes = crate::dartlib::bytes_of(&data);
+                let cid = self.ival_obj_get(&sock, "__sock_id").as_int().unwrap_or(-1);
+                if cid >= 0 && (cid as usize) < self.http_streams.len() {
+                    if let Some(st) = self.http_streams[cid as usize].as_mut() {
+                        crate::httplib::send_all(st, &bytes);
+                    }
+                }
+                // Pump a pending loopback ServerSocket accept + handler (server side), which may
+                // write back a response before the client reads.
+                self.ival_pump_sockets(prog)?;
+                self.ival_pump_socket_reads(prog)?;
+                Ok(SVal::Int(0))
+            }
+            IoSocketClose => {
+                let sock = vals.first().cloned().unwrap_or(SVal::Unit);
+                let cid = self.ival_obj_get(&sock, "__sock_id").as_int().unwrap_or(-1);
+                if cid >= 0 && (cid as usize) < self.http_streams.len() {
+                    if let Some(st) = self.http_streams[cid as usize].as_mut() { crate::httplib::close(st); }
+                }
+                self.ival_obj_set(&sock, "__closed", SVal::Int(1));
+                Ok(SVal::Int(0))
+            }
             IoHttpListen => {
                 let srv = vals.first().cloned().unwrap_or(SVal::Unit);
                 let sid = self.ival_obj_get(&srv, "sid").as_int().unwrap_or(-1);

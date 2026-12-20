@@ -21,6 +21,8 @@ mod imp {
     pub fn bind(port: i64) -> Option<(i64, Listener)> {
         let l = TcpListener::bind(("127.0.0.1", port as u16)).ok()?;
         let p = l.local_addr().ok()?.port() as i64;
+        // Non-blocking accept: the interpreter pumps connections cooperatively.
+        let _ = l.set_nonblocking(true);
         Some((p, Listener(std::sync::Arc::new(l))))
     }
 
@@ -29,7 +31,17 @@ mod imp {
     }
 
     pub fn accept(l: &Listener) -> Option<Stream> {
-        l.0.accept().ok().map(|(s, _)| Stream { sock: Some(s), listener: None })
+        // Retry briefly so a connection whose handshake is still completing is picked up.
+        for _ in 0..80 {
+            match l.0.accept() {
+                Ok((s, _)) => return Some(Stream { sock: Some(s), listener: None }),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                Err(_) => return None,
+            }
+        }
+        None
     }
 
     pub fn send_all(s: &mut Stream, data: &[u8]) -> bool {
@@ -37,6 +49,18 @@ mod imp {
     }
 
     pub fn close(s: &mut Stream) { s.sock = None; }
+
+    /// Read whatever bytes are available within `timeout_ms` (blocking up to the timeout),
+    /// returning the bytes read (empty on timeout or EOF).
+    pub fn read_available(s: &mut Stream, timeout_ms: u64) -> Vec<u8> {
+        let Some(sock) = s.sock.as_mut() else { return Vec::new() };
+        let _ = sock.set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms)));
+        let mut buf = [0u8; 4096];
+        match sock.read(&mut buf) {
+            Ok(n) if n > 0 => buf[..n].to_vec(),
+            _ => Vec::new(),
+        }
+    }
 
     pub fn read_request(s: &mut Stream) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> {
         let sock = s.sock.as_mut()?;
@@ -128,6 +152,7 @@ mod imp {
     pub fn accept(_l: &Listener) -> Option<Stream> { None }
     pub fn send_all(_s: &mut Stream, _d: &[u8]) -> bool { false }
     pub fn close(_s: &mut Stream) {}
+    pub fn read_available(_s: &mut Stream, _timeout_ms: u64) -> Vec<u8> { Vec::new() }
     pub fn read_request(_s: &mut Stream) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> { None }
     pub fn read_response(_s: &mut Stream) -> Option<(i64, Vec<(String, String)>, Vec<u8>)> { None }
 }

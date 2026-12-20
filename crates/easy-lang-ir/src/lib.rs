@@ -2665,6 +2665,20 @@ pub enum B {
     IoHttpNoop,
     /// `(server_obj, handler_closure) -> 0` — register the request handler on a bound server.
     IoHttpListen,
+    /// `(port) -> [sid, port]` — Dart `ServerSocket.bind` on loopback (real TCP listener).
+    IoServerSocketBind,
+    /// `(server_obj, handler) -> 0` — `ServerSocket.listen` (accept handler).
+    IoServerSocketListen,
+    /// `(server_obj) -> 0` — `ServerSocket.close`.
+    IoServerSocketClose,
+    /// `(host, port) -> sock_obj` — Dart `Socket.connect` (real TCP connection).
+    IoSocketConnect,
+    /// `(sock_obj, cb) -> 0` — `Socket.listen` (data callback).
+    IoSocketListen,
+    /// `(sock_obj, data) -> 0` — `Socket.write` (write bytes/string, pump peer callback).
+    IoSocketWrite,
+    /// `(sock_obj) -> 0` — `Socket.close`.
+    IoSocketClose,
 }
 
 pub const CORE_STDLIB: &str = r#"

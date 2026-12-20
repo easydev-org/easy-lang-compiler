@@ -135,6 +135,10 @@ pub enum JOp {
     NewArrayLong,
     /// `newarray int` — allocate an `int[]`.
     NewArrayInt,
+    /// `newarray byte` — allocate a `byte[]`.
+    NewArrayByte,
+    /// `baload` / `bastore` — byte[] element access.
+    BALoad, BAStore,
     /// `iaload`/`iastore` — int[] element access.
     IALoad, IAStore,
     /// `aaload` — Object[] element read.
@@ -328,6 +332,9 @@ fn jasmin_op(op: &JOp) -> String {
         JOp::Dup2D => "dup2".to_string(),
         JOp::NewArrayLong => "newarray long".to_string(),
         JOp::NewArrayInt => "newarray int".to_string(),
+        JOp::NewArrayByte => "newarray byte".to_string(),
+        JOp::BALoad => "baload".to_string(),
+        JOp::BAStore => "bastore".to_string(),
         JOp::IALoad => "iaload".to_string(),
         JOp::IAStore => "iastore".to_string(),
         JOp::AALoad => "aaload".to_string(),

@@ -3819,3 +3819,72 @@ fn damo_dart_io_raw_socket_server_vs_dart() {
         }
     }
 }
+
+
+/// jamo live `java.net.Socket` / `ServerSocket` / `java.io` stream coverage vs real `javac` +
+/// `java`: `ServerSocket(0)` + `getLocalPort()`, `Socket("127.0.0.1", port)` + `accept()`,
+/// `getOutputStream().write("...".getBytes())` / `flush()`, `getInputStream().read(byte[])`
+/// into `new byte[n]`, `new String(bytes, 0, n)`, `String.toUpperCase()`, and `close()` /
+/// `isClosed()`. The interpreter uses real loopback TCP sockets; every case is compared
+/// line-by-line with real `javac` + `java` on both the reference interpreter and the JVM target
+/// (jasmin + `java`), and the emitted bytecode is asserted to reference the real JDK socket classes.
+#[test]
+fn jamo_jdk_socket_serversocket_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo socket diff: no javac"); return; }
+    if !have("jasmin") { eprintln!("skip jamo socket diff: no jasmin"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let prep = |body: &str| format!("import java.util.*; import java.net.*; import java.io.*; class P {{ static void main() throws Exception {{ {body} }} }}");
+    let real_of = |ours: &str| -> String {
+        ours.replacen("class P { static void main() {", "class P { public static void main(String[] a) throws Exception {", 1)
+    };
+    let cases: &[(&str, &str, &str)] = &[
+        ("socket-echo-roundtrip",
+         "ServerSocket ss = new ServerSocket(0); int port = ss.getLocalPort(); System.out.println(port > 0); Socket c = new Socket(\"127.0.0.1\", port); Socket s = ss.accept(); OutputStream co = c.getOutputStream(); co.write(\"hello\".getBytes()); co.flush(); InputStream si = s.getInputStream(); byte[] buf = new byte[16]; int n = si.read(buf); String got = new String(buf, 0, n); System.out.println(got); OutputStream so = s.getOutputStream(); so.write(got.toUpperCase().getBytes()); so.flush(); InputStream ci = c.getInputStream(); byte[] b2 = new byte[16]; int n2 = ci.read(b2); System.out.println(new String(b2, 0, n2)); s.close(); c.close(); ss.close(); System.out.println(ss.isClosed());",
+         "true\nhello\nHELLO\ntrue"),
+        ("socket-close-state",
+         "ServerSocket ss = new ServerSocket(0); System.out.println(ss.isClosed()); int port = ss.getLocalPort(); Socket c = new Socket(\"127.0.0.1\", port); Socket s = ss.accept(); System.out.println(c.isConnected()); s.close(); c.close(); ss.close(); System.out.println(ss.isClosed());",
+         "false\ntrue\ntrue"),
+        ("socket-two-messages",
+         "ServerSocket ss = new ServerSocket(0); int port = ss.getLocalPort(); Socket c = new Socket(\"127.0.0.1\", port); Socket s = ss.accept(); OutputStream co = c.getOutputStream(); co.write(\"ab\".getBytes()); co.flush(); InputStream si = s.getInputStream(); byte[] b = new byte[8]; int n = si.read(b); String m1 = new String(b, 0, n); OutputStream so = s.getOutputStream(); so.write(\"ok\".getBytes()); so.flush(); InputStream ci = c.getInputStream(); byte[] b2 = new byte[8]; int n2 = ci.read(b2); System.out.println(m1 + \"->\" + new String(b2, 0, n2)); s.close(); c.close(); ss.close();",
+         "ab->ok"),
+    ];
+    let mut combined = String::new();
+    for (tag, body, expect) in cases {
+        let ours = prep(body);
+        let real = real_of(&ours);
+        let p = l.lower_ssa(&ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let interp_lines: Vec<String> = interp.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+        let dir = tmpdir("jamo_sock");
+        let jf = format!("{dir}/P.java");
+        std::fs::write(&jf, &real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(interp_lines, theirs, "jamo {tag}: interpreter output != javac+java\nours: {ours}\nreal: {real}");
+        assert_eq!(interp_lines.join("\n"), *expect, "jamo {tag}: expected snapshot");
+        let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm)
+            .unwrap_or_else(|e| panic!("jamo {tag}: jvm compile: {e}"));
+        let asm_s = String::from_utf8_lossy(&asm).to_string();
+        let jdir = format!("{dir}/j");
+        std::fs::create_dir_all(&jdir).unwrap();
+        std::fs::write(format!("{jdir}/EasyProgram.j"), &asm).unwrap();
+        let jc = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&jdir).output().unwrap();
+        assert!(jc.status.success(), "jamo {tag}: jasmin failed: {}", String::from_utf8_lossy(&jc.stderr));
+        let jo = std::process::Command::new("java").arg("-cp").arg(&jdir).arg("EasyProgram").output().unwrap();
+        assert!(jo.status.success(), "jamo {tag}: java EasyProgram failed: {}", String::from_utf8_lossy(&jo.stderr));
+        let jvm_out = norm(&String::from_utf8_lossy(&jo.stdout));
+        assert_eq!(jvm_out, theirs, "jamo {tag}: JVM output != javac+java\nours: {ours}\nreal: {real}");
+        combined.push_str(&asm_s);
+    }
+    for expect in [
+        "java/net/ServerSocket", "java/net/Socket", "java/net/ServerSocket/accept",
+        "java/net/Socket/getOutputStream", "java/net/Socket/getInputStream",
+        "java/io/OutputStream/write", "java/io/InputStream/read",
+        "java/lang/String/getBytes", "java/lang/String/toUpperCase",
+    ] {
+        assert!(combined.contains(expect), "jamo socket: emitted bytecode lacks real JDK reference `{expect}`");
+    }
+}

@@ -295,7 +295,7 @@ fn parse_jvm_symbol(name: &str) -> Option<(String, String, String, String)> {
             || rest[..lp] == *"list-new" || rest[..lp] == *"int-array-of"
             || rest[..lp] == *"field-get" || rest[..lp] == *"field-set" || rest[..lp] == *"map-put"
             || rest[..lp] == *"list-get" || rest[..lp] == *"list-set" || rest[..lp] == *"list-remove-obj" || rest[..lp] == *"list-remove-idx" || rest[..lp] == *"list-add-idx"
-            || rest[..lp] == *"map-compute" {
+            || rest[..lp] == *"map-compute" || rest[..lp] == *"str-bytes" || rest[..lp] == *"str-from-bytes" || rest[..lp] == *"new-bytes" || rest[..lp] == *"bytes-len" || rest[..lp] == *"byte-get" || rest[..lp] == *"byte-set" {
             return Some((rest[..lp].to_string(), String::new(), String::new(), rest[lp..].to_string()));
         }
     }
@@ -1744,6 +1744,8 @@ fn push_ext_arg(
         load_as_long(code, a, rty, sl);
         code.push(JOp::Store(tmp_long));
         push_boxed_ref(code, tmp_long, tmp_long, tmp_ref, fresh, true);
+        let pt = desc_param_type(desc, k);
+        if pt.starts_with('[') { code.push(JOp::Checkcast(pt)); }
         return Ok(());
     }
     match want {
@@ -1788,6 +1790,79 @@ fn lower_jvm_ext(
 ) -> Result<(), String> {
     let (form, owner, method, desc) = parse_jvm_symbol(name).ok_or_else(|| format!("mir-jvm: bad ext/jvm symbol `{}`", name))?;
     // Value-shape adapters: box a value for an Object argument; unbox an Object result.
+    if form == "new-bytes" {
+        // (n) -> new byte[n] as a host handle.
+        use JOp::*;
+        load_as_long(code, args[0], rty, sl); code.push(JOp::L2I);
+        code.push(JOp::NewArrayByte);
+        code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__obj_new"), String::from("(Ljava/lang/Object;)J")));
+        if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+        return Ok(());
+    }
+    if form == "bytes-len" {
+        // (byte[]Handle) -> array length
+        use JOp::*;
+        load_as_long(code, args[0], rty, sl);
+        code.push(JOp::Store(tmp_long));
+        push_boxed_ref(code, tmp_long, tmp_long, tmp_ref, fresh, true);
+        code.push(JOp::Checkcast(String::from("[B")));
+        code.push(JOp::ArrayLength);
+        code.push(JOp::I2L);
+        if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+        return Ok(());
+    }
+    if form == "byte-get" {
+        // (byte[]Handle, idx) -> byte value (int)
+        use JOp::*;
+        load_as_long(code, args[0], rty, sl);
+        code.push(JOp::Store(tmp_long));
+        push_boxed_ref(code, tmp_long, tmp_long, tmp_ref, fresh, true);
+        code.push(JOp::Checkcast(String::from("[B")));
+        load_as_long(code, args[1], rty, sl); code.push(JOp::L2I);
+        code.push(JOp::BALoad);
+        code.push(JOp::I2L);
+        if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+        return Ok(());
+    }
+    if form == "byte-set" {
+        // (byte[]Handle, idx, val) -> store byte
+        use JOp::*;
+        load_as_long(code, args[0], rty, sl);
+        code.push(JOp::Store(tmp_long));
+        push_boxed_ref(code, tmp_long, tmp_long, tmp_ref, fresh, true);
+        code.push(JOp::Checkcast(String::from("[B")));
+        load_as_long(code, args[1], rty, sl); code.push(JOp::L2I);
+        load_as_long(code, args[2], rty, sl); code.push(JOp::L2I);
+        code.push(JOp::BAStore);
+        if let Some(d) = dst { let dt = rty[*d as usize]; store_default(code, dt, sl(*d)); }
+        return Ok(());
+    }
+    if form == "str-bytes" {
+        // (strHandle) -> Java byte[] host handle (String.getBytes()).
+        use JOp::*;
+        load_as_long(code, args[0], rty, sl);
+        code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__hoststr"), String::from("(J)Ljava/lang/String;")));
+        code.push(JOp::InvokeVirtual(String::from("java/lang/String"), String::from("getBytes"), String::from("()[B")));
+        code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__obj_new"), String::from("(Ljava/lang/Object;)J")));
+        if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+        return Ok(());
+    }
+    if form == "str-from-bytes" {
+        // (byte[]Handle, off, len) -> new String(bytes, off, len) as a string handle.
+        use JOp::*;
+        code.push(JOp::New(String::from("java/lang/String")));
+        code.push(JOp::DupRef);
+        load_as_long(code, args[0], rty, sl);
+        code.push(JOp::Store(tmp_long));
+        push_boxed_ref(code, tmp_long, tmp_long, tmp_ref, fresh, true);
+        code.push(JOp::Checkcast(String::from("[B")));
+        load_as_long(code, args[1], rty, sl); code.push(JOp::L2I);
+        load_as_long(code, args[2], rty, sl); code.push(JOp::L2I);
+        code.push(JOp::InvokeSpecial(String::from("java/lang/String"), String::from("<init>"), String::from("([BII)V")));
+        code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__hoststr_new"), String::from("(Ljava/lang/String;)J")));
+        if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+        return Ok(());
+    }
     if form == "stream-adapter" {
         // wrap a closure handle into an EasyProgram functional-interface adapter object handle
         use JOp::*;

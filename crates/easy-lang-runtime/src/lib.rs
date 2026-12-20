@@ -372,6 +372,18 @@ pub enum HostObj {
     JdkSqlTime(i64),
     /// `java.sql.Timestamp` (epoch millis, nanos).
     JdkSqlTimestamp(i64, i32),
+    /// `java.net.ServerSocket` (listener index into `Interp.http_listeners`).
+    JdkServerSocket(i64),
+    /// `java.net.Socket` (stream index into `Interp.http_streams`).
+    JdkSocket(i64),
+    /// `java.io.OutputStream` / `InputStream` wrapper around a socket stream index.
+    JdkStreamWrap(bool, i64),
+    /// `java.lang.String` built from a byte array (hosted `new String(bytes, off, len)`).
+    JdkByteStr(Vec<u8>, i64, i64),
+    /// `java.net.SocketAddress` (host, port).
+    JdkInetAddr(String, i64),
+    /// `java.net.HttpURLConnection` request descriptor (method, url string, body bytes).
+    JdkHttpUrlConn(String, String, Vec<u8>),
 }
 
 /// A `java.time` / `java.nio.file` host value (see [`crate::javatimelib`]).
@@ -494,6 +506,14 @@ impl Interp {
             Some(HostObj::JdkSqlDate(ms)) => Some(crate::jnetlib::format_date_millis(*ms)),
             Some(HostObj::JdkSqlTime(ms)) => Some(crate::jnetlib::format_time_millis(*ms)),
             Some(HostObj::JdkSqlTimestamp(ms, ns)) => Some(crate::jnetlib::format_timestamp(*ms, *ns)),
+            Some(HostObj::JdkInetAddr(h, p)) => Some(alloc::format!("{}:{}", h, p)),
+            Some(HostObj::JdkByteStr(bytes, off, len)) => {
+                let s0 = (*off).max(0) as usize;
+                let l0 = (*len).max(0) as usize;
+                let end = (s0 + l0).min(bytes.len());
+                Some(String::from_utf8_lossy(&bytes[s0.min(bytes.len())..end]).into_owned())
+            }
+            Some(HostObj::JdkHttpUrlConn(_, url, _)) => Some(url.clone()),
             _ => None,
         }
     }
@@ -540,7 +560,8 @@ impl Interp {
             let f = &rest[..lp];
             if matches!(f, "unbox" | "box-str" | "box-int" | "unbox-str" | "list-from-obj" | "box" | "null-obj" | "list-to-str" | "map-to-str" | "stream-list" | "stream-adapter" | "obj-to-str" | "stream-intof" | "stream-range"
                 | "list-new" | "int-array-of" | "field-get" | "field-set" | "map-put" | "map-compute"
-                | "list-get" | "list-set" | "list-remove-obj" | "list-remove-idx" | "list-add-idx") {
+                | "list-get" | "list-set" | "list-remove-obj" | "list-remove-idx" | "list-add-idx"
+                | "str-bytes" | "str-from-bytes" | "new-bytes" | "bytes-len" | "byte-get" | "byte-set") {
                 return (f.to_string(), String::new(), rest.to_string());
             }
         }
@@ -1008,6 +1029,33 @@ impl Interp {
         Ok(out)
     }
 
+    fn bytes_of_host(&self, v: &SVal) -> Vec<u8> {
+        if let Some(fi) = Self::host_idx(v) {
+            if let Some(HostObj::JdkByteStr(bs, bo, bl)) = self.host_objs.get(fi) {
+                let s0 = *bo as usize;
+                let l0 = if *bl > 0 { *bl as usize } else { bs.len().saturating_sub(s0) };
+                return bs[s0.min(bs.len())..(s0 + l0).min(bs.len())].to_vec();
+            }
+        }
+        self.host_bytes_arg(v)
+    }
+    /// Convert a hosted value to bytes: JdkByteStr (raw bytes), SVal::List of ints, or string.
+    fn host_bytes_arg(&self, v: &SVal) -> Vec<u8> {
+        if let Some(idx) = Self::host_idx(v) {
+            if let Some(HostObj::JdkByteStr(bytes, off, len)) = self.host_objs.get(idx) {
+                let s0 = (*off).max(0) as usize;
+                let l0 = if *len > 0 { *len as usize } else { bytes.len().saturating_sub(s0) };
+                let end = (s0 + l0).min(bytes.len());
+                return bytes[s0.min(bytes.len())..end].to_vec();
+            }
+        }
+        match self.deep_resolve(v) {
+            SVal::List(xs) | SVal::Tuple(xs) | SVal::Agg(xs) => xs.iter().map(|x| x.as_int().unwrap_or(0) as u8).collect(),
+            SVal::Str(s) => s.into_bytes(),
+            _ => Vec::new(),
+        }
+    }
+
     fn coerce_atomic(kind: &str, v: SVal) -> SVal {
         match kind {
             "bool" => SVal::Bool(match v { SVal::Bool(b) => b, SVal::Int(i) => i != 0, _ => false }),
@@ -1067,6 +1115,90 @@ impl Interp {
         }
         if form == "list-new" {
             return Ok(self.host_new(HostObj::JdkList(Vec::new())));
+        }
+        if form == "new-bytes" {
+            let n = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+            return Ok(self.host_new(HostObj::JdkByteStr(alloc::vec![0u8; n], 0, n as i64)));
+        }
+        if form == "bytes-len" {
+            let v = vals.first().cloned().unwrap_or(SVal::Unit);
+            if let Some(idx) = Self::host_idx(&v) {
+                if let Some(HostObj::JdkByteStr(bytes, off, len)) = self.host_objs.get(idx) {
+                    let l = if *len > 0 { *len as usize } else { bytes.len().saturating_sub(*off as usize) };
+                    return Ok(SVal::Int(l as i64));
+                }
+            }
+            return Ok(SVal::Int(0));
+        }
+        if form == "byte-get" {
+            let v = vals.first().cloned().unwrap_or(SVal::Unit);
+            let i = vals.get(1).and_then(|x| x.as_int().ok()).unwrap_or(0).max(0) as usize;
+            if let Some(idx) = Self::host_idx(&v) {
+                if let Some(HostObj::JdkByteStr(bytes, off, _)) = self.host_objs.get(idx) {
+                    return Ok(SVal::Int(*bytes.get(*off as usize + i).unwrap_or(&0) as i64));
+                }
+            }
+            return Ok(SVal::Int(0));
+        }
+        if form == "byte-set" {
+            let v = vals.first().cloned().unwrap_or(SVal::Unit);
+            let i = vals.get(1).and_then(|x| x.as_int().ok()).unwrap_or(0).max(0) as usize;
+            let b = vals.get(2).and_then(|x| x.as_int().ok()).unwrap_or(0) as u8;
+            if let Some(idx) = Self::host_idx(&v) {
+                if let Some(HostObj::JdkByteStr(bytes, off, _)) = self.host_objs.get_mut(idx) {
+                    let pos = *off as usize + i;
+                    if pos < bytes.len() { bytes[pos] = b; }
+                }
+            }
+            return Ok(SVal::Unit);
+        }
+        if form == "str-bytes" {
+            let s0 = match vals.first() { Some(SVal::Str(s)) => s.clone(), Some(v) => self.val_to_string(v), None => String::new() };
+            let n = s0.len() as i64;
+            return Ok(self.host_new(HostObj::JdkByteStr(s0.into_bytes(), 0, n)));
+        }
+        if form == "str-from-bytes" {
+            // (byte[]Handle, off, len)
+            let mut bytes = self.host_bytes_arg(vals.first().unwrap_or(&SVal::Unit));
+            let off = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+            let len = vals.get(2).and_then(|v| v.as_int().ok()).map(|n| n.max(0) as usize).unwrap_or(bytes.len());
+            let end = (off + len).min(bytes.len());
+            let slice = if off <= end { bytes[off..end].to_vec() } else { Vec::new() };
+            bytes.clear();
+            let s0 = String::from_utf8_lossy(&slice).into_owned();
+            return Ok(SVal::Str(s0));
+        }
+        if form == "new" {
+            if short_owner == "ServerSocket" {
+                let port = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                match crate::httplib::bind(port) {
+                    Some((_p, l)) => {
+                        self.http_listeners.push(Some(l));
+                        return Ok(self.host_new(HostObj::JdkServerSocket((self.http_listeners.len() - 1) as i64)));
+                    }
+                    None => return Ok(self.host_new(HostObj::JdkServerSocket(-1))),
+                }
+            }
+            if short_owner == "Socket" {
+                let host = match vals.first() { Some(SVal::Str(s)) => s.clone(), _ => String::from("127.0.0.1") };
+                let port = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                match crate::httplib::connect(&host, port) {
+                    Some(st) => {
+                        self.http_streams.push(Some(st));
+                        return Ok(self.host_new(HostObj::JdkSocket((self.http_streams.len() - 1) as i64)));
+                    }
+                    None => return Ok(self.host_new(HostObj::JdkSocket(-1))),
+                }
+            }
+            if short_owner == "String" {
+                let bytes = self.host_bytes_arg(vals.first().unwrap_or(&SVal::Unit));
+                return Ok(self.host_new(HostObj::JdkByteStr(bytes, 0, 0)));
+            }
+            if short_owner == "InetSocketAddress" {
+                let host = match vals.first() { Some(SVal::Str(s)) => s.clone(), _ => String::from("127.0.0.1") };
+                let port = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                return Ok(self.host_new(HostObj::JdkInetAddr(host, port)));
+            }
         }
         if form == "field-get" || form == "field-set" {
             let recv = vals.first().cloned().unwrap_or(SVal::Unit);
@@ -1352,6 +1484,169 @@ impl Interp {
         }
         if form == "obj-method" || form == "iface-method" || form == "static" {
             let m = match member.find('(') { Some(p) => member[..p].to_string(), None => member.clone() };
+            if let Some(recv) = vals.first().cloned() {
+                if let Some(idx) = Self::host_idx(&recv) {
+                    if let Some(h) = self.host_objs.get(idx).cloned() {
+                        match h {
+                            HostObj::JdkServerSocket(sid) => {
+                                let res = match m.as_str() {
+                                    "getLocalPort" => {
+                                        let p = if sid >= 0 && (sid as usize) < self.http_listeners.len() {
+                                            self.http_listeners[sid as usize].as_ref().map(|l| self.listener_port(l)).unwrap_or(0)
+                                        } else { 0 };
+                                        SVal::Int(p)
+                                    }
+                                    "accept" => {
+                                        let mut accepted = None;
+                                        if sid >= 0 && (sid as usize) < self.http_listeners.len() {
+                                            if let Some(l) = self.http_listeners[sid as usize].as_ref() {
+                                                accepted = crate::httplib::accept(l);
+                                            }
+                                        }
+                                        match accepted {
+                                            Some(st) => {
+                                                self.http_streams.push(Some(st));
+                                                self.host_new(HostObj::JdkSocket((self.http_streams.len() - 1) as i64))
+                                            }
+                                            None => self.host_new(HostObj::JdkSocket(-1)),
+                                        }
+                                    }
+                                    "close" => {
+                                        if sid >= 0 && (sid as usize) < self.http_listeners.len() { self.http_listeners[sid as usize] = None; }
+                                        SVal::Unit
+                                    }
+                                    "isClosed" => {
+                                        let closed = !(sid >= 0 && (sid as usize) < self.http_listeners.len() && self.http_listeners[sid as usize].is_some());
+                                        SVal::Bool(closed)
+                                    }
+                                    _ => SVal::Unit,
+                                };
+                                return Ok(res);
+                            }
+                            HostObj::JdkSocket(cid) => {
+                                let res = match m.as_str() {
+                                    "isConnected" => SVal::Bool(cid >= 0 && (cid as usize) < self.http_streams.len() && self.http_streams[cid as usize].is_some()),
+                                    "getOutputStream" => self.host_new(HostObj::JdkStreamWrap(false, cid)),
+                                    "getInputStream" => self.host_new(HostObj::JdkStreamWrap(true, cid)),
+                                    "close" => {
+                                        if cid >= 0 && (cid as usize) < self.http_streams.len() {
+                                            if let Some(st) = self.http_streams[cid as usize].as_mut() { crate::httplib::close(st); }
+                                        }
+                                        SVal::Unit
+                                    }
+                                    "isClosed" => SVal::Bool(cid < 0 || (cid as usize) >= self.http_streams.len() || self.http_streams[cid as usize].is_none()),
+                                    _ => SVal::Unit,
+                                };
+                                return Ok(res);
+                            }
+                            HostObj::JdkStreamWrap(_is_in, cid) => {
+                                let res = match m.as_str() {
+                                    "write" => {
+                                        let data = match vals.get(1) {
+                                            Some(v) => self.bytes_of_host(v),
+                                            None => Vec::new(),
+                                        };
+                                        if cid >= 0 && (cid as usize) < self.http_streams.len() {
+                                            if let Some(st) = self.http_streams[cid as usize].as_mut() {
+                                                crate::httplib::send_all(st, &data);
+                                            }
+                                        }
+                                        SVal::Unit
+                                    }
+                                    "flush" => SVal::Unit,
+                                    "read" => {
+                                        let arr = vals.get(1).cloned().unwrap_or(SVal::Unit);
+                                        let off = vals.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                                        let maxn = vals.get(3).and_then(|v| v.as_int().ok()).map(|n| n.max(0) as usize)
+                                            .unwrap_or_else(|| match &arr {
+                                                SVal::List(xs) => xs.len(),
+                                                other => if let Some(ai) = Self::host_idx(other) {
+                                                    match self.host_objs.get(ai) { Some(HostObj::JdkByteStr(bs, bo, bl)) => if *bl > 0 { *bl as usize } else { bs.len().saturating_sub(*bo as usize) }, _ => 0 }
+                                                } else { 0 },
+                                            });
+                                        let data = if cid >= 0 && (cid as usize) < self.http_streams.len() {
+                                            self.http_streams[cid as usize].as_mut().map(|st| crate::httplib::read_available(st, 5000)).unwrap_or_default()
+                                        } else { Vec::new() };
+                                        let take = data.len().min(maxn);
+                                        if let SVal::Cell(ci) = arr {
+                                            if let Some(SVal::List(slot)) = self.cells.get_mut(ci) {
+                                                for k in 0..take { if off + k < slot.len() { slot[off + k] = SVal::Int(data[k] as i64); } }
+                                            }
+                                        } else if let Some(ai) = Self::host_idx(&arr) {
+                                            if let Some(HostObj::JdkByteStr(bytes, boff, _)) = self.host_objs.get_mut(ai) {
+                                                for k in 0..take { let pos = *boff as usize + off + k; if pos < bytes.len() { bytes[pos] = data[k]; } }
+                                            }
+                                        }
+                                        SVal::Int(take as i64)
+                                    }
+                                    "close" => {
+                                        if cid >= 0 && (cid as usize) < self.http_streams.len() {
+                                            if let Some(st) = self.http_streams[cid as usize].as_mut() { crate::httplib::close(st); }
+                                        }
+                                        SVal::Unit
+                                    }
+                                    "available" => SVal::Int(0),
+                                    _ => SVal::Unit,
+                                };
+                                return Ok(res);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            if (short_owner == "String" || owner == "java/lang/String") && vals.first().map(|v| matches!(v, SVal::Str(_))).unwrap_or(false) {
+                let s0 = match &vals[0] { SVal::Str(x) => x.clone(), _ => String::new() };
+                let res = match m.as_str() {
+                    "toUpperCase" => SVal::Str(s0.to_uppercase()),
+                    "toLowerCase" => SVal::Str(s0.to_lowercase()),
+                    "trim" => SVal::Str(s0.trim().to_string()),
+                    "length" => SVal::Int(s0.chars().count() as i64),
+                    "isEmpty" => SVal::Bool(s0.is_empty()),
+                    "toString" => SVal::Str(s0),
+                    "equals" => SVal::Bool(vals.get(1).map(|v| self.val_to_string(v) == s0).unwrap_or(false)),
+                    "startsWith" => SVal::Bool(vals.get(1).map(|v| s0.starts_with(&self.val_to_string(v))).unwrap_or(false)),
+                    "endsWith" => SVal::Bool(vals.get(1).map(|v| s0.ends_with(&self.val_to_string(v))).unwrap_or(false)),
+                    "contains" => SVal::Bool(vals.get(1).map(|v| s0.contains(&self.val_to_string(v))).unwrap_or(false)),
+                    "indexOf" => SVal::Int(vals.get(1).map(|v| { let pat = self.val_to_string(v); s0.find(&pat).map(|i| s0[..i].chars().count() as i64).unwrap_or(-1) }).unwrap_or(-1)),
+                    "substring" => {
+                        let ch: alloc::vec::Vec<char> = s0.chars().collect();
+                        let a = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                        let b = vals.get(2).and_then(|v| v.as_int().ok()).map(|x| x.max(0) as usize).unwrap_or(ch.len());
+                        let a = a.min(ch.len()); let b = b.min(ch.len()).max(a);
+                        SVal::Str(ch[a..b].iter().collect())
+                    }
+                    "getBytes" => self.host_new(HostObj::JdkByteStr(s0.into_bytes(), 0, 0)),
+                    _ => SVal::Str(s0),
+                };
+                return Ok(res);
+            }
+            if (short_owner == "String" || owner == "java/lang/String") && vals.first().map(|v| matches!(v, SVal::Str(_))).unwrap_or(false) {
+                let s0 = match &vals[0] { SVal::Str(x) => x.clone(), _ => String::new() };
+                let res = match m.as_str() {
+                    "toUpperCase" => SVal::Str(s0.to_uppercase()),
+                    "toLowerCase" => SVal::Str(s0.to_lowercase()),
+                    "trim" => SVal::Str(s0.trim().to_string()),
+                    "length" => SVal::Int(s0.chars().count() as i64),
+                    "isEmpty" => SVal::Bool(s0.is_empty()),
+                    "toString" => SVal::Str(s0),
+                    "equals" => SVal::Bool(vals.get(1).map(|v| self.val_to_string(v) == s0).unwrap_or(false)),
+                    "startsWith" => SVal::Bool(vals.get(1).map(|v| s0.starts_with(&self.val_to_string(v))).unwrap_or(false)),
+                    "endsWith" => SVal::Bool(vals.get(1).map(|v| s0.ends_with(&self.val_to_string(v))).unwrap_or(false)),
+                    "contains" => SVal::Bool(vals.get(1).map(|v| s0.contains(&self.val_to_string(v))).unwrap_or(false)),
+                    "indexOf" => SVal::Int(vals.get(1).map(|v| { let pat = self.val_to_string(v); s0.find(&pat).map(|i| s0[..i].chars().count() as i64).unwrap_or(-1) }).unwrap_or(-1)),
+                    "substring" => {
+                        let ch: alloc::vec::Vec<char> = s0.chars().collect();
+                        let a = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                        let b = vals.get(2).and_then(|v| v.as_int().ok()).map(|x| x.max(0) as usize).unwrap_or(ch.len());
+                        let a = a.min(ch.len()); let b = b.min(ch.len()).max(a);
+                        SVal::Str(ch[a..b].iter().collect())
+                    }
+                    "getBytes" => self.host_new(HostObj::JdkByteStr(s0.into_bytes(), 0, 0)),
+                    _ => SVal::Str(s0),
+                };
+                return Ok(res);
+            }
             if short_owner == "Object" && m == "toString" {
                 let v = vals.first().cloned().unwrap_or(SVal::Unit);
                 let is_jdk_host = Self::host_idx(&v).map(|idx| matches!(self.host_objs.get(idx),
@@ -2152,7 +2447,7 @@ impl Interp {
                         "remove" => { self.host_objs[idx] = HostObj::JdkThreadLocal(None, init); Ok(SVal::Unit) }
                         _ => Ok(self.host_value(&cur.unwrap_or(SVal::Unit))),
                     },
-                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) => Ok(SVal::Unit),
+                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) | Some(HostObj::JdkServerSocket(_)) | Some(HostObj::JdkSocket(_)) | Some(HostObj::JdkStreamWrap(..)) | Some(HostObj::JdkByteStr(..)) | Some(HostObj::JdkInetAddr(..)) | Some(HostObj::JdkHttpUrlConn(..)) => Ok(SVal::Unit),
                     Some(HostObj::Other(_)) | None => Ok(SVal::Int(0)),
                 }
             }
@@ -3238,7 +3533,7 @@ impl Interp {
                 if name.starts_with("ext/jvm/") {
                     let mut vals = Vec::with_capacity(args.len());
                     for a in args { vals.push(self.get(regs, *a)?.clone()); }
-                    let is_stream = name.starts_with("ext/jvm/stream-") || name.starts_with("ext/jvm/obj-to-str")
+                    let is_stream = name.starts_with("ext/jvm/stream-") || name.starts_with("ext/jvm/obj-to-str") || name.starts_with("ext/jvm/str-bytes") || name.starts_with("ext/jvm/str-from-bytes") || name.starts_with("ext/jvm/new-bytes") || name.starts_with("ext/jvm/bytes-len") || name.starts_with("ext/jvm/byte-get") || name.starts_with("ext/jvm/byte-set") || name.contains("/String/") || name.contains("java/io/") || name.contains("ServerSocket/") || name.contains("/Socket/") || name.contains("InetSocketAddress/")
                         || name.starts_with("ext/jvm/map-") || name.starts_with("ext/jvm/list-") || name.starts_with("ext/jvm/field-")
                         || name.starts_with("ext/jvm/static-field/") || name.starts_with("ext/jvm/int-array-of")
                         || name.contains("/ThreadLocal/") || name.contains("/CopyOnWrite") || name.contains("/ConcurrentLinked")

@@ -52,6 +52,23 @@ mod imp {
 
     /// Read whatever bytes are available within `timeout_ms` (blocking up to the timeout),
     /// returning the bytes read (empty on timeout or EOF).
+    /// Read exactly `n` bytes (blocking), returning what was available on EOF.
+    pub fn read_exact(s: &mut Stream, n: usize) -> Vec<u8> {
+        let Some(sock) = s.sock.as_mut() else { return Vec::new() };
+        let _ = sock.set_read_timeout(Some(std::time::Duration::from_millis(5000)));
+        let mut out = alloc::vec![0u8; n];
+        let mut got = 0usize;
+        while got < n {
+            match sock.read(&mut out[got..]) {
+                Ok(0) => break,
+                Ok(k) => got += k,
+                Err(_) => break,
+            }
+        }
+        out.truncate(got);
+        out
+    }
+
     pub fn read_available(s: &mut Stream, timeout_ms: u64) -> Vec<u8> {
         let Some(sock) = s.sock.as_mut() else { return Vec::new() };
         let _ = sock.set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms)));
@@ -153,6 +170,7 @@ mod imp {
     pub fn send_all(_s: &mut Stream, _d: &[u8]) -> bool { false }
     pub fn close(_s: &mut Stream) {}
     pub fn read_available(_s: &mut Stream, _timeout_ms: u64) -> Vec<u8> { Vec::new() }
+    pub fn read_exact(_s: &mut Stream, _n: usize) -> Vec<u8> { Vec::new() }
     pub fn read_request(_s: &mut Stream) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> { None }
     pub fn read_response(_s: &mut Stream) -> Option<(i64, Vec<(String, String)>, Vec<u8>)> { None }
 }

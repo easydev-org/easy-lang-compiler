@@ -2578,6 +2578,40 @@ pub enum B {
     UriParse,
     /// `(any) -> f64` — numeric value as a float (Dart `toDouble`). Appended at the END.
     ToDouble,
+    /// dart:io filesystem / platform intrinsics (interpreter-hosted, real OS file I/O on the
+    /// host). All appended at the END for tag stability.
+    /// `(path) -> bool` — does regular file exist?
+    IoFileExists,
+    /// `(path) -> str` — read whole file as UTF-8 string (empty on error).
+    IoFileRead,
+    /// `(path, data, append) -> bool` — write/append string to file.
+    IoFileWrite,
+    /// `(path) -> bool` — delete file.
+    IoFileDelete,
+    /// `(src, dst) -> bool` — copy file.
+    IoFileCopy,
+    /// `(path) -> i64` — file length in bytes (-1 if missing).
+    IoFileLength,
+    /// `(path) -> list<str>` — read file lines (trailing newline does not produce an empty line).
+    IoFileLines,
+    /// `(path) -> bool` — does directory exist?
+    IoDirExists,
+    /// `(path, recursive) -> bool` — create directory.
+    IoDirCreate,
+    /// `(path, recursive) -> bool` — delete directory.
+    IoDirDelete,
+    /// `(prefix) -> str` — create a unique temporary directory and return its path.
+    IoDirTemp,
+    /// `(path, recursive) -> list<str>` — list directory entry paths.
+    IoDirList,
+    /// `() -> str` — Platform.operatingSystem.
+    IoPlatformOs,
+    /// `(name) -> str` — environment variable value (empty when unset).
+    IoPlatformEnv,
+    /// `() -> str` — Platform.pathSeparator.
+    IoPlatformSep,
+    /// `() -> str` — Directory.systemTemp path.
+    IoSystemTemp,
 }
 
 pub const CORE_STDLIB: &str = r#"

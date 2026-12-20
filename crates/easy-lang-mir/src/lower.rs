@@ -2424,7 +2424,10 @@ fn lower_builtin(
             store_into(func, out, r, t, MTy::I64);
         }
         B::JsonEncode | B::JsonDecode | B::Utf8Encode | B::Utf8Decode | B::Base64Encode | B::Base64Decode
-        | B::RegexHasMatch | B::RegexFirstMatch | B::RegexAllMatches | B::DateIso8601 | B::UriParse => {
+        | B::RegexHasMatch | B::RegexFirstMatch | B::RegexAllMatches | B::DateIso8601 | B::UriParse
+        | B::IoFileExists | B::IoFileRead | B::IoFileWrite | B::IoFileDelete | B::IoFileCopy | B::IoFileLength
+        | B::IoFileLines | B::IoDirExists | B::IoDirCreate | B::IoDirDelete | B::IoDirTemp | B::IoDirList
+        | B::IoPlatformOs | B::IoPlatformEnv | B::IoPlatformSep | B::IoSystemTemp => {
             // These dart: library helpers are only modeled in the reference interpreter; other
             // backends fall back on the runtime's "not implemented" error.
             return Err(format!("mir: builtin {:?} not yet lowered", b));

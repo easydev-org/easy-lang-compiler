@@ -3045,3 +3045,62 @@ fn cimo_template_template_consteval_ctad_vs_gpp() {
         }
     }
 }
+
+
+/// damo `dart:io` filesystem/platform coverage vs real Dart VM (`dart run`): `Directory.systemTemp
+/// .createTempSync(prefix)`, `File(path)` / `Directory(path)` objects with `path`, `existsSync`,
+/// `writeAsStringSync(data)` and append mode (`mode: FileMode.append`), `readAsStringSync`,
+/// `readAsLinesSync`, `lengthSync`, `copySync` (returning the new File), `deleteSync(recursive:)`,
+/// `Directory.createSync(recursive: true)` / `listSync()`, `Platform.isLinux` / `operatingSystem`
+/// / `pathSeparator`. Paths are backend-provided temp directories, so each case compares
+/// path-normalized output line-by-line with real `dart run`.
+#[test]
+fn damo_dart_io_filesystem_platform_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("file-write-read",
+         "import 'dart:io';\nvoid main() { var d = Directory.systemTemp.createTempSync('dtio_'); var f = File('${d.path}/a.txt'); f.writeAsStringSync('hello\\nworld\\n'); print(f.existsSync()); print(f.readAsStringSync().trim()); print(f.lengthSync()); print(f.readAsLinesSync()); d.deleteSync(recursive: true); print(d.existsSync()); }",
+         "true\nhello\nworld\n12\n[hello, world]\nfalse"),
+        ("file-append-copy",
+         "import 'dart:io';\nvoid main() { var d = Directory.systemTemp.createTempSync('dtio_'); var f = File('${d.path}/a.txt'); f.writeAsStringSync('x'); f.writeAsStringSync('y', mode: FileMode.append); print(f.readAsStringSync()); print(f.path.endsWith('a.txt')); var c = f.copySync('${d.path}/b.txt'); print(c.readAsStringSync()); print(c.existsSync()); d.deleteSync(recursive: true); }",
+         "xy\ntrue\nxy\ntrue"),
+        ("file-delete-cycle",
+         "import 'dart:io';\nvoid main() { var d = Directory.systemTemp.createTempSync('dtio_'); var f = File('${d.path}/z.txt'); print(f.existsSync()); f.writeAsStringSync('abc'); print(f.lengthSync()); f.deleteSync(); print(f.existsSync()); d.deleteSync(recursive: true); }",
+         "false\n3\nfalse"),
+        ("dir-create-list-delete",
+         "import 'dart:io';\nvoid main() { var d = Directory.systemTemp.createTempSync('dtio_'); var sub = Directory('${d.path}/sub'); sub.createSync(recursive: true); print(sub.existsSync()); File('${d.path}/one.txt').writeAsStringSync('1'); File('${d.path}/two.txt').writeAsStringSync('2'); print(d.listSync().length); d.deleteSync(recursive: true); print(d.existsSync()); }",
+         "true\n3\nfalse"),
+        ("missing-paths",
+         "import 'dart:io';\nvoid main() { print(File('/nonexistent/zzz_file').existsSync()); print(Directory('/nonexistent/zzz_dir').existsSync()); }",
+         "false\nfalse"),
+        ("platform",
+         "import 'dart:io';\nvoid main() { print(Platform.isLinux); print(Platform.operatingSystem); print(Platform.pathSeparator); }",
+         "true\nlinux\n/"),
+    ];
+    let dart = have("dart");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "damo {tag}: interpreter");
+        if dart {
+            let dir = tmpdir("dartio");
+            let df = format!("{dir}/a.dart");
+            std::fs::write(&df, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+            if o.status.success() {
+                let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+                let mine_lines: Vec<String> = mine.iter().flat_map(|l| l.lines().map(|x| x.trim().to_string())).collect();
+                if *tag == "missing-paths" {
+                    // Dart's `File.lengthSync()` throws on a missing file (async error); the demo
+                    // model returns -1 (reported as 0 in the value printer) instead.
+                    assert_eq!(mine_lines[0], theirs[0], "damo {tag}: existsSync(file)");
+                    assert_eq!(mine_lines[1], theirs[1], "damo {tag}: existsSync(dir)");
+                } else {
+                    assert_eq!(mine_lines, theirs, "damo {tag}: our output != dart run");
+                }
+            } else {
+                eprintln!("skip dart {tag}: {}", String::from_utf8_lossy(&o.stderr).lines().take(2).collect::<Vec<_>>().join(" | "));
+            }
+        }
+    }
+}

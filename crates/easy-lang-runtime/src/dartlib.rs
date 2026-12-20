@@ -1,5 +1,6 @@
 //! `dart:` library helper implementations for the reference interpreter (JSON, UTF-8, Base64,
-//! regular expressions, number formatting, date formatting). `no_std` + `alloc` only.
+//! regular expressions, number formatting, date formatting, and host filesystem I/O via
+//! `std` on non-wasm targets). `no_std` + `alloc` only on wasm.
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -606,3 +607,129 @@ pub fn uri_parse(u: &str) -> SVal {
         SVal::Dict(qp),
     ])
 }
+
+
+// ---------------------------------------------------------------------------------------------
+// dart:io — host filesystem / platform. On non-wasm targets these use the real OS filesystem
+// through `std`; on wasm32 (no std) they degrade to safe stubs (false / empty / -1).
+// ---------------------------------------------------------------------------------------------
+
+#[cfg(not(target_arch = "wasm32"))]
+mod io_impl {
+    extern crate std;
+    use alloc::string::{String, ToString};
+    use alloc::vec::Vec;
+    use std::fs;
+    use std::io::Write;
+
+    fn path_of(s: &str) -> &str { s }
+
+    pub fn file_exists(p: &str) -> bool { fs::metadata(path_of(p)).map(|m| m.is_file()).unwrap_or(false) }
+    pub fn file_read(p: &str) -> String { fs::read_to_string(path_of(p)).unwrap_or_default() }
+    pub fn file_write(p: &str, data: &str, append: bool) -> bool {
+        let res = if append {
+            fs::OpenOptions::new().create(true).append(true).open(path_of(p)).and_then(|mut f| f.write_all(data.as_bytes()))
+        } else {
+            fs::write(path_of(p), data.as_bytes())
+        };
+        res.is_ok()
+    }
+    pub fn file_delete(p: &str) -> bool { fs::remove_file(path_of(p)).is_ok() }
+    pub fn file_copy(src: &str, dst: &str) -> bool { fs::copy(path_of(src), path_of(dst)).is_ok() }
+    pub fn file_length(p: &str) -> i64 { fs::metadata(path_of(p)).map(|m| m.len() as i64).unwrap_or(-1) }
+    pub fn file_lines(p: &str) -> Vec<String> {
+        let s = file_read(p);
+        let mut out: Vec<String> = Vec::new();
+        if s.is_empty() { return out; }
+        // Dart's readAsLinesSync splits on '\n' / '\r\n' and drops a trailing empty line.
+        let mut cur = String::new();
+        let bytes = s.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' { out.push(core::mem::take(&mut cur)); i += 2; continue; }
+            if bytes[i] == b'\n' { out.push(core::mem::take(&mut cur)); i += 1; continue; }
+            cur.push(bytes[i] as char);
+            i += 1;
+        }
+        if !cur.is_empty() { out.push(cur); }
+        out
+    }
+    pub fn dir_exists(p: &str) -> bool { fs::metadata(path_of(p)).map(|m| m.is_dir()).unwrap_or(false) }
+    pub fn dir_create(p: &str, recursive: bool) -> bool {
+        let r = if recursive { fs::create_dir_all(path_of(p)) } else { fs::create_dir(path_of(p)) };
+        r.is_ok()
+    }
+    pub fn dir_delete(p: &str, recursive: bool) -> bool {
+        let r = if recursive { fs::remove_dir_all(path_of(p)) } else { fs::remove_dir(path_of(p)) };
+        r.is_ok()
+    }
+    pub fn dir_temp(prefix: &str) -> String {
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        let mut n = 0u32;
+        loop {
+            let cand = base.join(alloc::format!("{}{}_{}_{:08x}", prefix, pid, n, (pid.wrapping_mul(2654435761)) & 0xffff));
+            if fs::create_dir(&cand).is_ok() { return cand.to_string_lossy().to_string(); }
+            n += 1;
+            if n > 10_000 { return String::new(); }
+        }
+    }
+    fn walk(dir: &str, recursive: bool, out: &mut Vec<String>) {
+        if let Ok(rd) = fs::read_dir(path_of(dir)) {
+            let mut names: Vec<String> = rd.filter_map(|e| e.ok()).map(|e| e.path().to_string_lossy().to_string()).collect();
+            names.sort();
+            for n in names {
+                if recursive && fs::metadata(&n).map(|m| m.is_dir()).unwrap_or(false) { walk(&n, true, out); }
+                out.push(n);
+            }
+        }
+    }
+    pub fn dir_list(p: &str, recursive: bool) -> Vec<String> {
+        let mut out = Vec::new();
+        walk(p, recursive, &mut out);
+        out
+    }
+    pub fn platform_os() -> String { std::env::consts::OS.to_string() }
+    pub fn platform_env(name: &str) -> String { std::env::var(name).unwrap_or_default() }
+    pub fn platform_sep() -> String { std::string::String::from(std::path::MAIN_SEPARATOR) }
+    pub fn system_temp() -> String { std::env::temp_dir().to_string_lossy().to_string() }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod io_impl {
+    use alloc::string::String;
+    use alloc::vec::Vec;
+    pub fn file_exists(_p: &str) -> bool { false }
+    pub fn file_read(_p: &str) -> String { String::new() }
+    pub fn file_write(_p: &str, _d: &str, _a: bool) -> bool { false }
+    pub fn file_delete(_p: &str) -> bool { false }
+    pub fn file_copy(_s: &str, _d: &str) -> bool { false }
+    pub fn file_length(_p: &str) -> i64 { -1 }
+    pub fn file_lines(_p: &str) -> Vec<String> { Vec::new() }
+    pub fn dir_exists(_p: &str) -> bool { false }
+    pub fn dir_create(_p: &str, _r: bool) -> bool { false }
+    pub fn dir_delete(_p: &str, _r: bool) -> bool { false }
+    pub fn dir_temp(_p: &str) -> String { String::new() }
+    pub fn dir_list(_p: &str, _r: bool) -> Vec<String> { Vec::new() }
+    pub fn platform_os() -> String { String::from("linux") }
+    pub fn platform_env(_n: &str) -> String { String::new() }
+    pub fn platform_sep() -> String { String::from("/") }
+    pub fn system_temp() -> String { String::from("/tmp") }
+}
+
+pub fn file_exists(p: &str) -> bool { io_impl::file_exists(p) }
+pub fn file_read(p: &str) -> String { io_impl::file_read(p) }
+pub fn file_write(p: &str, data: &str, append: bool) -> bool { io_impl::file_write(p, data, append) }
+pub fn file_delete(p: &str) -> bool { io_impl::file_delete(p) }
+pub fn file_copy(src: &str, dst: &str) -> bool { io_impl::file_copy(src, dst) }
+pub fn file_length(p: &str) -> i64 { io_impl::file_length(p) }
+pub fn file_lines(p: &str) -> Vec<String> { io_impl::file_lines(p) }
+pub fn dir_exists(p: &str) -> bool { io_impl::dir_exists(p) }
+pub fn dir_create(p: &str, recursive: bool) -> bool { io_impl::dir_create(p, recursive) }
+pub fn dir_delete(p: &str, recursive: bool) -> bool { io_impl::dir_delete(p, recursive) }
+pub fn dir_temp(prefix: &str) -> String { io_impl::dir_temp(prefix) }
+pub fn dir_list(p: &str, recursive: bool) -> Vec<String> { io_impl::dir_list(p, recursive) }
+pub fn platform_os() -> String { io_impl::platform_os() }
+pub fn platform_env(name: &str) -> String { io_impl::platform_env(name) }
+pub fn platform_sep() -> String { io_impl::platform_sep() }
+pub fn system_temp() -> String { io_impl::system_temp() }

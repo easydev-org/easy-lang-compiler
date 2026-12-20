@@ -3252,6 +3252,40 @@ fn eval_builtin(b: easy_lang_ir::B, args: &[SVal]) -> Result<SVal, SsaError> {
             SVal::Str(crate::dartlib::date_iso(g(0), g(1), g(2), g(3), g(4), g(5)))
         }
         UriParse => crate::dartlib::uri_parse(match arg(0) { SVal::Str(s) => s.as_str(), _ => "" }),
+        IoFileExists => SVal::Bool(crate::dartlib::file_exists(match arg(0) { SVal::Str(s) => s.as_str(), _ => "" })),
+        IoFileRead => SVal::Str(crate::dartlib::file_read(match arg(0) { SVal::Str(s) => s.as_str(), _ => "" })),
+        IoFileWrite => {
+            let p = match arg(0) { SVal::Str(s) => s.as_str(), _ => "" };
+            let d = match arg(1) { SVal::Str(s) => s.as_str(), _ => "" };
+            let a = arg(2).as_int().unwrap_or(0) != 0;
+            SVal::Bool(crate::dartlib::file_write(p, d, a))
+        }
+        IoFileDelete => SVal::Bool(crate::dartlib::file_delete(match arg(0) { SVal::Str(s) => s.as_str(), _ => "" })),
+        IoFileCopy => {
+            let a = match arg(0) { SVal::Str(s) => s.as_str(), _ => "" };
+            let c = match arg(1) { SVal::Str(s) => s.as_str(), _ => "" };
+            SVal::Bool(crate::dartlib::file_copy(a, c))
+        }
+        IoFileLength => SVal::Int(crate::dartlib::file_length(match arg(0) { SVal::Str(s) => s.as_str(), _ => "" })),
+        IoFileLines => SVal::List(crate::dartlib::file_lines(match arg(0) { SVal::Str(s) => s.as_str(), _ => "" }).into_iter().map(SVal::Str).collect()),
+        IoDirExists => SVal::Bool(crate::dartlib::dir_exists(match arg(0) { SVal::Str(s) => s.as_str(), _ => "" })),
+        IoDirCreate => {
+            let p = match arg(0) { SVal::Str(s) => s.as_str(), _ => "" };
+            SVal::Bool(crate::dartlib::dir_create(p, arg(1).as_int().unwrap_or(0) != 0))
+        }
+        IoDirDelete => {
+            let p = match arg(0) { SVal::Str(s) => s.as_str(), _ => "" };
+            SVal::Bool(crate::dartlib::dir_delete(p, arg(1).as_int().unwrap_or(0) != 0))
+        }
+        IoDirTemp => SVal::Str(crate::dartlib::dir_temp(match arg(0) { SVal::Str(s) => s.as_str(), _ => "" })),
+        IoDirList => {
+            let p = match arg(0) { SVal::Str(s) => s.as_str(), _ => "" };
+            SVal::List(crate::dartlib::dir_list(p, arg(1).as_int().unwrap_or(0) != 0).into_iter().map(SVal::Str).collect())
+        }
+        IoPlatformOs => SVal::Str(crate::dartlib::platform_os()),
+        IoPlatformEnv => SVal::Str(crate::dartlib::platform_env(match arg(0) { SVal::Str(s) => s.as_str(), _ => "" })),
+        IoPlatformSep => SVal::Str(crate::dartlib::platform_sep()),
+        IoSystemTemp => SVal::Str(crate::dartlib::system_temp()),
         _ => return Err(SsaError::Msg(alloc::format!("builtin {:?} not in SSA eval subset", b))),
     })
 }

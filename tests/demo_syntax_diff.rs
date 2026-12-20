@@ -3888,3 +3888,107 @@ fn jamo_jdk_socket_serversocket_vs_javac() {
         assert!(combined.contains(expect), "jamo socket: emitted bytecode lacks real JDK reference `{expect}`");
     }
 }
+
+
+/// jamo live `java.net.HttpURLConnection` coverage vs real `javac` + `java`: `URL.openConnection()`
+/// cast to `HttpURLConnection`, `setRequestMethod("GET"/"POST")`, `setDoOutput(true)`,
+/// `setRequestProperty("Content-Type", ...)`, `getResponseCode()`, `getInputStream().read(byte[])`,
+/// `getResponseMessage()`, `getHeaderField(...)`, and `disconnect()`, against a real local
+/// loopback HTTP server. Every case is compared line-by-line with real `javac` + `java` on both
+/// the reference interpreter and the JVM target (jasmin + `java`), and the bytecode is asserted to
+/// reference the real JDK `HttpURLConnection` classes.
+#[test]
+fn jamo_jdk_httpurlconnection_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo http diff: no javac"); return; }
+    if !have("jasmin") { eprintln!("skip jamo http diff: no jasmin"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    use std::io::{Read, Write};
+    // Start a tiny loopback HTTP server serving `n` requests: "METHOD PATH" with Content-Type echo.
+    let start_server = |n: usize| -> (u16, std::thread::JoinHandle<()>) {
+        let lst = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = lst.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            for _ in 0..n {
+                let Ok((mut s, _)) = lst.accept() else { break; };
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    let k = s.read(&mut tmp).unwrap_or(0);
+                    if k == 0 { break; }
+                    buf.extend_from_slice(&tmp[..k]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") { break; }
+                }
+                let head = String::from_utf8_lossy(&buf).to_string();
+                let first = head.lines().next().unwrap_or("");
+                let mut parts = first.split(' ');
+                let method = parts.next().unwrap_or("GET");
+                let path = parts.next().unwrap_or("/");
+                let mut ctype = String::new();
+                for line in head.lines().skip(1) {
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.eq_ignore_ascii_case("content-type") { ctype = v.trim().to_string(); }
+                    }
+                }
+                let body = if ctype.is_empty() { format!("{} {}", method, path) } else { format!("{} {} {}", method, path, ctype) };
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Test: yes\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                let _ = s.write_all(resp.as_bytes());
+                let _ = s.flush();
+            }
+        });
+        (port, h)
+    };
+    let body = |port: u16| format!(
+        "URL u = new URL(\"http://127.0.0.1:{port}/hello?x=1\"); HttpURLConnection conn = (HttpURLConnection) u.openConnection(); conn.setRequestMethod(\"GET\"); System.out.println(conn.getResponseCode()); System.out.println(conn.getResponseMessage()); System.out.println(conn.getHeaderField(\"X-Test\")); InputStream in = conn.getInputStream(); byte[] buf = new byte[64]; int n = in.read(buf); System.out.println(new String(buf, 0, n)); conn.disconnect(); URL u2 = new URL(\"http://127.0.0.1:{port}/submit\"); HttpURLConnection c2 = (HttpURLConnection) u2.openConnection(); c2.setRequestMethod(\"POST\"); c2.setDoOutput(true); c2.setRequestProperty(\"Content-Type\", \"text/plain\"); System.out.println(c2.getResponseCode()); InputStream in2 = c2.getInputStream(); byte[] b2 = new byte[64]; int n2 = in2.read(b2); System.out.println(new String(b2, 0, n2)); c2.disconnect();"
+    );
+    let expect = "200\nOK\nyes\nGET /hello?x=1\n200\nPOST /submit text/plain";
+    let prep = |port: u16| format!("import java.net.*; import java.io.*; class P {{ static void main() throws Exception {{ {} }} }}", body(port));
+    let real_of = |ours: &str| -> String {
+        ours.replacen("class P { static void main() {", "class P { public static void main(String[] a) throws Exception {", 1)
+    };
+    // 1) reference interpreter
+    let (port_i, h_i) = start_server(2);
+    let ours = prep(port_i);
+    let p = l.lower_ssa(&ours).unwrap_or_else(|e| panic!("jamo http: lower: {e}"));
+    let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo http: interp: {e}"));
+    let interp_lines: Vec<String> = interp.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+    let _ = h_i.join();
+    assert_eq!(interp_lines, norm(expect), "jamo http: interpreter snapshot");
+    // 2) real javac + java
+    let (port_j, h_j) = start_server(2);
+    let real = real_of(&prep(port_j));
+    let dir = tmpdir("jamo_http");
+    let jf = format!("{dir}/P.java");
+    std::fs::write(&jf, &real).unwrap();
+    let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+    assert!(c.status.success(), "jamo http: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+    let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+    assert!(o.status.success(), "jamo http: java failed: {}", String::from_utf8_lossy(&o.stderr));
+    let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+    let _ = h_j.join();
+    assert_eq!(interp_lines, theirs, "jamo http: interpreter output != javac+java");
+    // 3) JVM target (jasmin + java)
+    let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm)
+        .unwrap_or_else(|e| panic!("jamo http: jvm compile: {e}"));
+    let asm_s = String::from_utf8_lossy(&asm).to_string();
+    let (port_v, h_v) = start_server(2);
+    let jdir = format!("{dir}/j");
+    std::fs::create_dir_all(&jdir).unwrap();
+    // Recompile for the port used by the JVM run.
+    let pj = l.lower_ssa(&prep(port_v)).unwrap();
+    let asm2 = easy_lang_backends::compile_to(&pj, easy_lang_backend_core::Output::Jvm).unwrap();
+    std::fs::write(format!("{jdir}/EasyProgram.j"), &asm2).unwrap();
+    let jc = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&jdir).output().unwrap();
+    assert!(jc.status.success(), "jamo http: jasmin failed: {}", String::from_utf8_lossy(&jc.stderr));
+    let jo = std::process::Command::new("java").arg("-cp").arg(&jdir).arg("EasyProgram").output().unwrap();
+    assert!(jo.status.success(), "jamo http: java EasyProgram failed: {}", String::from_utf8_lossy(&jo.stderr));
+    let jvm_out = norm(&String::from_utf8_lossy(&jo.stdout));
+    let _ = h_v.join();
+    assert_eq!(jvm_out, theirs, "jamo http: JVM output != javac+java");
+    for expect_ref in [
+        "java/net/URL/openConnection", "java/net/HttpURLConnection/setRequestMethod",
+        "java/net/HttpURLConnection/getResponseCode", "java/net/HttpURLConnection/getInputStream",
+        "java/net/HttpURLConnection/setRequestProperty", "java/net/HttpURLConnection/disconnect",
+    ] {
+        assert!(asm_s.contains(expect_ref), "jamo http: emitted bytecode lacks real JDK reference `{expect_ref}`");
+    }
+}

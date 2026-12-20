@@ -384,6 +384,25 @@ pub enum HostObj {
     JdkInetAddr(String, i64),
     /// `java.net.HttpURLConnection` request descriptor (method, url string, body bytes).
     JdkHttpUrlConn(String, String, Vec<u8>),
+    /// Live `java.net.HttpURLConnection` state.
+    JdkHttpConn(HttpConnState),
+    /// `OutputStream` of an `HttpURLConnection` (host index of the connection).
+    JdkHttpOut(usize),
+    /// In-memory `InputStream` over a byte buffer (cursor, data).
+    JdkMemIn(Vec<u8>, usize),
+}
+
+#[derive(Clone, Debug)]
+pub struct HttpConnState {
+    pub method: String,
+    pub url: String,
+    pub req_headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    pub do_output: bool,
+    pub fetched: bool,
+    pub code: i64,
+    pub resp_body: Vec<u8>,
+    pub resp_headers: Vec<(String, String)>,
 }
 
 /// A `java.time` / `java.nio.file` host value (see [`crate::javatimelib`]).
@@ -514,6 +533,7 @@ impl Interp {
                 Some(String::from_utf8_lossy(&bytes[s0.min(bytes.len())..end]).into_owned())
             }
             Some(HostObj::JdkHttpUrlConn(_, url, _)) => Some(url.clone()),
+            Some(HostObj::JdkHttpConn(h)) => Some(h.url.clone()),
             _ => None,
         }
     }
@@ -1056,6 +1076,37 @@ impl Interp {
         }
     }
 
+    /// Perform a live `HttpURLConnection` request over a real TCP socket.
+    fn http_conn_fetch(&mut self, idx: usize) -> Result<(), SsaError> {
+        let h = match self.host_objs.get(idx).cloned() { Some(HostObj::JdkHttpConn(h)) => h, _ => return Ok(()) };
+        if h.fetched { return Ok(()); }
+        let u = crate::jnetlib::parse_uri(&h.url);
+        let host = if u.host.is_empty() { String::from("127.0.0.1") } else { u.host.clone() };
+        let port = if u.port > 0 { u.port } else if u.scheme == "https" { 443 } else { 80 };
+        let mut path = if u.path.is_empty() { String::from("/") } else { u.path.clone() };
+        if let Some(q) = &u.query { path.push('?'); path.push_str(q); }
+        let mut req = alloc::format!("{} {} HTTP/1.1\r\nHost: {}:{}\r\nConnection: close\r\n", h.method, path, host, port);
+        for (k, v) in &h.req_headers { req.push_str(&alloc::format!("{}: {}\r\n", k, v)); }
+        if h.do_output || !h.body.is_empty() {
+            req.push_str(&alloc::format!("Content-Length: {}\r\n", h.body.len()));
+        }
+        req.push_str("\r\n");
+        let mut code = 0i64;
+        let mut resp_body: Vec<u8> = Vec::new();
+        let mut resp_headers: Vec<(String, String)> = Vec::new();
+        if let Some(mut stream) = crate::httplib::connect(&host, port) {
+            crate::httplib::send_all(&mut stream, req.as_bytes());
+            if !h.body.is_empty() { crate::httplib::send_all(&mut stream, &h.body); }
+            if let Some((c, hs, b)) = crate::httplib::read_response(&mut stream) {
+                code = c; resp_headers = hs; resp_body = b;
+            }
+            crate::httplib::close(&mut stream);
+        }
+        if let Some(HostObj::JdkHttpConn(slot)) = self.host_objs.get_mut(idx) {
+            slot.fetched = true; slot.code = code; slot.resp_body = resp_body; slot.resp_headers = resp_headers;
+        }
+        Ok(())
+    }
     fn coerce_atomic(kind: &str, v: SVal) -> SVal {
         match kind {
             "bool" => SVal::Bool(match v { SVal::Bool(b) => b, SVal::Int(i) => i != 0, _ => false }),
@@ -1392,6 +1443,10 @@ impl Interp {
                                     SVal::Str(crate::jnetlib::uri_to_string(&out))
                                 }
                                 "toURL" => SVal::Str(raw.clone()),
+                                "openConnection" => {
+                                    let st = HttpConnState { method: String::from("GET"), url: raw.clone(), req_headers: Vec::new(), body: Vec::new(), do_output: false, fetched: false, code: 0, resp_body: Vec::new(), resp_headers: Vec::new() };
+                                    return Ok(self.host_new(HostObj::JdkHttpConn(st)));
+                                }
                                 _ => SVal::Str(raw.clone()),
                             };
                             return Ok(res);
@@ -1409,6 +1464,10 @@ impl Interp {
                                 "getRef" => match &u.fragment { Some(f) => SVal::Str(f.clone()), None => SVal::Unit },
                                 "toString" | "toExternalForm" => SVal::Str(raw.clone()),
                                 "getAuthority" => if u.authority.is_empty() { SVal::Unit } else { SVal::Str(u.authority.clone()) },
+                                "openConnection" => {
+                                    let st = HttpConnState { method: String::from("GET"), url: raw.clone(), req_headers: Vec::new(), body: Vec::new(), do_output: false, fetched: false, code: 0, resp_body: Vec::new(), resp_headers: Vec::new() };
+                                    return Ok(self.host_new(HostObj::JdkHttpConn(st)));
+                                }
                                 _ => SVal::Str(raw.clone()),
                             };
                             return Ok(res);
@@ -1484,6 +1543,11 @@ impl Interp {
         }
         if form == "obj-method" || form == "iface-method" || form == "static" {
             let m = match member.find('(') { Some(p) => member[..p].to_string(), None => member.clone() };
+            if short_owner == "URL" && m == "openConnection" {
+                let raw = match vals.first() { Some(SVal::Str(s)) => s.clone(), Some(v) => self.host_obj_string(v).unwrap_or_else(|| self.val_to_string(v)), None => String::new() };
+                let st = HttpConnState { method: String::from("GET"), url: raw, req_headers: Vec::new(), body: Vec::new(), do_output: false, fetched: false, code: 0, resp_body: Vec::new(), resp_headers: Vec::new() };
+                return Ok(self.host_new(HostObj::JdkHttpConn(st)));
+            }
             if let Some(recv) = vals.first().cloned() {
                 if let Some(idx) = Self::host_idx(&recv) {
                     if let Some(h) = self.host_objs.get(idx).cloned() {
@@ -1535,6 +1599,90 @@ impl Interp {
                                         SVal::Unit
                                     }
                                     "isClosed" => SVal::Bool(cid < 0 || (cid as usize) >= self.http_streams.len() || self.http_streams[cid as usize].is_none()),
+                                    _ => SVal::Unit,
+                                };
+                                return Ok(res);
+                            }
+                            HostObj::JdkUrl(raw) => {
+                                if m == "openConnection" {
+                                    let u = crate::jnetlib::parse_uri(&raw);
+                                    let url_s = if u.scheme.is_empty() { raw.clone() } else { raw.clone() };
+                                    let st = HttpConnState { method: String::from("GET"), url: url_s, req_headers: Vec::new(), body: Vec::new(), do_output: false, fetched: false, code: 0, resp_body: Vec::new(), resp_headers: Vec::new() };
+                                    return Ok(self.host_new(HostObj::JdkHttpConn(st)));
+                                }
+                            }
+                            HostObj::JdkHttpConn(st) => {
+                                let res = match m.as_str() {
+                                    "setRequestMethod" => { let v = vals.get(1).map(|x| self.val_to_string(x)).unwrap_or_default(); self.host_objs[idx] = HostObj::JdkHttpConn(HttpConnState { method: v, ..st }); SVal::Unit }
+                                    "setDoOutput" => { let b = vals.get(1).and_then(|x| x.as_int().ok()).unwrap_or(0) != 0; self.host_objs[idx] = HostObj::JdkHttpConn(HttpConnState { do_output: b, ..st }); SVal::Unit }
+                                    "setRequestProperty" => {
+                                        let k = vals.get(1).map(|x| self.val_to_string(x)).unwrap_or_default();
+                                        let v = vals.get(2).map(|x| self.val_to_string(x)).unwrap_or_default();
+                                        let mut hs = st.req_headers.clone();
+                                        hs.push((k, v));
+                                        self.host_objs[idx] = HostObj::JdkHttpConn(HttpConnState { req_headers: hs, ..st });
+                                        SVal::Unit
+                                    }
+                                    "getOutputStream" => self.host_new(HostObj::JdkHttpOut(idx)),
+                                    "getResponseCode" => { self.http_conn_fetch(idx)?; match self.host_objs.get(idx) { Some(HostObj::JdkHttpConn(h)) => SVal::Int(h.code), _ => SVal::Int(0) } }
+                                    "getResponseMessage" => { self.http_conn_fetch(idx)?; match self.host_objs.get(idx) { Some(HostObj::JdkHttpConn(h)) => SVal::Str(String::from(crate::httplib::status_text(h.code))), _ => SVal::Str(String::new()) } }
+                                    "getInputStream" => { self.http_conn_fetch(idx)?; match self.host_objs.get(idx) { Some(HostObj::JdkHttpConn(h)) => self.host_new(HostObj::JdkMemIn(h.resp_body.clone(), 0)), _ => self.host_new(HostObj::JdkMemIn(Vec::new(), 0)) } }
+                                    "getHeaderField" => {
+                                        self.http_conn_fetch(idx)?;
+                                        let name = vals.get(1).map(|x| self.val_to_string(x)).unwrap_or_default().to_ascii_lowercase();
+                                        match self.host_objs.get(idx) {
+                                            Some(HostObj::JdkHttpConn(h)) => h.resp_headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(&name)).map(|(_, v)| SVal::Str(v.clone())).unwrap_or(SVal::Unit),
+                                            _ => SVal::Unit,
+                                        }
+                                    }
+                                    "disconnect" => SVal::Unit,
+                                    _ => SVal::Unit,
+                                };
+                                return Ok(res);
+                            }
+                            HostObj::JdkHttpOut(conn_idx) => {
+                                let res = match m.as_str() {
+                                    "write" => {
+                                        let data = match vals.get(1) { Some(v) => self.bytes_of_host(v), None => Vec::new() };
+                                        if let Some(HostObj::JdkHttpConn(slot)) = self.host_objs.get_mut(conn_idx) {
+                                            slot.body.extend_from_slice(&data);
+                                        }
+                                        SVal::Unit
+                                    }
+                                    "flush" | "close" => SVal::Unit,
+                                    _ => SVal::Unit,
+                                };
+                                return Ok(res);
+                            }
+                            HostObj::JdkMemIn(data, cur) => {
+                                let res = match m.as_str() {
+                                    "read" => {
+                                        let arr = vals.get(1).cloned().unwrap_or(SVal::Unit);
+                                        let off = vals.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                                        let maxn = vals.get(3).and_then(|v| v.as_int().ok()).map(|n| n.max(0) as usize)
+                                            .unwrap_or_else(|| match &arr {
+                                                SVal::List(xs) => xs.len(),
+                                                other => if let Some(ai) = Self::host_idx(other) {
+                                                    match self.host_objs.get(ai) { Some(HostObj::JdkByteStr(bs, bo, bl)) => if *bl > 0 { *bl as usize } else { bs.len().saturating_sub(*bo as usize) }, _ => 0 }
+                                                } else { 0 },
+                                            });
+                                        let avail = data.len().saturating_sub(cur);
+                                        let take = avail.min(maxn);
+                                        let chunk = &data[cur..cur + take];
+                                        if let SVal::Cell(ci) = arr {
+                                            if let Some(SVal::List(slot)) = self.cells.get_mut(ci) {
+                                                for k in 0..take { if off + k < slot.len() { slot[off + k] = SVal::Int(chunk[k] as i64); } }
+                                            }
+                                        } else if let Some(ai) = Self::host_idx(&arr) {
+                                            if let Some(HostObj::JdkByteStr(bytes, boff, _)) = self.host_objs.get_mut(ai) {
+                                                for k in 0..take { let pos = *boff as usize + off + k; if pos < bytes.len() { bytes[pos] = chunk[k]; } }
+                                            }
+                                        }
+                                        self.host_objs[idx] = HostObj::JdkMemIn(data.clone(), cur + take);
+                                        SVal::Int(take as i64)
+                                    }
+                                    "close" => SVal::Unit,
+                                    "available" => SVal::Int(data.len().saturating_sub(cur) as i64),
                                     _ => SVal::Unit,
                                 };
                                 return Ok(res);
@@ -2447,7 +2595,7 @@ impl Interp {
                         "remove" => { self.host_objs[idx] = HostObj::JdkThreadLocal(None, init); Ok(SVal::Unit) }
                         _ => Ok(self.host_value(&cur.unwrap_or(SVal::Unit))),
                     },
-                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) | Some(HostObj::JdkServerSocket(_)) | Some(HostObj::JdkSocket(_)) | Some(HostObj::JdkStreamWrap(..)) | Some(HostObj::JdkByteStr(..)) | Some(HostObj::JdkInetAddr(..)) | Some(HostObj::JdkHttpUrlConn(..)) => Ok(SVal::Unit),
+                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) | Some(HostObj::JdkServerSocket(_)) | Some(HostObj::JdkSocket(_)) | Some(HostObj::JdkStreamWrap(..)) | Some(HostObj::JdkByteStr(..)) | Some(HostObj::JdkInetAddr(..)) | Some(HostObj::JdkHttpUrlConn(..)) | Some(HostObj::JdkHttpConn(..)) | Some(HostObj::JdkHttpOut(..)) | Some(HostObj::JdkMemIn(..)) => Ok(SVal::Unit),
                     Some(HostObj::Other(_)) | None => Ok(SVal::Int(0)),
                 }
             }
@@ -3533,7 +3681,7 @@ impl Interp {
                 if name.starts_with("ext/jvm/") {
                     let mut vals = Vec::with_capacity(args.len());
                     for a in args { vals.push(self.get(regs, *a)?.clone()); }
-                    let is_stream = name.starts_with("ext/jvm/stream-") || name.starts_with("ext/jvm/obj-to-str") || name.starts_with("ext/jvm/str-bytes") || name.starts_with("ext/jvm/str-from-bytes") || name.starts_with("ext/jvm/new-bytes") || name.starts_with("ext/jvm/bytes-len") || name.starts_with("ext/jvm/byte-get") || name.starts_with("ext/jvm/byte-set") || name.contains("/String/") || name.contains("java/io/") || name.contains("ServerSocket/") || name.contains("/Socket/") || name.contains("InetSocketAddress/")
+                    let is_stream = name.starts_with("ext/jvm/stream-") || name.starts_with("ext/jvm/obj-to-str") || name.starts_with("ext/jvm/str-bytes") || name.starts_with("ext/jvm/str-from-bytes") || name.starts_with("ext/jvm/new-bytes") || name.starts_with("ext/jvm/bytes-len") || name.starts_with("ext/jvm/byte-get") || name.starts_with("ext/jvm/byte-set") || name.contains("/String/") || name.contains("java/io/") || name.contains("ServerSocket/") || name.contains("/Socket/") || name.contains("InetSocketAddress/") || name.contains("HttpURLConnection/") || name.contains("java/net/URL/") || name.contains("java/net/URL/openConnection")
                         || name.starts_with("ext/jvm/map-") || name.starts_with("ext/jvm/list-") || name.starts_with("ext/jvm/field-")
                         || name.starts_with("ext/jvm/static-field/") || name.starts_with("ext/jvm/int-array-of")
                         || name.contains("/ThreadLocal/") || name.contains("/CopyOnWrite") || name.contains("/ConcurrentLinked")

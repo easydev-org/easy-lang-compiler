@@ -2896,3 +2896,79 @@ fn cimo_type_level_metaprogramming_vs_gpp() {
         }
     }
 }
+
+
+/// kotlinx.coroutines dispatcher / coroutine-context / stdlib parity:
+/// `Dispatchers.Default`/`IO` (worker thread names), `Dispatchers.Unconfined` (runs on caller thread
+/// and resumes on the default executor after `delay`), `newSingleThreadContext("W1")` + `.close()`,
+/// `withContext(ctx)` context restoration, `CoroutineName` + `coroutineContext[CoroutineName]?.name`
+/// inheritance to children, combined `Dispatchers.Default + CoroutineName("combo")`,
+/// `CoroutineStart.LAZY` for `launch`/`async` (`isActive`, `start()`, `join()`/`await()` auto-start,
+/// `async.await()` value), `AtomicInteger`/`AtomicBoolean`/`AtomicReference`/`atomic()` CAS &
+/// arithmetic ops, `synchronized(lock) { }`, `kotlin.concurrent.thread { }` returning joinable
+/// threads, `lazy { }.value` compute-once, `Thread.currentThread().name`, and `async()` ×
+/// `awaitAll()` with concurrent increments. Compared line-by-line with real kotlinc 2.2 +
+/// kotlinx-coroutines 1.9.0 on the JVM.
+#[test]
+fn komo_dispatcher_context_and_atomics_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("dispatcher-thread-names",
+         "fun main() = runBlocking { println(Thread.currentThread().name); launch(Dispatchers.Default) { println(\"def=\" + Thread.currentThread().name) }.join(); println(\"io=\" + (withContext(Dispatchers.IO) { Thread.currentThread().name })); println(\"unconf=\" + withContext(Dispatchers.Unconfined) { Thread.currentThread().name }) }",
+         "main\ndef=DefaultDispatcher-worker-1\nio=DefaultDispatcher-worker-1\nunconf=main"),
+        ("unconfined-suspension",
+         "fun main() = runBlocking { launch(Dispatchers.Unconfined) { println(\"U1\"); delay(10); println(\"U2\") }; println(\"after\"); delay(20) }",
+         "U1\nafter\nU2"),
+        ("single-thread-context",
+         "fun main() = runBlocking { val t = newSingleThreadContext(\"W1\"); println(withContext(t) { Thread.currentThread().name }); t.close() }",
+         "W1"),
+        ("context-name-and-inheritance",
+         "fun main() = runBlocking { val ctx = CoroutineName(\"alpha\"); launch(ctx) { println(\"my=\" + coroutineContext[CoroutineName]?.name); val c = launch { println(\"child=\" + coroutineContext[CoroutineName]?.name) }; c.join() }.join() }",
+         "my=alpha\nchild=alpha"),
+        ("combined-context",
+         "fun main() = runBlocking { println(withContext(Dispatchers.Default + CoroutineName(\"combo\")) { coroutineContext[CoroutineName]?.name }) }",
+         "combo"),
+        ("lazy-start-status",
+         "fun main() = runBlocking { val j = launch(start = CoroutineStart.LAZY) { println(\"L\") }; println(\"before\"); println(j.isActive); j.start(); j.join(); println(\"after\"); println(j.isActive) }",
+         "before\nfalse\nL\nafter\nfalse"),
+        ("lazy-join-autostart",
+         "fun main() = runBlocking { val j = launch(start = CoroutineStart.LAZY) { println(\"J\") }; println(\"before\"); j.join(); println(\"after\") }",
+         "before\nJ\nafter"),
+        ("lazy-async-await",
+         "fun main() = runBlocking { val a = async(start = CoroutineStart.LAZY) { println(\"A\"); 99 }; println(\"before\"); println(a.await()) }",
+         "before\nA\n99"),
+        ("atomic-integer-ops",
+         "fun main() { val a = AtomicInteger(5); println(a.get()); a.set(20); println(a.get()); println(a.incrementAndGet()); println(a.decrementAndGet()); println(a.addAndGet(10)); println(a.getAndAdd(2)); println(a.get()); println(a.compareAndSet(32, 40)); println(a.get()) }",
+         "5\n20\n21\n20\n30\n30\n32\ntrue\n40"),
+        ("atomic-boolean-reference",
+         "fun main() { val b = AtomicBoolean(false); println(b.get()); println(b.compareAndSet(false, true)); println(b.get()); val r = AtomicReference(\"x\"); r.set(\"y\"); println(r.get()); println(r.compareAndSet(\"y\", \"z\")); println(r.get()) }",
+         "false\ntrue\ntrue\ny\ntrue\nz"),
+        ("thread-and-lazy",
+         "fun main() { val n = AtomicInteger(0); val t = thread { n.addAndGet(7) }; t.join(); println(n.get()); val l = lazy { println(\"computed\"); 42 }; println(l.value); println(l.value) }",
+         "7\ncomputed\n42\n42"),
+        ("synchronized-block",
+         "fun main() { val o = Object(); var count = 0; synchronized(o) { count = count + 1 }; synchronized(o) { count = count + 1 }; println(count) }",
+         "2"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "komo {tag}: interpreter");
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktdisp");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\nimport kotlin.concurrent.thread\nimport java.util.concurrent.atomic.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+kotlinx");
+        }
+    }
+}

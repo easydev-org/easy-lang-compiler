@@ -3652,3 +3652,48 @@ fn damo_regexp_unicode_properties_vs_dart() {
         }
     }
 }
+
+
+/// komo `select` expressions vs real kotlinc + kotlinx.coroutines (`selects`): `select<T> { ... }`
+/// with `Deferred.onAwait` (earliest-due deferred wins and the loser still runs later), inline
+/// `async { }.onAwait`, `Channel.onReceive` (pre-filled channel, launched delayed sender,
+/// multiple queued items, `ch.isEmpty` after receive), an async-vs-channel race, `onTimeout(ms)`,
+/// and branch transform expressions (`it * 2`). Every case is compared line-by-line with real
+/// `kotlinc` + `kotlinx-coroutines-core`.
+#[test]
+fn komo_select_expressions_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("deferred-earliest", "fun main() = runBlocking { val d1 = async { delay(10); println(\"slow-run\"); \"slow\" }; val d2 = async { delay(1); println(\"fast-run\"); \"fast\" }; val r = select<String> { d1.onAwait { it }; d2.onAwait { it } }; println(\"r=$r\"); delay(20); println(\"end\") }", "fast-run\nr=fast\nslow-run\nend"),
+        ("inline-async", "fun main() = runBlocking { val r2 = select<Int> { async { delay(5); 1 }.onAwait { it }; async { delay(1); 2 }.onAwait { it } }; println(r2) }", "2"),
+        ("channel-prefilled-and-sender", "fun main() = runBlocking { val ch = Channel<Int>(1); ch.send(7); val v0 = select<Int> { ch.onReceive { it } }; println(\"pre=$v0 len=${ch.isEmpty}\"); val j = launch { delay(1); ch.send(42) }; val v = select<Int> { ch.onReceive { it } }; println(\"v=$v\"); j.join() }", "pre=7 len=true\nv=42"),
+        ("channel-two-items", "fun main() = runBlocking { val ch2 = Channel<String>(2); ch2.send(\"a\"); ch2.send(\"b\"); val v2 = select<String> { ch2.onReceive { it } }; val v3 = select<String> { ch2.onReceive { it } }; println(\"$v2,$v3 empty=${ch2.isEmpty}\") }", "a,b empty=true"),
+        ("async-vs-channel-race", "fun main() = runBlocking { val d5 = async { delay(3); \"async3\" }; val ch3 = Channel<String>(1); launch { delay(10); ch3.send(\"chan10\") }; val v4 = select<String> { d5.onAwait { it }; ch3.onReceive { it } }; println(\"mix=$v4\"); delay(20) }", "mix=async3"),
+        ("on-timeout", "fun main() = runBlocking { val ch4 = Channel<Int>(1); val v5 = select<String> { ch4.onReceive { \"got$it\" }; onTimeout(5) { \"timeout\" } }; println(\"to=$v5\") }", "to=timeout"),
+        ("result-expression", "fun main() = runBlocking { val d6 = async { delay(2); 21 }; val doubled = select<Int> { d6.onAwait { it * 2 } }; println(\"d=$doubled\") }", "d=42"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "komo {tag}: interpreter");
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktsel");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\nimport kotlinx.coroutines.selects.*\nimport kotlinx.coroutines.channels.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java")
+                .args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"])
+                .output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinx.coroutines");
+        }
+    }
+}

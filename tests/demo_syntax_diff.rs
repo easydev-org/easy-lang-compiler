@@ -3616,3 +3616,39 @@ fn jamo_jdk_net_sql_vs_javac() {
         assert!(combined.contains(expect), "jamo net/sql: emitted bytecode lacks real JDK reference `{expect}`");
     }
 }
+
+
+/// damo `RegExp(..., unicode: true)` Unicode property escapes vs real Dart 3.14 (`dart run`):
+/// general categories (`\p{L}`, `\p{Lu}`, `\p{Ll}`, `\p{Nd}`), scripts (`\p{Script=Greek}`),
+/// binary properties (`\p{Alphabetic}`, `\p{White_Space}`, `\p{Emoji}`, `\p{Any}`), negated
+/// `\P{L}`, property escapes inside character classes (`[\p{L}\d]`), and `unicode: false`
+/// fallback. Every case is compared line-by-line with real `dart run`.
+#[test]
+fn damo_regexp_unicode_properties_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("letters", "void main() { var r = RegExp(r'\\p{L}+', unicode: true); print(r.hasMatch('abc')); print(r.firstMatch('123abc456')!.group(0)); print(RegExp(r'\\p{L}', unicode: true).allMatches('a1b2c').map((m) => m.group(0)).toList()); }", "true\nabc\n[a, b, c]"),
+        ("case-categories", "void main() { print(RegExp(r'^\\p{Lu}\\p{Ll}+$', unicode: true).hasMatch('Hello')); print(RegExp(r'^\\p{Lu}\\p{Ll}+$', unicode: true).hasMatch('hello')); }", "true\nfalse"),
+        ("digits", "void main() { print(RegExp(r'\\p{Nd}+', unicode: true).firstMatch('x123y')!.group(0)); }", "123"),
+        ("scripts", "void main() { print(RegExp(r'\\p{Script=Greek}+', unicode: true).firstMatch('abαβγde')!.group(0)); }", "αβγ"),
+        ("binary-properties", "void main() { print(RegExp(r'\\p{White_Space}', unicode: true).allMatches('a b\\tc').length); print(RegExp(r'\\p{Alphabetic}+', unicode: true).firstMatch('12ab34')!.group(0)); print(RegExp(r'\\p{Emoji}', unicode: true).hasMatch('😀')); print(RegExp(r'^\\p{Any}+$', unicode: true).hasMatch('a b')); }", "2\nab\ntrue\ntrue"),
+        ("negated-and-class", "void main() { print(RegExp(r'\\P{L}+', unicode: true).firstMatch('abc123def')!.group(0)); print(RegExp(r'[\\p{L}\\d]+', unicode: true).firstMatch('--a1b2--')!.group(0)); print(RegExp(r'\\p{L}', unicode: false).hasMatch('abc')); }", "123\na1b2\nfalse"),
+    ];
+    let dart = have("dart");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        let mine_lines: Vec<String> = mine.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+        let exp_lines: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+        assert_eq!(mine_lines, exp_lines, "damo {tag}: interpreter snapshot");
+        if dart {
+            let dir = tmpdir("dartuni");
+            let df = format!("{dir}/a.dart");
+            std::fs::write(&df, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+            assert!(o.status.success(), "damo {tag}: dart run failed: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine_lines, theirs, "damo {tag}: our output != dart run");
+        }
+    }
+}

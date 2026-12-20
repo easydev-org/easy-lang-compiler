@@ -381,14 +381,14 @@ pub fn base64_decode(s: &str) -> SVal {
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Default)]
-pub struct RxFlags { pub case_insensitive: bool, pub multi_line: bool, pub dot_all: bool }
+pub struct RxFlags { pub case_insensitive: bool, pub multi_line: bool, pub dot_all: bool, pub unicode: bool }
 
 #[derive(Clone, Debug)]
 enum RNode {
     Empty,
     Char(char),
     Any,
-    Class(Vec<(char, char)>, bool),
+    Class(Vec<(char, char)>, Vec<(String, bool)>, bool),
     Digit(bool),
     Word(bool),
     Space(bool),
@@ -402,9 +402,10 @@ enum RNode {
     Lookahead(Box<RNode>, bool),
     Lookbehind(Box<RNode>, bool),
     Backref(usize),
+    UnicodeProp(String, bool),
 }
 
-struct RParser { c: Vec<char>, p: usize, ngroups: usize, names: Vec<(String, usize)> }
+struct RParser { c: Vec<char>, p: usize, ngroups: usize, names: Vec<(String, usize)>, unicode: bool }
 impl RParser {
     fn peek(&self) -> Option<char> { self.c.get(self.p).copied() }
     fn next(&mut self) -> Option<char> { let x = self.peek(); self.p += 1; x }
@@ -450,6 +451,19 @@ impl RParser {
             items.push(atom);
         }
         match items.len() { 0 => RNode::Empty, 1 => items.pop().unwrap(), _ => RNode::Seq(items) }
+    }
+    fn parse_prop(&mut self) -> Option<(String, bool)> {
+        // current char is 'p' or 'P' (after the backslash)
+        let neg = self.next()? == 'P';
+        if self.peek() != Some('{') { return None; }
+        self.p += 1;
+        let mut nm = String::new();
+        while let Some(ch) = self.peek() {
+            if ch == '}' { self.p += 1; break; }
+            nm.push(ch); self.p += 1;
+        }
+        if nm.is_empty() { return None; }
+        Some((nm, neg))
     }
     fn parse_atom(&mut self) -> RNode {
         match self.next() {
@@ -503,6 +517,12 @@ impl RParser {
                 Some('b') => RNode::WordBoundary(true),
                 Some('B') => RNode::WordBoundary(false),
                 Some(c) if c.is_ascii_digit() => RNode::Backref(c as usize - '0' as usize),
+                Some('p') | Some('P') => {
+                    self.p -= 1;
+                    if self.unicode {
+                        if let Some((nm, neg)) = self.parse_prop() { RNode::UnicodeProp(nm, neg) } else { RNode::Char('p') }
+                    } else { self.p += 1; RNode::Char('p') }
+                }
                 Some(ch) => RNode::Char(ch),
                 None => RNode::Empty,
             },
@@ -514,6 +534,7 @@ impl RParser {
         let mut neg = false;
         if self.peek() == Some('^') { neg = true; self.p += 1; }
         let mut ranges: Vec<(char, char)> = Vec::new();
+        let mut props: Vec<(String, bool)> = Vec::new();
         while let Some(c) = self.peek() {
             if c == ']' { self.p += 1; break; }
             self.p += 1;
@@ -525,6 +546,14 @@ impl RParser {
                     Some('W') => { ranges.push((' ', '/')); ranges.push((':', '@')); continue; }
                     Some('s') => { ranges.push((' ', ' ')); ranges.push(('\t', '\t')); ranges.push(('\n', '\n')); ranges.push(('\r', '\r')); continue; }
                     Some('S') => { ranges.push(('!', '~')); continue; }
+                    Some('p') | Some('P') => {
+                        self.p -= 1;
+                        if self.unicode {
+                            if let Some((nm, n)) = self.parse_prop() { props.push((nm, n)); continue; }
+                        }
+                        self.p += 1;
+                        'p'
+                    }
                     Some('n') => '\n', Some('t') => '\t', Some('r') => '\r',
                     Some(x) => x, None => break,
                 }
@@ -537,7 +566,7 @@ impl RParser {
                 ranges.push((lo, lo));
             }
         }
-        RNode::Class(ranges, neg)
+        RNode::Class(ranges, props, neg)
     }
 }
 
@@ -545,7 +574,7 @@ impl RParser {
 struct RxCompiled { root: RNode, flags: RxFlags, ngroups: usize, names: Vec<(String, usize)> }
 
 fn parse_regex_full(pat: &str, flags: RxFlags) -> RxCompiled {
-    let mut p = RParser { c: pat.chars().collect(), p: 0, ngroups: 0, names: Vec::new() };
+    let mut p = RParser { c: pat.chars().collect(), p: 0, ngroups: 0, names: Vec::new(), unicode: flags.unicode };
     let root = p.parse_alt();
     RxCompiled { root, flags, ngroups: p.ngroups, names: p.names }
 }
@@ -560,10 +589,10 @@ fn atom_match(node: &RNode, c: char, flags: &RxFlags) -> bool {
     match node {
         RNode::Char(x) => ch_eq(*x, c, flags),
         RNode::Any => flags.dot_all || c != '\n',
-        RNode::Digit(pos) => c.is_ascii_digit() == *pos,
-        RNode::Word(pos) => (c.is_ascii_alphanumeric() || c == '_') == *pos,
+        RNode::Digit(pos) => (if flags.unicode { c.is_ascii_digit() } else { c.is_ascii_digit() }) == *pos,
+        RNode::Word(pos) => (if flags.unicode { c.is_alphanumeric() || c == '_' } else { c.is_ascii_alphanumeric() || c == '_' }) == *pos,
         RNode::Space(pos) => c.is_whitespace() == *pos,
-        RNode::Class(ranges, neg) => {
+        RNode::Class(ranges, props, neg) => {
             let cc = if flags.case_insensitive { c.to_ascii_lowercase() } else { c };
             let mut hit = false;
             for (lo, hi) in ranges {
@@ -571,10 +600,97 @@ fn atom_match(node: &RNode, c: char, flags: &RxFlags) -> bool {
                 if cc >= l && cc <= h { hit = true; break; }
                 if flags.case_insensitive && c >= *lo && c <= *hi { hit = true; break; }
             }
+            if !hit {
+                for (nm, pneg) in props {
+                    if unicode_prop_match(nm, c, flags) != *pneg { hit = true; break; }
+                }
+            }
             hit != *neg
         }
+        RNode::UnicodeProp(nm, neg) => unicode_prop_match(nm, c, flags) != *neg,
         _ => false,
     }
+}
+
+fn is_greek(c: char) -> bool { matches!(c as u32, 0x0370..=0x03FF | 0x1F00..=0x1FFF) }
+fn is_latin(c: char) -> bool { matches!(c as u32, 0x0041..=0x005A | 0x0061..=0x007A | 0x00C0..=0x024F | 0x1E00..=0x1EFF) }
+fn is_cyrillic(c: char) -> bool { matches!(c as u32, 0x0400..=0x052F) }
+fn is_han(c: char) -> bool { matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF) }
+fn is_hiragana(c: char) -> bool { matches!(c as u32, 0x3040..=0x309F) }
+fn is_katakana(c: char) -> bool { matches!(c as u32, 0x30A0..=0x30FF) }
+fn is_arabic(c: char) -> bool { matches!(c as u32, 0x0600..=0x06FF | 0x0750..=0x077F) }
+fn is_hebrew(c: char) -> bool { matches!(c as u32, 0x0590..=0x05FF) }
+fn is_devanagari(c: char) -> bool { matches!(c as u32, 0x0900..=0x097F) }
+fn is_emoji(c: char) -> bool {
+    matches!(c as u32, 0x1F300..=0x1FAFF | 0x2600..=0x27BF | 0x1F000..=0x1F0FF | 0x1F900..=0x1F9FF | 0x231A..=0x231B | 0x23E9..=0x23F3 | 0x25AA..=0x25FE | 0x2B00..=0x2BFF)
+}
+
+/// ECMAScript/Dart Unicode property escape matching for `\p{...}` / `\P{...}`.
+fn unicode_prop_base(name: &str, c: char) -> bool {
+    let (kind, val) = match name.split_once('=') {
+        Some((k, v)) => (k, v),
+        None => ("", name),
+    };
+    match kind {
+        "Script" | "sc" | "Script_Extensions" | "scx" => match val {
+            "Greek" | "Grek" => is_greek(c),
+            "Latin" | "Latn" => is_latin(c),
+            "Cyrillic" | "Cyrl" => is_cyrillic(c),
+            "Han" | "Hani" => is_han(c),
+            "Hiragana" | "Hira" => is_hiragana(c),
+            "Katakana" | "Kana" => is_katakana(c),
+            "Arabic" | "Arab" => is_arabic(c),
+            "Hebrew" | "Hebr" => is_hebrew(c),
+            "Devanagari" | "Deva" => is_devanagari(c),
+            "Common" | "Zyyy" => !c.is_alphabetic(),
+            "Inherited" | "Zinh" => false,
+            _ => false,
+        },
+        _ => match name {
+            "L" | "Letter" => c.is_alphabetic(),
+            "Lu" | "Uppercase_Letter" => c.is_uppercase(),
+            "Ll" | "Lowercase_Letter" => c.is_lowercase(),
+            "Lt" | "Titlecase_Letter" => false,
+            "Lm" | "Modifier_Letter" => c.is_alphabetic() && !c.is_uppercase() && !c.is_lowercase(),
+            "Lo" | "Other_Letter" => c.is_alphabetic() && !c.is_uppercase() && !c.is_lowercase(),
+            "LC" | "Cased_Letter" => c.is_uppercase() || c.is_lowercase(),
+            "N" | "Number" => c.is_numeric(),
+            "Nd" | "Decimal_Number" | "digit" => c.is_ascii_digit() || (c.is_numeric() && !c.is_alphabetic()),
+            "Nl" | "Letter_Number" => c.is_numeric() && c.is_alphabetic(),
+            "No" | "Other_Number" => c.is_numeric() && !c.is_ascii_digit(),
+            "Alphabetic" | "Alpha" => c.is_alphabetic(),
+            "White_Space" | "space" | "WSpace" => c.is_whitespace(),
+            "Uppercase" | "Upper" => c.is_uppercase(),
+            "Lowercase" | "Lower" => c.is_lowercase(),
+            "Emoji" | "Emoji_Presentation" => is_emoji(c),
+            "Any" => true,
+            "ASCII" => c.is_ascii(),
+            "Assigned" => c != '\u{FFFD}' && !c.is_control() || c == '\n' || c == '\r' || c == '\t',
+            "P" | "Punctuation" | "punct" => c.is_ascii_punctuation() || matches!(c, '\u{2010}'..='\u{2027}'),
+            "S" | "Symbol" => matches!(c, '$' | '+' | '<' | '=' | '>' | '^' | '`' | '|' | '~') || is_emoji(c),
+            "Z" | "Separator" => c.is_whitespace() && c != '\n' && c != '\r' && c != '\t',
+            "C" | "Other" => c.is_control(),
+            "M" | "Mark" => matches!(c as u32, 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x20D0..=0x20FF),
+            "XID_Start" | "ID_Start" | "XID_Continue" | "ID_Continue" => c.is_alphanumeric() || c == '_',
+            "Default_Ignorable_Code_Point" | "Math" | "Dash" | "Hex_Digit" | "Quotation_Mark" => match name {
+                "Dash" => c == '-' || matches!(c as u32, 0x2010..=0x2015),
+                "Quotation_Mark" => c == '"' || c == '\'',
+                "Hex_Digit" => c.is_ascii_hexdigit(),
+                _ => false,
+            },
+            _ => false,
+        },
+    }
+}
+
+fn unicode_prop_match(name: &str, c: char, flags: &RxFlags) -> bool {
+    if unicode_prop_base(name, c) { return true; }
+    if flags.case_insensitive {
+        for v in c.to_lowercase().chain(c.to_uppercase()) {
+            if v != c && unicode_prop_base(name, v) { return true; }
+        }
+    }
+    false
 }
 
 fn is_word(c: char) -> bool { c.is_ascii_alphanumeric() || c == '_' }
@@ -591,7 +707,7 @@ fn eval_seq(nodes: &[RNode], i: usize, s: &[char], pos: usize, caps: &mut Caps, 
 fn eval_node(node: &RNode, s: &[char], pos: usize, caps: &mut Caps, rx: &RxCompiled, cont: &mut dyn FnMut(usize, &mut Caps) -> bool) -> bool {
     match node {
         RNode::Empty => cont(pos, caps),
-        RNode::Char(_) | RNode::Any | RNode::Class(..) | RNode::Digit(_) | RNode::Word(_) | RNode::Space(_) => {
+        RNode::Char(_) | RNode::Any | RNode::Class(..) | RNode::Digit(_) | RNode::Word(_) | RNode::Space(_) | RNode::UnicodeProp(..) => {
             if pos < s.len() && atom_match(node, s[pos], &rx.flags) { cont(pos + 1, caps) } else { false }
         }
         RNode::Start => {
@@ -776,14 +892,15 @@ fn rx_match_obj(rx: &RxCompiled, text: &str, m: &RxMatch) -> SVal {
 fn rx_of_val(v: &SVal) -> (String, RxFlags) {
     // RegExp object is a list `[pattern, caseSensitive, multiLine, dotAll]` (or a plain string).
     match v {
-        SVal::Str(s) => (s.clone(), RxFlags { case_insensitive: false, multi_line: false, dot_all: false }),
+        SVal::Str(s) => (s.clone(), RxFlags { case_insensitive: false, multi_line: false, dot_all: false, unicode: false }),
         SVal::List(xs) => {
             let pat = match xs.first() { Some(SVal::Str(s)) => s.clone(), _ => String::new() };
             let get = |i: usize, d: i64| -> i64 { xs.get(i).and_then(|v| v.as_int().ok()).unwrap_or(d) };
             let cs = get(1, 1) != 0;
             let ml = get(2, 0) != 0;
             let da = get(3, 0) != 0;
-            (pat, RxFlags { case_insensitive: !cs, multi_line: ml, dot_all: da })
+            let un = get(4, 0) != 0;
+            (pat, RxFlags { case_insensitive: !cs, multi_line: ml, dot_all: da, unicode: un })
         }
         _ => (String::new(), RxFlags::default()),
     }

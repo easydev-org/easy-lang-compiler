@@ -3268,3 +3268,57 @@ fn damo_dart_convert_and_regexp_advanced_vs_dart() {
         }
     }
 }
+
+
+/// komo advanced `kotlinx.coroutines.flow` surface vs real `kotlinc 2.22 + kotlinx-coroutines
+/// 1.9.0`: Flow operators (`take`/`drop`/`first`/`first{}`/`last`/`single`/`fold`/`reduce`/
+/// `onEach`/`onStart`/`onCompletion`/`distinctUntilChanged`/`takeWhile`/`dropWhile`/
+/// `flatMapConcat`/`zip`/`chunked`/`scan`/`runningFold`/`collectIndexed`/`count{}`/`toSet`),
+/// `emptyFlow`, `List.asFlow`, `MutableStateFlow` (`value` read/write, `update`), and
+/// `MutableSharedFlow` (`replay = n` replay cache, `emit`, `replayCache`). Every case is
+/// compared line-by-line with real `kotlinc` + `kotlinx-coroutines`.
+#[test]
+fn komo_flow_operators_stateflow_sharedflow_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("flow-take-drop", "fun main() = runBlocking { println(flowOf(1,2,3,4).take(2).toList()); println(flowOf(1,2,3,4).drop(2).toList()) }", "[1, 2]\n[3, 4]"),
+        ("flow-first-last-single", "fun main() = runBlocking { println(flowOf(5,6).first()); println(flowOf(1,2,3).first { it > 1 }); println(flowOf(1,2,3).last()); println(flowOf(9).single()) }", "5\n2\n3\n9"),
+        ("flow-fold-reduce", "fun main() = runBlocking { println(flowOf(1,2,3).fold(10) { a, b -> a + b }); println(flowOf(1,2,3).reduce { a, b -> a + b }) }", "16\n6"),
+        ("flow-onEach-collect", "fun main() = runBlocking { flowOf(1,2).onEach { println(\"e$it\") }.collect { println(it) } }", "e1\n1\ne2\n2"),
+        ("flow-distinct-until-changed", "fun main() = runBlocking { println(flowOf(1,1,2,2,1).distinctUntilChanged().toList()) }", "[1, 2, 1]"),
+        ("flow-take-drop-while", "fun main() = runBlocking { println(flowOf(1,2,3,0,4).takeWhile { it > 0 }.toList()); println(flowOf(1,2,3,0,4).dropWhile { it < 3 }.toList()) }", "[1, 2, 3]\n[3, 0, 4]"),
+        ("flow-flatmap-concat", "fun main() = runBlocking { println(flowOf(1,2).flatMapConcat { x -> flowOf(x, x*10) }.toList()) }", "[1, 10, 2, 20]"),
+        ("flow-zip", "fun main() = runBlocking { println(flowOf(1,2,3).zip(flowOf(\"a\",\"b\")) { a, b -> \"$a$b\" }.toList()) }", "[1a, 2b]"),
+        ("flow-chunked", "fun main() = runBlocking { println(flowOf(1,2,3,4).chunked(2).toList()) }", "[[1, 2], [3, 4]]"),
+        ("flow-scan", "fun main() = runBlocking { println(flowOf(1,2,3).scan(0) { a, b -> a + b }.toList()); println(flowOf(1,2,3).runningFold(0) { a, b -> a + b }.toList()) }", "[0, 1, 3, 6]\n[0, 1, 3, 6]"),
+        ("flow-empty-asflow", "fun main() = runBlocking { println(emptyFlow<Int>().toList()); println(listOf(1,2).asFlow().map { it + 1 }.toList()) }", "[]\n[2, 3]"),
+        ("flow-onstart-oncompletion", "fun main() = runBlocking { flowOf(1).onStart { println(\"start\") }.collect { println(it) }; flowOf(1).onCompletion { println(\"done\") }.collect { println(it) } }", "start\n1\n1\ndone"),
+        ("flow-collect-indexed-count", "fun main() = runBlocking { flowOf(\"a\",\"b\").collectIndexed { i, v -> println(\"$i:$v\") }; println(flowOf(1,2,3).count()); println(flowOf(1,2,3).count { it > 1 }) }", "0:a\n1:b\n3\n2"),
+        ("stateflow-value-update", "fun main() = runBlocking { val s = MutableStateFlow(0); println(s.value); s.value = 5; println(s.value); s.update { it + 1 }; println(s.value) }", "0\n5\n6"),
+        ("sharedflow-replay", "fun main() = runBlocking { val sf = MutableSharedFlow<Int>(replay = 1); sf.emit(1); sf.emit(2); println(sf.replayCache); val sf2 = MutableSharedFlow<Int>(replay = 2); sf2.emit(1); sf2.emit(2); sf2.emit(3); println(sf2.replayCache) }", "[2]\n[2, 3]"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "komo {tag}: interpreter");
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktflow");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\nimport kotlinx.coroutines.flow.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java")
+                .args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"])
+                .output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinx.coroutines");
+        }
+    }
+}

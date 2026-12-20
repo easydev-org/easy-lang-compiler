@@ -2972,3 +2972,76 @@ fn komo_dispatcher_context_and_atomics_vs_kotlinx() {
         }
     }
 }
+
+
+/// cimo advanced template metaprogramming: template-template parameters with nested instantiation
+/// (`template<template<typename> class C, typename T> struct Wrap { C<T> c; }` — field access
+/// `w.c.v`, nested method dispatch `w.read()` -> `c.get()`, nested default construction,
+/// `C<T>::size` static constants and `typename C<T>::type` aliases), C++23 `consteval` functions
+/// and `if consteval` (then-branch in constant context), C++17 class-template argument deduction
+/// (explicit + templated deduction guides `Box(int) -> Box<double>`, `template<typename T> Box(T)
+/// -> Box<T>`), and nested struct default construction (`struct Outer { Inner c; }`). Compared
+/// line-by-line with real `g++ -std=c++23`.
+#[test]
+fn cimo_template_template_consteval_ctad_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let cases: &[(&str, &str, &str)] = &[
+        ("template-template-field",
+         "template<typename T> struct Box { T v; };\ntemplate<template<typename> class C, typename T> struct Wrap { C<T> c; };\nint main() { Wrap<Box, int> w; w.c.v = 7; print(w.c.v); return 0; }",
+         "7"),
+        ("template-template-method-dispatch",
+         "template<typename T> struct Box { T v; T get() { return v; } };\ntemplate<template<typename> class C, typename T> struct Wrap { C<T> c; T read() { return c.get(); } };\nint main() { Wrap<Box, int> w; w.c.v = 9; print(w.read()); return 0; }",
+         "9"),
+        ("template-template-method-two-instances",
+         "template<typename T> struct Box { T v; T get() { return v; } };\ntemplate<template<typename> class C, typename T> struct Wrap { C<T> c; T read() { return c.get(); } };\nint main() { Wrap<Box, int> a; Wrap<Box, int> b; a.c.v = 3; b.c.v = 4; print(a.read() + b.read()); return 0; }",
+         "7"),
+        ("template-template-static-const",
+         "template<typename T> struct Box { static const int size = 4; };\ntemplate<template<typename> class C, typename T> struct Wrap { static const int v = C<T>::size; };\nint main() { print(Wrap<Box, int>::v); return 0; }",
+         "4"),
+        ("template-template-dependent-alias",
+         "template<typename T> struct Box { using type = T; };\ntemplate<template<typename> class C, typename T> struct Wrap { using type = typename C<T>::type; };\nint main() { Wrap<Box, int>::type x = 5; print(x); return 0; }",
+         "5"),
+        ("consteval-functions",
+         "consteval int sq(int x) { return x * x; }\nconsteval int fact(int n) { if (n <= 1) return 1; return n * fact(n - 1); }\nint main() { print(sq(6)); print(fact(5)); return 0; }",
+         "36\n120"),
+        ("if-consteval-template",
+         "template<typename T> int f(T x) { if consteval { return 1; } else { return 2; } }\nint main() { print(f(1)); print(f(2.5)); return 0; }",
+         "2\n2"),
+        ("if-consteval-function",
+         "consteval int g(int x) { if consteval { return x + 1; } else { return 0; } }\nint main() { print(g(4)); return 0; }",
+         "5"),
+        ("deduction-guide-explicit",
+         "template<typename T> struct Box { T v; Box(T x) : v(x) {} };\nBox(int) -> Box<double>;\nint main() { Box b(5); print(b.v); print(b.v == 5 ? 1 : 0); return 0; }",
+         "5\n1"),
+        ("deduction-guide-template",
+         "template<typename T> struct Box { T v; Box(T x) : v(x) {} };\ntemplate<typename T> Box(T) -> Box<T>;\nint main() { Box b(7); print(b.v); return 0; }",
+         "7"),
+        ("deduction-guide-sizeof",
+         "template<typename T> struct Box { T v; static const int sz = sizeof(T); Box(T x) : v(x) {} };\nBox(int) -> Box<double>;\nint main() { Box b(5); print(b.sz); print(Box<int>::sz); return 0; }",
+         "8\n4"),
+        ("nested-struct-default-and-method",
+         "struct Inner { int v = 5; int get() { return v; } };\nstruct Outer { Inner c; int read() { return c.get(); } };\nint main() { Outer o; print(o.read()); o.c.v = 12; print(o.read()); return 0; }",
+         "5\n12"),
+        ("nested-struct-double",
+         "struct Leaf { int x = 3; };\nstruct Mid { Leaf l; int get() { return l.x; } };\nstruct Top { Mid m; int get() { return m.get() + 1; } };\nint main() { Top t; print(t.get()); t.m.l.x = 10; print(t.get()); return 0; }",
+         "4\n11"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("ctmeta2");
+            let cf = format!("{dir}/a.cpp");
+            let binf = format!("{dir}/a.out");
+            let real = format!("#include <cstdio>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", ours);
+            std::fs::write(&cf, &real).unwrap();
+            let c = std::process::Command::new("g++").arg("-std=c++23").arg(&cf).arg("-o").arg(&binf).output().unwrap();
+            if !c.status.success() { panic!("g++ failed for {tag}: {}", String::from_utf8_lossy(&c.stderr)); }
+            let o = std::process::Command::new(&binf).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+}

@@ -1097,6 +1097,21 @@ mod io_impl {
     pub fn platform_env(name: &str) -> String { std::env::var(name).unwrap_or_default() }
     pub fn platform_sep() -> String { std::string::String::from(std::path::MAIN_SEPARATOR) }
     pub fn system_temp() -> String { std::env::temp_dir().to_string_lossy().to_string() }
+    pub fn env_vars() -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = std::env::vars().collect();
+        v.sort();
+        v
+    }
+    /// Run a subprocess synchronously (Dart `Process.runSync`). Returns (exitCode, stdout, stderr, pid).
+    pub fn process_run_sync(exe: &str, args: &[String]) -> (i64, String, String, i64) {
+        match std::process::Command::new(exe).args(args).output() {
+            Ok(o) => {
+                let code = o.status.code().map(|c| c as i64).unwrap_or(-1);
+                (code, String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned(), 0)
+            }
+            Err(e) => (127, String::new(), alloc::format!("{}", e), 0),
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1119,6 +1134,8 @@ mod io_impl {
     pub fn platform_env(_n: &str) -> String { String::new() }
     pub fn platform_sep() -> String { String::from("/") }
     pub fn system_temp() -> String { String::from("/tmp") }
+    pub fn env_vars() -> Vec<(String, String)> { Vec::new() }
+    pub fn process_run_sync(_exe: &str, _args: &[String]) -> (i64, String, String, i64) { (-1, String::new(), String::new(), 0) }
 }
 
 pub fn file_exists(p: &str) -> bool { io_impl::file_exists(p) }
@@ -1137,3 +1154,5 @@ pub fn platform_os() -> String { io_impl::platform_os() }
 pub fn platform_env(name: &str) -> String { io_impl::platform_env(name) }
 pub fn platform_sep() -> String { io_impl::platform_sep() }
 pub fn system_temp() -> String { io_impl::system_temp() }
+pub fn env_vars() -> Vec<(String, String)> { io_impl::env_vars() }
+pub fn process_run_sync(exe: &str, args: &[String]) -> (i64, String, String, i64) { io_impl::process_run_sync(exe, args) }

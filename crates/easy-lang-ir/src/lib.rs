@@ -2641,6 +2641,10 @@ pub enum B {
     RegexNamedGroup,
     /// `(match, index) -> any` — Dart `Match.group(index)`.
     RegexMatchGroup,
+    /// `(exe, list<str>) -> [exitCode, stdout, stderr, pid]` — Dart `Process.runSync`.
+    IoProcessRunSync,
+    /// `() -> map<str,str>` — Dart `Platform.environment` snapshot.
+    IoEnvMap,
 }
 
 pub const CORE_STDLIB: &str = r#"

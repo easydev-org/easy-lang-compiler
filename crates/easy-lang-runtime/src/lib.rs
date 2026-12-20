@@ -4519,6 +4519,19 @@ fn eval_builtin(b: easy_lang_ir::B, args: &[SVal]) -> Result<SVal, SsaError> {
         IoPlatformEnv => SVal::Str(crate::dartlib::platform_env(match arg(0) { SVal::Str(s) => s.as_str(), _ => "" })),
         IoPlatformSep => SVal::Str(crate::dartlib::platform_sep()),
         IoSystemTemp => SVal::Str(crate::dartlib::system_temp()),
+        IoProcessRunSync => {
+            let exe = match arg(0) { SVal::Str(s) => s.clone(), other => other.show() };
+            let args_v: Vec<String> = match arg(1) {
+                SVal::List(xs) => xs.iter().map(|x| x.show()).collect(),
+                _ => Vec::new(),
+            };
+            let (code, out, err, pid) = crate::dartlib::process_run_sync(&exe, &args_v);
+            SVal::List(alloc::vec![SVal::Int(code), SVal::Str(out), SVal::Str(err), SVal::Int(pid)])
+        }
+        IoEnvMap => {
+            let pairs: Vec<(SVal, SVal)> = crate::dartlib::env_vars().into_iter().map(|(k, v)| (SVal::Str(k), SVal::Str(v))).collect();
+            SVal::Dict(pairs)
+        }
         _ => return Err(SsaError::Msg(alloc::format!("builtin {:?} not in SSA eval subset", b))),
     })
 }

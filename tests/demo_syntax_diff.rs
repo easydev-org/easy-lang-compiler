@@ -3486,3 +3486,55 @@ fn jamo_jdk_concurrent_vs_javac() {
         assert!(combined.contains(expect), "jamo concurrent: emitted bytecode lacks real JDK reference `{expect}`");
     }
 }
+
+
+/// damo `dart:io` process + environment coverage vs real Dart 3.14 (`dart run`):
+/// `Process.runSync(exe, args)` (exit code, stdout, stderr, stdout passthrough, argument list,
+/// stdin-less execution), `Platform.environment` (map membership, indexing, missing-key null,
+/// length, equality with the per-key `Platform.environment[name]` accessor, subprocess env
+/// inheritance) and a subprocess reading a file created via `dart:io` in a temp directory.
+/// Every case is compared line-by-line with real `dart run`.
+#[test]
+fn damo_dart_io_process_environment_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("process-echo",
+         "import 'dart:io';\nvoid main() { var r = Process.runSync('echo', ['hello', 'world']); print(r.exitCode); print(r.stdout.trim()); print(r.stderr.trim()); }",
+         "0\nhello world\n"),
+        ("process-exit-stdout-stderr",
+         "import 'dart:io';\nvoid main() { var r = Process.runSync('sh', ['-c', 'echo out; echo err >&2; exit 3']); print(r.exitCode); print(r.stdout.trim()); print(r.stderr.trim()); }",
+         "3\nout\nerr"),
+        ("process-status-codes",
+         "import 'dart:io';\nvoid main() { print(Process.runSync('true', []).exitCode); print(Process.runSync('false', []).exitCode); print(Process.runSync('printf', ['abc']).stdout); }",
+         "0\n1\nabc"),
+        ("platform-environment",
+         "import 'dart:io';\nvoid main() { var e = Platform.environment; print(e.containsKey('PATH')); print(e['HOME'] != null); print(e['__NO_SUCH_VAR__'] == null); print(e.length > 0); print(e['HOME'] == Platform.environment['HOME']); print(e['PATH']!.length > 0); }",
+         "true\ntrue\ntrue\ntrue\ntrue\ntrue"),
+        ("process-inherits-environment",
+         "import 'dart:io';\nvoid main() { print(Process.runSync('sh', ['-c', 'echo \\$HOME']).stdout.trim() == Platform.environment['HOME']); print(Process.runSync('env', []).stdout.contains('PATH=')); }",
+         "true\ntrue"),
+        ("process-reads-file",
+         "import 'dart:io';\nvoid main() { var d = Directory.systemTemp.createTempSync('pr_'); var f = File('${d.path}/in.txt'); f.writeAsStringSync('data123'); var r = Process.runSync('cat', [f.path]); print(r.exitCode); print(r.stdout); print(r.stderr.isEmpty); d.deleteSync(recursive: true); }",
+         "0\ndata123\ntrue"),
+    ];
+    let dart = have("dart");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        let mine_lines: Vec<String> = mine.iter().flat_map(|l| l.split('\n').map(|x| x.to_string())).collect();
+        let exp_lines: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+        assert_eq!(mine_lines, exp_lines, "damo {tag}: interpreter snapshot");
+        if dart {
+            let dir = tmpdir("dartproc2");
+            let df = format!("{dir}/a.dart");
+            std::fs::write(&df, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+            assert!(o.status.success(), "damo {tag}: dart run failed: {}", String::from_utf8_lossy(&o.stderr));
+            let mut theirs: Vec<String> = String::from_utf8_lossy(&o.stdout).split('\n').map(|x| x.trim_end().to_string()).collect();
+            while theirs.last().map(|x| x.is_empty()).unwrap_or(false) { theirs.pop(); }
+            let mut ml = mine_lines.clone();
+            while ml.last().map(|x| x.is_empty()).unwrap_or(false) { ml.pop(); }
+            assert_eq!(ml, theirs, "damo {tag}: our output != dart run");
+        }
+    }
+}

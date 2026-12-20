@@ -254,6 +254,16 @@ impl SVal {
 
 
 /// Render a value for printing, resolving hosted JVM objects (including inside lists).
+fn dart_null_show(v: &SVal) -> String {
+    match v {
+        SVal::Unit => String::from("null"),
+        SVal::List(xs) => { let parts: Vec<String> = xs.iter().map(dart_null_show).collect(); alloc::format!("[{}]", parts.join(", ")) }
+        SVal::Dict(kv) => { let parts: Vec<String> = kv.iter().map(|(k, val)| alloc::format!("{}: {}", dart_null_show(k), dart_null_show(val))).collect(); alloc::format!("{{{}}}", parts.join(", ")) }
+        SVal::Str(s) => s.clone(),
+        other => other.show(),
+    }
+}
+
 fn join_strings_in(it: &Interp, v: &SVal) -> String {
     if let Some(s) = it.host_obj_string(v) { return s; }
     match it.deep_resolve(v) {
@@ -3708,26 +3718,70 @@ fn eval_builtin(b: easy_lang_ir::B, args: &[SVal]) -> Result<SVal, SsaError> {
         Utf8Decode => SVal::Str(crate::dartlib::utf8_decode(arg(0))),
         Base64Encode => SVal::Str(crate::dartlib::base64_encode(arg(0))),
         Base64Decode => crate::dartlib::base64_decode(match arg(0) { SVal::Str(s) => s.as_str(), _ => "" }),
-        RegexHasMatch => crate::SVal::Bool(crate::dartlib::regex_has_match(match arg(1) { SVal::Str(s) => s.as_str(), _ => "" }, match arg(0) { SVal::Str(s) => s.as_str(), _ => "" })),
-        RegexFirstMatch => {
-            let pat = match arg(1) { SVal::Str(s) => s.as_str(), _ => "" };
+        RegexHasMatch => {
+            let re = arg(1);
             let text = match arg(0) { SVal::Str(s) => s.as_str(), _ => "" };
-            match crate::dartlib::regex_first_match(pat, text) {
-                Some(m) => SVal::List(alloc::vec![SVal::Str(m)]),
-                None => SVal::Unit,
-            }
+            SVal::Bool(crate::dartlib::regex_has_match_v(re, text))
+        }
+        RegexFirstMatch => {
+            let re = arg(1);
+            let text = match arg(0) { SVal::Str(s) => s.as_str(), _ => "" };
+            crate::dartlib::regex_first_match_v(re, text)
         }
         RegexAllMatches => {
-            let pat = match arg(1) { SVal::Str(s) => s.as_str(), _ => "" };
+            let re = arg(1);
             let text = match arg(0) { SVal::Str(s) => s.as_str(), _ => "" };
-            let chars: alloc::vec::Vec<char> = text.chars().collect();
-            let mut out: alloc::vec::Vec<SVal> = alloc::vec::Vec::new();
-            for (a, b) in crate::dartlib::regex_find_all(pat, text) {
-                let m: String = chars[a.min(chars.len())..b.min(chars.len())].iter().collect();
-                out.push(SVal::List(alloc::vec![SVal::Str(m)]));
-            }
-            SVal::List(out)
+            crate::dartlib::regex_all_matches_v(re, text)
         }
+        RegexStringMatch => {
+            let re = arg(1);
+            let text = match arg(0) { SVal::Str(s) => s.as_str(), _ => "" };
+            crate::dartlib::regex_string_match_v(re, text)
+        }
+        RegexMatchPrefix => {
+            let re = arg(0);
+            let text = match arg(1) { SVal::Str(s) => s.as_str(), _ => "" };
+            let start = arg(2).as_int().unwrap_or(0).max(0) as usize;
+            crate::dartlib::regex_match_as_prefix_v(re, text, start)
+        }
+        RegexReplace => {
+            let re = arg(0);
+            let text = match arg(1) { SVal::Str(s) => s.as_str(), _ => "" };
+            let repl = match arg(2) { SVal::Str(s) => s.as_str(), _ => "" };
+            let all = arg(3).as_int().unwrap_or(0) != 0;
+            SVal::Str(crate::dartlib::regex_replace_v(re, text, repl, all))
+        }
+        RegexSplit => {
+            let re = arg(0);
+            let text = match arg(1) { SVal::Str(s) => s.as_str(), _ => "" };
+            crate::dartlib::regex_split_v(re, text)
+        }
+        RegexMatchField => {
+            let m = arg(0);
+            let code = arg(1).as_int().unwrap_or(0);
+            crate::dartlib::regex_match_field(m, code)
+        }
+        RegexMatchGroup => {
+            let m = arg(0);
+            let idx = arg(1).as_int().unwrap_or(0);
+            crate::dartlib::regex_match_group(m, idx)
+        }
+        RegexNamedGroup => {
+            let m = arg(0);
+            let name = match arg(1) { SVal::Str(s) => s.as_str(), _ => "" };
+            crate::dartlib::regex_match_named(m, name)
+        }
+        Base64UrlEncode => SVal::Str(crate::dartlib::base64_url_encode(arg(0))),
+        Base64UrlDecode => crate::dartlib::base64_url_decode(match arg(0) { SVal::Str(s) => s.as_str(), _ => "" }),
+        AsciiEncode => crate::dartlib::ascii_encode(match arg(0) { SVal::Str(s) => s.as_str(), _ => "" }),
+        AsciiDecode => SVal::Str(crate::dartlib::ascii_decode(arg(0))),
+        LineSplit => SVal::List(crate::dartlib::line_split(match arg(0) { SVal::Str(s) => s.as_str(), _ => "" }).into_iter().map(SVal::Str).collect()),
+        JsonEncodeIndent => {
+            let v = arg(0);
+            let ind = match arg(1) { SVal::Str(s) => s.as_str(), _ => "  " };
+            SVal::Str(crate::dartlib::json_encode_indent(v, ind))
+        }
+        DartNullStr => SVal::Str(dart_null_show(arg(0))),
         DateIso8601 => {
             let g = |i: usize| arg(i).as_int().unwrap_or(0);
             SVal::Str(crate::dartlib::date_iso(g(0), g(1), g(2), g(3), g(4), g(5)))
@@ -4050,6 +4104,9 @@ fn eval_bin(op: BinOp, a: SVal, b: SVal) -> Result<SVal, SsaError> {
                     (SVal::Dict(x), SVal::Dict(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.iter().any(|(k2, v2)| cmp_vals(k, k2) == core::cmp::Ordering::Equal && cmp_vals(v, v2) == core::cmp::Ordering::Equal)),
                     (SVal::Bool(x), SVal::Bool(y)) => x == y,
                     (SVal::Unit, SVal::Unit) => true,
+                    // Dart nullable sentinel: runtime null (Unit) compares equal to the demo
+                    // null literal (0) so `x == null` works for values from jsonDecode/mirrors.
+                    (SVal::Unit, SVal::Int(0)) | (SVal::Int(0), SVal::Unit) => true,
                     (SVal::Str(x), SVal::Str(y)) => x == y,
                     (SVal::Rec(x), SVal::Rec(y)) => {
                         x.len() == y.len() && x.iter().all(|(k, v)| y.iter().any(|(k2, v2)| k == k2 && cmp_vals(v, v2) == core::cmp::Ordering::Equal))

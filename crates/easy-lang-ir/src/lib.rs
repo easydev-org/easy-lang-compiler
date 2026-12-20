@@ -2612,6 +2612,35 @@ pub enum B {
     IoPlatformSep,
     /// `() -> str` — Directory.systemTemp path.
     IoSystemTemp,
+    /// dart:convert additional codecs / encoders. Appended at the END.
+    /// `(str) -> str` — URL-safe base64 encode of a byte list.
+    Base64UrlEncode,
+    /// `(str) -> list<int>` — URL-safe base64 decode.
+    Base64UrlDecode,
+    /// `(str) -> list<int>` — ASCII encode.
+    AsciiEncode,
+    /// `(list<int>) -> str` — ASCII decode.
+    AsciiDecode,
+    /// `(str) -> list<str>` — LineSplitter.convert.
+    LineSplit,
+    /// `(any, str) -> str` — JSON encode with an indent string.
+    JsonEncodeIndent,
+    /// `(any) -> str` — Dart `print` of a null-able value (null -> "null", otherwise the value).
+    DartNullStr,
+    /// `(re, text, code) -> any` — regex match field: 0 start, 1 end, 2 groupCount, 3 groupCount.
+    RegexMatchField,
+    /// `(re, text) -> str` — Dart `RegExp.stringMatch`.
+    RegexStringMatch,
+    /// `(re, text, start) -> match?` — Dart `RegExp.matchAsPrefix`.
+    RegexMatchPrefix,
+    /// `(re, text, repl, all) -> str` — Dart `replaceAll`/`replaceFirst` with a RegExp.
+    RegexReplace,
+    /// `(re, text) -> list<str>` — Dart `String.split(RegExp)`.
+    RegexSplit,
+    /// `(match, name) -> any` — Dart `Match.namedGroup(name)`.
+    RegexNamedGroup,
+    /// `(match, index) -> any` — Dart `Match.group(index)`.
+    RegexMatchGroup,
 }
 
 pub const CORE_STDLIB: &str = r#"

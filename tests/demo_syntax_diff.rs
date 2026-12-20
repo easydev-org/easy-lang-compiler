@@ -3197,3 +3197,74 @@ fn jamo_jdk_time_nio_vs_javac() {
         assert!(combined.contains(expect), "jamo java.time/NIO: emitted bytecode lacks real JDK reference `{expect}`");
     }
 }
+
+
+/// damo `dart:convert` + advanced `RegExp` coverage vs real Dart 3.14 (`dart run`): UTF-8 with
+/// multi-byte code points, `base64`/`base64Url` encode/decode, `ascii` codec, `LineSplitter`
+/// (`\n`/`\r\n`/trailing-empty semantics), `JsonEncoder.withIndent` pretty printing, JSON null
+/// round-tripping (`null` prints as `null`, compares equal to `null`, re-encodes as `null`),
+/// `jsonEncode` escaping, and regex features: capture groups (`group(i)`/`groupCount`), match
+/// `start`/`end`, named groups (`(?<name>...)`/`namedGroup`), lookahead `(?=)`/`(?!)`, lookbehind
+/// `(?<=)`/`(?<!)`, backreferences `\1`, word boundaries `\b`, flags (`caseSensitive: false`,
+/// `multiLine`, `dotAll`), `replaceAll`/`replaceFirst`/`replaceAllMapped`/`split` with RegExp,
+/// `stringMatch`, `matchAsPrefix`, and `allMatches` iteration. Every case is compared line-by-line
+/// with real `dart run`.
+#[test]
+fn damo_dart_convert_and_regexp_advanced_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("utf8-multibyte",
+         "import 'dart:convert';\nvoid main() { print(utf8.encode('é€😀')); print(utf8.decode([195, 169, 226, 130, 172])); print(utf8.decode(utf8.encode('héllo'))); }",
+         "[195, 169, 226, 130, 172, 240, 159, 152, 128]\né€\nhéllo"),
+        ("base64url-ascii",
+         "import 'dart:convert';\nvoid main() { print(base64Url.encode(utf8.encode('??>'))); print(utf8.decode(base64Url.decode(base64Url.encode(utf8.encode('??>'))))); print(ascii.encode('abc')); print(ascii.decode([97, 98, 99])); }",
+         "Pz8-\n??>\n[97, 98, 99]\nabc"),
+        ("line-splitter",
+         "import 'dart:convert';\nvoid main() { const ls = LineSplitter(); print(ls.convert('a\\nb\\r\\nc')); print(ls.convert('a\\n')); print(ls.convert('')); print(ls.convert('a\\n\\nb')); }",
+         "[a, b, c]\n[a]\n[]\n[a, , b]"),
+        ("json-encoder-indent",
+         "import 'dart:convert';\nvoid main() { print(JsonEncoder.withIndent('  ').convert({'a': 1, 'b': [1, 2]})); print(JsonEncoder.withIndent('\\t').convert([1, {'x': 'y'}])); }",
+         "{\n  \"a\": 1,\n  \"b\": [\n    1,\n    2\n  ]\n}\n[\n\t1,\n\t{\n\t\t\"x\": \"y\"\n\t}\n]"),
+        ("json-escape-and-null",
+         "import 'dart:convert';\nvoid main() { print(jsonEncode({'s': 'a\"b\\\\c\\nd\\te'})); var m = jsonDecode('{\"a\":null,\"b\":1}'); print(m['a']); print(m['a'] == null); print(m['b']); print(jsonEncode(m)); print(jsonDecode('\"hello\"')); print(jsonDecode('42')); print(jsonDecode('1.5')); print(jsonDecode('true')); }",
+         "{\"s\":\"a\\\"b\\\\c\\nd\\te\"}\nnull\ntrue\n1\n{\"a\":null,\"b\":1}\nhello\n42\n1.5\ntrue"),
+        ("regexp-groups-and-fields",
+         "void main() { var r = RegExp(r'(\\w+)@(\\w+)\\.com'); var m = r.firstMatch('mail a@b.com now')!; print('${m.group(0)}|${m.group(1)}|${m.group(2)}|${m.groupCount}|${m.start}|${m.end}'); var rn = RegExp(r'(?<user>\\w+)@(?<host>\\w+)'); var mn = rn.firstMatch('x a@b y')!; print('${mn.namedGroup('user')}/${mn.namedGroup('host')}|${mn.start}-${mn.end}'); print(RegExp(r'a(b)?c').firstMatch('ac')!.group(1)); print(RegExp(r'a(b)?c').firstMatch('ac')!.group(0)); }",
+         "a@b.com|a|b|2|5|12\na/b|2-5\nnull\nac"),
+        ("regexp-lookaround-backref",
+         "void main() { print(RegExp(r'foo(?=bar)').hasMatch('foobar')); print(RegExp(r'foo(?!bar)').hasMatch('foobaz')); print(RegExp(r'(?<=a)b').hasMatch('ab')); print(RegExp(r'(?<!a)b').hasMatch('cb')); print(RegExp(r'(\\w)\\1').hasMatch('aa')); print(RegExp(r'(\\w)\\1').hasMatch('ab')); print(RegExp(r'\\bcat\\b').hasMatch('a cat sat')); print(RegExp(r'\\bcat\\b').hasMatch('concatenate')); }",
+         "true\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse"),
+        ("regexp-flags",
+         "void main() { print(RegExp('abc', caseSensitive: false).hasMatch('xxABCyy')); print(RegExp('^b', multiLine: true).hasMatch('a\\nb')); print(RegExp('a.b', dotAll: true).hasMatch('a\\nb')); print(RegExp('a.b').hasMatch('a\\nb')); }",
+         "true\ntrue\ntrue\nfalse"),
+        ("regexp-string-ops",
+         "void main() { print('a1b22'.replaceAll(RegExp(r'\\d+'), '#')); print('a1b22'.replaceFirst(RegExp(r'\\d+'), 'X')); print('abc'.replaceAllMapped(RegExp(r'[a-c]'), (m) => m.group(0)!.toUpperCase())); print('a1b2'.split(RegExp(r'\\d'))); }",
+         "a#b#\naXb22\nABC\n[a, b, ]"),
+        ("regexp-match-query",
+         "void main() { print(RegExp(r'\\d+').stringMatch('ab123cd')); print(RegExp(r'\\d+').stringMatch('abc')); for (var mm in RegExp(r'\\d+').allMatches('a1b22c333')) { print('${mm.start}-${mm.end}:${mm.group(0)}'); } print(RegExp(r'\\d+').matchAsPrefix('123abc')?.group(0)); print(RegExp(r'\\d+').matchAsPrefix('abc')); }",
+         "123\nnull\n1-2:1\n3-5:22\n6-9:333\n123\nnull"),
+    ];
+    let dart = have("dart");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        let mine_lines: Vec<String> = mine.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+        let exp_lines: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+        assert_eq!(mine_lines, exp_lines, "damo {tag}: interpreter snapshot");
+        if dart {
+            let dir = tmpdir("dartconv2");
+            let df = format!("{dir}/a.dart");
+            std::fs::write(&df, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+            assert!(o.status.success(), "damo {tag}: dart run failed: {}", String::from_utf8_lossy(&o.stderr));
+            if *tag == "json-encoder-indent" {
+                // Indentation is significant here: compare raw lines (leading whitespace kept).
+                let theirs_raw: Vec<String> = String::from_utf8_lossy(&o.stdout).lines().map(|x| x.to_string()).collect();
+                assert_eq!(mine_lines, theirs_raw, "damo {tag}: our indented output != dart run");
+            } else {
+                let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+                assert_eq!(mine_lines, theirs, "damo {tag}: our output != dart run");
+            }
+        }
+    }
+}

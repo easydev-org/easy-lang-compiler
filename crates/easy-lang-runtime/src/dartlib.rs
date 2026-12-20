@@ -34,6 +34,102 @@ pub fn json_encode(v: &SVal) -> String {
     out
 }
 
+/// Dart `jsonEncode` with indentation (`JsonEncoder.withIndent(indent)`).
+pub fn json_encode_indent(v: &SVal, indent: &str) -> String {
+    let mut out = String::new();
+    enc_value_indent(v, indent, 0, &mut out);
+    out
+}
+
+fn enc_value_indent(v: &SVal, indent: &str, depth: usize, out: &mut String) {
+    let pad = |d: usize, out: &mut String| { for _ in 0..d { out.push_str(indent); } };
+    match v {
+        SVal::List(xs) | SVal::Tuple(xs) | SVal::Agg(xs) => {
+            if xs.is_empty() { out.push_str("[]"); return; }
+            out.push_str("[\n");
+            for (i, x) in xs.iter().enumerate() {
+                if i > 0 { out.push_str(",\n"); }
+                pad(depth + 1, out);
+                enc_value_indent(x, indent, depth + 1, out);
+            }
+            out.push('\n'); pad(depth, out); out.push(']');
+        }
+        SVal::Dict(kv) => {
+            if kv.is_empty() { out.push_str("{}"); return; }
+            out.push_str("{\n");
+            for (i, (k, val)) in kv.iter().enumerate() {
+                if i > 0 { out.push_str(",\n"); }
+                pad(depth + 1, out);
+                match k { SVal::Str(s) => json_escape(s, out), other => { let mut ks = String::new(); enc_value_indent(other, indent, 0, &mut ks); json_escape(&ks, out); } }
+                out.push_str(": ");
+                enc_value_indent(val, indent, depth + 1, out);
+            }
+            out.push('\n'); pad(depth, out); out.push('}');
+        }
+        SVal::Rec(fields) => {
+            if fields.is_empty() { out.push_str("{}"); return; }
+            out.push_str("{\n");
+            for (i, (k, val)) in fields.iter().enumerate() {
+                if i > 0 { out.push_str(",\n"); }
+                pad(depth + 1, out);
+                json_escape(k, out);
+                out.push_str(": ");
+                enc_value_indent(val, indent, depth + 1, out);
+            }
+            out.push('\n'); pad(depth, out); out.push('}');
+        }
+        other => enc_value(other, out),
+    }
+}
+
+pub fn base64_url_encode(v: &SVal) -> String {
+    let std = base64_encode(v);
+    let mut out = String::new();
+    for c in std.chars() {
+        match c { '+' => out.push('-'), '/' => out.push('_'), '=' => {}, other => out.push(other) }
+    }
+    out
+}
+
+pub fn base64_url_decode(s: &str) -> SVal {
+    let mut fixed = String::new();
+    for c in s.chars() {
+        match c { '-' => fixed.push('+'), '_' => fixed.push('/'), other => fixed.push(other) }
+    }
+    while fixed.len() % 4 != 0 { fixed.push('='); }
+    base64_decode(&fixed)
+}
+
+pub fn ascii_encode(s: &str) -> SVal {
+    let mut out: Vec<SVal> = Vec::new();
+    for b in s.bytes() { if b < 128 { out.push(SVal::Int(b as i64)); } }
+    SVal::List(out)
+}
+
+pub fn ascii_decode(v: &SVal) -> String {
+    let mut out = String::new();
+    for x in bytes_of(v) { if x < 128 { out.push(x as char); } }
+    out
+}
+
+/// Dart `LineSplitter.convert`: splits on `\n`, `\r\n` and `\r`, dropping a single trailing
+/// empty line (like Dart's `String.split` semantics for line terminators).
+pub fn line_split(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if s.is_empty() { return out; }
+    let b = s.as_bytes();
+    let mut i = 0usize;
+    let mut cur = String::new();
+    while i < b.len() {
+        if b[i] == b'\r' && i + 1 < b.len() && b[i + 1] == b'\n' { out.push(core::mem::take(&mut cur)); i += 2; continue; }
+        if b[i] == b'\n' || b[i] == b'\r' { out.push(core::mem::take(&mut cur)); i += 1; continue; }
+        cur.push(b[i] as char);
+        i += 1;
+    }
+    if !cur.is_empty() { out.push(cur); }
+    out
+}
+
 fn enc_value(v: &SVal, out: &mut String) {
     match v {
         SVal::Int(i) => out.push_str(&format!("{}", i)),
@@ -162,7 +258,7 @@ fn dec_value(c: &[char], p: &mut usize) -> Option<SVal> {
         }
         't' => { *p += 4; Some(SVal::Bool(true)) }
         'f' => { *p += 5; Some(SVal::Bool(false)) }
-        'n' => { *p += 4; Some(SVal::Int(0)) }
+        'n' => { *p += 4; Some(SVal::Unit) }
         _ => {
             let start = *p;
             let mut is_float = false;
@@ -278,9 +374,14 @@ pub fn base64_decode(s: &str) -> SVal {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Regular expressions (subset: literals, ., classes, \d\w\s, groups, alternation, * + ? {m,n},
-// anchors ^ $). Returns match ranges over char indices.
+// Regular expressions (backtracking engine: literals, ., classes, \d\w\s\D\W\S, \b\B, groups
+// including named `(?<name>...)` and non-capturing `(?:...)`, alternation, * + ? {m,n} lazy,
+// anchors ^ $, lookahead `(?=...)`/`(?!...)`, lookbehind `(?<=...)`/`(?<!...)`, backrefs `\1`,
+// and flags caseInsensitive/multiLine/dotAll).
 // ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Default)]
+pub struct RxFlags { pub case_insensitive: bool, pub multi_line: bool, pub dot_all: bool }
 
 #[derive(Clone, Debug)]
 enum RNode {
@@ -291,14 +392,19 @@ enum RNode {
     Digit(bool),
     Word(bool),
     Space(bool),
-    Seq(Vec<RNode>),
-    Alt(Vec<RNode>),
-    Rep(Box<RNode>, usize, Option<usize>),
     Start,
     End,
+    WordBoundary(bool),
+    Seq(Vec<RNode>),
+    Alt(Vec<RNode>),
+    Rep(Box<RNode>, usize, Option<usize>, bool),
+    Group(usize, Box<RNode>),
+    Lookahead(Box<RNode>, bool),
+    Lookbehind(Box<RNode>, bool),
+    Backref(usize),
 }
 
-struct RParser { c: Vec<char>, p: usize }
+struct RParser { c: Vec<char>, p: usize, ngroups: usize, names: Vec<(String, usize)> }
 impl RParser {
     fn peek(&self) -> Option<char> { self.c.get(self.p).copied() }
     fn next(&mut self) -> Option<char> { let x = self.peek(); self.p += 1; x }
@@ -312,7 +418,6 @@ impl RParser {
         while let Some(c) = self.peek() {
             if c == ')' || c == '|' { break; }
             let mut atom = self.parse_atom();
-            // quantifier
             if let Some(q) = self.peek() {
                 let mut min = 0usize; let mut max: Option<usize> = None; let mut is_q = true;
                 match q {
@@ -337,8 +442,9 @@ impl RParser {
                     _ => { is_q = false; }
                 }
                 if is_q {
-                    if self.peek() == Some('?') { self.p += 1; } // lazy modifier: treated as greedy for match set
-                    atom = RNode::Rep(Box::new(atom), min, max);
+                    let mut lazy = false;
+                    if self.peek() == Some('?') { self.p += 1; lazy = true; }
+                    atom = RNode::Rep(Box::new(atom), min, max, lazy);
                 }
             }
             items.push(atom);
@@ -347,7 +453,42 @@ impl RParser {
     }
     fn parse_atom(&mut self) -> RNode {
         match self.next() {
-            Some('(') => { let inner = self.parse_alt(); if self.peek() == Some(')') { self.p += 1; } inner }
+            Some('(') => {
+                if self.peek() == Some('?') {
+                    self.p += 1;
+                    match self.peek() {
+                        Some(':') => { self.p += 1; let inner = self.parse_alt(); if self.peek() == Some(')') { self.p += 1; } inner }
+                        Some('=') => { self.p += 1; let inner = self.parse_alt(); if self.peek() == Some(')') { self.p += 1; } RNode::Lookahead(Box::new(inner), true) }
+                        Some('!') => { self.p += 1; let inner = self.parse_alt(); if self.peek() == Some(')') { self.p += 1; } RNode::Lookahead(Box::new(inner), false) }
+                        Some('<') => {
+                            self.p += 1;
+                            if self.peek() == Some('=') {
+                                self.p += 1; let inner = self.parse_alt(); if self.peek() == Some(')') { self.p += 1; }
+                                RNode::Lookbehind(Box::new(inner), true)
+                            } else if self.peek() == Some('!') {
+                                self.p += 1; let inner = self.parse_alt(); if self.peek() == Some(')') { self.p += 1; }
+                                RNode::Lookbehind(Box::new(inner), false)
+                            } else {
+                                let mut nm = String::new();
+                                while let Some(ch) = self.peek() { if ch == '>' { self.p += 1; break; } nm.push(ch); self.p += 1; }
+                                self.ngroups += 1;
+                                let idx = self.ngroups;
+                                self.names.push((nm, idx));
+                                let inner = self.parse_alt();
+                                if self.peek() == Some(')') { self.p += 1; }
+                                RNode::Group(idx, Box::new(inner))
+                            }
+                        }
+                        _ => { let inner = self.parse_alt(); if self.peek() == Some(')') { self.p += 1; } inner }
+                    }
+                } else {
+                    self.ngroups += 1;
+                    let idx = self.ngroups;
+                    let inner = self.parse_alt();
+                    if self.peek() == Some(')') { self.p += 1; }
+                    RNode::Group(idx, Box::new(inner))
+                }
+            }
             Some('[') => self.parse_class(),
             Some('.') => RNode::Any,
             Some('^') => RNode::Start,
@@ -359,6 +500,9 @@ impl RParser {
                 Some('W') => RNode::Word(false),
                 Some('s') => RNode::Space(true),
                 Some('S') => RNode::Space(false),
+                Some('b') => RNode::WordBoundary(true),
+                Some('B') => RNode::WordBoundary(false),
+                Some(c) if c.is_ascii_digit() => RNode::Backref(c as usize - '0' as usize),
                 Some(ch) => RNode::Char(ch),
                 None => RNode::Empty,
             },
@@ -376,11 +520,15 @@ impl RParser {
             let lo = if c == '\\' {
                 match self.next() {
                     Some('d') => { ranges.push(('0', '9')); continue; }
+                    Some('D') => { ranges.push(('A', 'Z')); ranges.push(('a', 'z')); ranges.push(('_', '_')); continue; }
                     Some('w') => { ranges.push(('a', 'z')); ranges.push(('A', 'Z')); ranges.push(('0', '9')); ranges.push(('_', '_')); continue; }
-                    Some('s') => { ranges.push((' ', ' ')); ranges.push(('\t', '\t')); ranges.push(('\n', '\n')); continue; }
+                    Some('W') => { ranges.push((' ', '/')); ranges.push((':', '@')); continue; }
+                    Some('s') => { ranges.push((' ', ' ')); ranges.push(('\t', '\t')); ranges.push(('\n', '\n')); ranges.push(('\r', '\r')); continue; }
+                    Some('S') => { ranges.push(('!', '~')); continue; }
+                    Some('n') => '\n', Some('t') => '\t', Some('r') => '\r',
                     Some(x) => x, None => break,
                 }
-            } else { c };
+            } else if c == ']' { break; } else { c };
             if self.peek() == Some('-') && self.c.get(self.p + 1).copied() != Some(']') {
                 self.p += 1;
                 let hi = self.next().unwrap_or(lo);
@@ -393,136 +541,392 @@ impl RParser {
     }
 }
 
-fn parse_regex(pat: &str) -> RNode {
-    let mut p = RParser { c: pat.chars().collect(), p: 0 };
-    p.parse_alt()
+#[derive(Clone)]
+struct RxCompiled { root: RNode, flags: RxFlags, ngroups: usize, names: Vec<(String, usize)> }
+
+fn parse_regex_full(pat: &str, flags: RxFlags) -> RxCompiled {
+    let mut p = RParser { c: pat.chars().collect(), p: 0, ngroups: 0, names: Vec::new() };
+    let root = p.parse_alt();
+    RxCompiled { root, flags, ngroups: p.ngroups, names: p.names }
 }
 
-fn atom_match(node: &RNode, c: char) -> bool {
+fn parse_regex(pat: &str) -> RNode { parse_regex_full(pat, RxFlags::default()).root }
+
+fn ch_eq(a: char, b: char, flags: &RxFlags) -> bool {
+    if flags.case_insensitive { a.to_ascii_lowercase() == b.to_ascii_lowercase() } else { a == b }
+}
+
+fn atom_match(node: &RNode, c: char, flags: &RxFlags) -> bool {
     match node {
-        RNode::Char(x) => *x == c,
-        RNode::Any => c != '\n',
+        RNode::Char(x) => ch_eq(*x, c, flags),
+        RNode::Any => flags.dot_all || c != '\n',
         RNode::Digit(pos) => c.is_ascii_digit() == *pos,
         RNode::Word(pos) => (c.is_ascii_alphanumeric() || c == '_') == *pos,
         RNode::Space(pos) => c.is_whitespace() == *pos,
         RNode::Class(ranges, neg) => {
-            let hit = ranges.iter().any(|(lo, hi)| c >= *lo && c <= *hi);
+            let cc = if flags.case_insensitive { c.to_ascii_lowercase() } else { c };
+            let mut hit = false;
+            for (lo, hi) in ranges {
+                let (l, h) = if flags.case_insensitive { (lo.to_ascii_lowercase(), hi.to_ascii_lowercase()) } else { (*lo, *hi) };
+                if cc >= l && cc <= h { hit = true; break; }
+                if flags.case_insensitive && c >= *lo && c <= *hi { hit = true; break; }
+            }
             hit != *neg
         }
         _ => false,
     }
 }
 
-/// All end positions reachable by matching `node` starting at `pos` (first match semantics: the
-/// returned vector is ordered by preference — greedy first).
-fn match_node(node: &RNode, s: &[char], pos: usize, limit: usize) -> Vec<usize> {
+fn is_word(c: char) -> bool { c.is_ascii_alphanumeric() || c == '_' }
+
+type Caps = Vec<Option<(usize, usize)>>;
+
+fn eval_seq(nodes: &[RNode], i: usize, s: &[char], pos: usize, caps: &mut Caps, rx: &RxCompiled, cont: &mut dyn FnMut(usize, &mut Caps) -> bool) -> bool {
+    if i >= nodes.len() { return cont(pos, caps); }
+    let node = &nodes[i];
+    let mut next = |p2: usize, c2: &mut Caps| eval_seq(nodes, i + 1, s, p2, c2, rx, cont);
+    eval_node(node, s, pos, caps, rx, &mut next)
+}
+
+fn eval_node(node: &RNode, s: &[char], pos: usize, caps: &mut Caps, rx: &RxCompiled, cont: &mut dyn FnMut(usize, &mut Caps) -> bool) -> bool {
     match node {
-        RNode::Empty => vec![pos],
+        RNode::Empty => cont(pos, caps),
         RNode::Char(_) | RNode::Any | RNode::Class(..) | RNode::Digit(_) | RNode::Word(_) | RNode::Space(_) => {
-            if pos < limit && atom_match(node, s[pos]) { vec![pos + 1] } else { Vec::new() }
+            if pos < s.len() && atom_match(node, s[pos], &rx.flags) { cont(pos + 1, caps) } else { false }
         }
-        RNode::Start => if pos == 0 { vec![pos] } else { Vec::new() },
-        RNode::End => if pos == limit { vec![pos] } else { Vec::new() },
-        RNode::Seq(items) => {
-            let mut cur = vec![pos];
-            for it in items {
-                let mut nxt: Vec<usize> = Vec::new();
-                for p in cur {
-                    for q in match_node(it, s, p, limit) {
-                        if !nxt.contains(&q) { nxt.push(q); }
-                    }
-                }
-                cur = nxt;
-                if cur.is_empty() { break; }
-            }
-            cur
+        RNode::Start => {
+            let ok = pos == 0 || (rx.flags.multi_line && s[pos - 1] == '\n');
+            if ok { cont(pos, caps) } else { false }
         }
+        RNode::End => {
+            let ok = pos == s.len() || (rx.flags.multi_line && s[pos] == '\n');
+            if ok { cont(pos, caps) } else { false }
+        }
+        RNode::WordBoundary(positive) => {
+            let prev_word = pos > 0 && is_word(s[pos - 1]);
+            let cur_word = pos < s.len() && is_word(s[pos]);
+            let at_boundary = prev_word != cur_word;
+            if at_boundary == *positive { cont(pos, caps) } else { false }
+        }
+        RNode::Seq(items) => eval_seq(items, 0, s, pos, caps, rx, cont),
         RNode::Alt(alts) => {
-            let mut out: Vec<usize> = Vec::new();
             for a in alts {
-                for q in match_node(a, s, pos, limit) {
-                    if !out.contains(&q) { out.push(q); }
-                }
+                if eval_node(a, s, pos, caps, rx, cont) { return true; }
             }
-            out
+            false
         }
-        RNode::Rep(inner, min, max) => {
-            // Greedy: explore deeper counts first; collect positions by count.
-            let mut levels: Vec<Vec<usize>> = vec![vec![pos]];
-            let mut maxc = max.unwrap_or(64).min(64).max(*min);
-            let mut c = 0usize;
-            while c < maxc {
-                let mut nxt: Vec<usize> = Vec::new();
-                for p in levels[c].clone() {
-                    for q in match_node(inner, s, p, limit) {
-                        // Guard against zero-width infinite loops.
-                        if q != p && !nxt.contains(&q) { nxt.push(q); }
+        RNode::Rep(inner, min, max, lazy) => eval_rep(inner, *min, *max, *lazy, 0, s, pos, caps, rx, cont),
+        RNode::Group(idx, inner) => {
+            let start = pos;
+            let old = caps.get(*idx).cloned().flatten();
+            let mut after = |p2: usize, c2: &mut Caps| {
+                let prev = c2.get(*idx).cloned().flatten();
+                if c2.len() <= *idx { c2.resize(*idx + 1, None); }
+                c2[*idx] = Some((start, p2));
+                if cont(p2, c2) { return true; }
+                if c2.len() > *idx { c2[*idx] = prev; }
+                false
+            };
+            if eval_node(inner, s, pos, caps, rx, &mut after) { return true; }
+            if let Some(o) = old { if caps.len() > *idx { caps[*idx] = Some(o); } }
+            false
+        }
+        RNode::Lookahead(inner, positive) => {
+            let mut sub = caps.clone();
+            let matched = eval_node(inner, s, pos, &mut sub, rx, &mut |_p, _c| true);
+            if matched == *positive {
+                if *positive {
+                    let mut k = 0;
+                    while k < sub.len() {
+                        if sub[k].is_some() { if caps.len() <= k { caps.resize(k + 1, None); } caps[k] = sub[k]; }
+                        k += 1;
                     }
                 }
-                if nxt.is_empty() { break; }
-                levels.push(nxt);
-                c += 1;
+                cont(pos, caps)
+            } else { false }
+        }
+        RNode::Lookbehind(inner, positive) => {
+            let mut found: Option<Caps> = None;
+            let mut sp = pos as i64;
+            while sp >= 0 {
+                let start = sp as usize;
+                let mut sub = caps.clone();
+                let mut ok = false;
+                if eval_node(inner, s, start, &mut sub, rx, &mut |p2, _c| p2 == pos) { ok = true; }
+                if ok { found = Some(sub); break; }
+                sp -= 1;
             }
-            let mut out: Vec<usize> = Vec::new();
-            let mut k = levels.len() - 1;
-            loop {
-                if k >= *min {
-                    for q in levels[k].clone() { if !out.contains(&q) { out.push(q); } }
-                }
-                if k == 0 { break; }
-                k -= 1;
+            if found.is_some() == *positive {
+                if *positive { if let Some(sub) = found { let mut k = 0; while k < sub.len() { if sub[k].is_some() { if caps.len() <= k { caps.resize(k + 1, None); } caps[k] = sub[k]; } k += 1; } } }
+                cont(pos, caps)
+            } else { false }
+        }
+        RNode::Backref(idx) => {
+            let Some(Some((a, b))) = caps.get(*idx).cloned() else { return cont(pos, caps); };
+            let len = b - a;
+            if pos + len > s.len() { return false; }
+            for k in 0..len {
+                if !ch_eq(s[a + k], s[pos + k], &rx.flags) { return false; }
             }
-            let _ = &mut maxc;
-            out
+            cont(pos + len, caps)
         }
     }
 }
 
-pub fn regex_find_all(pat: &str, text: &str) -> Vec<(usize, usize)> {
-    let node = parse_regex(pat);
-    let s: Vec<char> = text.chars().collect();
-    let n = s.len();
-    let mut out: Vec<(usize, usize)> = Vec::new();
-    let mut start = 0usize;
-    while start <= n {
-        let mut found: Option<usize> = None;
-        for p in start..=n {
-            // Prefer the longest match for greedy semantics: match_node returns greedy order.
-            if let Some(&end) = match_node(&node, &s, p, n).first() {
-                found = Some(if end == p { p + 1 } else { end });
-                let (a, b) = (p, if end == p { p + 1 } else { end });
-                out.push((a, b.min(n)));
-                start = if end > p { end } else { p + 1 };
-                let _ = found;
-                break;
-            }
+fn eval_rep(inner: &RNode, min: usize, max: Option<usize>, lazy: bool, count: usize, s: &[char], pos: usize, caps: &mut Caps, rx: &RxCompiled, cont: &mut dyn FnMut(usize, &mut Caps) -> bool) -> bool {
+    let can_more = max.map(|m| count < m).unwrap_or(true);
+    if count < min {
+        if !can_more { return false; }
+        let saved = caps.clone();
+        let mut after = |p2: usize, c2: &mut Caps| {
+            if p2 == pos && count >= min { return cont(p2, c2); }
+            eval_rep(inner, min, max, lazy, count + 1, s, p2, c2, rx, cont)
+        };
+        if eval_node(inner, s, pos, caps, rx, &mut after) { return true; }
+        *caps = saved;
+        return false;
+    }
+    if lazy {
+        if cont(pos, caps) { return true; }
+        if can_more {
+            let saved = caps.clone();
+            let mut after = |p2: usize, c2: &mut Caps| {
+                if p2 == pos { return false; }
+                eval_rep(inner, min, max, lazy, count + 1, s, p2, c2, rx, cont)
+            };
+            if eval_node(inner, s, pos, caps, rx, &mut after) { return true; }
+            *caps = saved;
         }
-        if found.is_none() { break; }
-        if out.len() > 10000 { break; }
+        false
+    } else {
+        if can_more {
+            let saved = caps.clone();
+            let mut after = |p2: usize, c2: &mut Caps| {
+                if p2 == pos { return false; }
+                eval_rep(inner, min, max, lazy, count + 1, s, p2, c2, rx, cont)
+            };
+            if eval_node(inner, s, pos, caps, rx, &mut after) { return true; }
+            *caps = saved;
+        }
+        cont(pos, caps)
+    }
+}
+
+struct RxMatch { start: usize, end: usize, groups: Vec<Option<(usize, usize)>> }
+
+fn rx_find_at(rx: &RxCompiled, s: &[char], from: usize) -> Option<RxMatch> {
+    let mut start = from;
+    while start <= s.len() {
+        let mut caps: Caps = alloc::vec![None; rx.ngroups + 1];
+        let mut end_pos: Option<usize> = None;
+        let mut matched = false;
+        {
+            let mut cont = |p: usize, _c: &mut Caps| { end_pos = Some(p); true };
+            matched = eval_node(&rx.root, s, start, &mut caps, rx, &mut cont);
+        }
+        if matched {
+            let end = end_pos.unwrap_or(start);
+            if caps.is_empty() { caps.push(None); }
+            caps[0] = Some((start, end));
+            return Some(RxMatch { start, end, groups: caps });
+        }
+        start += 1;
+    }
+    None
+}
+
+fn rx_find_all_full(rx: &RxCompiled, text: &str) -> Vec<RxMatch> {
+    let s: Vec<char> = text.chars().collect();
+    let mut out: Vec<RxMatch> = Vec::new();
+    let mut from = 0usize;
+    while from <= s.len() {
+        match rx_find_at(rx, &s, from) {
+            Some(m) => {
+                let next = if m.end > m.start { m.end } else { m.start + 1 };
+                out.push(m);
+                from = next;
+                if out.len() > 100000 { break; }
+            }
+            None => break,
+        }
     }
     out
 }
 
-pub fn regex_has_match(pat: &str, text: &str) -> bool {
-    let node = parse_regex(pat);
-    let s: Vec<char> = text.chars().collect();
-    let n = s.len();
-    for p in 0..=n {
-        if !match_node(&node, &s, p, n).is_empty() { return true; }
+fn rx_match_obj(rx: &RxCompiled, text: &str, m: &RxMatch) -> SVal {
+    let chars: Vec<char> = text.chars().collect();
+    let mut items: Vec<SVal> = Vec::new();
+    let n = chars.len();
+    for gi in 0..=rx.ngroups {
+        let v = match m.groups.get(gi).cloned().flatten() {
+            Some((a, b)) => SVal::Str(chars[a.min(n)..b.min(n)].iter().collect()),
+            None => SVal::Unit,
+        };
+        items.push(v);
     }
-    false
+    items.push(SVal::Int(m.start as i64));
+    items.push(SVal::Int(m.end as i64));
+    items.push(SVal::Int(rx.ngroups as i64));
+    let mut named: Vec<(SVal, SVal)> = Vec::new();
+    for (nm, idx) in &rx.names { named.push((SVal::Str(nm.clone()), SVal::Int(*idx as i64))); }
+    items.push(SVal::Dict(named));
+    SVal::List(items)
+}
+
+fn rx_of_val(v: &SVal) -> (String, RxFlags) {
+    // RegExp object is a list `[pattern, caseSensitive, multiLine, dotAll]` (or a plain string).
+    match v {
+        SVal::Str(s) => (s.clone(), RxFlags { case_insensitive: false, multi_line: false, dot_all: false }),
+        SVal::List(xs) => {
+            let pat = match xs.first() { Some(SVal::Str(s)) => s.clone(), _ => String::new() };
+            let get = |i: usize, d: i64| -> i64 { xs.get(i).and_then(|v| v.as_int().ok()).unwrap_or(d) };
+            let cs = get(1, 1) != 0;
+            let ml = get(2, 0) != 0;
+            let da = get(3, 0) != 0;
+            (pat, RxFlags { case_insensitive: !cs, multi_line: ml, dot_all: da })
+        }
+        _ => (String::new(), RxFlags::default()),
+    }
+}
+
+pub fn regex_has_match_v(re: &SVal, text: &str) -> bool {
+    let (pat, flags) = rx_of_val(re);
+    let rx = parse_regex_full(&pat, flags);
+    let s: Vec<char> = text.chars().collect();
+    rx_find_at(&rx, &s, 0).is_some()
+}
+
+pub fn regex_first_match_v(re: &SVal, text: &str) -> SVal {
+    let (pat, flags) = rx_of_val(re);
+    let rx = parse_regex_full(&pat, flags);
+    let s: Vec<char> = text.chars().collect();
+    match rx_find_at(&rx, &s, 0) {
+        Some(m) => rx_match_obj(&rx, text, &m),
+        None => SVal::Unit,
+    }
+}
+
+pub fn regex_all_matches_v(re: &SVal, text: &str) -> SVal {
+    let (pat, flags) = rx_of_val(re);
+    let rx = parse_regex_full(&pat, flags);
+    let ms = rx_find_all_full(&rx, text);
+    SVal::List(ms.iter().map(|m| rx_match_obj(&rx, text, m)).collect())
+}
+
+pub fn regex_string_match_v(re: &SVal, text: &str) -> SVal {
+    let (pat, flags) = rx_of_val(re);
+    let rx = parse_regex_full(&pat, flags);
+    let s: Vec<char> = text.chars().collect();
+    match rx_find_at(&rx, &s, 0) {
+        Some(m) => SVal::Str(s[m.start..m.end].iter().collect()),
+        None => SVal::Unit,
+    }
+}
+
+pub fn regex_match_as_prefix_v(re: &SVal, text: &str, start: usize) -> SVal {
+    let (pat, flags) = rx_of_val(re);
+    let rx = parse_regex_full(&pat, flags);
+    let s: Vec<char> = text.chars().collect();
+    if start > s.len() { return SVal::Unit; }
+    let mut caps: Caps = alloc::vec![None; rx.ngroups + 1];
+    let mut end_pos: Option<usize> = None;
+    let mut matched = false;
+    {
+        let mut cont = |p: usize, _c: &mut Caps| { end_pos = Some(p); true };
+        matched = eval_node(&rx.root, &s, start, &mut caps, &rx, &mut cont);
+    }
+    if matched {
+        let end = end_pos.unwrap_or(start);
+        if caps.is_empty() { caps.push(None); }
+        caps[0] = Some((start, end));
+        let m = RxMatch { start, end, groups: caps };
+        rx_match_obj(&rx, text, &m)
+    } else { SVal::Unit }
+}
+
+pub fn regex_split_v(re: &SVal, text: &str) -> SVal {
+    let (pat, flags) = rx_of_val(re);
+    let rx = parse_regex_full(&pat, flags);
+    let s: Vec<char> = text.chars().collect();
+    let ms = rx_find_all_full(&rx, text);
+    let mut out: Vec<SVal> = Vec::new();
+    let mut last = 0usize;
+    for m in &ms {
+        if m.start == m.end { continue; }
+        out.push(SVal::Str(s[last..m.start].iter().collect()));
+        last = m.end;
+    }
+    out.push(SVal::Str(s[last..].iter().collect()));
+    SVal::List(out)
+}
+
+/// Replace all/only-first regex matches with a literal replacement string.
+pub fn regex_replace_v(re: &SVal, text: &str, repl: &str, all: bool) -> String {
+    let (pat, flags) = rx_of_val(re);
+    let rx = parse_regex_full(&pat, flags);
+    let s: Vec<char> = text.chars().collect();
+    let ms = rx_find_all_full(&rx, text);
+    let mut out = String::new();
+    let mut last = 0usize;
+    for m in &ms {
+        out.extend(s[last..m.start].iter());
+        out.push_str(repl);
+        last = m.end;
+        if !all { break; }
+    }
+    if last <= s.len() { out.extend(s[last..].iter()); }
+    out
+}
+
+pub fn regex_match_field(m: &SVal, code: i64) -> SVal {
+    if let SVal::List(xs) = m {
+        if xs.len() < 5 { return SVal::Int(0); }
+        match code {
+            0 => xs.get(xs.len() - 4).cloned().unwrap_or(SVal::Int(0)),
+            1 => xs.get(xs.len() - 3).cloned().unwrap_or(SVal::Int(0)),
+            _ => xs.get(xs.len() - 2).cloned().unwrap_or(SVal::Int(0)),
+        }
+    } else { SVal::Int(0) }
+}
+
+pub fn regex_match_group(m: &SVal, idx: i64) -> SVal {
+    if let SVal::List(xs) = m {
+        if idx < 0 { return SVal::Unit; }
+        if let Some(v) = xs.get(idx as usize) { return v.clone(); }
+    }
+    SVal::Unit
+}
+
+pub fn regex_match_named(m: &SVal, name: &str) -> SVal {
+    if let SVal::List(xs) = m {
+        if let Some(SVal::Dict(kv)) = xs.last() {
+            for (k, v) in kv {
+                if let (SVal::Str(kn), SVal::Int(idx)) = (k, v) {
+                    if kn == name {
+                        return xs.get(*idx as usize).cloned().unwrap_or(SVal::Int(0));
+                    }
+                }
+            }
+        }
+    }
+    SVal::Int(0)
+}
+
+pub fn regex_find_all(pat: &str, text: &str) -> Vec<(usize, usize)> {
+    let rx = parse_regex_full(pat, RxFlags::default());
+    rx_find_all_full(&rx, text).iter().map(|m| (m.start, m.end)).collect()
+}
+
+pub fn regex_has_match(pat: &str, text: &str) -> bool {
+    let rx = parse_regex_full(pat, RxFlags::default());
+    let s: Vec<char> = text.chars().collect();
+    rx_find_at(&rx, &s, 0).is_some()
 }
 
 pub fn regex_first_match(pat: &str, text: &str) -> Option<String> {
-    let node = parse_regex(pat);
+    let rx = parse_regex_full(pat, RxFlags::default());
     let s: Vec<char> = text.chars().collect();
-    let n = s.len();
-    for p in 0..=n {
-        if let Some(&end) = match_node(&node, &s, p, n).first() {
-            return Some(s[p..end.min(n)].iter().collect());
-        }
-    }
-    None
+    rx_find_at(&rx, &s, 0).map(|m| s[m.start..m.end].iter().collect())
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -2815,3 +2815,84 @@ fn erlang_preemptive_scheduling_fairness_vs_erlc() {
         }
     }
 }
+
+
+/// cimo compile-time template metaprogramming: class-template partial specialisation with a
+/// boolean condition and dependent types (`conditional<false, T, F>`, `enable_if<true, T>`),
+/// `integral_constant<T, V>` + `typedef` alias and `::value`/`::type`, alias templates
+/// (`template<typename T> using Ptr = T*;`), `decltype`, `remove_const<const T>`, pointer trait
+/// `is_ptr<T*>`, nested dependent alias `typename A<T>::inner`, mixed type/value function template
+/// explicit instantiation (`scale<int, 3>`), and SFINAE overload selection returning `T`.
+/// Every case is printed line-by-line against real `g++ -std=c++20`.
+#[test]
+fn cimo_type_level_metaprogramming_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let cases: &[(&str, &str, &str)] = &[
+        ("conditional-partial",
+         "template<bool B, typename T, typename F> struct conditional { typedef T type; };\ntemplate<typename T, typename F> struct conditional<false, T, F> { typedef F type; };\nint main() { conditional<(1 < 2), int, double>::type x = 7; print(x); conditional<(1 > 2), int, double>::type y = 8; print(y); return 0; }",
+         "7\n8"),
+        ("alias-template",
+         "template<typename T> using Ptr = T*;\nint main() { Ptr<int> p = nullptr; print(p == nullptr ? 1 : 0); print(sizeof(Ptr<int>)); return 0; }",
+         "1\n8"),
+        ("integral-constant-typedef",
+         "template<typename T, T V> struct integral_constant { static const T value = V; typedef T value_type; };\ntypedef integral_constant<int, 3> three;\nint main() { print(three::value); return 0; }",
+         "3"),
+        ("decltype",
+         "int main() { int x = 5; decltype(x) y = x + 1; print(y); return 0; }",
+         "6"),
+        ("dependent-member-type",
+         "struct A { typedef int value_type; };\ntemplate<typename T> int f(T x) { typename T::value_type y = 10; return y + 1; }\nint main() { A a; print(f(a)); return 0; }",
+         "11"),
+        ("remove-const",
+         "template<typename T> struct remove_const { typedef T type; };\ntemplate<typename T> struct remove_const<const T> { typedef T type; };\nint main() { remove_const<const int>::type z = 4; print(z + 1); return 0; }",
+         "5"),
+        ("partial-value-pair",
+         "template<int N, int K> struct pow2 { static const int value = N * pow2<N, K - 1>::value; };\ntemplate<int N> struct pow2<N, 0> { static const int value = 1; };\nint main() { print(pow2<2, 5>::value); print(pow2<3, 3>::value); return 0; }",
+         "32\n27"),
+        ("constexpr-bool-alternating",
+         "template<int N> struct odd { static constexpr bool value = (N == 0) ? false : !odd<N - 1>::value; };\ntemplate<> struct odd<0> { static constexpr bool value = false; };\nint main() { print(odd<5>::value ? 1 : 0); print(odd<6>::value ? 1 : 0); return 0; }",
+         "1\n0"),
+        ("pointer-trait-partial",
+         "template<typename T> struct is_ptr { static const bool value = false; };\ntemplate<typename T> struct is_ptr<T*> { static const bool value = true; };\nint main() { print(is_ptr<int*>::value ? 1 : 0); print(is_ptr<int>::value ? 1 : 0); return 0; }",
+         "1\n0"),
+        ("ternary-condition",
+         "template<int A, int B> struct maxv { static const int value = A > B ? A : B; };\nint main() { print(maxv<3, 9>::value); print(maxv<12, 4>::value); return 0; }",
+         "9\n12"),
+        ("mixed-type-value-fn",
+         "template<typename T, int N> int scale(T x) { return (int)x * N; }\nint main() { print(scale<int, 3>(7)); return 0; }",
+         "21"),
+        ("deep-recursive-value",
+         "template<int N> struct sumto { static const int value = N + sumto<N - 1>::value; };\ntemplate<> struct sumto<0> { static const int value = 0; };\nint main() { print(sumto<60>::value); return 0; }",
+         "1830"),
+        ("nested-dependent-alias",
+         "template<typename T> struct A { typedef T inner; };\ntemplate<typename T> struct B { typedef typename A<T>::inner type; };\nint main() { B<int>::type x = 5; print(x); return 0; }",
+         "5"),
+        ("sfinae-return-trait",
+         "template<bool B, typename T = void> struct enable_if {};\ntemplate<typename T> struct enable_if<true, T> { typedef T type; };\ntemplate<typename T> typename enable_if<sizeof(T) == 4, T>::type twice(T x) { return x + x; }\ntemplate<typename T> typename enable_if<sizeof(T) != 4, int>::type twice(T x) { return 7; }\nint main() { print(twice(21)); print(twice(1.5)); return 0; }",
+         "42\n7"),
+        ("enable-if-default-arg",
+         "template<bool B, typename T = void> struct enable_if {};\ntemplate<typename T> struct enable_if<true, T> { typedef T type; };\nint main() { enable_if<true, int>::type e = 3; print(e); return 0; }",
+         "3"),
+        ("integral-traits",
+         "template<typename T> struct is_integral { static const bool value = false; };\ntemplate<> struct is_integral<int> { static const bool value = true; };\ntemplate<> struct is_integral<long> { static const bool value = true; };\nint main() { print(is_integral<int>::value ? 1 : 0); print(is_integral<double>::value ? 1 : 0); print(is_integral<long>::value ? 1 : 0); return 0; }",
+         "1\n0\n1"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("ctmeta");
+            let cf = format!("{dir}/a.cpp");
+            let binf = format!("{dir}/a.out");
+            let real = format!("#include <cstdio>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", ours);
+            std::fs::write(&cf, &real).unwrap();
+            let c = std::process::Command::new("g++").arg("-std=c++20").arg(&cf).arg("-o").arg(&binf).output().unwrap();
+            if !c.status.success() { panic!("g++ failed for {tag}: {}", String::from_utf8_lossy(&c.stderr)); }
+            let o = std::process::Command::new(&binf).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+}

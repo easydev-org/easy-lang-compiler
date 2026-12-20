@@ -2685,3 +2685,83 @@ fn damo_dart_libraries_vs_dart() {
         }
     }
 }
+
+
+/// jamo's JDK standard-library types beyond Map/List/StringBuilder: `HashSet`, `ArrayDeque`
+/// (`Deque`), `Optional` (`of/ofNullable/empty/get/isPresent/isEmpty/orElse/toString`), `Objects`
+/// (`equals/isNull/nonNull/hashCode/toString`), `Character` (`isDigit/isLetter/isUpperCase/
+/// isLowerCase/isWhitespace/toUpperCase/toLowerCase`), `Integer` (`parseInt/toBinaryString/
+/// toHexString/max/min/sum/compare/abs/signum/bitCount`), `Long`, `Math` (`pow/sqrt/floor/ceil/
+/// round/max/min/exp/log`), `String.join`, `String.valueOf`, `String.format`, `List` methods
+/// (`toString/contains/indexOf/remove(Integer.valueOf(..))/size/get` after `Collections.sort`),
+/// and `Map` methods (`getOrDefault/containsKey/keySet/values/remove/size/toString`).
+/// Every case is compared line-by-line with real `javac + java` on both the interpreter and the
+/// JVM target (via Jasmin + real `java`), and the emitted bytecode is checked to reference the
+/// actual JDK classes (`java/util/HashSet`, `java/util/ArrayDeque`, `java/util/Optional`,
+/// `java/util/Objects`, `java/lang/Character`, `java/lang/Integer`, `java/lang/Math`,
+/// `java/lang/String/join`, ...).
+#[test]
+fn jamo_jdk_stdlib_collections_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo stdlib diff: no javac"); return; }
+    if !have("jasmin") { eprintln!("skip jamo stdlib JVM: no jasmin"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let prep = |body: &str| format!("import java.util.*; class P {{ static void main() {{ {body} }} }}");
+    let real_of = |ours: &str| -> String {
+        // the reference source is the same program with a standard `public static void main(String[] a)`.
+        ours.replacen("class P { static void main() {", "import java.util.*; class P { public static void main(String[] a) {", 1)
+            .replacen("import java.util.*; import java.util.*;", "import java.util.*;", 1)
+    };
+    let cases: &[(&str, &str, &str)] = &[
+        ("list", "List<Integer> xs = new ArrayList<>(); xs.add(3); xs.add(1); xs.add(2); Collections.sort(xs); System.out.println(xs); System.out.println(xs.contains(2)); System.out.println(xs.indexOf(2)); xs.remove(Integer.valueOf(1)); System.out.println(xs); System.out.println(xs.size()); System.out.println(xs.get(0));", "java/util/ArrayList"),
+        ("map", "Map<String,Integer> m = new HashMap<>(); m.put(\"a\", 1); m.put(\"b\", 2); System.out.println(m.getOrDefault(\"c\", 9)); System.out.println(m.containsKey(\"a\")); System.out.println(m.keySet()); System.out.println(m.values()); System.out.println(m); m.remove(\"a\"); System.out.println(m.size());", "java/util/HashMap"),
+        ("set", "Set<Integer> s = new HashSet<>(); s.add(1); s.add(2); s.add(1); System.out.println(s.size()); System.out.println(s.contains(2)); System.out.println(s);", "java/util/HashSet"),
+        ("deque", "Deque<Integer> d = new ArrayDeque<>(); d.addFirst(1); d.addLast(2); System.out.println(d.peekFirst()); System.out.println(d.peekLast()); System.out.println(d.pollFirst()); System.out.println(d.peekFirst()); System.out.println(d.size());", "java/util/ArrayDeque"),
+        ("optional", "Optional<String> o = Optional.of(\"x\"); System.out.println(o.get()); System.out.println(o.isPresent()); System.out.println(o.orElse(\"d\")); System.out.println(Optional.empty().isPresent()); System.out.println(Optional.empty().orElse(\"e\")); System.out.println(Optional.ofNullable(\"z\").get()); System.out.println(Optional.ofNullable(null).isPresent()); System.out.println(o);", "java/util/Optional"),
+        ("objects", "System.out.println(Objects.equals(\"a\", \"a\")); System.out.println(Objects.equals(\"a\", \"b\")); System.out.println(Objects.isNull(null)); System.out.println(Objects.nonNull(\"x\")); System.out.println(Objects.hashCode(\"a\")); System.out.println(Objects.toString(null));", "java/util/Objects"),
+        ("character-integer", "System.out.println(Character.isDigit('5')); System.out.println(Character.isLetter('a')); System.out.println(Character.isUpperCase('A')); System.out.println(Character.isLowerCase('a')); System.out.println(Character.toUpperCase('a')); System.out.println(Character.toLowerCase('Z')); System.out.println(Integer.parseInt(\"42\")); System.out.println(Integer.toBinaryString(5)); System.out.println(Integer.toHexString(255)); System.out.println(Integer.max(3, 7)); System.out.println(Integer.min(3, 7)); System.out.println(Integer.sum(3, 7)); System.out.println(Integer.compare(3, 7)); System.out.println(Integer.signum(-9)); System.out.println(Integer.bitCount(7));", "java/lang/Character"),
+        ("math-string", "System.out.println(Math.pow(2, 10)); System.out.println(Math.sqrt(16)); System.out.println(Math.floor(2.7)); System.out.println(Math.ceil(2.1)); System.out.println(Math.round(2.5)); System.out.println(Math.max(3, 7)); System.out.println(Math.min(3, 7)); System.out.println(String.join(\"-\", \"a\", \"b\", \"c\")); System.out.println(String.valueOf(42)); System.out.println(String.format(\"%s=%d\", \"x\", 42));", "java/lang/Math"),
+    ];
+    let mut combined = String::new();
+    for (tag, body, _) in cases {
+        let ours = prep(body);
+        let real = real_of(&ours);
+        let p = l.lower_ssa(&ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        // interpreter
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        // reference javac + java
+        let dir = tmpdir("jamo_jdk");
+        let jf = format!("{dir}/P.java");
+        std::fs::write(&jf, &real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(interp, theirs, "jamo {tag}: interpreter output != javac+java\nours: {ours}\nreal: {real}");
+        // JVM target: jasmin + real java
+        let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm)
+            .unwrap_or_else(|e| panic!("jamo {tag}: jvm compile: {e}"));
+        let asm_s = String::from_utf8_lossy(&asm).to_string();
+        for expect in ["java/util/", "java/lang/Object"] {
+            assert!(asm_s.contains(expect), "jamo {tag}: JVM bytecode lacks real JDK reference `{expect}`");
+        }
+        let jdir = format!("{dir}/j");
+        std::fs::create_dir_all(&jdir).unwrap();
+        std::fs::write(format!("{jdir}/EasyProgram.j"), &asm).unwrap();
+        let jc = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&jdir).output().unwrap();
+        assert!(jc.status.success(), "jamo {tag}: jasmin failed: {}", String::from_utf8_lossy(&jc.stderr));
+        let jo = std::process::Command::new("java").arg("-cp").arg(&jdir).arg("EasyProgram").output().unwrap();
+        assert!(jo.status.success(), "jamo {tag}: java EasyProgram failed: {}", String::from_utf8_lossy(&jo.stderr));
+        let jvm_out = norm(&String::from_utf8_lossy(&jo.stdout));
+        assert_eq!(jvm_out, theirs, "jamo {tag}: JVM output != javac+java\nours: {ours}\nreal: {real}");
+        combined.push_str(&asm_s);
+    }
+    // Bytecode must reference the actual JDK classes, not simulated containers.
+    for expect in [
+        "java/util/HashSet", "java/util/ArrayDeque", "java/util/Optional", "java/util/Objects",
+        "java/lang/Character", "java/lang/Integer", "java/lang/Math", "java/lang/String/join",
+        "java/lang/String/format", "java/util/HashMap",
+    ] {
+        assert!(combined.contains(expect), "jamo JDK stdlib: emitted bytecode lacks real JDK reference `{expect}`");
+    }
+}

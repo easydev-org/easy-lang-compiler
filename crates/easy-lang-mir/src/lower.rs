@@ -216,6 +216,38 @@ fn hir_sig(f: &hir::Func) -> (Vec<MTy>, MTy) {
     (param_tys, ret_ty)
 }
 
+/// Parse a descriptor suffix of a foreign symbol: `name(DI)D` -> ([[F64, I64]], Some(F64)).
+/// Symbols without a `(...)` suffix use the legacy all-I64 word ABI.
+fn foreign_desc_types(name: &str) -> (Vec<MTy>, Option<MTy>) {
+    let Some(lp) = name.rfind('(') else { return (Vec::new(), None); };
+    let desc = &name[lp..];
+    let (params, ret) = desc.split_once(')').unwrap_or((desc, ""));
+    let mut out = Vec::new();
+    let cs: Vec<char> = params.chars().skip(1).collect();
+    let mut i = 0usize;
+    while i < cs.len() {
+        match cs[i] {
+            '[' => {
+                // array: consume dimensions and the element type, travels as a single word/ref
+                while i < cs.len() && cs[i] == '[' { i += 1; }
+                if i < cs.len() && cs[i] == 'L' { while i < cs.len() && cs[i] != ';' { i += 1; } }
+                i += 1;
+                out.push(MTy::I64);
+            }
+            'L' => { while i < cs.len() && cs[i] != ';' { i += 1; } i += 1; out.push(MTy::I64); }
+            'D' | 'F' => { i += 1; out.push(MTy::F64); }
+            _ => { i += 1; out.push(MTy::I64); }
+        }
+    }
+    let r = match ret.chars().next() {
+        Some('D') | Some('F') => Some(MTy::F64),
+        Some('V') => None,
+        Some(_) => Some(MTy::I64),
+        None => None,
+    };
+    (out, r)
+}
+
 fn lower_func(
     f: &hir::Func,
     p_ref: &hir::Program,
@@ -819,17 +851,24 @@ fn lower_inst(
                     store_into(func, out, *r, tmp, ret);
                 }
             } else {
-                // Word ABI: all arguments travel as I64 words; result is the destination type.
-                let av: Vec<VReg> = args.iter().map(|&a| coerce(func, out, a as VReg, MTy::I64)).collect();
+                // Word ABI with descriptor-driven argument/return types: the symbol carries either a
+                // bare name (legacy word ABI: all params/results I64) or `...(<desc>)<ret>`, where
+                // `D` params/results travel as F64 and `J`/`I`/`Z`/`C`/refs as I64 words.
+                let (arg_tys, ret_ty_opt) = foreign_desc_types(name);
+                let av: Vec<VReg> = args.iter().enumerate().map(|(k, &a)| {
+                    let want = arg_tys.get(k).copied().unwrap_or(MTy::I64);
+                    coerce(func, out, a as VReg, want)
+                }).collect();
                 let td = func.ty_of(*r as VReg).unwrap_or(MTy::I64);
+                let rty = ret_ty_opt.unwrap_or(MTy::I64);
                 if td == MTy::Unit {
                     out.push(MInst::Call { dst: None, callee: Callee::Foreign(name.clone()), args: av });
-                } else if td == MTy::I64 {
+                } else if td == rty {
                     out.push(MInst::Call { dst: Some(*r as VReg), callee: Callee::Foreign(name.clone()), args: av });
                 } else {
-                    let tmp = func.new_reg(MTy::I64);
+                    let tmp = func.new_reg(rty);
                     out.push(MInst::Call { dst: Some(tmp), callee: Callee::Foreign(name.clone()), args: av });
-                    out.push(MInst::Cast { dst: *r as VReg, from: MTy::I64, to: td, src: tmp });
+                    out.push(MInst::Cast { dst: *r as VReg, from: rty, to: td, src: tmp });
                 }
             }
         }

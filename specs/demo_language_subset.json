@@ -185,7 +185,8 @@
         "text blocks (\"\"\" ... \"\"\")",
         "Collections.sort / Arrays.asList / String.join; int+string concatenation; keySet/list for-each loops",
         "runtime `instanceof` checking real class tags across inheritance (`x instanceof B`)",
-        "Java annotations + reflection subset: `@interface` declarations with member methods and `default` values, `@Retention(RetentionPolicy.RUNTIME)` vs non-runtime retention, `@Inherited` inheritance, annotations on classes/fields/methods, `P.class` class literals, `Class` objects from `P.class` / `obj.getClass()` / `x.getClass()` on values whose static class is unknown (runtime class-id dispatch) / `annotationType()` / `getDeclaringClass()`, `getSimpleName`/`getName`/`getCanonicalName`, `getAnnotation(A.class)` (members, defaults, `null` for absent/non-runtime, `equals`, `toString` `@A(k=v, ...)`), `isAnnotationPresent`, `getAnnotations`/`getDeclaredAnnotations`, `getDeclaredMethod(name)`/`getDeclaredField(name)` with `getName`/`getDeclaringClass`/`getAnnotation`, `getDeclaredMethods`/`getDeclaredFields` counts; compile-time metadata reflection running on the interpreter and the native AOT backend"
+        "Java annotations + reflection subset: `@interface` declarations with member methods and `default` values, `@Retention(RetentionPolicy.RUNTIME)` vs non-runtime retention, `@Inherited` inheritance, annotations on classes/fields/methods, `P.class` class literals, `Class` objects from `P.class` / `obj.getClass()` / `x.getClass()` on values whose static class is unknown (runtime class-id dispatch) / `annotationType()` / `getDeclaringClass()`, `getSimpleName`/`getName`/`getCanonicalName`, `getAnnotation(A.class)` (members, defaults, `null` for absent/non-runtime, `equals`, `toString` `@A(k=v, ...)`), `isAnnotationPresent`, `getAnnotations`/`getDeclaredAnnotations`, `getDeclaredMethod(name)`/`getDeclaredField(name)` with `getName`/`getDeclaringClass`/`getAnnotation`, `getDeclaredMethods`/`getDeclaredFields` counts; compile-time metadata reflection running on the interpreter and the native AOT backend",
+        "JDK collections and static utilities: `HashSet`/`LinkedHashSet`/`TreeSet` (`add` dedup/`contains`/`remove`/`size`/`isEmpty`/`toString`), `ArrayDeque`/`Deque` (`addFirst`/`addLast`/`peekFirst`/`peekLast`/`pollFirst`/`pollLast`/`size`), `Optional.of/ofNullable/empty/get/isPresent/isEmpty/orElse/toString`, `Objects.equals/isNull/nonNull/hashCode/toString`, `Character.isDigit/isLetter/isUpperCase/isLowerCase/isWhitespace/toUpperCase/toLowerCase/toString`, `Integer.parseInt/toBinaryString/toHexString/max/min/sum/compare/signum/bitCount/valueOf/toString`, `Long` mirrors, `Math.pow/sqrt/floor/ceil/round/exp/log/max/min`, `String.join`/`String.valueOf`/`String.format`, `List` `toString/contains/indexOf/remove(Integer.valueOf(..))/size/get` after `Collections.sort`, and `Map` `getOrDefault/containsKey/keySet/values/remove/size/toString`; all emitted as real JDK calls on the JVM target and mirrored in the reference interpreter"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -196,10 +197,11 @@
         "tests/diff_real_languages.rs::diff_clr_target",
         "tests/demo_syntax_diff.rs::jamo_overload_generic_list_annotation_vs_javac",
         "tests/demo_syntax_diff.rs::komo_damo_chamo_jamo_runtime_type_tests",
-        "tests/demo_syntax_diff.rs::jamo_reflection_annotations_vs_javac"
+        "tests/demo_syntax_diff.rs::jamo_reflection_annotations_vs_javac",
+        "tests/demo_syntax_diff.rs::jamo_jdk_stdlib_collections_vs_javac"
       ],
       "out_of_scope": [
-        "full JDK class library / full java.lang.reflect API (arbitrary reflection, dynamic proxies, annotation processing) beyond the hosted stdlib calls and documented idioms"
+        "full JDK class library (arbitrary `java.time`, NIO, streams/collectors, concurrency APIs, arbitrary `java.lang.reflect` dynamic proxies and annotation processing) beyond the hosted standard-library subset and documented idioms"
       ]
     },
     "chamo": {

@@ -252,6 +252,15 @@ impl SVal {
 }
 
 
+/// Render a value for printing, resolving hosted JVM objects (including inside lists).
+fn join_strings_in(it: &Interp, v: &SVal) -> String {
+    if let Some(s) = it.host_obj_string(v) { return s; }
+    match it.deep_resolve(v) {
+        SVal::List(xs) => { let parts: Vec<String> = xs.iter().map(|x| join_strings_in(it, x)).collect(); alloc::format!("[{}]", parts.join(", ")) }
+        other => other.show(),
+    }
+}
+
 /// Maximum instructions executed (deterministic termination).
 pub struct Interp {
     pub output: Vec<String>,
@@ -302,6 +311,9 @@ pub enum HostObj {
     HashMap(alloc::vec::Vec<(SVal, SVal)>),
     IntBox(i64),
     Other(String),
+    HashSet(alloc::vec::Vec<SVal>),
+    Deque(alloc::collections::VecDeque<SVal>),
+    Optional(Option<SVal>),
 }
 
 /// Tag bit marking a value as a hosted-object handle.
@@ -367,7 +379,19 @@ impl Interp {
     fn host_idx(h: &SVal) -> Option<usize> {
         match h { SVal::Int(x) if (*x & HOST_OBJ_TAG) != 0 => Some((*x & !HOST_OBJ_TAG) as usize), _ => None }
     }
+    fn host_obj_string(&self, v: &SVal) -> Option<String> {
+        let idx = Self::host_idx(v)?;
+        match self.host_objs.get(idx) {
+            Some(HostObj::IntBox(i)) => Some(alloc::format!("{}", i)),
+            Some(HostObj::StrBuilder(s)) => Some(s.clone()),
+            Some(HostObj::HashSet(items)) => { let parts: Vec<String> = items.iter().map(|x| self.val_to_string(x)).collect(); Some(alloc::format!("[{}]", parts.join(", "))) }
+            Some(HostObj::Deque(dq)) => { let parts: Vec<String> = dq.iter().map(|x| self.val_to_string(x)).collect(); Some(alloc::format!("[{}]", parts.join(", "))) }
+            Some(HostObj::Optional(opt)) => Some(match opt { Some(x) => alloc::format!("Optional[{}]", self.val_to_string(x)), None => String::from("Optional.empty") }),
+            _ => None,
+        }
+    }
     fn val_to_string(&self, v: &SVal) -> String {
+        if let Some(s) = self.host_obj_string(v) { return s; }
         let v = &self.host_value(v);
         match v {
             SVal::Str(s) => s.clone(),
@@ -382,7 +406,7 @@ impl Interp {
         let rest = name.strip_prefix("ext/jvm/").unwrap_or(name);
         if let Some(lp) = rest.find('(') {
             let f = &rest[..lp];
-            if matches!(f, "unbox" | "box-str" | "box-int" | "unbox-str" | "list-from-obj" | "box") {
+            if matches!(f, "unbox" | "box-str" | "box-int" | "unbox-str" | "list-from-obj" | "box" | "null-obj" | "list-to-str" | "map-to-str") {
                 return (f.to_string(), String::new(), rest.to_string());
             }
         }
@@ -444,9 +468,21 @@ impl Interp {
         if form == "box-str" {
             return Ok(vals.first().cloned().unwrap_or(SVal::Unit));
         }
+        if form == "null-obj" {
+            return Ok(SVal::Unit);
+        }
         if form == "list-from-obj" {
             // map keySet()/values() return a list cell in the interpreter already
             return Ok(vals.first().cloned().unwrap_or(SVal::Unit));
+        }
+        if form == "list-to-str" || form == "map-to-str" {
+            let v = vals.first().map(|v| self.deep_resolve(v)).unwrap_or(SVal::Unit);
+            let txt = match v {
+                SVal::List(xs) => { let parts: Vec<String> = xs.iter().map(|x| self.val_to_string(x)).collect(); alloc::format!("[{}]", parts.join(", ")) }
+                SVal::Dict(kv) => { let parts: Vec<String> = kv.iter().map(|(k, val)| alloc::format!("{}={}", self.val_to_string(k), self.val_to_string(val))).collect(); alloc::format!("{{{}}}", parts.join(", ")) }
+                other => self.val_to_string(&other),
+            };
+            return Ok(SVal::Str(txt));
         }
         let (mname, desc) = match member.find('(') {
             Some(p) => (member[..p].to_string(), member[p..].to_string()),
@@ -463,6 +499,8 @@ impl Interp {
                         Ok(self.host_new(HostObj::StrBuilder(init)))
                     }
                     "HashMap" | "LinkedHashMap" | "TreeMap" => Ok(self.host_new(HostObj::HashMap(Vec::new()))),
+                    "HashSet" | "LinkedHashSet" | "TreeSet" => Ok(self.host_new(HostObj::HashSet(Vec::new()))),
+                    "ArrayDeque" | "Deque" => Ok(self.host_new(HostObj::Deque(alloc::collections::VecDeque::new()))),
                     "ArrayList" | "LinkedList" => {
                         // internal list cell (engine-native list)
                         self.cells.push(SVal::List(Vec::new()));
@@ -516,6 +554,73 @@ impl Interp {
                         let parts: Vec<String> = items.iter().map(|x| self.val_to_string(x)).collect();
                         Ok(SVal::Str(alloc::format!("[{}]", parts.join(", "))))
                     }
+                    ("Objects", "equals") => {
+                        let a = vals.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                        let b = vals.get(1).map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                        Ok(SVal::Bool(crate::cmp_vals(&a, &b) == core::cmp::Ordering::Equal))
+                    }
+                    ("Objects", "isNull") => {
+                        let a = vals.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                        Ok(SVal::Bool(matches!(a, SVal::Unit) || matches!(a, SVal::Int(0))))
+                    }
+                    ("Objects", "nonNull") => {
+                        let a = vals.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                        Ok(SVal::Bool(!(matches!(a, SVal::Unit) || matches!(a, SVal::Int(0)))))
+                    }
+                    ("Objects", "hashCode") => {
+                        let a = vals.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                        let h = match &a {
+                            SVal::Str(st) => { let mut h: i64 = 0; for b in st.bytes() { h = h.wrapping_mul(31).wrapping_add(b as i64); } h }
+                            SVal::Int(i) => *i, SVal::Bool(b) => if *b { 1231 } else { 1237 }, SVal::Unit => 0, _ => 0,
+                        };
+                        Ok(SVal::Int(h))
+                    }
+                    ("Objects", "toString") => {
+                        let a = vals.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                        Ok(SVal::Str(if matches!(a, SVal::Unit) { String::from("null") } else { self.val_to_string(&a) }))
+                    }
+                    ("Character", "isDigit") => { let c = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as u32; Ok(SVal::Bool(char::from_u32(c).map(|ch| ch.is_ascii_digit()).unwrap_or(false))) }
+                    ("Character", "isLetter") => { let c = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as u32; Ok(SVal::Bool(char::from_u32(c).map(|ch| ch.is_alphabetic()).unwrap_or(false))) }
+                    ("Character", "isUpperCase") => { let c = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as u32; Ok(SVal::Bool(char::from_u32(c).map(|ch| ch.is_uppercase()).unwrap_or(false))) }
+                    ("Character", "isLowerCase") => { let c = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as u32; Ok(SVal::Bool(char::from_u32(c).map(|ch| ch.is_lowercase()).unwrap_or(false))) }
+                    ("Character", "isWhitespace") => { let c = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as u32; Ok(SVal::Bool(char::from_u32(c).map(|ch| ch.is_whitespace()).unwrap_or(false))) }
+                    ("Character", "toUpperCase") => { let c = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as u32; Ok(SVal::Int(char::from_u32(c).map(|ch| ch.to_uppercase().next().unwrap_or(ch) as i64).unwrap_or(c as i64))) }
+                    ("Character", "toLowerCase") => { let c = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as u32; Ok(SVal::Int(char::from_u32(c).map(|ch| ch.to_lowercase().next().unwrap_or(ch) as i64).unwrap_or(c as i64))) }
+                    ("Character", "toString") => { let c = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as u32; Ok(SVal::Str(char::from_u32(c).map(|ch| ch.to_string()).unwrap_or_default())) }
+                    ("Integer", "toBinaryString") => { let v = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0); Ok(SVal::Str(alloc::format!("{:b}", v as i32))) }
+                    ("Integer", "toHexString") => { let v = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0); Ok(SVal::Str(alloc::format!("{:x}", v as i32))) }
+                    ("Integer", "toOctalString") => { let v = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0); Ok(SVal::Str(alloc::format!("{:o}", v as i32))) }
+                    ("Integer", "max") => { let a = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0); let b = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0); Ok(SVal::Int(a.max(b))) }
+                    ("Integer", "min") => { let a = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0); let b = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0); Ok(SVal::Int(a.min(b))) }
+                    ("Integer", "sum") => { let a = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0); let b = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0); Ok(SVal::Int(a + b)) }
+                    ("Integer", "compare") => { let a = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0); let b = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0); Ok(SVal::Int(if a < b { -1 } else if a > b { 1 } else { 0 })) }
+                    ("Integer", "signum") => { let a = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0); Ok(SVal::Int(if a > 0 { 1 } else if a < 0 { -1 } else { 0 })) }
+                    ("Integer", "bitCount") => { let a = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as u32; Ok(SVal::Int(a.count_ones() as i64)) }
+                    ("Integer", "abs") => { let a = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0); Ok(SVal::Int(a.wrapping_abs())) }
+                    ("Long", "toBinaryString") => { let v = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0); Ok(SVal::Str(alloc::format!("{:b}", v))) }
+                    ("Long", "toHexString") => { let v = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0); Ok(SVal::Str(alloc::format!("{:x}", v))) }
+                    ("Long", "max") => { let a = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0); let b = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0); Ok(SVal::Int(a.max(b))) }
+                    ("Long", "min") => { let a = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0); let b = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0); Ok(SVal::Int(a.min(b))) }
+                    ("Long", "sum") => { let a = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0); let b = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0); Ok(SVal::Int(a + b)) }
+                    ("String", "join") => {
+                        let sep = vals.first().map(|v| self.val_to_string(v)).unwrap_or_default();
+                        let items: Vec<String> = if vals.len() == 2 { match &vals[1] { SVal::List(l) => l.iter().map(|x| self.val_to_string(x)).collect(), other => alloc::vec![self.val_to_string(other)] } } else { vals[1..].iter().map(|v| self.val_to_string(v)).collect() };
+                        Ok(SVal::Str(items.join(&sep)))
+                    }
+                    ("Optional", "of") => {
+                        let v = vals.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                        Ok(self.host_new(HostObj::Optional(Some(v))))
+                    }
+                    ("Optional", "ofNullable") => {
+                        let v = vals.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                        if matches!(v, SVal::Unit) || matches!(v, SVal::Int(0)) { Ok(self.host_new(HostObj::Optional(None))) } else { Ok(self.host_new(HostObj::Optional(Some(v)))) }
+                    }
+                    ("Optional", "empty") => Ok(self.host_new(HostObj::Optional(None))),
+                    ("Math", "sqrt") => { let x = vals.first().and_then(|v| match v { SVal::Int(i) => Some(*i as f64), SVal::Float(f) => Some(*f), _ => None }).unwrap_or(0.0); Ok(SVal::Float(crate::mathf::sqrt(x))) }
+                    ("Math", "pow") => { let g = |v: Option<&SVal>| -> f64 { v.and_then(|v| match v { SVal::Int(i) => Some(*i as f64), SVal::Float(f) => Some(*f), _ => None }).unwrap_or(0.0) }; Ok(SVal::Float(crate::mathf::pow(g(vals.first()), g(vals.get(1))))) }
+                    ("Math", "floor") => { let g = |v: Option<&SVal>| -> f64 { v.and_then(|v| match v { SVal::Int(i) => Some(*i as f64), SVal::Float(f) => Some(*f), _ => None }).unwrap_or(0.0) }; Ok(SVal::Float(crate::mathf::floor(g(vals.first())))) }
+                    ("Math", "ceil") => { let g = |v: Option<&SVal>| -> f64 { v.and_then(|v| match v { SVal::Int(i) => Some(*i as f64), SVal::Float(f) => Some(*f), _ => None }).unwrap_or(0.0) }; Ok(SVal::Float(crate::mathf::ceil(g(vals.first())))) }
+                    ("Math", "round") => { let g = |v: Option<&SVal>| -> f64 { v.and_then(|v| match v { SVal::Int(i) => Some(*i as f64), SVal::Float(f) => Some(*f), _ => None }).unwrap_or(0.0) }; Ok(SVal::Int(crate::mathf::floor(g(vals.first()) + 0.5) as i64)) }
                     ("Math", "max") => {
                         let a = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
                         let b = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
@@ -615,12 +720,10 @@ impl Interp {
                         }
                     }
                     Some(HostObj::HashMap(mut d)) => {
-                        let to_key = |it: &Self, v: &SVal| -> SVal { v.clone() };
-                        let _ = to_key;
                         match mname.as_str() {
                             "put" => {
-                                let k = args.first().cloned().unwrap_or(SVal::Unit);
-                                let v = args.get(1).cloned().unwrap_or(SVal::Unit);
+                                let k = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                                let v = args.get(1).map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
                                 let old = d.iter().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal).map(|(_, vv)| vv.clone());
                                 if let Some(slot) = d.iter_mut().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal) { slot.1 = v; }
                                 else { d.push((k, v)); }
@@ -628,23 +731,23 @@ impl Interp {
                                 Ok(old.unwrap_or(SVal::Unit))
                             }
                             "get" => {
-                                let k = args.first().cloned().unwrap_or(SVal::Unit);
+                                let k = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
                                 let found = d.iter().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal).map(|(_, vv)| vv.clone());
                                 self.host_objs[idx] = HostObj::HashMap(d);
                                 Ok(found.unwrap_or(SVal::Unit))
                             }
                             "getOrDefault" => {
-                                let k = args.first().cloned().unwrap_or(SVal::Unit);
-                                let dflt = args.get(1).cloned().unwrap_or(SVal::Unit);
+                                let k = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                                let dflt = args.get(1).map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
                                 let found = d.iter().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal).map(|(_, vv)| vv.clone());
                                 Ok(found.unwrap_or(dflt))
                             }
                             "containsKey" => {
-                                let k = args.first().cloned().unwrap_or(SVal::Unit);
+                                let k = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
                                 Ok(SVal::Bool(d.iter().any(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal)))
                             }
                             "remove" => {
-                                let k = args.first().cloned().unwrap_or(SVal::Unit);
+                                let k = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
                                 let pos = d.iter().position(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal);
                                 let old = pos.map(|p| d.remove(p).1);
                                 self.host_objs[idx] = HostObj::HashMap(d);
@@ -653,11 +756,53 @@ impl Interp {
                             "size" => Ok(SVal::Int(d.len() as i64)),
                             "isEmpty" => Ok(SVal::Bool(d.is_empty())),
                             "clear" => { self.host_objs[idx] = HostObj::HashMap(Vec::new()); Ok(SVal::Unit) }
-                            "keySet" => { let ks: Vec<SVal> = d.iter().map(|(k, _)| k.clone()).collect(); self.cells.push(SVal::List(ks)); Ok(SVal::Cell(self.cells.len() - 1)) }
-                            "values" => { let vs: Vec<SVal> = d.iter().map(|(_, v)| v.clone()).collect(); self.cells.push(SVal::List(vs)); Ok(SVal::Cell(self.cells.len() - 1)) }
+                            "keySet" => { let ks: Vec<SVal> = d.iter().map(|(k, _)| self.host_value(k)).collect(); self.cells.push(SVal::List(ks)); Ok(SVal::Cell(self.cells.len() - 1)) }
+                            "values" => { let vs: Vec<SVal> = d.iter().map(|(_, v)| self.host_value(v)).collect(); self.cells.push(SVal::List(vs)); Ok(SVal::Cell(self.cells.len() - 1)) }
+                            "toString" => { let parts: Vec<String> = d.iter().map(|(k, v)| alloc::format!("{}={}", self.val_to_string(&self.host_value(k)), self.val_to_string(&self.host_value(v)))).collect(); Ok(SVal::Str(alloc::format!("{{{}}}", parts.join(", ")))) }
+                            "entrySet" => { let parts: Vec<SVal> = d.iter().map(|(k, v)| { let a = self.host_value(k); let bb = self.host_value(v); SVal::List(alloc::vec![a, bb]) }).collect(); self.cells.push(SVal::List(parts)); Ok(SVal::Cell(self.cells.len() - 1)) }
                             _ => Ok(SVal::Int(0)),
                         }
                     }
+                    Some(HostObj::HashSet(mut items)) => match mname.as_str() {
+                        "add" => { let v = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                            let existed = items.iter().any(|x| crate::cmp_vals(x, &v) == core::cmp::Ordering::Equal);
+                            if !existed { items.push(v); }
+                            self.host_objs[idx] = HostObj::HashSet(items);
+                            Ok(SVal::Bool(!existed)) }
+                        "contains" => { let v = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                            Ok(SVal::Bool(items.iter().any(|x| crate::cmp_vals(x, &v) == core::cmp::Ordering::Equal))) }
+                        "remove" => { let v = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                            let pos = items.iter().position(|x| crate::cmp_vals(x, &v) == core::cmp::Ordering::Equal);
+                            let found = pos.is_some(); if let Some(p) = pos { items.remove(p); }
+                            self.host_objs[idx] = HostObj::HashSet(items);
+                            Ok(SVal::Bool(found)) }
+                        "size" => Ok(SVal::Int(items.len() as i64)),
+                        "isEmpty" => Ok(SVal::Bool(items.is_empty())),
+                        "clear" => { self.host_objs[idx] = HostObj::HashSet(Vec::new()); Ok(SVal::Unit) }
+                        "toString" => { let parts: Vec<String> = items.iter().map(|x| self.val_to_string(x)).collect(); Ok(SVal::Str(alloc::format!("[{}]", parts.join(", ")))) }
+                        _ => Ok(SVal::Int(0)),
+                    },
+                    Some(HostObj::Deque(mut dq)) => match mname.as_str() {
+                        "addFirst" | "offerFirst" | "push" => { let v = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit); dq.push_front(v); self.host_objs[idx] = HostObj::Deque(dq); Ok(SVal::Unit) }
+                        "addLast" | "offerLast" | "add" => { let v = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit); dq.push_back(v); self.host_objs[idx] = HostObj::Deque(dq); Ok(SVal::Unit) }
+                        "peekFirst" | "getFirst" => { let r = dq.front().cloned().unwrap_or(SVal::Unit); self.host_objs[idx] = HostObj::Deque(dq); Ok(r) }
+                        "peekLast" | "getLast" => { let r = dq.back().cloned().unwrap_or(SVal::Unit); self.host_objs[idx] = HostObj::Deque(dq); Ok(r) }
+                        "pollFirst" | "removeFirst" | "pop" => { let r = dq.pop_front().unwrap_or(SVal::Unit); self.host_objs[idx] = HostObj::Deque(dq); Ok(r) }
+                        "pollLast" | "removeLast" => { let r = dq.pop_back().unwrap_or(SVal::Unit); self.host_objs[idx] = HostObj::Deque(dq); Ok(r) }
+                        "size" => Ok(SVal::Int(dq.len() as i64)),
+                        "isEmpty" => Ok(SVal::Bool(dq.is_empty())),
+                        "clear" => { self.host_objs[idx] = HostObj::Deque(alloc::collections::VecDeque::new()); Ok(SVal::Unit) }
+                        "toString" => { let parts: Vec<String> = dq.iter().map(|x| self.val_to_string(x)).collect(); Ok(SVal::Str(alloc::format!("[{}]", parts.join(", ")))) }
+                        _ => Ok(SVal::Int(0)),
+                    },
+                    Some(HostObj::Optional(opt)) => match mname.as_str() {
+                        "isPresent" => Ok(SVal::Bool(opt.is_some())),
+                        "isEmpty" => Ok(SVal::Bool(opt.is_none())),
+                        "get" => Ok(opt.unwrap_or(SVal::Unit)),
+                        "orElse" => { let d = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit); Ok(opt.unwrap_or(d)) }
+                        "toString" => Ok(SVal::Str(match &opt { Some(v) => alloc::format!("Optional[{}]", self.val_to_string(v)), None => String::from("Optional.empty") })),
+                        _ => Ok(SVal::Int(0)),
+                    },
                     Some(HostObj::IntBox(i)) => Ok(match mname.as_str() {
                         "intValue" | "longValue" => SVal::Int(i),
                         "toString" => SVal::Str(alloc::format!("{}", i)),
@@ -1859,9 +2004,10 @@ impl Interp {
             }
             Inst::Print(a) => {
                 let v = self.get(regs, *a)?.clone();
+                let s = join_strings_in(self, &v);
                 let s = match &v {
                     SVal::Obj(i) => alloc::format!("obj#{}", i),
-                    _ => self.deep_resolve(&v).show(),
+                    _ => s,
                 };
                 self.output.push(s);
                 Ok(())

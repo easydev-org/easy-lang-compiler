@@ -910,6 +910,17 @@ impl FnBuilder {
         self.push(Inst::I64(r, v as i64));
         r
     }
+    /// Re-tag an existing value as a string-typed register *by type*: emits `dst = Copy src`
+    /// with `dst: Str`. No runtime conversion — the producer guarantees the word is a string
+    /// handle (e.g. a dynamically dispatched interface method whose declared return is String).
+    pub fn as_str(&mut self, src: Reg) -> Reg {
+        if matches!(self.types.get(src as usize), Some(Ty::Str)) {
+            return src;
+        }
+        let r = self.fresh(Ty::Str);
+        self.push(Inst::Copy(r, src));
+        r
+    }
     /// Coerce an existing value to a 32-bit int *by type*: emit `dst = Copy src` with `dst: I32`.
     /// Backends that honor register width (native narrow path, interpreter) then wrap to 32 bits at
     /// every use; backends that only track 64-bit words still get correct results because the

@@ -4449,3 +4449,85 @@ fn damo_bigint_arithmetic_vs_dart() {
         assert_eq!(mine_lines, theirs, "damo bigint: our output != dart run");
     }
 }
+
+
+/// jamo `java.lang.reflect.Proxy` dynamic proxies vs real `javac` + `java`: an interface
+/// implemented at runtime via `Proxy.newProxyInstance(loader, new Class[]{ Iface.class },
+/// handler)` — `InvocationHandler` class receiving `(proxy, Method, Object[])` with
+/// `method.getName().equals(...)` dispatch and `args[i]` unboxing, `Proxy.isProxyClass`,
+/// `proxy.getClass().getSimpleName()` (`$Proxy0`), `Proxy.getInvocationHandler(...)`,
+/// multiple interfaces, a lambda `InvocationHandler`, and a real interface implementation
+/// alongside proxies. Output compared line-by-line on the reference interpreter and on the
+/// JVM target (`jasmin` + `java`).
+#[test]
+fn jamo_reflection_proxy_dynamic_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo proxy diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let ours = r#"import java.lang.reflect.*;
+interface Greeter { String greet(String name); int add(int a, int b); }
+interface Other { int value(); }
+class H implements InvocationHandler {
+  int count = 0;
+  public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+    count++;
+    if (method.getName().equals("greet")) { return "hello " + args[0]; }
+    if (method.getName().equals("add")) { return (Integer) args[0] + (Integer) args[1]; }
+    if (method.getName().equals("value")) { return 42; }
+    return null;
+  }
+}
+class Impl implements Greeter {
+  public String greet(String name) { return "impl " + name; }
+  public int add(int a, int b) { return a + b; }
+}
+class P {
+  static void main(String[] a) throws Exception {
+    Greeter g = (Greeter) Proxy.newProxyInstance(Greeter.class.getClassLoader(), new Class[] { Greeter.class }, new H());
+    System.out.println(g.greet("bob"));
+    System.out.println(g.add(3, 4));
+    System.out.println(Proxy.isProxyClass(g.getClass()));
+    System.out.println(g.getClass().getSimpleName());
+    System.out.println(Proxy.getInvocationHandler(g).getClass().getSimpleName());
+    Other o = (Other) Proxy.newProxyInstance(Other.class.getClassLoader(), new Class[] { Other.class }, new H());
+    System.out.println(o.value());
+    Greeter g2 = (Greeter) Proxy.newProxyInstance(Greeter.class.getClassLoader(), new Class[] { Greeter.class }, (proxy, method, args) -> {
+      if (method.getName().equals("greet")) return "lambda " + args[0];
+      return 7;
+    });
+    System.out.println(g2.greet("x"));
+    System.out.println(g2.add(1, 2));
+    Greeter real = new Impl();
+    System.out.println(real.greet("r"));
+    System.out.println(real.add(1, 2));
+    System.out.println(Proxy.isProxyClass(Impl.class));
+  }
+}"#;
+    let expect = "hello bob\n7\ntrue\n$Proxy0\nH\n42\nlambda x\n7\nimpl r\n3\nfalse";
+    let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo proxy lower: {e}"));
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo proxy interp: {e}"));
+    let mine: Vec<String> = mine.iter().map(|x| x.trim().to_string()).collect();
+    let dir = tmpdir("jamo_proxy");
+    let jf = format!("{dir}/P.java");
+    std::fs::write(&jf, ours).unwrap();
+    let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+    assert!(c.status.success(), "javac proxy: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+    let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+    let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+    assert_eq!(theirs, expect.split('\n').map(|s| s.to_string()).collect::<Vec<_>>(), "javac+java proxy snapshot");
+    assert_eq!(mine, theirs, "jamo proxy: our output != javac+java\nours: {ours}");
+    // JVM target parity: the emitted bytecode runs on a real JVM and produces the same output.
+    if have("jasmin") {
+        let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm)
+            .unwrap_or_else(|e| panic!("jamo proxy: jvm compile: {e}"));
+        let raw: &[u8] = asm.as_ref();
+        let jdir = format!("{dir}/j");
+        std::fs::create_dir_all(&jdir).unwrap();
+        std::fs::write(format!("{jdir}/EasyProgram.j"), raw).unwrap();
+        let jc = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&jdir).output().unwrap();
+        assert!(jc.status.success(), "jamo proxy: jasmin failed: {}", String::from_utf8_lossy(&jc.stderr));
+        let jo = std::process::Command::new("java").arg("-cp").arg(&jdir).arg("EasyProgram").output().unwrap();
+        assert!(jo.status.success(), "jamo proxy: java EasyProgram failed: {}", String::from_utf8_lossy(&jo.stderr));
+        let jvm_out = norm(&String::from_utf8_lossy(&jo.stdout));
+        assert_eq!(jvm_out, theirs, "jamo proxy: JVM target output != javac+java");
+    }
+}

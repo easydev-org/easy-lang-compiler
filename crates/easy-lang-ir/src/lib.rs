@@ -2734,6 +2734,9 @@ pub enum B {
     IoMemReadF,
     /// `(ptr, off, val, width) -> 0` — IEEE-754 float write (width 4/8).
     IoMemWriteF,
+    /// `(exe, args) -> [exitCode, stdout, stderr, pid]` — start a child process and capture its
+    /// output (Dart `Process.start`; the demo model runs it to completion synchronously).
+    IoProcessStart,
 }
 
 pub const CORE_STDLIB: &str = r#"

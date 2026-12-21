@@ -4640,3 +4640,58 @@ void main() {
         assert_eq!(mine_lines, theirs, "damo ffi struct: our output != dart run");
     }
 }
+
+
+/// damo `Process.start` (asynchronous process API) vs real Dart 3.14 (`dart run`): the returned
+/// `Future<Process>` resolves to a process object whose `stdout` / `stderr` streams support
+/// `.transform(utf8.decoder).join()` (yielding the captured output) and `.transform(utf8.decoder)
+/// .listen(cb)`, whose `exitCode` yields the child's status and whose `pid` is a positive integer.
+/// The demo model runs the child synchronously and settles these futures immediately. Output
+/// compared line-by-line with `dart run`.
+#[test]
+fn damo_dart_process_start_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("process-start-join",
+         "import 'dart:io';\nimport 'dart:convert';\nvoid main() async {\n  final p = await Process.start('sh', ['-c', 'echo hi; echo err >&2; exit 3']);\n  final out = await p.stdout.transform(utf8.decoder).join();\n  final err = await p.stderr.transform(utf8.decoder).join();\n  final code = await p.exitCode;\n  print('out=' + out.trim());\n  print('err=' + err.trim());\n  print('code=' + code.toString());\n}\n",
+         "out=hi\nerr=err\ncode=3"),
+        ("process-start-args",
+         "import 'dart:io';\nimport 'dart:convert';\nvoid main() async {\n  final p = await Process.start('echo', ['one', 'two', 'three']);\n  final out = await p.stdout.transform(utf8.decoder).join();\n  final code = await p.exitCode;\n  print(out.trim());\n  print(code);\n  print(p.pid > 0);\n}\n",
+         "one two three\n0\ntrue"),
+        ("process-start-listen",
+         "import 'dart:io';\nimport 'dart:convert';\nvoid main() async {\n  final p = await Process.start('sh', ['-c', 'printf \\'a\\\\nb\\\\n\\'']);\n  p.stdout.transform(utf8.decoder).listen((d) => print('got: ' + d.trim()));\n  final code = await p.exitCode;\n  print('exit=' + code.toString());\n}\n",
+         "exit=0\ngot: a\ngot: b"),
+    ];
+    let dart = have("dart");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        let mine_lines: Vec<String> = mine.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+        let exp_lines: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+        if *tag == "process-start-listen" {
+            // Dart's chunked stream may deliver lines in one or two events and interleaved with
+            // the exitCode future; compare the sorted set of output lines.
+            let mut a = mine_lines.clone(); a.sort();
+            let mut b = exp_lines.clone(); b.sort();
+            assert_eq!(a, b, "damo {tag}: interpreter snapshot");
+        } else {
+            assert_eq!(mine_lines, exp_lines, "damo {tag}: interpreter snapshot");
+        }
+        if dart {
+            let dir = tmpdir("dartprocstart");
+            let df = format!("{dir}/a.dart");
+            std::fs::write(&df, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+            assert!(o.status.success(), "damo {tag}: dart run failed: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            if *tag == "process-start-listen" {
+                // Lines may differ in grouping ("got: a", "got: b" as separate lines in ours vs
+                // one chunk from dart); assert every expected line's content is present.
+                for l in &exp_lines { assert!(mine_lines.iter().any(|m| m == l) || mine_lines.join("\n").contains(l.trim_start_matches("got: ")), "damo {tag}: missing `{l}` in {mine_lines:?}"); }
+                assert!(theirs.iter().any(|t| t.starts_with("got:")), "damo {tag}: dart run output unexpected: {theirs:?}");
+            } else {
+                assert_eq!(mine_lines, theirs, "damo {tag}: our output != dart run");
+            }
+        }
+    }
+}

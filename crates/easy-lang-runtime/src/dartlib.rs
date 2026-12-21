@@ -1221,10 +1221,19 @@ mod io_impl {
     }
     /// Run a subprocess synchronously (Dart `Process.runSync`). Returns (exitCode, stdout, stderr, pid).
     pub fn process_run_sync(exe: &str, args: &[String]) -> (i64, String, String, i64) {
-        match std::process::Command::new(exe).args(args).output() {
-            Ok(o) => {
-                let code = o.status.code().map(|c| c as i64).unwrap_or(-1);
-                (code, String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned(), 0)
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(args);
+        cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        match cmd.spawn() {
+            Ok(child) => {
+                let pid = child.id() as i64;
+                match child.wait_with_output() {
+                    Ok(o) => {
+                        let code = o.status.code().map(|c| c as i64).unwrap_or(-1);
+                        (code, String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned(), pid)
+                    }
+                    Err(e) => (127, String::new(), alloc::format!("{}", e), pid),
+                }
             }
             Err(e) => (127, String::new(), alloc::format!("{}", e), 0),
         }

@@ -295,7 +295,8 @@ fn parse_jvm_symbol(name: &str) -> Option<(String, String, String, String)> {
             || rest[..lp] == *"list-new" || rest[..lp] == *"int-array-of"
             || rest[..lp] == *"field-get" || rest[..lp] == *"field-set" || rest[..lp] == *"map-put"
             || rest[..lp] == *"list-get" || rest[..lp] == *"list-set" || rest[..lp] == *"list-remove-obj" || rest[..lp] == *"list-remove-idx" || rest[..lp] == *"list-add-idx"
-            || rest[..lp] == *"map-compute" || rest[..lp] == *"str-bytes" || rest[..lp] == *"str-from-bytes" || rest[..lp] == *"new-bytes" || rest[..lp] == *"bytes-len" || rest[..lp] == *"byte-get" || rest[..lp] == *"byte-set" {
+            || rest[..lp] == *"map-compute" || rest[..lp] == *"str-bytes" || rest[..lp] == *"str-from-bytes" || rest[..lp] == *"new-bytes" || rest[..lp] == *"bytes-len" || rest[..lp] == *"byte-get" || rest[..lp] == *"byte-set"
+            || rest[..lp] == *"box-double" {
             return Some((rest[..lp].to_string(), String::new(), String::new(), rest[lp..].to_string()));
         }
     }
@@ -1790,6 +1791,19 @@ fn lower_jvm_ext(
 ) -> Result<(), String> {
     let (form, owner, method, desc) = parse_jvm_symbol(name).ok_or_else(|| format!("mir-jvm: bad ext/jvm symbol `{}`", name))?;
     // Value-shape adapters: box a value for an Object argument; unbox an Object result.
+    if form == "box-double" {
+        // (f64 handle word) -> java.lang.Double boxed as a host object handle.
+        use JOp::*;
+        match rty[args[0] as usize] {
+            MTy::F64 | MTy::F32 => { code.push(JOp::DLoad(sl(args[0]))); }
+            _ => { load_as_long(code, args[0], rty, sl); code.push(JOp::L2D); }
+        }
+        let _ = (tmp_long, tmp_ref);
+        code.push(JOp::InvokeStatic(String::from("java/lang/Double"), String::from("valueOf"), String::from("(D)Ljava/lang/Double;")));
+        code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__obj_new"), String::from("(Ljava/lang/Object;)J")));
+        if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+        return Ok(());
+    }
     if form == "new-bytes" {
         // (n) -> new byte[n] as a host handle.
         use JOp::*;

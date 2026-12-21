@@ -4112,3 +4112,71 @@ fn damo_dart_isolate_spawn_receiveport_vs_dart() {
         }
     }
 }
+
+
+/// jamo `java.util.Locale` / `Currency` locale-sensitive formatting vs real `javac` + `java`:
+/// `Locale.US`/`GERMANY`/`FRANCE`/`JAPAN` constants, `Locale.forLanguageTag`, `getLanguage`,
+/// `getCountry`, `toString`, `toLanguageTag`, `Currency.getInstance` (`getCurrencyCode`,
+/// `getSymbol`, `getDefaultFractionDigits`), and `String.format(Locale, fmt, args...)` with
+/// `%,d` / `%.2f` / `%,.2f` (locale decimal/grouping separators, `Double` boxing for `%f`).
+/// All cases run on the reference interpreter and the JVM target (jasmin + `java`) and are
+/// compared line-by-line with real `javac` + `java`; bytecode is asserted to reference the real
+/// `java/util/Locale`, `java/util/Currency` and `String.format(Ljava/util/Locale;...)` JDK APIs.
+#[test]
+fn jamo_jdk_locale_format_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo locale diff: no javac"); return; }
+    if !have("jasmin") { eprintln!("skip jamo locale diff: no jasmin"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let prep = |body: &str| format!("import java.util.*; class P {{ static void main() {{ {body} }} }}");
+    let real_of = |ours: &str| -> String {
+        ours.replacen("class P { static void main() {", "class P { public static void main(String[] a) throws Exception {", 1)
+    };
+    let cases: &[(&str, &str, &str)] = &[
+        ("locale-grouping", "System.out.println(String.format(Locale.US, \"%,d\", 1234567)); System.out.println(String.format(Locale.GERMANY, \"%,d\", 1234567)); System.out.println(String.format(Locale.FRANCE, \"%,d\", 1234567)); System.out.println(String.format(Locale.JAPAN, \"%,d\", 1234567));",
+         "1,234,567\n1.234.567\n1\u{202f}234\u{202f}567\n1,234,567"),
+        ("locale-float", "System.out.println(String.format(Locale.US, \"%.2f\", 1234.5)); System.out.println(String.format(Locale.GERMANY, \"%.2f\", 1234.5)); System.out.println(String.format(Locale.FRANCE, \"%.2f\", 1234.5)); System.out.println(String.format(Locale.US, \"%,.2f\", 1234567.891)); System.out.println(String.format(Locale.GERMANY, \"%,.2f\", 1234567.891));",
+         "1234.50\n1234,50\n1234,50\n1,234,567.89\n1.234.567,89"),
+        ("locale-methods", "System.out.println(Locale.GERMANY.getLanguage()); System.out.println(Locale.FRANCE.getCountry()); System.out.println(Locale.US.toString()); System.out.println(Locale.US.toLanguageTag()); System.out.println(Locale.forLanguageTag(\"de-DE\")); System.out.println(Locale.GERMANY);",
+         "de\nFR\nen_US\nen-US\nde_DE\nde_DE"),
+        ("locale-variable", "Locale l = Locale.FRANCE; System.out.println(String.format(l, \"%,.2f\", 1234567.891)); System.out.println(String.format(l, \"%d\", 42));",
+         "1\u{202f}234\u{202f}567,89\n42"),
+        ("currency", "Currency c = Currency.getInstance(\"USD\"); System.out.println(c.getCurrencyCode()); System.out.println(c.getSymbol()); System.out.println(c.getDefaultFractionDigits()); System.out.println(Currency.getInstance(\"JPY\").getDefaultFractionDigits());",
+         "USD\n$\n2\n0"),
+    ];
+    let mut combined = String::new();
+    for (tag, body, expect) in cases {
+        let ours = prep(body);
+        let real = real_of(&ours);
+        let p = l.lower_ssa(&ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let interp_lines: Vec<String> = interp.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+        let dir = tmpdir("jamo_locale");
+        let jf = format!("{dir}/P.java");
+        std::fs::write(&jf, &real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-Dstdout.encoding=UTF-8").arg("-cp").arg(&dir).arg("P").output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs: Vec<String> = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(interp_lines, theirs, "jamo {tag}: interpreter output != javac+java");
+        assert_eq!(interp_lines, expect.split('\n').map(|s| s.to_string()).collect::<Vec<_>>(), "jamo {tag}: expected snapshot");
+        let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm)
+            .unwrap_or_else(|e| panic!("jamo {tag}: jvm compile: {e}"));
+        combined.push_str(&String::from_utf8_lossy(&asm));
+        let jdir = format!("{dir}/j");
+        std::fs::create_dir_all(&jdir).unwrap();
+        std::fs::write(format!("{jdir}/EasyProgram.j"), &asm).unwrap();
+        let jc = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&jdir).output().unwrap();
+        assert!(jc.status.success(), "jamo {tag}: jasmin failed: {}", String::from_utf8_lossy(&jc.stderr));
+        let jo = std::process::Command::new("java").arg("-Dstdout.encoding=UTF-8").arg("-cp").arg(&jdir).arg("EasyProgram").output().unwrap();
+        assert!(jo.status.success(), "jamo {tag}: java EasyProgram failed: {}", String::from_utf8_lossy(&jo.stderr));
+        let jvm_out = norm(&String::from_utf8_lossy(&jo.stdout));
+        assert_eq!(jvm_out, theirs, "jamo {tag}: JVM output != javac+java");
+    }
+    for expect_ref in [
+        "java/util/Locale", "java/util/Currency", "java/lang/String/format(Ljava/util/Locale;",
+        "java/util/Locale/forLanguageTag", "java/util/Currency/getSymbol",
+    ] {
+        assert!(combined.contains(expect_ref), "jamo locale: emitted bytecode lacks real JDK reference `{expect_ref}`");
+    }
+}

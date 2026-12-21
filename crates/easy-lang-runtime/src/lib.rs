@@ -391,6 +391,12 @@ pub enum HostObj {
     JdkHttpOut(usize),
     /// In-memory `InputStream` over a byte buffer (cursor, data).
     JdkMemIn(Vec<u8>, usize),
+    /// `java.util.Locale` (language tag / Java name, e.g. `en_US`, `de_DE`, `fr_FR`).
+    JdkLocale(String),
+    /// `java.util.Currency` (ISO code, e.g. `USD`).
+    JdkCurrency(String),
+    /// Boxed `Double` value (so `String.format("%f", ...)` receives a `Double`, not a `Long`).
+    DoubleBox(f64),
 }
 
 #[derive(Clone, Debug)]
@@ -535,6 +541,8 @@ impl Interp {
             }
             Some(HostObj::JdkHttpUrlConn(_, url, _)) => Some(url.clone()),
             Some(HostObj::JdkHttpConn(h)) => Some(h.url.clone()),
+            Some(HostObj::JdkLocale(n)) => Some(n.clone()),
+            Some(HostObj::JdkCurrency(c)) => Some(c.clone()),
             _ => None,
         }
     }
@@ -582,7 +590,7 @@ impl Interp {
             if matches!(f, "unbox" | "box-str" | "box-int" | "unbox-str" | "list-from-obj" | "box" | "null-obj" | "list-to-str" | "map-to-str" | "stream-list" | "stream-adapter" | "obj-to-str" | "stream-intof" | "stream-range"
                 | "list-new" | "int-array-of" | "field-get" | "field-set" | "map-put" | "map-compute"
                 | "list-get" | "list-set" | "list-remove-obj" | "list-remove-idx" | "list-add-idx"
-                | "str-bytes" | "str-from-bytes" | "new-bytes" | "bytes-len" | "byte-get" | "byte-set") {
+                | "str-bytes" | "str-from-bytes" | "new-bytes" | "bytes-len" | "byte-get" | "byte-set" | "box-double") {
                 return (f.to_string(), String::new(), rest.to_string());
             }
         }
@@ -625,6 +633,7 @@ impl Interp {
                 Some(HostObj::StrBuilder(s)) => return SVal::Str(s.clone()),
                 Some(HostObj::JdkAtomic(_, x)) => return self.host_value(x),
                 Some(HostObj::JdkThreadLocal(Some(x), _)) => return self.host_value(x),
+                Some(HostObj::DoubleBox(f)) => return SVal::Float(*f),
                 _ => {}
             }
         }
@@ -1246,6 +1255,14 @@ impl Interp {
                 let bytes = self.host_bytes_arg(vals.first().unwrap_or(&SVal::Unit));
                 return Ok(self.host_new(HostObj::JdkByteStr(bytes, 0, 0)));
             }
+            if short_owner == "Locale" {
+                let s2 = |i: usize| -> String { match vals.get(i) { Some(SVal::Str(x)) => x.clone(), Some(v) => self.val_to_string(v), None => String::new() } };
+                let name = if vals.len() >= 2 { alloc::format!("{}_{}", s2(0), s2(1)) } else if vals.len() == 1 { s2(0) } else { String::new() };
+                return Ok(self.host_new(HostObj::JdkLocale(name)));
+            }
+            if short_owner == "Currency" && vals.len() == 1 {
+                return Ok(self.host_new(HostObj::JdkCurrency(self.val_to_string(&vals[0]))));
+            }
             if short_owner == "InetSocketAddress" {
                 let host = match vals.first() { Some(SVal::Str(s)) => s.clone(), _ => String::from("127.0.0.1") };
                 let port = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
@@ -1269,6 +1286,17 @@ impl Interp {
             let fname = member.split('|').next().unwrap_or("").to_string();
             if short_owner == "TimeUnit" {
                 return Ok(self.host_new(HostObj::JdkTimeUnit(fname)));
+            }
+            if short_owner == "Locale" {
+                let name = match fname.as_str() {
+                    "US" => "en_US", "UK" => "en_GB", "GERMANY" => "de_DE", "FRANCE" => "fr_FR",
+                    "JAPAN" => "ja_JP", "CHINA" | "PRC" | "SIMPLIFIED_CHINESE" => "zh_CN",
+                    "ITALY" => "it_IT", "CANADA" => "en_CA", "ROOT" => "",
+                    "ENGLISH" => "en", "FRENCH" => "fr", "GERMAN" => "de", "JAPANESE" => "ja",
+                    "CHINESE" => "zh", "KOREA" | "KOREAN" => "ko", "TAIWAN" | "TRADITIONAL_CHINESE" => "zh_TW",
+                    other => other,
+                };
+                return Ok(self.host_new(HostObj::JdkLocale(String::from(name))));
             }
             return Ok(SVal::Int(0));
         }
@@ -1504,6 +1532,15 @@ impl Interp {
         if form == "type-method" {
             let m = match member.find('(') { Some(p) => member[..p].to_string(), None => member.clone() };
             match (short_owner.as_str(), m.as_str()) {
+                ("Locale", "getDefault") => return Ok(self.host_new(HostObj::JdkLocale(String::from("en_US")))),
+                ("Locale", "forLanguageTag") => {
+                    let tag = match vals.first() { Some(SVal::Str(s)) => s.clone(), Some(v) => self.val_to_string(v), None => String::new() };
+                    return Ok(self.host_new(HostObj::JdkLocale(tag.replace('-', "_"))));
+                }
+                ("Currency", "getInstance") => {
+                    let c = match vals.first() { Some(SVal::Str(s)) => s.clone(), Some(v) => self.val_to_string(v), None => String::new() };
+                    return Ok(self.host_new(HostObj::JdkCurrency(c)));
+                }
                 ("Collectors", "toList") => return Ok(self.host_new(HostObj::JdkCollector(String::from("toList"), String::new()))),
                 ("Collectors", "toSet") => return Ok(self.host_new(HostObj::JdkCollector(String::from("toSet"), String::new()))),
                 ("Collectors", "joining") => {
@@ -1544,6 +1581,18 @@ impl Interp {
         }
         if form == "obj-method" || form == "iface-method" || form == "static" {
             let m = match member.find('(') { Some(p) => member[..p].to_string(), None => member.clone() };
+            if short_owner == "Locale" && m == "forLanguageTag" && form != "obj-method" && form != "iface-method" {
+                let tag = match vals.first() { Some(SVal::Str(s)) => s.clone(), Some(v) => self.val_to_string(v), None => String::new() };
+                let name = tag.replace('-', "_");
+                return Ok(self.host_new(HostObj::JdkLocale(name)));
+            }
+            if short_owner == "Locale" && m == "getDefault" {
+                return Ok(self.host_new(HostObj::JdkLocale(String::from("en_US"))));
+            }
+            if short_owner == "Currency" && m == "getInstance" {
+                let c = match vals.first() { Some(SVal::Str(s)) => s.clone(), Some(v) => self.val_to_string(v), None => String::new() };
+                return Ok(self.host_new(HostObj::JdkCurrency(c)));
+            }
             if short_owner == "URL" && m == "openConnection" {
                 let raw = match vals.first() { Some(SVal::Str(s)) => s.clone(), Some(v) => self.host_obj_string(v).unwrap_or_else(|| self.val_to_string(v)), None => String::new() };
                 let st = HttpConnState { method: String::from("GET"), url: raw, req_headers: Vec::new(), body: Vec::new(), do_output: false, fetched: false, code: 0, resp_body: Vec::new(), resp_headers: Vec::new() };
@@ -1601,6 +1650,33 @@ impl Interp {
                                     }
                                     "isClosed" => SVal::Bool(cid < 0 || (cid as usize) >= self.http_streams.len() || self.http_streams[cid as usize].is_none()),
                                     _ => SVal::Unit,
+                                };
+                                return Ok(res);
+                            }
+                            HostObj::JdkLocale(name) => {
+                                let res = match m.as_str() {
+                                    "toString" => SVal::Str(name.clone()),
+                                    "toLanguageTag" => SVal::Str(name.replace('_', "-")),
+                                    "getLanguage" => SVal::Str(name.split('_').next().unwrap_or("").to_string()),
+                                    "getCountry" => SVal::Str(name.split('_').nth(1).unwrap_or("").to_string()),
+                                    "getDisplayName" => SVal::Str(crate::jnetlib::locale_display_name(&name)),
+                                    "getDisplayLanguage" => SVal::Str(crate::jnetlib::locale_display_language(&name)),
+                                    "getDisplayCountry" => SVal::Str(crate::jnetlib::locale_display_country(&name)),
+                                    "equals" => {
+                                        let other = vals.get(1).map(|v| self.val_to_string(v)).unwrap_or_default();
+                                        SVal::Bool(other == name)
+                                    }
+                                    "setDefault" => SVal::Unit,
+                                    _ => SVal::Str(name.clone()),
+                                };
+                                return Ok(res);
+                            }
+                            HostObj::JdkCurrency(code) => {
+                                let res = match m.as_str() {
+                                    "getCurrencyCode" | "toString" => SVal::Str(code.clone()),
+                                    "getSymbol" => SVal::Str(crate::jnetlib::currency_symbol(&code)),
+                                    "getDefaultFractionDigits" => SVal::Int(crate::jnetlib::currency_fraction_digits(&code)),
+                                    _ => SVal::Str(code.clone()),
                                 };
                                 return Ok(res);
                             }
@@ -2041,6 +2117,10 @@ impl Interp {
     /// Arrays.sort/toString, Integer boxing).
     fn jvm_extern(&mut self, name: &str, vals: &[SVal]) -> Result<SVal, SsaError> {
         let (form, owner, member) = Self::jvm_split_sym(name);
+        if form == "box-double" {
+            let f = match vals.first() { Some(SVal::Float(f)) => *f, Some(SVal::Int(i)) => *i as f64, Some(SVal::Bool(b)) => if *b { 1.0 } else { 0.0 }, Some(v) => self.val_to_string(v).parse().unwrap_or(0.0), None => 0.0 };
+            return Ok(self.host_new(HostObj::DoubleBox(f)));
+        }
         if form == "box-int" || form == "box" {
             let v = vals.first().cloned().unwrap_or(SVal::Int(0));
             // Already a tagged hosted object (Time/Collection/...): pass the handle through so
@@ -2150,11 +2230,23 @@ impl Interp {
             }
             "type-method" => {
                 match (owner.rsplit('/').next().unwrap_or(""), mname.as_str()) {
+                    ("Locale", "getDefault") => Ok(self.host_new(HostObj::JdkLocale(String::from("en_US")))),
+                    ("Locale", "forLanguageTag") => {
+                        let tag = match vals.first() { Some(SVal::Str(s)) => s.clone(), Some(v) => self.val_to_string(v), None => String::new() };
+                        Ok(self.host_new(HostObj::JdkLocale(tag.replace('-', "_"))))
+                    }
+                    ("Currency", "getInstance") => {
+                        let c = match vals.first() { Some(SVal::Str(s)) => s.clone(), Some(v) => self.val_to_string(v), None => String::new() };
+                        Ok(self.host_new(HostObj::JdkCurrency(c)))
+                    }
                     (_, "format") if short_owner == "String" || owner == "java/lang/String" => {
-                        let fmt = vals.first().map(|v| self.val_to_string(v)).unwrap_or_default();
-                        let items: Vec<SVal> = vals[1..].iter().map(|v| self.host_value(v)).collect();
+                        let (loc, fi) = if vals.first().map(|v| Self::host_idx(v).map(|i| matches!(self.host_objs.get(i), Some(HostObj::JdkLocale(_)))).unwrap_or(false)).unwrap_or(false) {
+                            (vals.first().and_then(|v| self.host_obj_string(v)), 1usize)
+                        } else { (None, 0usize) };
+                        let fmt = vals.get(fi).map(|v| self.val_to_string(v)).unwrap_or_default();
+                        let items: Vec<SVal> = vals[fi + 1..].iter().map(|v| self.host_value(v)).collect();
                         let rest = SVal::List(items);
-                        Ok(SVal::Str(crate::format_java(&fmt, &rest)))
+                        Ok(SVal::Str(crate::format_java_loc(&fmt, &rest, loc.as_deref())))
                     }
                     ("String", "valueOf") => Ok(SVal::Str(match vals.first() { Some(v) => self.val_to_string(v), None => String::new() })),
                     ("Integer", "parseInt") | ("Long", "parseLong") => {
@@ -2280,9 +2372,12 @@ impl Interp {
                     ("Math", "min") => Ok(SVal::Int(vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0).min(vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0)))),
                     ("Math", "abs") => Ok(SVal::Int(vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0).abs())),
                     ("String", "format") => {
-                        let fmt = vals.first().map(|v| self.val_to_string(v)).unwrap_or_default();
-                        let items: Vec<SVal> = vals[1..].iter().map(|v| self.host_value(v)).collect();
-                        Ok(SVal::Str(crate::format_java(&fmt, &SVal::List(items))))
+                        let (loc, fi) = if vals.first().map(|v| Self::host_idx(v).map(|i| matches!(self.host_objs.get(i), Some(HostObj::JdkLocale(_)))).unwrap_or(false)).unwrap_or(false) {
+                            (vals.first().and_then(|v| self.host_obj_string(v)), 1usize)
+                        } else { (None, 0usize) };
+                        let fmt = vals.get(fi).map(|v| self.val_to_string(v)).unwrap_or_default();
+                        let items: Vec<SVal> = vals[fi + 1..].iter().map(|v| self.host_value(v)).collect();
+                        Ok(SVal::Str(crate::format_java_loc(&fmt, &SVal::List(items), loc.as_deref())))
                     }
                     ("Arrays", "sort") => {
                         if let Some(SVal::Cell(i)) = vals.first() {
@@ -2596,7 +2691,7 @@ impl Interp {
                         "remove" => { self.host_objs[idx] = HostObj::JdkThreadLocal(None, init); Ok(SVal::Unit) }
                         _ => Ok(self.host_value(&cur.unwrap_or(SVal::Unit))),
                     },
-                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) | Some(HostObj::JdkServerSocket(_)) | Some(HostObj::JdkSocket(_)) | Some(HostObj::JdkStreamWrap(..)) | Some(HostObj::JdkByteStr(..)) | Some(HostObj::JdkInetAddr(..)) | Some(HostObj::JdkHttpUrlConn(..)) | Some(HostObj::JdkHttpConn(..)) | Some(HostObj::JdkHttpOut(..)) | Some(HostObj::JdkMemIn(..)) => Ok(SVal::Unit),
+                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) | Some(HostObj::JdkServerSocket(_)) | Some(HostObj::JdkSocket(_)) | Some(HostObj::JdkStreamWrap(..)) | Some(HostObj::JdkByteStr(..)) | Some(HostObj::JdkInetAddr(..)) | Some(HostObj::JdkHttpUrlConn(..)) | Some(HostObj::JdkHttpConn(..)) | Some(HostObj::JdkHttpOut(..)) | Some(HostObj::JdkMemIn(..)) | Some(HostObj::JdkLocale(_)) | Some(HostObj::JdkCurrency(_)) | Some(HostObj::DoubleBox(_)) => Ok(SVal::Unit),
                     Some(HostObj::Other(_)) | None => Ok(SVal::Int(0)),
                 }
             }
@@ -3683,7 +3778,7 @@ impl Interp {
                 if name.starts_with("ext/jvm/") {
                     let mut vals = Vec::with_capacity(args.len());
                     for a in args { vals.push(self.get(regs, *a)?.clone()); }
-                    let is_stream = name.starts_with("ext/jvm/stream-") || name.starts_with("ext/jvm/obj-to-str") || name.starts_with("ext/jvm/str-bytes") || name.starts_with("ext/jvm/str-from-bytes") || name.starts_with("ext/jvm/new-bytes") || name.starts_with("ext/jvm/bytes-len") || name.starts_with("ext/jvm/byte-get") || name.starts_with("ext/jvm/byte-set") || name.contains("/String/") || name.contains("java/io/") || name.contains("ServerSocket/") || name.contains("/Socket/") || name.contains("InetSocketAddress/") || name.contains("HttpURLConnection/") || name.contains("java/net/URL/") || name.contains("java/net/URL/openConnection")
+                    let is_stream = name.starts_with("ext/jvm/stream-") || name.starts_with("ext/jvm/obj-to-str") || name.starts_with("ext/jvm/str-bytes") || name.starts_with("ext/jvm/str-from-bytes") || name.starts_with("ext/jvm/new-bytes") || name.starts_with("ext/jvm/bytes-len") || name.starts_with("ext/jvm/byte-get") || name.starts_with("ext/jvm/byte-set") || name.contains("/String/") || name.contains("java/io/") || name.contains("ServerSocket/") || name.contains("/Socket/") || name.contains("InetSocketAddress/") || name.contains("HttpURLConnection/") || name.contains("java/net/URL/") || name.contains("java/net/URL/openConnection") || name.contains("java/util/Locale/") || name.contains("java/util/Currency/")
                         || name.starts_with("ext/jvm/map-") || name.starts_with("ext/jvm/list-") || name.starts_with("ext/jvm/field-")
                         || name.starts_with("ext/jvm/static-field/") || name.starts_with("ext/jvm/int-array-of")
                         || name.contains("/ThreadLocal/") || name.contains("/CopyOnWrite") || name.contains("/ConcurrentLinked")
@@ -5565,8 +5660,27 @@ fn eval_builtin(b: easy_lang_ir::B, args: &[SVal]) -> Result<SVal, SsaError> {
 /// Supports `{}`, `{n}`, and a simple `{:>N}`, `{:<N}`, `{:^N}`, `{:0N}`, `{:N}` alignment spec.
 /// Java `String.format` subset (`%s`, `%d`, `%i`, `%f`, `%n`, `%%`, optional width) over `SVal`
 /// arguments (used by the reference interpreter for `ext/jvm/type-method/java/lang/String/format`).
-pub(crate) fn format_java(fmt: &str, args: &SVal) -> String {
+pub(crate) fn format_java(fmt: &str, args: &SVal) -> String { format_java_loc(fmt, args, None) }
+
+/// Java `String.format` with an optional locale (decimal separator / grouping separator).
+/// `de_DE`/`es_ES`/`it_IT` use `.` grouping and `,` decimal; `fr_FR` uses U+202F grouping and
+/// `,` decimal; `en_US`/`ja_JP`/`zh_CN` use `,` grouping and `.` decimal.
+pub(crate) fn format_java_loc(fmt: &str, args: &SVal, locale: Option<&str>) -> String {
     let items: alloc::vec::Vec<SVal> = match args { SVal::List(v) => v.clone(), other => alloc::vec![other.clone()] };
+    let (dec_sep, grp_sep): (char, char) = match locale {
+        Some(l) if l.starts_with("de") || l.starts_with("es") || l.starts_with("it") || l.starts_with("pt") => (',', '.'),
+        Some(l) if l.starts_with("fr") || l.starts_with("ru") => (',', '\u{202f}'),
+        _ => ('.', ','),
+    };
+    let group = |digits: &str, sep: char| -> String {
+        let n = digits.len();
+        let mut out = String::new();
+        for (k, ch) in digits.chars().enumerate() {
+            if k > 0 && (n - k) % 3 == 0 { out.push(sep); }
+            out.push(ch);
+        }
+        out
+    };
     let mut out = String::new();
     let chars: alloc::vec::Vec<char> = fmt.chars().collect();
     let mut i = 0usize;
@@ -5585,21 +5699,42 @@ pub(crate) fn format_java(fmt: &str, args: &SVal) -> String {
                 's' | 'S' | 'd' | 'i' | 'f' | 'x' | 'X' | 'b' | 'B' | 'c' => {
                     let v = items.get(ai).cloned().unwrap_or(SVal::Unit);
                     ai += 1;
-                    // width (digits between % and conv)
                     let spec: String = chars[i + 1..j].iter().collect();
-                    let width: usize = spec.chars().filter(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0);
+                    let grouped = spec.contains(',');
+                    let width_part: String = spec.chars().skip_while(|c| !c.is_ascii_digit()).take_while(|c| c.is_ascii_digit()).collect();
+                    let width: usize = width_part.parse().unwrap_or(0);
+                    let precision: Option<usize> = spec.split_once('.').map(|(_, p)| p.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0));
                     let txt = match conv {
                         'd' | 'i' | 'x' | 'X' => {
                             let n = match &v { SVal::Int(n) => *n, SVal::Float(f) => *f as i64, SVal::Bool(b) => if *b { 1 } else { 0 }, SVal::Str(s) => s.trim().parse::<i64>().unwrap_or(0), _ => 0 };
-                            match conv { 'x' => alloc::format!("{:x}", n), 'X' => alloc::format!("{:X}", n), _ => alloc::format!("{}", n) }
+                            match conv {
+                                'x' => alloc::format!("{:x}", n),
+                                'X' => alloc::format!("{:X}", n),
+                                _ => {
+                                    let neg = n < 0;
+                                    let digits = alloc::format!("{}", n.unsigned_abs());
+                                    let body = if grouped { group(&digits, grp_sep) } else { digits };
+                                    if neg { alloc::format!("-{}", body) } else { body }
+                                }
+                            }
                         }
-                        'f' => { let f = match &v { SVal::Float(f) => *f, SVal::Int(n) => *n as f64, SVal::Str(s) => s.parse().unwrap_or(0.0), _ => 0.0 }; alloc::format!("{:.6}", f) }
+                        'f' => {
+                            let f = match &v { SVal::Float(f) => *f, SVal::Int(n) => *n as f64, SVal::Str(s) => s.parse().unwrap_or(0.0), _ => 0.0 };
+                            let prec = precision.unwrap_or(6);
+                            let fixed = alloc::format!("{:.*}", prec, f);
+                            let (neg, unsigned) = if let Some(rest) = fixed.strip_prefix('-') { (true, rest.to_string()) } else { (false, fixed.clone()) };
+                            let (int_part, frac_part) = match unsigned.split_once('.') { Some((a, b)) => (a.to_string(), Some(b.to_string())), None => (unsigned.clone(), None) };
+                            let int_g = if grouped { group(&int_part, grp_sep) } else { int_part };
+                            let mut body = int_g;
+                            if let Some(fr) = frac_part { body.push(dec_sep); body.push_str(&fr); }
+                            if neg { alloc::format!("-{}", body) } else { body }
+                        }
                         'b' | 'B' => { let b = v.truthy(); let t = if b { "true" } else { "false" }; if conv == 'B' { t.to_uppercase() } else { t.to_string() } }
                         'c' => { let n = match &v { SVal::Int(n) => *n, SVal::Str(s) => s.chars().next().map(|c| c as i64).unwrap_or(0), _ => 0 }; char::from_u32(n as u32).map(|c| c.to_string()).unwrap_or_default() }
                         'S' => match &v { SVal::Str(s) => s.to_uppercase(), other => other.show().to_uppercase() },
                         _ => match &v { SVal::Str(s) => s.clone(), SVal::Int(n) => alloc::format!("{}", n), SVal::Bool(b) => String::from(if *b { "true" } else { "false" }), SVal::Float(f) => alloc::format!("{}", f), other => other.show() },
                     };
-                    if width > txt.len() { for _ in 0..(width - txt.len()) { out.push(' '); } }
+                    if width > txt.chars().count() { for _ in 0..(width - txt.chars().count()) { out.push(' '); } }
                     out.push_str(&txt);
                     i = j + 1;
                     continue;

@@ -280,3 +280,37 @@ pub fn parse_timestamp(s: &str) -> (i64, i32) {
     let ms = parse_date_ms(dpart) + parse_time_ms(tbase);
     (ms, nanos)
 }
+
+/// Java `Locale.toString()`/display-name mapping for the common locales.
+pub fn locale_display_name(name: &str) -> String {
+    let (lang, country) = match name.split_once('_') { Some((l, c)) => (l, c), None => (name, "") };
+    let ll = locale_display_language(lang);
+    if country.is_empty() { ll } else { format!("{} ({})", ll, locale_display_country(country)) }
+}
+pub fn locale_display_language(lang: &str) -> String {
+    match lang {
+        "en" => "English", "de" => "German", "fr" => "French", "ja" => "Japanese",
+        "zh" => "Chinese", "it" => "Italian", "ko" => "Korean", "es" => "Spanish",
+        "ru" => "Russian", "pt" => "Portuguese", "" => "",
+        _ => lang,
+    }.to_string()
+}
+pub fn locale_display_country(country: &str) -> String {
+    match country {
+        "US" => "United States", "GB" => "United Kingdom", "DE" => "Germany", "FR" => "France",
+        "JP" => "Japan", "CN" => "China", "IT" => "Italy", "CA" => "Canada", "TW" => "Taiwan",
+        "KR" => "South Korea", "ES" => "Spain", "RU" => "Russia", "BR" => "Brazil", "" => "",
+        _ => country,
+    }.to_string()
+}
+pub fn currency_symbol(code: &str) -> String {
+    match code {
+        "USD" => "$", "EUR" => "€", "GBP" => "£", "JPY" => "¥", "CNY" => "¥", "KRW" => "₩",
+        _ => code,
+    }.to_string()
+}
+pub fn currency_fraction_digits(code: &str) -> i64 {
+    match code {
+        "JPY" | "KRW" => 0, "BHD" | "KWD" | "JOD" | "OMR" | "TND" => 3, _ => 2,
+    }
+}

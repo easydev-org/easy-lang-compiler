@@ -4229,3 +4229,45 @@ class P { static void main() {
     // no unresolved inference variables leaked into the report
     assert!(!json.contains("$R#") && !json.contains("?"), "jamo semantic analysis leaked unresolved types: {json}");
 }
+
+
+/// LSP-facing semantic query: `Language::analyze` returns inferred expression/identifier types
+/// with source byte ranges (`symbols`). Verifies hover-style lookup: every identifier occurrence
+/// of a stream variable/lambda parameter maps to its inferred generic type at the exact byte
+/// offset (e.g. `p` in a lambda -> `Person`, `names` -> `List<String>`), and resolved
+/// declaration/use pairs carry matching ranges.
+#[test]
+fn jamo_semantic_symbols_type_at_vs_positions() {
+    let Some(l) = load("jamo", "java") else { return; };
+    let src = r#"import java.util.*;
+import java.util.stream.*;
+class Person { String name; int age; String label() { return name; } }
+class P { static void main() {
+  List<Person> ps = new ArrayList<>();
+  List<String> labels = ps.stream().filter(p -> p.age > 18).map(p -> p.label()).collect(Collectors.toList());
+  Map<Integer, List<String>> byAge = ps.stream().collect(Collectors.groupingBy(p -> p.age, Collectors.mapping(p -> p.label(), Collectors.toList())));
+} }"#;
+    let json = l.analyze(src).unwrap_or_else(|e| panic!("analyze: {e}")).unwrap_or_else(|| panic!("analyze export missing"));
+    assert!(json.contains("\"symbols\":"), "symbols array missing: {json}");
+    // Check a known symbol's exact byte range and type from the JSON.
+    let pos_names = src.find("List<String> labels").unwrap() + "List<String> ".len();
+    let sym_snip = format!("\"name\":\"labels\",\"type\":\"java.util.List<java.lang.String>\",\"start\":{},\"end\":{}", pos_names, pos_names + 6);
+    assert!(json.contains(&sym_snip), "missing symbol entry `{sym_snip}` in {json}");
+    let pos_by_age = src.find("Map<Integer, List<String>> byAge").unwrap() + "Map<Integer, List<String>> ".len();
+    let sym_by_age = format!("\"name\":\"byAge\",\"type\":\"java.util.Map<java.lang.Integer, java.util.List<java.lang.String>>\",\"start\":{},\"end\":{}", pos_by_age, pos_by_age + 5);
+    assert!(json.contains(&sym_by_age), "missing symbol entry `{sym_by_age}` in {json}");
+    // A lambda parameter `p` used inside `.filter(p -> p.age > 18)` must be `Person` at both offsets.
+    let lam = src.find("filter(p -> p.age").unwrap();
+    let p_decl = lam + "filter(".len();
+    let p_use = lam + "filter(p -> ".len();
+    for (tag, start, end) in [("decl", p_decl, p_decl + 1), ("use", p_use, p_use + 1)] {
+        let pat = format!("\"name\":\"p\",\"type\":\"Person\",\"start\":{},\"end\":{}", start, end);
+        assert!(json.contains(&pat), "missing lambda param {tag} symbol `{pat}` in {json}");
+    }
+    // The `ps` receiver in `ps.stream()` is `List<Person>`; a declaration occurrence exists too.
+    let ps_pos = src.find("ps.stream()").unwrap();
+    let pat_ps = format!("\"name\":\"ps\",\"type\":\"java.util.List<Person>\",\"start\":{},\"end\":{}", ps_pos, ps_pos + 2);
+    assert!(json.contains(&pat_ps), "missing receiver symbol `{pat_ps}` in {json}");
+    // No unresolved inference variables in any reported type.
+    assert!(!json.contains("$R#") && !json.contains("\"type\":\"?\""), "unresolved types leaked: {json}");
+}

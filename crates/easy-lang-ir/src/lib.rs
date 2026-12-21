@@ -2695,6 +2695,16 @@ pub enum B {
     IoFfiCallF64,
     /// `(addr, a, b) -> result` — call a native function `Double fn(Double, Double)`.
     IoFfiCallF64x2,
+    /// `(n) -> ptr` — allocate `n` zeroed native bytes (FFI buffer).
+    IoMemAlloc,
+    /// `(ptr, off) -> byte` — read one byte from a native address.
+    IoMemRead,
+    /// `(ptr, off, byte) -> 0` — write one byte to a native address.
+    IoMemWrite,
+    /// `(addr, arg) -> result` — call a native `Pointer fn(Int64)` (e.g. `malloc`).
+    IoFfiCallPtr1,
+    /// `(addr, arg) -> 0` — call a native `Void fn(Int64)` (e.g. `free`).
+    IoFfiCallVoid1,
 }
 
 pub const CORE_STDLIB: &str = r#"

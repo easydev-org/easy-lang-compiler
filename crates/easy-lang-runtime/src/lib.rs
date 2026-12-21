@@ -3750,6 +3750,7 @@ impl Interp {
                 }
                 if matches!(b, easy_lang_ir::B::IoHttpBind | easy_lang_ir::B::IoHttpClose | easy_lang_ir::B::IoHttpConnClose | easy_lang_ir::B::IoHttpConnWrite | easy_lang_ir::B::IoHttpAccept | easy_lang_ir::B::IoHttpRequest | easy_lang_ir::B::IoHttpListen | easy_lang_ir::B::IoHttpConnStatus | easy_lang_ir::B::IoHttpClientClose
                     | easy_lang_ir::B::IoDlOpen | easy_lang_ir::B::IoDlLookup | easy_lang_ir::B::IoFfiCallI32 | easy_lang_ir::B::IoFfiCallI32x2 | easy_lang_ir::B::IoFfiCallI64 | easy_lang_ir::B::IoFfiCallI64x2 | easy_lang_ir::B::IoFfiCallF64 | easy_lang_ir::B::IoFfiCallF64x2
+                    | easy_lang_ir::B::IoMemAlloc | easy_lang_ir::B::IoMemRead | easy_lang_ir::B::IoMemWrite | easy_lang_ir::B::IoFfiCallPtr1 | easy_lang_ir::B::IoFfiCallVoid1
                     | easy_lang_ir::B::IoServerSocketBind | easy_lang_ir::B::IoServerSocketListen | easy_lang_ir::B::IoServerSocketClose
                     | easy_lang_ir::B::IoSocketConnect | easy_lang_ir::B::IoSocketListen | easy_lang_ir::B::IoSocketWrite | easy_lang_ir::B::IoSocketClose) {
                     let mut vals = Vec::with_capacity(args.len());
@@ -5049,6 +5050,33 @@ impl Interp {
                 let addr = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;
                 let a = vals.get(1).map(|v| match v { SVal::Float(f) => *f, SVal::Int(i) => *i as f64, _ => 0.0 }).unwrap_or(0.0);
                 Ok(SVal::Float(if addr == 0 { 0.0 } else { crate::httplib::call_f64_1(addr, a) }))
+            }
+            IoMemAlloc => {
+                let n = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                Ok(SVal::Int(crate::httplib::mem_alloc(n) as i64))
+            }
+            IoMemRead => {
+                let p = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;
+                let off = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                Ok(SVal::Int(crate::httplib::mem_read(p, off) as i64))
+            }
+            IoMemWrite => {
+                let p = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;
+                let off = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                let b = vals.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0) as u8;
+                crate::httplib::mem_write(p, off, b);
+                Ok(SVal::Int(0))
+            }
+            IoFfiCallPtr1 => {
+                let addr = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;
+                let a = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                Ok(SVal::Int(crate::httplib::call_ptr_1(addr, a)))
+            }
+            IoFfiCallVoid1 => {
+                let addr = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;
+                let a = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                crate::httplib::call_void_1(addr, a);
+                Ok(SVal::Int(0))
             }
             IoFfiCallF64x2 => {
                 let addr = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;

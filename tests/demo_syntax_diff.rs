@@ -4271,3 +4271,36 @@ class P { static void main() {
     // No unresolved inference variables in any reported type.
     assert!(!json.contains("$R#") && !json.contains("\"type\":\"?\""), "unresolved types leaked: {json}");
 }
+
+
+/// damo `dart:ffi` native memory (Pointers) vs real Dart 3.14 (`dart run`): `malloc`/`free`/
+/// `strlen` looked up with `IntPtr`/`Pointer` signatures, `Pointer.address`, `cast<Uint8>()`
+/// typed-list byte reads/writes (`bytes[i]`), `asTypedList(n)` snapshot and passing a
+/// `cast<Char>()` pointer to `strlen` — real host memory via the interpreter's native call layer.
+/// Every case is compared line-by-line with `dart run`.
+#[test]
+fn damo_dart_ffi_pointer_memory_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("ffi-pointer-bytes",
+         "import 'dart:ffi';\ntypedef MallocNative = Pointer<Void> Function(Size);\ntypedef MallocDart = Pointer<Void> Function(int);\ntypedef FreeNative = Void Function(Pointer<Void>);\ntypedef FreeDart = void Function(Pointer<Void>);\ntypedef StrlenNative = IntPtr Function(Pointer<Char>);\ntypedef StrlenDart = int Function(Pointer<Char>);\nvoid main() {\n  final lib = DynamicLibrary.open('libc.so.6');\n  final malloc = lib.lookupFunction<MallocNative, MallocDart>('malloc');\n  final free = lib.lookupFunction<FreeNative, FreeDart>('free');\n  final strlen = lib.lookupFunction<StrlenNative, StrlenDart>('strlen');\n  final p = malloc(16);\n  print(p.address > 0);\n  final b = p.cast<Uint8>();\n  for (int i = 0; i < 5; i++) { b[i] = 104 + i; }\n  print(b[0]);\n  print(b[4]);\n  final snapshot = b.asTypedList(5);\n  print(snapshot);\n  final s = malloc(8);\n  final sc = s.cast<Uint8>();\n  sc[0] = 97; sc[1] = 98; sc[2] = 99; sc[3] = 0;\n  print(strlen(s.cast<Char>()));\n  free(p);\n  free(s);\n  print('done');\n}\n",
+         "true\n104\n108\n[104, 105, 106, 107, 108]\n3\ndone"),
+    ];
+    let dart = have("dart");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        let mine_lines: Vec<String> = mine.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+        let exp_lines: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+        assert_eq!(mine_lines, exp_lines, "damo {tag}: interpreter snapshot");
+        if dart {
+            let dir = tmpdir("dartffiptr");
+            let df = format!("{dir}/a.dart");
+            std::fs::write(&df, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+            assert!(o.status.success(), "damo {tag}: dart run failed: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine_lines, theirs, "damo {tag}: our output != dart run");
+        }
+    }
+}

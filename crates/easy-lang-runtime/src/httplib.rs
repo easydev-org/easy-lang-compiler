@@ -245,6 +245,32 @@ mod ffi_impl {
         let f: extern "C" fn(i32, i32) -> i32 = unsafe { core::mem::transmute(addr) };
         f(a as i32, b as i32) as i64
     }
+    /// Allocate `n` zeroed bytes (process-owned, kept alive in a global table for the run).
+    pub fn mem_alloc(n: usize) -> usize {
+        let mut v = alloc::vec![0u8; n.max(1)];
+        let p = v.as_mut_ptr() as usize;
+        core::mem::forget(v);
+        p
+    }
+    pub fn mem_free(_p: usize) {}
+    pub fn mem_read(p: usize, off: usize) -> u8 {
+        if p == 0 { return 0; }
+        unsafe { *((p + off) as *const u8) }
+    }
+    pub fn mem_write(p: usize, off: usize, b: u8) {
+        if p == 0 { return; }
+        unsafe { *((p + off) as *mut u8) = b; }
+    }
+    pub fn call_void_1(addr: usize, a: i64) {
+        if addr == 0 { return; }
+        let f: extern "C" fn(i64) = unsafe { core::mem::transmute(addr) };
+        f(a);
+    }
+    pub fn call_ptr_1(addr: usize, a: i64) -> i64 {
+        if addr == 0 { return 0; }
+        let f: extern "C" fn(i64) -> usize = unsafe { core::mem::transmute(addr) };
+        f(a) as i64
+    }
     pub fn call_i32_1(addr: usize, a: i64) -> i64 {
         let f: extern "C" fn(i32) -> i32 = unsafe { core::mem::transmute(addr) };
         f(a as i32) as i64
@@ -263,6 +289,12 @@ mod ffi_impl {
     pub fn call_f64_2(_addr: usize, _a: f64, _b: f64) -> f64 { 0.0 }
     pub fn call_i32_2(_addr: usize, _a: i64, _b: i64) -> i64 { 0 }
     pub fn call_i32_1(_addr: usize, _a: i64) -> i64 { 0 }
+    pub fn mem_alloc(_n: usize) -> usize { 0 }
+    pub fn mem_free(_p: usize) {}
+    pub fn mem_read(_p: usize, _off: usize) -> u8 { 0 }
+    pub fn mem_write(_p: usize, _off: usize, _b: u8) {}
+    pub fn call_void_1(_addr: usize, _a: i64) {}
+    pub fn call_ptr_1(_addr: usize, _a: i64) -> i64 { 0 }
 }
 
 pub use ffi_impl::*;

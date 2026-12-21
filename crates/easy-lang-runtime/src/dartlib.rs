@@ -1219,6 +1219,78 @@ mod io_impl {
         v.sort();
         v
     }
+    /// A live spawned child process with piped stdin/stdout/stderr (Dart `Process.start`).
+    pub struct LiveProc {
+        pub child: std::process::Child,
+        pub stdin: Option<std::process::ChildStdin>,
+    }
+    /// Spawn a child process with piped stdio. Returns (proc, pid) or an error string.
+    pub fn process_spawn(exe: &str, args: &[String]) -> Result<(LiveProc, i64), String> {
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(args);
+        cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        match cmd.spawn() {
+            Ok(mut child) => {
+                let pid = child.id() as i64;
+                let stdin = child.stdin.take();
+                Ok((LiveProc { child, stdin }, pid))
+            }
+            Err(e) => Err(alloc::format!("{}", e)),
+        }
+    }
+    impl LiveProc {
+        pub fn write_stdin(&mut self, data: &[u8]) {
+            if let Some(si) = self.stdin.as_mut() {
+                use std::io::Write;
+                let _ = si.write_all(data);
+                let _ = si.flush();
+            }
+        }
+        pub fn close_stdin(&mut self) { self.stdin = None; }
+        /// Wait for exit and collect stdout/stderr. Returns (exitCode, stdout, stderr, pid).
+        pub fn wait_output(&mut self) -> (i64, String, String, i64) {
+            self.stdin = None;
+            let pid = self.child.id() as i64;
+            // `Child::wait_with_output` consumes the child; take stdout/stderr and wait manually.
+            let mut out = std::string::String::new();
+            let mut err = std::string::String::new();
+            if let Some(mut so) = self.child.stdout.take() {
+                use std::io::Read;
+                let mut buf = alloc::vec::Vec::new();
+                let _ = so.read_to_end(&mut buf);
+                out = String::from_utf8_lossy(&buf).into_owned();
+            }
+            if let Some(mut se) = self.child.stderr.take() {
+                use std::io::Read;
+                let mut buf = alloc::vec::Vec::new();
+                let _ = se.read_to_end(&mut buf);
+                err = String::from_utf8_lossy(&buf).into_owned();
+            }
+            match self.child.wait() {
+                Ok(st) => {
+                    let code = match st.code() { Some(c) => c as i64, None => {
+                        // terminated by a signal: Dart reports the negative signal number
+                        #[cfg(unix)] { use std::os::unix::process::ExitStatusExt; st.signal().map(|s| -(s as i64)).unwrap_or(-1) }
+                        #[cfg(not(unix))] { -1 }
+                    } };
+                    (code, out, err, pid)
+                }
+                Err(e) => (127, out, alloc::format!("{}", e), pid),
+            }
+        }
+        pub fn kill(&mut self) -> bool {
+            // SIGKILL is a hard kill; Dart's `Process.kill()` defaults to SIGTERM. Use libc kill()
+            // for SIGTERM so the child's exit code matches Dart (`-15`).
+            #[cfg(unix)]
+            {
+                extern "C" { fn kill(pid: i32, sig: i32) -> i32; }
+                let pid = self.child.id() as i32;
+                let rc = unsafe { kill(pid, 15) };
+                if rc == 0 { return true; }
+            }
+            self.child.kill().is_ok()
+        }
+    }
     /// Run a subprocess synchronously (Dart `Process.runSync`). Returns (exitCode, stdout, stderr, pid).
     pub fn process_run_sync(exe: &str, args: &[String]) -> (i64, String, String, i64) {
         let mut cmd = std::process::Command::new(exe);
@@ -1262,6 +1334,14 @@ mod io_impl {
     pub fn system_temp() -> String { String::from("/tmp") }
     pub fn env_vars() -> Vec<(String, String)> { Vec::new() }
     pub fn process_run_sync(_exe: &str, _args: &[String]) -> (i64, String, String, i64) { (-1, String::new(), String::new(), 0) }
+    pub struct LiveProc;
+    impl LiveProc {
+        pub fn write_stdin(&mut self, _data: &[u8]) {}
+        pub fn close_stdin(&mut self) {}
+        pub fn wait_output(&mut self) -> (i64, String, String, i64) { (-1, String::new(), String::new(), 0) }
+        pub fn kill(&mut self) -> bool { false }
+    }
+    pub fn process_spawn(_exe: &str, _args: &[String]) -> Result<(LiveProc, i64), String> { Err(String::from("unavailable")) }
 }
 
 pub fn file_exists(p: &str) -> bool { io_impl::file_exists(p) }
@@ -1282,3 +1362,5 @@ pub fn platform_sep() -> String { io_impl::platform_sep() }
 pub fn system_temp() -> String { io_impl::system_temp() }
 pub fn env_vars() -> Vec<(String, String)> { io_impl::env_vars() }
 pub fn process_run_sync(exe: &str, args: &[String]) -> (i64, String, String, i64) { io_impl::process_run_sync(exe, args) }
+pub use io_impl::LiveProc;
+pub fn process_spawn(exe: &str, args: &[String]) -> Result<(LiveProc, i64), String> { io_impl::process_spawn(exe, args) }

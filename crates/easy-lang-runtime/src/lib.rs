@@ -328,6 +328,8 @@ pub struct Interp {
     sql_conns: Vec<Option<crate::sqllib::Db>>,
     sql_stmts: Vec<SqlStmtState>,
     sql_rs: Vec<SqlRsState>,
+    /// Live child processes spawned via `Process.start` (interactive stdin / kill / wait).
+    live_procs: Vec<Option<crate::dartlib::LiveProc>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -525,7 +527,7 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new(), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), sql_stmts: Vec::new(), sql_rs: Vec::new() }
+        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new(), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new() }
     }
     /// Recursively replace cell references with their backing values (so prints/builtins see
     /// real nested lists/dicts rather than `Cell` handles).
@@ -4348,7 +4350,8 @@ impl Interp {
                     | easy_lang_ir::B::IoBigIntFrom | easy_lang_ir::B::IoBigIntToStr | easy_lang_ir::B::IoBigIntOp | easy_lang_ir::B::IoBigIntCmp | easy_lang_ir::B::IoBigIntUnary
                     | easy_lang_ir::B::IoMemReadN | easy_lang_ir::B::IoMemWriteN | easy_lang_ir::B::IoMemReadF | easy_lang_ir::B::IoMemWriteF
                     | easy_lang_ir::B::IoServerSocketBind | easy_lang_ir::B::IoServerSocketListen | easy_lang_ir::B::IoServerSocketClose
-                    | easy_lang_ir::B::IoSocketConnect | easy_lang_ir::B::IoSocketListen | easy_lang_ir::B::IoSocketWrite | easy_lang_ir::B::IoSocketClose) {
+                    | easy_lang_ir::B::IoSocketConnect | easy_lang_ir::B::IoSocketListen | easy_lang_ir::B::IoSocketWrite | easy_lang_ir::B::IoSocketClose
+                    | easy_lang_ir::B::IoProcSpawn | easy_lang_ir::B::IoProcStdin | easy_lang_ir::B::IoProcCloseStdin | easy_lang_ir::B::IoProcWait | easy_lang_ir::B::IoProcKill) {
                     let mut vals = Vec::with_capacity(args.len());
                     for a in args { vals.push(self.get(regs, *a)?.clone()); }
                     let out = self.exec_http_builtin(prog, b, &vals)?;
@@ -5470,6 +5473,56 @@ impl Interp {
     fn exec_http_builtin(&mut self, prog: &Program, b: &easy_lang_ir::B, vals: &[SVal]) -> Result<SVal, SsaError> {
         use easy_lang_ir::B::*;
         match b {
+            IoProcSpawn => {
+                let r0 = vals.first().map(|v| self.deep_resolve(v)).unwrap_or(SVal::Unit);
+                let r1 = vals.get(1).map(|v| self.deep_resolve(v)).unwrap_or(SVal::Unit);
+                let exe = match r0 { SVal::Str(s) => s, other => other.show() };
+                let args_v: Vec<String> = match r1 {
+                    SVal::List(xs) => xs.iter().map(|x| x.show()).collect(),
+                    _ => Vec::new(),
+                };
+                match crate::dartlib::process_spawn(&exe, &args_v) {
+                    Ok((p, pid)) => {
+                        self.live_procs.push(Some(p));
+                        let h = (self.live_procs.len() - 1) as i64;
+                        return Ok(SVal::List(alloc::vec![SVal::Int(h), SVal::Int(pid)]));
+                    }
+                    Err(_) => return Ok(SVal::List(alloc::vec![SVal::Int(-1), SVal::Int(0)])),
+                }
+            }
+            IoProcStdin => {
+                let h = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(-1);
+                let data = match vals.get(1) { Some(SVal::Str(s)) => s.clone().into_bytes(), Some(other) => other.show().into_bytes(), None => Vec::new() };
+                if h >= 0 {
+                    if let Some(Some(p)) = self.live_procs.get_mut(h as usize) { p.write_stdin(&data); }
+                }
+                return Ok(SVal::Int(0));
+            }
+            IoProcCloseStdin => {
+                let h = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(-1);
+                if h >= 0 {
+                    if let Some(Some(p)) = self.live_procs.get_mut(h as usize) { p.close_stdin(); }
+                }
+                return Ok(SVal::Int(0));
+            }
+            IoProcWait => {
+                let h = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(-1);
+                let res = if h >= 0 {
+                    match self.live_procs.get_mut(h as usize).and_then(|p| p.as_mut()) {
+                        Some(p) => { let r = p.wait_output(); self.live_procs[h as usize] = None; r }
+                        None => (0, String::new(), String::new(), 0),
+                    }
+                } else { (0, String::new(), String::new(), 0) };
+                let (code, out, err, pid) = res;
+                return Ok(SVal::List(alloc::vec![SVal::Int(code), SVal::Str(out), SVal::Str(err), SVal::Int(pid)]));
+            }
+            IoProcKill => {
+                let h = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(-1);
+                let ok = if h >= 0 {
+                    self.live_procs.get_mut(h as usize).and_then(|p| p.as_mut()).map(|p| p.kill()).unwrap_or(false)
+                } else { false };
+                return Ok(SVal::Int(if ok { 1 } else { 0 }));
+            }
             IoHttpBind => {
                 let port = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
                 match crate::httplib::bind(port) {

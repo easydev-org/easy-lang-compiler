@@ -2737,6 +2737,16 @@ pub enum B {
     /// `(exe, args) -> [exitCode, stdout, stderr, pid]` — start a child process and capture its
     /// output (Dart `Process.start`; the demo model runs it to completion synchronously).
     IoProcessStart,
+    /// `(exe, args) -> [handle, pid]` — spawn a live child process with piped stdin/stdout/stderr.
+    IoProcSpawn,
+    /// `(handle, text) -> 0` — write bytes to the child's stdin pipe.
+    IoProcStdin,
+    /// `(handle) -> 0` — close the child's stdin (send EOF).
+    IoProcCloseStdin,
+    /// `(handle) -> [exitCode, stdout, stderr, pid]` — wait for the child to exit and collect output.
+    IoProcWait,
+    /// `(handle) -> 1|0` — send SIGKILL to the child (true when the process was killed).
+    IoProcKill,
 }
 
 pub const CORE_STDLIB: &str = r#"

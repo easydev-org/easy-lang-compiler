@@ -5282,3 +5282,47 @@ class P {{
         }
     }
 }
+
+
+/// damo interactive `Process` and multi-isolate `ReceivePort` delivery vs real Dart 3.14
+/// (`dart run`): `Process.start` with `p.stdin.writeln(...)` / `p.stdin.close()` piped into the
+/// child's stdin (real stdin pipe, output collected on `p.stdout.transform(utf8.decoder).join()`
+/// and `p.exitCode`), `p.kill()` delivering SIGTERM so `exitCode` is `-15`, and multiple
+/// `Isolate.spawn` workers sending messages to one `ReceivePort` observed through
+/// `rp.listen(cb)` (delivery order per worker preserved, count across workers). Output compared
+/// line-by-line with `dart run`; pid-bearing lines are normalized.
+#[test]
+fn damo_process_stdin_kill_and_isolate_pool_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("process-stdin-pipe",
+         "import 'dart:io';\nimport 'dart:convert';\nvoid main() async {\n  final p = await Process.start('cat', []);\n  p.stdin.writeln('hello');\n  p.stdin.writeln('world');\n  await p.stdin.close();\n  final out = await p.stdout.transform(utf8.decoder).join();\n  final code = await p.exitCode;\n  print('out=' + out.trim().replaceAll('\\n', '|'));\n  print('code=' + code.toString());\n}\n",
+         "out=hello|world\ncode=0"),
+        ("process-kill-sigterm",
+         "import 'dart:io';\nvoid main() async {\n  final p = await Process.start('sleep', ['30']);\n  print('started=' + (p.pid > 0).toString());\n  final ok = p.kill();\n  print('kill=' + ok.toString());\n  final code = await p.exitCode;\n  print('code=' + code.toString());\n}\n",
+         "started=true\nkill=true\ncode=-15"),
+        ("isolate-pool-receiveport",
+         "import 'dart:isolate';\nFuture<void> main() async {\n  var rp = ReceivePort();\n  int count = 0;\n  rp.listen((msg) { print('got: ' + msg.toString()); count++; });\n  await Isolate.spawn((args) {\n    var port = args[0] as SendPort;\n    port.send('a');\n    port.send('b');\n  }, [rp.sendPort]);\n  await Isolate.spawn((args) {\n    var port = args[0] as SendPort;\n    port.send('c');\n  }, [rp.sendPort]);\n  await Future.delayed(Duration(milliseconds: 200));\n  print('count=' + count.toString());\n  rp.close();\n}\n",
+         "got: a\ngot: b\ngot: c\ncount=3"),
+        ("isolate-pool-args-and-loop",
+         "import 'dart:isolate';\nFuture<void> main() async {\n  var rp = ReceivePort();\n  rp.listen((msg) { print(msg); });\n  await Isolate.spawn((args) {\n    var port = args[0] as SendPort;\n    var n = args[1] as int;\n    port.send('a' + n.toString());\n  }, [rp.sendPort, 7]);\n  await Isolate.spawn((args) {\n    var port = args[0] as SendPort;\n    port.send('b');\n  }, [rp.sendPort]);\n  await Future.delayed(Duration(milliseconds: 100));\n  rp.close();\n}\n",
+         "a7\nb"),
+    ];
+    let dart = have("dart");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        let mine_lines: Vec<String> = mine.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+        let exp_lines: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+        assert_eq!(mine_lines, exp_lines, "damo {tag}: interpreter snapshot");
+        if dart {
+            let dir = tmpdir("dartprociso");
+            let df = format!("{dir}/a.dart");
+            std::fs::write(&df, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+            assert!(o.status.success(), "damo {tag}: dart run failed: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine_lines, theirs, "damo {tag}: our output != dart run");
+        }
+    }
+}

@@ -5057,3 +5057,72 @@ fn rewrite_print_to_printf(s: &str) -> String {
     out.push_str(rest);
     out
 }
+
+
+/// cimo C/C++ pointer/reference semantics and constexpr heap/array/pointer evaluation vs real
+/// `g++ -std=c++17`: local pointers (`int* p = &x`), dereference read/write (`*p`, `*p = v`),
+/// reference aliases (`int& r = x`), heap allocation (`new int(7)`, `new int[3]`), pointer
+/// arithmetic (`*(p + 2)`), array-to-pointer decay, struct pointer member access (`q->x`),
+/// reference/pointer parameters (`inc(int&)`, `setp(int*)`, `sum(int*, int)`), zero-initialized
+/// arrays with `sizeof(a)`, and compile-time evaluation of constexpr functions using local
+/// arrays, pointer writes and loops as template arguments / `static_assert` conditions. Output
+/// compared line-by-line with g++.
+#[test]
+fn cimo_cpp_pointers_and_constexpr_heap_vs_gpp() {
+    if !have("g++") { eprintln!("skip cimo pointers diff: no g++"); return; }
+    let Some(l) = load("cimo", "ci") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("ptr-deref-rw",
+         "int main() { int x = 5; int* p = &x; print(*p); *p = 9; print(x); return 0; }",
+         "int main() { int x = 5; int* p = &x; printf(\"%d\\n\", *p); *p = 9; printf(\"%d\\n\", x); return 0; }"),
+        ("new-scalar",
+         "int main() { int* p = new int(7); print(*p); *p = 11; print(*p); delete p; return 0; }",
+         "int main() { int* p = new int(7); printf(\"%d\\n\", *p); *p = 11; printf(\"%d\\n\", *p); delete p; return 0; }"),
+        ("ref-alias",
+         "int main() { int x = 5; int& r = x; r = 9; print(x); return 0; }",
+         "int main() { int x = 5; int& r = x; r = 9; printf(\"%d\\n\", x); return 0; }"),
+        ("new-array",
+         "int main() { int* p = new int[3]; p[1] = 5; print(p[1]); print(p[0]); delete[] p; return 0; }",
+         "int main() { int* p = new int[3]; p[1] = 5; printf(\"%d\\n\", p[1]); printf(\"%d\\n\", p[0]); delete[] p; return 0; }"),
+        ("ptr-arith-decay",
+         "int main() { int a[4] = {1,2,3,4}; int* p = a; print(*(p + 2)); *p = 9; print(a[0]); return 0; }",
+         "int main() { int a[4] = {1,2,3,4}; int* p = a; printf(\"%d\\n\", *(p + 2)); *p = 9; printf(\"%d\\n\", a[0]); return 0; }"),
+        ("struct-ptr",
+         "struct P { int x; int y; };\nint main() { P p; P* q = &p; q->x = 3; q->y = 4; print(p.x + p.y); return 0; }",
+         "struct P { int x; int y; };\nint main() { P p; P* q = &p; q->x = 3; q->y = 4; printf(\"%d\\n\", p.x + p.y); return 0; }"),
+        ("ref-params",
+         "void inc(int& x) { x = x + 1; }\nvoid swap(int& a, int& b) { int t = a; a = b; b = t; }\nint main() { int v = 5; inc(v); print(v); int x = 1; int y = 2; swap(x, y); print(x); print(y); return 0; }",
+         "void inc(int& x) { x = x + 1; }\nvoid swap(int& a, int& b) { int t = a; a = b; b = t; }\nint main() { int v = 5; inc(v); printf(\"%d\\n\", v); int x = 1; int y = 2; swap(x, y); printf(\"%d\\n\", x); printf(\"%d\\n\", y); return 0; }"),
+        ("ptr-params",
+         "void setp(int* p) { *p = 42; }\nint sum(int* a, int n) { int s = 0; for (int i = 0; i < n; i++) s += a[i]; return s; }\nint main() { int v = 5; setp(&v); print(v); int a[3] = {1,2,3}; print(sum(a, 3)); return 0; }",
+         "void setp(int* p) { *p = 42; }\nint sum(int* a, int n) { int s = 0; for (int i = 0; i < n; i++) s += a[i]; return s; }\nint main() { int v = 5; setp(&v); printf(\"%d\\n\", v); int a[3] = {1,2,3}; printf(\"%d\\n\", sum(a, 3)); return 0; }"),
+        ("zero-array-sizeof",
+         "int main() { int a[4]; print(sizeof(a)); print(a[0]); return 0; }",
+         "int main() { int a[4]; printf(\"%d\\n\", (int)sizeof(a)); printf(\"%d\\n\", a[0]); return 0; }"),
+        ("constexpr-array-loop",
+         "constexpr int sum4() { int a[4] = {1,2,3,4}; int s = 0; for (int i = 0; i < 4; i++) s += a[i]; return s; }\nstatic_assert(sum4() == 10, \"bad\");\nint main() { print(sum4()); return 0; }",
+         "constexpr int sum4() { int a[4] = {1,2,3,4}; int s = 0; for (int i = 0; i < 4; i++) s += a[i]; return s; }\nstatic_assert(sum4() == 10, \"bad\");\nint main() { printf(\"%d\\n\", sum4()); return 0; }"),
+        ("constexpr-pointer-write",
+         "constexpr int f() { int a[4] = {1,2,3,4}; int* p = a; *p = 9; p[1] = 8; return a[0] + a[1]; }\nint main() { print(f()); return 0; }",
+         "constexpr int f() { int a[4] = {1,2,3,4}; int* p = a; *p = 9; p[1] = 8; return a[0] + a[1]; }\nint main() { printf(\"%d\\n\", f()); return 0; }"),
+        ("constexpr-scalar-ptr",
+         "constexpr int f() { int x = 5; int* p = &x; *p = 9; return x; }\nint main() { print(f()); return 0; }",
+         "constexpr int f() { int x = 5; int* p = &x; *p = 9; return x; }\nint main() { printf(\"%d\\n\", f()); return 0; }"),
+        ("constexpr-template-arg",
+         "constexpr int tri(int n) { int s = 0; for (int i = 1; i <= n; i++) s += i; return s; }\ntemplate<int N> struct A { static const int value = N; };\nconstexpr int sq(int x) { return x * x; }\nint main() { print(A<tri(10)>::value); print(A<sq(4)>::value); return 0; }",
+         "constexpr int tri(int n) { int s = 0; for (int i = 1; i <= n; i++) s += i; return s; }\ntemplate<int N> struct A { static const int value = N; };\nconstexpr int sq(int x) { return x * x; }\nint main() { printf(\"%d\\n\", A<tri(10)>::value); printf(\"%d\\n\", A<sq(4)>::value); return 0; }"),
+    ];
+    for (tag, ours, real) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        let dir = tmpdir("cppptr");
+        let cf = format!("{dir}/a.cpp");
+        let binf = format!("{dir}/a.out");
+        std::fs::write(&cf, format!("#include <cstdio>\n{real}")).unwrap();
+        let c = std::process::Command::new("g++").args(["-std=c++17", &cf, "-o", &binf]).output().unwrap();
+        if !c.status.success() { eprintln!("skip cimo {tag}: g++ failed: {}", String::from_utf8_lossy(&c.stderr)); continue; }
+        let o = std::process::Command::new(&binf).output().unwrap();
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "cimo {tag}: our output != g++\nours: {ours}");
+    }
+}

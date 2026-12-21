@@ -4531,3 +4531,112 @@ class P {
         assert_eq!(jvm_out, theirs, "jamo proxy: JVM target output != javac+java");
     }
 }
+
+
+/// damo `dart:ffi` compound types (`Struct` / `Union`) vs real Dart 3.14 (`dart run`):
+/// `final class P extends Struct { @Int32() external int x; ... }` declarations with
+/// `@Int8/@Uint8/@Int16/@Int32/@Int64/@Float/@Double` fields, `sizeOf<T>()` (natural alignment
+/// and struct padding, union overlap), `malloc(sizeOf<T>()).cast<T>()`, `p.ref.field`
+/// read/write through real native memory, `.cast<Uint8>().asTypedList(n)` raw-byte dumps and
+/// typed-list writes — compared line-by-line with the reference Dart VM.
+#[test]
+fn damo_dart_ffi_struct_union_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let src = r#"import 'dart:ffi';
+
+final class Point extends Struct {
+  @Int32()
+  external int x;
+  @Int32()
+  external int y;
+}
+
+final class Mixed extends Struct {
+  @Int8() external int b;
+  @Int16() external int s;
+  @Int32() external int i;
+  @Uint8() external int u;
+  @Int64() external int big;
+  @Float() external double f;
+  @Double() external double d;
+}
+
+final class Pad extends Struct {
+  @Int8() external int a;
+  @Int32() external int x;
+  @Int8() external int c;
+}
+
+final class U extends Union {
+  @Int32() external int x;
+  @Int32() external int y;
+}
+
+typedef MallocNative = Pointer<Void> Function(Size);
+typedef MallocDart = Pointer<Void> Function(int);
+typedef FreeNative = Void Function(Pointer<Void>);
+typedef FreeDart = void Function(Pointer<Void>);
+
+void main() {
+  final lib = DynamicLibrary.open('libc.so.6');
+  final malloc = lib.lookupFunction<MallocNative, MallocDart>('malloc');
+  final free = lib.lookupFunction<FreeNative, FreeDart>('free');
+  print(sizeOf<Point>());
+  print(sizeOf<Mixed>());
+  print(sizeOf<Pad>());
+  print(sizeOf<U>());
+  final p = malloc(sizeOf<Point>()).cast<Point>();
+  final pz = p.cast<Uint8>();
+  for (int i = 0; i < sizeOf<Point>(); i++) { pz[i] = 0; }
+  pz[0] = 200;
+  print(p.ref.x);
+  p.ref.x = 3;
+  p.ref.y = 7;
+  print(p.ref.x);
+  print(p.ref.y);
+  print(pz.asTypedList(sizeOf<Point>()));
+  final m = malloc(sizeOf<Mixed>()).cast<Mixed>();
+  final mz = m.cast<Uint8>();
+  for (int i = 0; i < sizeOf<Mixed>(); i++) { mz[i] = 0; }
+  m.ref.b = -2;
+  m.ref.s = -300;
+  m.ref.i = 123456789;
+  m.ref.u = 250;
+  m.ref.big = -1234567890123;
+  m.ref.f = 1.5;
+  m.ref.d = -2.25;
+  print(m.ref.b);
+  print(m.ref.s);
+  print(m.ref.i);
+  print(m.ref.u);
+  print(m.ref.big);
+  print(m.ref.f);
+  print(m.ref.d);
+  print(mz.asTypedList(sizeOf<Mixed>()));
+  final u = malloc(sizeOf<U>()).cast<U>();
+  u.ref.x = 111;
+  u.ref.y = 222;
+  print(u.ref.x);
+  print(u.ref.y);
+  free(p.cast<Void>());
+  free(m.cast<Void>());
+  free(u.cast<Void>());
+  print('done');
+}
+"#;
+    let expect = "8\n40\n12\n4\n200\n3\n7\n[3, 0, 0, 0, 7, 0, 0, 0]\n-2\n-300\n123456789\n250\n-1234567890123\n1.5\n-2.25\n[254, 0, 212, 254, 21, 205, 91, 7, 250, 0, 0, 0, 0, 0, 0, 0, 53, 251, 4, 142, 224, 254, 255, 255, 0, 0, 192, 63, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 192]\n222\n222\ndone";
+    let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo ffi struct: lower: {e}"));
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo ffi struct: interp: {e}"));
+    let mine_lines: Vec<String> = mine.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+    let exp_lines: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+    assert_eq!(mine_lines, exp_lines, "damo ffi struct: interpreter snapshot");
+    if have("dart") {
+        let dir = tmpdir("dartffistruct");
+        let df = format!("{dir}/a.dart");
+        std::fs::write(&df, src).unwrap();
+        let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+        assert!(o.status.success(), "damo ffi struct: dart run failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine_lines, theirs, "damo ffi struct: our output != dart run");
+    }
+}

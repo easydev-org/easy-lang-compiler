@@ -2726,6 +2726,14 @@ pub enum B {
     IoBigIntCmp,
     /// `(a) -> int` — unary: 0 neg, 1 abs, 2 toInt, 3 sign, 4 isEven, 5 bitLength, 6 hashCode.
     IoBigIntUnary,
+    /// `(ptr, off, width) -> int` — little-endian signed/unsigned integer read (width 1/2/4/8).
+    IoMemReadN,
+    /// `(ptr, off, val, width) -> 0` — little-endian integer write (width 1/2/4/8).
+    IoMemWriteN,
+    /// `(ptr, off, width) -> float` — IEEE-754 float read (width 4/8).
+    IoMemReadF,
+    /// `(ptr, off, val, width) -> 0` — IEEE-754 float write (width 4/8).
+    IoMemWriteF,
 }
 
 pub const CORE_STDLIB: &str = r#"

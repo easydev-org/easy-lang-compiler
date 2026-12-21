@@ -261,6 +261,47 @@ mod ffi_impl {
         if p == 0 { return; }
         unsafe { *((p + off) as *mut u8) = b; }
     }
+    pub fn mem_read_n(p: usize, off: usize, width: usize) -> i64 {
+        if p == 0 { return 0; }
+        let w = width.clamp(1, 8);
+        let mut acc: u64 = 0;
+        for i in 0..w {
+            acc |= (mem_read(p, off + i) as u64) << (8 * i);
+        }
+        if w < 8 && (acc >> (8 * w - 1)) & 1 == 1 {
+            // sign-extend
+            let sign = !0u64 << (8 * w);
+            (acc | sign) as i64
+        } else {
+            acc as i64
+        }
+    }
+    pub fn mem_write_n(p: usize, off: usize, val: i64, width: usize) {
+        if p == 0 { return; }
+        let w = width.clamp(1, 8);
+        let u = val as u64;
+        for i in 0..w {
+            mem_write(p, off + i, ((u >> (8 * i)) & 0xff) as u8);
+        }
+    }
+    pub fn mem_read_f(p: usize, off: usize, width: usize) -> f64 {
+        if p == 0 { return 0.0; }
+        let mut bytes = [0u8; 8];
+        let w = if width == 4 { 4 } else { 8 };
+        for i in 0..w { bytes[i] = mem_read(p, off + i); }
+        if w == 4 { f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f64 }
+        else { f64::from_le_bytes(bytes) }
+    }
+    pub fn mem_write_f(p: usize, off: usize, val: f64, width: usize) {
+        if p == 0 { return; }
+        if width == 4 {
+            let bytes = (val as f32).to_le_bytes();
+            for i in 0..4 { mem_write(p, off + i, bytes[i]); }
+        } else {
+            let bytes = val.to_le_bytes();
+            for i in 0..8 { mem_write(p, off + i, bytes[i]); }
+        }
+    }
     pub fn call_void_1(addr: usize, a: i64) {
         if addr == 0 { return; }
         let f: extern "C" fn(i64) = unsafe { core::mem::transmute(addr) };
@@ -293,6 +334,10 @@ mod ffi_impl {
     pub fn mem_free(_p: usize) {}
     pub fn mem_read(_p: usize, _off: usize) -> u8 { 0 }
     pub fn mem_write(_p: usize, _off: usize, _b: u8) {}
+    pub fn mem_read_n(_p: usize, _off: usize, _w: usize) -> i64 { 0 }
+    pub fn mem_write_n(_p: usize, _off: usize, _v: i64, _w: usize) {}
+    pub fn mem_read_f(_p: usize, _off: usize, _w: usize) -> f64 { 0.0 }
+    pub fn mem_write_f(_p: usize, _off: usize, _v: f64, _w: usize) {}
     pub fn call_void_1(_addr: usize, _a: i64) {}
     pub fn call_ptr_1(_addr: usize, _a: i64) -> i64 { 0 }
 }

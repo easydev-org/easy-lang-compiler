@@ -2030,12 +2030,29 @@ impl Interp {
             }
             if short_owner == "OptionalInt" || short_owner == "Optional" || short_owner == "OptionalLong" {
                 let recv = vals.first().cloned().unwrap_or(SVal::Unit);
-                let is_jdk_opt = Self::host_idx(&recv).map(|idx| matches!(self.host_objs.get(idx), Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)))).unwrap_or(false);
-                if is_jdk_opt && matches!(m.as_str(), "getAsInt" | "getAsLong" | "get" | "orElse") {
-                    let items = self.host_list_items(&recv);
-                    return Ok(items.first().cloned().unwrap_or_else(|| vals.get(1).cloned().unwrap_or(SVal::Int(0))));
+                match self.host_objs.get(Self::host_idx(&recv).unwrap_or(usize::MAX)).cloned() {
+                    Some(HostObj::JdkOptional(opt)) => {
+                        return Ok(match m.as_str() {
+                            "get" | "orElseGet" => opt.clone().unwrap_or(SVal::Unit),
+                            "orElse" => opt.clone().unwrap_or_else(|| vals.get(1).cloned().unwrap_or(SVal::Unit)),
+                            "isPresent" => SVal::Bool(opt.is_some()),
+                            "isEmpty" => SVal::Bool(opt.is_none()),
+                            "toString" => SVal::Str(match &opt { Some(x) => alloc::format!("Optional[{}]", self.val_to_string(x)), None => String::from("Optional.empty") }),
+                            _ => SVal::Unit,
+                        });
+                    }
+                    Some(HostObj::JdkOptionalInt(opt)) => {
+                        return Ok(match m.as_str() {
+                            "getAsInt" | "getAsLong" => opt.clone().unwrap_or(SVal::Int(0)),
+                            "orElse" => opt.clone().unwrap_or_else(|| vals.get(1).cloned().unwrap_or(SVal::Int(0))),
+                            "isPresent" => SVal::Bool(opt.is_some()),
+                            "isEmpty" => SVal::Bool(opt.is_none()),
+                            "toString" => SVal::Str(match &opt { Some(x) => alloc::format!("OptionalInt[{}]", self.val_to_string(x)), None => String::from("OptionalInt.empty") }),
+                            _ => SVal::Unit,
+                        });
+                    }
+                    _ => {}
                 }
-                if is_jdk_opt && m == "isPresent" { return Ok(SVal::Bool(!self.host_list_items(&recv).is_empty())); }
             }
             if matches!(short_owner.as_str(), "CopyOnWriteArrayList" | "CopyOnWriteArraySet" | "ConcurrentLinkedQueue" | "LinkedBlockingQueue" | "ArrayBlockingQueue" | "ConcurrentLinkedDeque") {
                 let recv = vals.first().cloned().unwrap_or(SVal::Unit);
@@ -3791,7 +3808,7 @@ impl Interp {
                         || name.contains("/Object/toString") || name.contains("/Object/equals")
                         || name.contains("/List/") || name.contains("/Set/") || name.contains("/Collection/")
                         || name.contains("/ArrayList/") || name.contains("/HashSet/") || name.contains("/LinkedList/")
-                        || name.contains("/String/valueOf") || name.contains("/String/format");
+                        || name.contains("/String/valueOf") || name.contains("/String/format") || name.contains("java/util/Optional") || name.contains("java/util/OptionalInt");
                     let out = if is_stream {
                         let prev = self.cur_prog;
                         self.cur_prog = Some(prog as *const Program);

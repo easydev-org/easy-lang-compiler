@@ -5126,3 +5126,159 @@ fn cimo_cpp_pointers_and_constexpr_heap_vs_gpp() {
         assert_eq!(mine, theirs, "cimo {tag}: our output != g++\nours: {ours}");
     }
 }
+
+
+/// Locate a local SQLite JDBC driver jar for the jamo JDBC reference run (downloaded ahead of
+/// time into `~/.cache/easy-jdbc/`; the test skips the reference comparison when absent).
+fn find_sqlite_jdbc_jar() -> Option<String> {
+    if let Ok(p) = std::env::var("EASY_SQLITE_JDBC_JAR") {
+        if std::path::Path::new(&p).exists() { return Some(p); }
+    }
+    for d in ["/root/.cache/easy-jdbc", "/tmp"] {
+        if let Ok(rd) = std::fs::read_dir(d) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if name.contains("sqlite-jdbc") && name.ends_with(".jar") && !name.contains("sources") {
+                    return Some(e.path().to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// jamo `java.sql` JDBC vs real `javac` + `java` with the xerial sqlite-jdbc driver: real
+/// `DriverManager.getConnection("jdbc:sqlite:...")` (in-memory and file-backed), `Statement`
+/// `executeUpdate`/`executeQuery`/`execute`, `PreparedStatement` with bound `setInt`/`setString`/
+/// `setDouble`/`setBoolean` parameters, `ResultSet` cursor (`next`, `getInt`/`getLong`/`getDouble`/
+/// `getString`/`getObject`, by index and by column label, `wasNull`, `getRow`, `findColumn`),
+/// `ResultSetMetaData` (`getColumnCount`, `getColumnLabel`), `close`/`isClosed`, and a
+/// file-backed database read back through a second connection. The interpreter runs the real host
+/// SQLite engine (libsqlite3 via dlopen); the JVM target emits real `java.sql.*` JDBC calls and is
+/// run with the driver jar on the classpath; all three outputs must agree line-by-line.
+#[test]
+fn jamo_jdbc_sqlite_vs_javac() {
+    if !have("javac") || !have("java") || !have("jasmin") { eprintln!("skip jamo jdbc diff: missing JDK toolchain"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let jar = find_sqlite_jdbc_jar();
+    if jar.is_none() { eprintln!("skip jamo jdbc diff: sqlite-jdbc jar not found"); return; }
+    let jar = jar.unwrap();
+    let dir = tmpdir("jamo_jdbc");
+    let cases: &[(&str, String, &str)] = &[
+        ("jdbc-memory",
+         String::from(r#"import java.sql.*;
+class P {
+  static void main(String[] a) throws Exception {
+    Class.forName("org.sqlite.JDBC");
+    Connection conn = DriverManager.getConnection("jdbc:sqlite::memory:");
+    Statement st = conn.createStatement();
+    st.executeUpdate("CREATE TABLE t (id INTEGER, name TEXT, score REAL, active INTEGER)");
+    System.out.println(st.executeUpdate("INSERT INTO t VALUES (1, 'bob', 9.5, 1)"));
+    System.out.println(st.executeUpdate("INSERT INTO t VALUES (2, 'ann', 7.25, 0)"));
+    ResultSet rs = st.executeQuery("SELECT id, name FROM t ORDER BY id");
+    while (rs.next()) { System.out.println(rs.getInt("id")); System.out.println(rs.getString("name")); }
+    PreparedStatement ps = conn.prepareStatement("INSERT INTO t VALUES (?, ?, ?, ?)");
+    ps.setInt(1, 3); ps.setString(2, "cat"); ps.setDouble(3, 8.5); ps.setBoolean(4, true);
+    System.out.println(ps.executeUpdate());
+    ResultSet rs2 = st.executeQuery("SELECT COUNT(*) AS n, SUM(id) AS s, AVG(score) AS a FROM t");
+    rs2.next();
+    System.out.println(rs2.getInt(1));
+    System.out.println(rs2.getLong("s"));
+    System.out.println(rs2.getDouble("a"));
+    ResultSet rs3 = st.executeQuery("SELECT id, name, score, active FROM t WHERE name = 'cat'");
+    rs3.next();
+    System.out.println(rs3.getString("name") + ":" + rs3.getInt("id") + ":" + rs3.getDouble(3) + ":" + rs3.getBoolean("active"));
+    System.out.println(rs3.findColumn("score"));
+    System.out.println(rs3.getRow());
+    System.out.println(rs3.next());
+    ResultSetMetaData md = rs3.getMetaData();
+    System.out.println(md.getColumnCount());
+    System.out.println(md.getColumnLabel(1));
+    System.out.println(md.getColumnLabel(2));
+    Statement st2 = conn.createStatement();
+    System.out.println(st2.execute("UPDATE t SET name = 'bob2' WHERE id = 1"));
+    System.out.println(st2.execute("SELECT * FROM t"));
+    System.out.println(st2.executeUpdate("DELETE FROM t WHERE id = 2"));
+    System.out.println(st2.getUpdateCount());
+    st2.close();
+    rs.close(); rs2.close(); rs3.close(); ps.close(); st.close();
+    System.out.println(conn.isClosed());
+    conn.close();
+    System.out.println(conn.isClosed());
+  }
+}"#),
+         "1\n1\n1\nbob\n2\nann\n1\n3\n6\n8.416666666666666\ncat:3:8.5:true\n3\n1\nfalse\n4\nid\nname\nfalse\ntrue\n1\n-1\nfalse\ntrue"),
+        ("jdbc-file-persistence",
+         format!(r#"import java.sql.*;
+class P {{
+  static void main(String[] a) throws Exception {{
+    Connection c1 = DriverManager.getConnection("jdbc:sqlite:__DBFILE__");
+    Statement s1 = c1.createStatement();
+    s1.executeUpdate("CREATE TABLE kv (k TEXT PRIMARY KEY, v INTEGER)");
+    PreparedStatement p1 = c1.prepareStatement("INSERT INTO kv VALUES (?, ?)");
+    p1.setString(1, "a"); p1.setInt(2, 10); p1.executeUpdate();
+    p1.setString(1, "b"); p1.setInt(2, 20); p1.executeUpdate();
+    s1.close(); c1.close();
+    Connection c2 = DriverManager.getConnection("jdbc:sqlite:__DBFILE__");
+    Statement s2 = c2.createStatement();
+    ResultSet rs = s2.executeQuery("SELECT k, v FROM kv ORDER BY k");
+    while (rs.next()) {{ System.out.println(rs.getString("k") + "=" + rs.getInt("v")); }}
+    PreparedStatement p2 = c2.prepareStatement("UPDATE kv SET v = ? WHERE k = ?");
+    p2.setInt(1, 99); p2.setString(2, "a"); p2.executeUpdate();
+    ResultSet rs2 = s2.executeQuery("SELECT SUM(v) FROM kv");
+    rs2.next(); System.out.println(rs2.getInt(1));
+    rs.close(); rs2.close(); s2.close(); c2.close();
+  }}
+}}"#),
+         "a=10\nb=20\n119"),
+    ];
+    for (tag, ours_t, expect) in cases {
+        let mk = |suffix: &str| -> String {
+            let db = format!("{dir}/{tag}_{suffix}.db");
+            let _ = std::fs::remove_file(&db);
+            ours_t.replace("__DBFILE__", &db)
+        };
+        let ours = &mk("interp");
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let interp_lines: Vec<String> = interp.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+        let exp_lines: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+        assert_eq!(interp_lines, exp_lines, "jamo {tag}: interpreter snapshot");
+        // Reference: javac + java with the sqlite-jdbc driver jar.
+        let jdir = format!("{dir}/{tag}_ref");
+        std::fs::create_dir_all(&jdir).unwrap();
+        let jf = format!("{jdir}/P.java");
+        let ours_ref = mk("ref");
+        std::fs::write(&jf, &ours_ref).unwrap();
+        let c = std::process::Command::new("javac").args(["-cp", &jar, "-d", &jdir, &jf]).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let cp = format!("{jdir}:{jar}");
+        let o = std::process::Command::new("java").args(["--enable-native-access=ALL-UNNAMED", "-cp", &cp, "P"]).output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(interp_lines, theirs, "jamo {tag}: interpreter output != javac+java (sqlite-jdbc)");
+        // JVM target: jasmin + java with the driver jar; emitted bytecode must reference java/sql.
+        let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm)
+            .unwrap_or_else(|e| panic!("jamo {tag}: jvm compile: {e}"));
+        let raw: &[u8] = asm.as_ref();
+        let asm_s = String::from_utf8_lossy(raw).to_string();
+        let vdir = format!("{dir}/{tag}_jvm");
+        std::fs::create_dir_all(&vdir).unwrap();
+        let ours_jvm = mk("jvm");
+        let p_jvm = l.lower_ssa(&ours_jvm).unwrap_or_else(|e| panic!("jamo {tag}: lower jvm: {e}"));
+        let asm_jvm = easy_lang_backends::compile_to(&p_jvm, easy_lang_backend_core::Output::Jvm)
+            .unwrap_or_else(|e| panic!("jamo {tag}: jvm compile: {e}"));
+        let raw_jvm: &[u8] = asm_jvm.as_ref();
+        std::fs::write(format!("{vdir}/EasyProgram.j"), raw_jvm).unwrap();
+        let jc = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&vdir).output().unwrap();
+        assert!(jc.status.success(), "jamo {tag}: jasmin failed: {}", String::from_utf8_lossy(&jc.stderr));
+        let vcp = format!("{vdir}:{jar}");
+        let jo = std::process::Command::new("java").args(["--enable-native-access=ALL-UNNAMED", "-cp", &vcp, "EasyProgram"]).output().unwrap();
+        assert!(jo.status.success(), "jamo {tag}: java EasyProgram failed: {}", String::from_utf8_lossy(&jo.stderr));
+        let jvm_out = norm(&String::from_utf8_lossy(&jo.stdout));
+        assert_eq!(jvm_out, theirs, "jamo {tag}: JVM target output != javac+java");
+        for r in ["java/sql/DriverManager/getConnection", "java/sql/Connection/createStatement", "java/sql/Connection/prepareStatement", "java/sql/Statement/executeQuery", "java/sql/Statement/executeUpdate", "java/sql/PreparedStatement/setString", "java/sql/ResultSet/getString", "java/sql/ResultSet/getInt"] {
+            assert!(asm_s.contains(r), "jamo {tag}: emitted bytecode lacks real JDBC reference `{r}`");
+        }
+    }
+}

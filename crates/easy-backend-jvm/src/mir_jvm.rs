@@ -3038,20 +3038,42 @@ fn lower_rt(
             Ok(())
         }
         Rt::ValToStr => {
-            // If the operand already is a string handle (< 1024) pass it through; otherwise
-            // String.valueOf(long) -> strtab handle.
+            // Dynamic word -> string handle: string handles pass through; a float-typed word
+            // formats as a Java double, an i8 (bool) word as `true`/`false`, otherwise as a long.
             let s_lbl = fresh(); let done = fresh();
-            load_as_long(code, args[0], rty, sl);
-            code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__isstr"), String::from("(J)I")));
-            code.push(JOp::IfNe(s_lbl.clone()));
-            load_as_long(code, args[0], rty, sl);
-            code.push(JOp::InvokeStatic(String::from("java/lang/String"), String::from("valueOf"), String::from("(J)Ljava/lang/String;")));
-            code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__hoststr_new"), String::from("(Ljava/lang/String;)J")));
-            code.push(JOp::Store(tmp_long));
-            code.push(JOp::Goto(done.clone()));
-            code.push(JOp::Label(s_lbl));
-            load_as_long(code, args[0], rty, sl); code.push(JOp::Store(tmp_long));
-            code.push(JOp::Label(done));
+            match rty[args[0] as usize] {
+                MTy::F64 | MTy::F32 => {
+                    code.push(JOp::DLoad(sl(args[0])));
+                    code.push(JOp::InvokeStatic(String::from("java/lang/String"), String::from("valueOf"), String::from("(D)Ljava/lang/String;")));
+                    code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__hoststr_new"), String::from("(Ljava/lang/String;)J")));
+                    code.push(JOp::Store(tmp_long));
+                }
+                MTy::I8 => {
+                    let t_lbl = fresh();
+                    code.push(JOp::ILoad(sl(args[0])));
+                    code.push(JOp::IfNe(t_lbl.clone()));
+                    code.push(JOp::ConstStr(String::from("false")));
+                    code.push(JOp::Goto(format!("{}_b", t_lbl)));
+                    code.push(JOp::Label(t_lbl.clone()));
+                    code.push(JOp::ConstStr(String::from("true")));
+                    code.push(JOp::Label(format!("{}_b", t_lbl)));
+                    code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__hoststr_new"), String::from("(Ljava/lang/String;)J")));
+                    code.push(JOp::Store(tmp_long));
+                }
+                _ => {
+                    load_as_long(code, args[0], rty, sl);
+                    code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__isstr"), String::from("(J)I")));
+                    code.push(JOp::IfNe(s_lbl.clone()));
+                    load_as_long(code, args[0], rty, sl);
+                    code.push(JOp::InvokeStatic(String::from("java/lang/String"), String::from("valueOf"), String::from("(J)Ljava/lang/String;")));
+                    code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__hoststr_new"), String::from("(Ljava/lang/String;)J")));
+                    code.push(JOp::Store(tmp_long));
+                    code.push(JOp::Goto(done.clone()));
+                    code.push(JOp::Label(s_lbl));
+                    load_as_long(code, args[0], rty, sl); code.push(JOp::Store(tmp_long));
+                    code.push(JOp::Label(done));
+                }
+            }
             code.push(JOp::Load(tmp_long));
             if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
             Ok(())

@@ -854,7 +854,12 @@ fn lower_inst(
                 // Word ABI with descriptor-driven argument/return types: the symbol carries either a
                 // bare name (legacy word ABI: all params/results I64) or `...(<desc>)<ret>`, where
                 // `D` params/results travel as F64 and `J`/`I`/`Z`/`C`/refs as I64 words.
-                let (arg_tys, ret_ty_opt) = foreign_desc_types(name);
+                let (mut arg_tys, ret_ty_opt) = foreign_desc_types(name);
+                // Hosted object/interface method calls carry the receiver as an extra leading
+                // argument that is not part of the JVM descriptor.
+                if name.contains("/obj-method/") || name.contains("/iface-method/") {
+                    arg_tys.insert(0, MTy::I64);
+                }
                 let av: Vec<VReg> = args.iter().enumerate().map(|(k, &a)| {
                     let want = arg_tys.get(k).copied().unwrap_or(MTy::I64);
                     coerce(func, out, a as VReg, want)

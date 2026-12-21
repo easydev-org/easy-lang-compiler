@@ -242,6 +242,10 @@ name = "easy-lang-jvm-ir"
 version = "0.1.0"
 
 [[package]]
+name = "easy-lang-jvm-sig"
+version = "0.1.0"
+
+[[package]]
 name = "easy-lang-mir"
 version = "0.1.0"
 dependencies = [

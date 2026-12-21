@@ -1,0 +1,8 @@
+[package]
+name = "easy-lang-jvm-sig"
+version = "0.1.0"
+edition = "2021"
+description = "JVM class-file generic Signature (JVMS 4.7.9.1) extractor for frontend type inference"
+license = "MIT"
+
+[dependencies]

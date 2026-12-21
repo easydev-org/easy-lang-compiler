@@ -157,6 +157,19 @@ impl WasmPlugin {
             .map_err(|_| WasmError("plugin output is not valid UTF-8".into()))
     }
 
+    /// Run the optional semantic-analysis export `easy_analyze(src)` (returns a JSON document
+    /// describing inferred types for declarations, locals and lambdas). `None` when the plugin
+    /// does not export it.
+    pub fn analyze(&self, src: &str) -> Result<Option<String>, WasmError> {
+        if !self.exports.iter().any(|n| n == "easy_analyze") { return Ok(None); }
+        let (r, bytes) = crate::wasm_engine::run_lower(self.bytes.as_slice(), src.as_bytes(), OUT_BASE, "easy_analyze")?;
+        if r < 0 { return Err(WasmError(alloc::format!("plugin `{}` rejected the program", self.name))); }
+        let len = r as usize;
+        if bytes.len() < len { return Err(WasmError("plugin wrote past its output buffer".into())); }
+        core::str::from_utf8(&bytes[..len]).map(|s| alloc::string::String::from(s)).map(Some)
+            .map_err(|_| WasmError("plugin analysis output is not valid UTF-8".into()))
+    }
+
     /// Try the plugin's `easy_lower_program` (serialized `ssa::Program`). Returns `None` when the
     /// plugin does not export it or returns 0 (meaning "use IR text instead").
     pub fn lower_program(&self, src: &str) -> Result<Option<crate::ssa::Program>, WasmError> {
@@ -209,6 +222,9 @@ impl crate::plugin::Language for WasmLangPlugin {
         // Wasm plugins produce the canonical SSA Program (via `lower`, which prefers the
         // serialized-Program export). `--plugin-run` and the registry use this path.
         self.lower(src)
+    }
+    fn analyze(&self, src: &str) -> Result<Option<alloc::string::String>, crate::plugin::LangError> {
+        self.wasm.analyze(src).map_err(|e| crate::plugin::LangError::new(crate::plugin::Phase::TypeCheck, alloc::format!("{}", e)))
     }
 }
 

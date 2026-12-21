@@ -4180,3 +4180,52 @@ fn jamo_jdk_locale_format_vs_javac() {
         assert!(combined.contains(expect_ref), "jamo locale: emitted bytecode lacks real JDK reference `{expect_ref}`");
     }
 }
+
+
+/// Frontend semantic type inference for jamo `java.util.stream` pipelines (LSP-facing):
+/// parses Jamo source, analyses it with the JDK generic signature table extracted from real
+/// `java.base` class files (`Signature` attribute, see `easy-lang-jvm-sig`), and verifies the
+/// inferred types of locals and lambda parameters against what real `javac` resolves: an
+/// explicit `List<String>` declaration is canonicalised to `java.util.List<java.lang.String>`
+/// so the whole pipeline is checked by javac and then erased — the presence of this compiled
+/// class is used as the reference for the expressions being well-typed.
+#[test]
+fn jamo_stream_semantic_type_inference_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo semantic diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let src = r#"import java.util.*;
+import java.util.stream.*;
+class Person { String name; int age; String name() { return name; } }
+class P { static void main() {
+  List<Person> ps = new ArrayList<>();
+  List<String> names = ps.stream().filter(p -> p.age > 18).map(p -> p.name()).collect(Collectors.toList());
+  Map<Integer,List<String>> g = ps.stream().collect(Collectors.groupingBy(p -> p.age, Collectors.mapping(p -> p.name(), Collectors.toList())));
+  var upper = ps.stream().map(p -> p.name().toUpperCase()).collect(Collectors.toList());
+  long cnt = ps.stream().filter(p -> p.age > 18).count();
+  int total = ps.stream().mapToInt(p -> p.age).sum();
+  Optional<String> first = ps.stream().map(p -> p.name()).findFirst();
+} }"#;
+    // 1) real javac compiles the source as the semantic reference (streams/lambdas well-typed).
+    let real = src.replacen("class P { static void main() {", "class P { public static void main(String[] a) throws Exception {", 1);
+    let dir = tmpdir("jamo_sem");
+    let jf = format!("{dir}/P.java");
+    std::fs::write(&jf, &real).unwrap();
+    let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+    assert!(c.status.success(), "jamo semantic reference javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+
+    // 2) our frontend's semantic analysis (embedded JDK signature table from class files).
+    let json = l.analyze(src).unwrap_or_else(|e| panic!("analyze: {e}")).unwrap_or_else(|| panic!("jamo analyze export missing"));
+    for expect in [
+        "\"name\":\"names\",\"type\":\"java.util.List<java.lang.String>\"",
+        "\"name\":\"g\",\"type\":\"java.util.Map<java.lang.Integer, java.util.List<java.lang.String>>\"",
+        "\"name\":\"upper\",\"type\":\"java.util.List<java.lang.String>\"",
+        "\"name\":\"cnt\",\"type\":\"long\"",
+        "\"name\":\"total\",\"type\":\"int\"",
+        "\"name\":\"first\",\"type\":\"java.util.Optional<java.lang.String>\"",
+        "{\"name\":\"p\",\"type\":\"Person\"}",
+    ] {
+        assert!(json.contains(expect), "jamo semantic analysis missing `{expect}`; json: {json}");
+    }
+    // no unresolved inference variables leaked into the report
+    assert!(!json.contains("$R#") && !json.contains("?"), "jamo semantic analysis leaked unresolved types: {json}");
+}

@@ -107,6 +107,10 @@ pub trait Language {
         Err(LangError::new(Phase::Lower, "this language is not yet on the SSA IR"))
     }
 
+    /// Optional semantic analysis for LSP/IDE integrations: a JSON document with inferred types
+    /// of declarations/locals/lambdas. Default: not provided.
+    fn analyze(&self, _src: &str) -> Result<Option<alloc::string::String>, LangError> { Ok(None) }
+
     /// Run on the language's typed evaluator (used by the dedicated CLI/tests). Returns
     /// the program's printed output. Default: not supported on the shared-IR path.
     fn run_typed(&self, _src: &str) -> Result<Vec<String>, LangError> {

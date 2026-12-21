@@ -2433,7 +2433,8 @@ fn lower_builtin(
         | B::IoProcessRunSync | B::IoEnvMap | B::IoHttpBind | B::IoHttpAccept | B::IoHttpRequest
         | B::IoHttpClose | B::IoHttpClientClose | B::IoHttpConnWrite | B::IoHttpConnStatus | B::IoHttpConnClose | B::IoHttpNoop | B::IoHttpListen
         | B::IoServerSocketBind | B::IoServerSocketListen | B::IoServerSocketClose
-        | B::IoSocketConnect | B::IoSocketListen | B::IoSocketWrite | B::IoSocketClose => {
+        | B::IoSocketConnect | B::IoSocketListen | B::IoSocketWrite | B::IoSocketClose
+        | B::IoDlOpen | B::IoDlLookup | B::IoFfiCallI32 | B::IoFfiCallI32x2 | B::IoFfiCallI64 | B::IoFfiCallI64x2 | B::IoFfiCallF64 | B::IoFfiCallF64x2 => {
             // These dart: library helpers are only modeled in the reference interpreter; other
             // backends fall back on the runtime's "not implemented" error.
             return Err(format!("mir: builtin {:?} not yet lowered", b));

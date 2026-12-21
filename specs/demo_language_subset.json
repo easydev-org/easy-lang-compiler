@@ -558,7 +558,8 @@
         "dart:io process and environment coverage: `Process.runSync(exe, args)` (real host subprocess execution: exit code, stdout, stderr, argument list, environment inheritance) and `Platform.environment` (real host environment snapshot map: membership, indexing, missing-key null, length, equality with per-key accessor), verified line-by-line against real `dart run`",
         "`RegExp(..., unicode: true)` Unicode property escapes: general categories (`\\p{L}`/`\\p{Lu}`/`\\p{Ll}`/`\\p{Nd}`), scripts (`\\p{Script=Greek}` and other common scripts), binary properties (`\\p{Alphabetic}`/`\\p{White_Space}`/`\\p{Emoji}`/`\\p{Any}`), negated `\\P{...}`, property escapes inside character classes, and `unicode: false` fallback — verified line-by-line against real `dart run`",
         "`dart:io` HTTP client/server coverage: loopback `HttpServer.bind(InternetAddress.loopbackIPv4, 0)` with `server.listen((req) async { ... })` (`req.uri.path` / `queryParameters`, `req.response.write` / `statusCode` / `await close()`), and a real `HttpClient()` performing `getUrl(Uri.parse(...))` over a loopback TCP connection (`await req.close()`, `resp.statusCode`, `await resp.transform(utf8.decoder).join()`) — real host sockets in the interpreter, verified line-by-line against `dart run`",
-        "`dart:io` raw TCP sockets: `ServerSocket.bind(InternetAddress.loopbackIPv4, 0)` + `listen((sock) { sock.listen((data) { ... }); sock.write(...); sock.close(); })`, `Socket.connect(host, port)` with `listen`/`write`/`close`, and `Future.delayed` for event-loop draining — real loopback TCP sockets in the interpreter, verified line-by-line against `dart run`"
+        "`dart:io` raw TCP sockets: `ServerSocket.bind(InternetAddress.loopbackIPv4, 0)` + `listen((sock) { sock.listen((data) { ... }); sock.write(...); sock.close(); })`, `Socket.connect(host, port)` with `listen`/`write`/`close`, and `Future.delayed` for event-loop draining — real loopback TCP sockets in the interpreter, verified line-by-line against `dart run`",
+        "`dart:ffi` dynamic library coverage: `typedef Native/Dart` signatures, `DynamicLibrary.open('libc.so.6'/'libm.so.6')`, `lookupFunction` for `Int32 Function(Int32)`, `Int64 Function(Int64)` and `Double Function(Double, Double)` (real host `dlopen`/`dlsym` and native calls in the interpreter), verified line-by-line against `dart run`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -576,10 +577,11 @@
         "tests/demo_syntax_diff.rs::damo_dart_io_process_environment_vs_dart",
         "tests/demo_syntax_diff.rs::damo_regexp_unicode_properties_vs_dart",
         "tests/demo_syntax_diff.rs::damo_dart_io_http_server_client_vs_dart",
-        "tests/demo_syntax_diff.rs::damo_dart_io_raw_socket_server_vs_dart"
+        "tests/demo_syntax_diff.rs::damo_dart_io_raw_socket_server_vs_dart",
+        "tests/demo_syntax_diff.rs::damo_dart_ffi_dynamic_library_vs_dart"
       ],
       "out_of_scope": [
-        "full dart: libraries beyond the documented subset (e.g. isolates, HTTPS/TLS, `dart:ffi`, asynchronous `Process.start`/process stdin streams, arbitrary precision/`BigInt` JSON numbers)"
+        "full dart: libraries beyond the documented subset (e.g. isolates, HTTPS/TLS, arbitrary `Pointer`/struct memory access in `dart:ffi`, asynchronous `Process.start`/process stdin streams, arbitrary precision/`BigInt` JSON numbers)"
       ]
     }
   }

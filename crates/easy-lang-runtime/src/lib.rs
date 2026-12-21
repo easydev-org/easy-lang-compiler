@@ -320,6 +320,7 @@ pub struct Interp {
     http_streams: Vec<Option<crate::httplib::Stream>>,
     http_handler_for_sid: BTreeMap<i64, SVal>,
     http_sock_objs: BTreeMap<i64, SVal>,
+    ffi_libs: Vec<crate::httplib::Lib>,
 }
 
 /// Hosted-object state for `ext/jvm/...` foreign calls in the reference interpreter: objects
@@ -483,7 +484,7 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new(), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new() }
+        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new(), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), ffi_libs: Vec::new() }
     }
     /// Recursively replace cell references with their backing values (so prints/builtins see
     /// real nested lists/dicts rather than `Cell` handles).
@@ -3653,6 +3654,7 @@ impl Interp {
                     return self.set(regs, *r, SVal::Int(n));
                 }
                 if matches!(b, easy_lang_ir::B::IoHttpBind | easy_lang_ir::B::IoHttpClose | easy_lang_ir::B::IoHttpConnClose | easy_lang_ir::B::IoHttpConnWrite | easy_lang_ir::B::IoHttpAccept | easy_lang_ir::B::IoHttpRequest | easy_lang_ir::B::IoHttpListen | easy_lang_ir::B::IoHttpConnStatus | easy_lang_ir::B::IoHttpClientClose
+                    | easy_lang_ir::B::IoDlOpen | easy_lang_ir::B::IoDlLookup | easy_lang_ir::B::IoFfiCallI32 | easy_lang_ir::B::IoFfiCallI32x2 | easy_lang_ir::B::IoFfiCallI64 | easy_lang_ir::B::IoFfiCallI64x2 | easy_lang_ir::B::IoFfiCallF64 | easy_lang_ir::B::IoFfiCallF64x2
                     | easy_lang_ir::B::IoServerSocketBind | easy_lang_ir::B::IoServerSocketListen | easy_lang_ir::B::IoServerSocketClose
                     | easy_lang_ir::B::IoSocketConnect | easy_lang_ir::B::IoSocketListen | easy_lang_ir::B::IoSocketWrite | easy_lang_ir::B::IoSocketClose) {
                     let mut vals = Vec::with_capacity(args.len());
@@ -4907,6 +4909,57 @@ impl Interp {
                 self.ival_obj_set(&srv, "handler", handler.clone());
                 self.http_handler_for_sid.insert(sid, handler);
                 Ok(SVal::Int(0))
+            }
+            IoDlOpen => {
+                let name = match vals.first() { Some(SVal::Str(s)) => s.clone(), Some(v) => self.val_to_string(v), None => String::new() };
+                let lib = crate::httplib::open(&name);
+                match lib {
+                    Some(l) => { self.ffi_libs.push(l); Ok(SVal::Int((self.ffi_libs.len() - 1) as i64)) }
+                    None => Ok(SVal::Int(-1)),
+                }
+            }
+            IoDlLookup => {
+                let li = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(-1);
+                let sym = match vals.get(1) { Some(SVal::Str(s)) => s.clone(), Some(v) => self.val_to_string(v), None => String::new() };
+                if li >= 0 && (li as usize) < self.ffi_libs.len() {
+                    match crate::httplib::lookup(&self.ffi_libs[li as usize], &sym) {
+                        Some(a) => Ok(SVal::Int(a as i64)),
+                        None => Ok(SVal::Int(0)),
+                    }
+                } else { Ok(SVal::Int(0)) }
+            }
+            IoFfiCallI32 => {
+                let addr = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;
+                let a = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                Ok(SVal::Int(if addr == 0 { 0 } else { crate::httplib::call_i32_1(addr, a) }))
+            }
+            IoFfiCallI32x2 => {
+                let addr = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;
+                let a = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                let b = vals.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                Ok(SVal::Int(if addr == 0 { 0 } else { crate::httplib::call_i32_2(addr, a, b) }))
+            }
+            IoFfiCallI64 => {
+                let addr = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;
+                let a = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                Ok(SVal::Int(if addr == 0 { 0 } else { crate::httplib::call_i64_1(addr, a) }))
+            }
+            IoFfiCallI64x2 => {
+                let addr = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;
+                let a = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                let b = vals.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                Ok(SVal::Int(if addr == 0 { 0 } else { crate::httplib::call_i64_2(addr, a, b) }))
+            }
+            IoFfiCallF64 => {
+                let addr = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;
+                let a = vals.get(1).map(|v| match v { SVal::Float(f) => *f, SVal::Int(i) => *i as f64, _ => 0.0 }).unwrap_or(0.0);
+                Ok(SVal::Float(if addr == 0 { 0.0 } else { crate::httplib::call_f64_1(addr, a) }))
+            }
+            IoFfiCallF64x2 => {
+                let addr = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;
+                let a = vals.get(1).map(|v| match v { SVal::Float(f) => *f, SVal::Int(i) => *i as f64, _ => 0.0 }).unwrap_or(0.0);
+                let b = vals.get(2).map(|v| match v { SVal::Float(f) => *f, SVal::Int(i) => *i as f64, _ => 0.0 }).unwrap_or(0.0);
+                Ok(SVal::Float(if addr == 0 { 0.0 } else { crate::httplib::call_f64_2(addr, a, b) }))
             }
             IoHttpAccept => {
                 let srv = vals.first().cloned().unwrap_or(SVal::Unit);

@@ -2679,6 +2679,22 @@ pub enum B {
     IoSocketWrite,
     /// `(sock_obj) -> 0` — `Socket.close`.
     IoSocketClose,
+    /// `(lib_name) -> lib_handle` — `DynamicLibrary.open` (real `dlopen`).
+    IoDlOpen,
+    /// `(lib_handle, symbol) -> addr` — `DynamicLibrary.lookup` (real `dlsym`).
+    IoDlLookup,
+    /// `(addr, arg) -> result` — call a native function `Int32 fn(Int32)`.
+    IoFfiCallI32,
+    /// `(addr, a, b) -> result` — call a native function `Int32 fn(Int32, Int32)`.
+    IoFfiCallI32x2,
+    /// `(addr, arg) -> result` — call a native function `Int64 fn(Int64)`.
+    IoFfiCallI64,
+    /// `(addr, a, b) -> result` — call a native function `Int64 fn(Int64, Int64)`.
+    IoFfiCallI64x2,
+    /// `(addr, arg) -> result` — call a native function `Double fn(Double)`.
+    IoFfiCallF64,
+    /// `(addr, a, b) -> result` — call a native function `Double fn(Double, Double)`.
+    IoFfiCallF64x2,
 }
 
 pub const CORE_STDLIB: &str = r#"

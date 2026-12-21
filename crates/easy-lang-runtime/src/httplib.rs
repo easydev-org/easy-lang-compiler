@@ -189,6 +189,84 @@ pub fn response_bytes(status: i64, body: &str) -> alloc::vec::Vec<u8> {
     out.into_bytes()
 }
 
+// ---------------------------------------------------------------------------------------------
+// dart:ffi — dynamic library symbol lookup (real host `dlopen`/`dlsym`).
+// ---------------------------------------------------------------------------------------------
+#[cfg(not(target_arch = "wasm32"))]
+mod ffi_impl {
+    extern crate std;
+    use alloc::string::String;
+    extern "C" {
+        fn dlopen(filename: *const u8, flags: i32) -> *mut core::ffi::c_void;
+        fn dlsym(handle: *mut core::ffi::c_void, symbol: *const u8) -> *mut core::ffi::c_void;
+        fn dlerror() -> *const u8;
+    }
+    const RTLD_NOW: i32 = 2;
+    pub struct Lib(pub *mut core::ffi::c_void);
+    pub fn open(name: &str) -> Option<Lib> {
+        let h = if name.is_empty() {
+            // `DynamicLibrary.process()`: global symbol table of the running process.
+            unsafe { dlopen(core::ptr::null(), RTLD_NOW) }
+        } else {
+            let mut c = name.as_bytes().to_vec();
+            c.push(0);
+            unsafe { dlopen(c.as_ptr(), RTLD_NOW) }
+        };
+        if h.is_null() { None } else { Some(Lib(h)) }
+    }
+    pub fn lookup(lib: &Lib, sym: &str) -> Option<usize> {
+        let mut c = sym.as_bytes().to_vec();
+        c.push(0);
+        let p = unsafe { dlsym(lib.0, c.as_ptr()) };
+        if p.is_null() {
+            let _ = unsafe { dlerror() };
+            None
+        } else {
+            Some(p as usize)
+        }
+    }
+    pub fn call_i64_1(addr: usize, a: i64) -> i64 {
+        let f: extern "C" fn(i64) -> i64 = unsafe { core::mem::transmute(addr) };
+        f(a)
+    }
+    pub fn call_i64_2(addr: usize, a: i64, b: i64) -> i64 {
+        let f: extern "C" fn(i64, i64) -> i64 = unsafe { core::mem::transmute(addr) };
+        f(a, b)
+    }
+    pub fn call_f64_1(addr: usize, a: f64) -> f64 {
+        let f: extern "C" fn(f64) -> f64 = unsafe { core::mem::transmute(addr) };
+        f(a)
+    }
+    pub fn call_f64_2(addr: usize, a: f64, b: f64) -> f64 {
+        let f: extern "C" fn(f64, f64) -> f64 = unsafe { core::mem::transmute(addr) };
+        f(a, b)
+    }
+    pub fn call_i32_2(addr: usize, a: i64, b: i64) -> i64 {
+        let f: extern "C" fn(i32, i32) -> i32 = unsafe { core::mem::transmute(addr) };
+        f(a as i32, b as i32) as i64
+    }
+    pub fn call_i32_1(addr: usize, a: i64) -> i64 {
+        let f: extern "C" fn(i32) -> i32 = unsafe { core::mem::transmute(addr) };
+        f(a as i32) as i64
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod ffi_impl {
+    use alloc::string::String;
+    pub struct Lib;
+    pub fn open(_name: &str) -> Option<Lib> { None }
+    pub fn lookup(_lib: &Lib, _sym: &str) -> Option<usize> { None }
+    pub fn call_i64_1(_addr: usize, _a: i64) -> i64 { 0 }
+    pub fn call_i64_2(_addr: usize, _a: i64, _b: i64) -> i64 { 0 }
+    pub fn call_f64_1(_addr: usize, _a: f64) -> f64 { 0.0 }
+    pub fn call_f64_2(_addr: usize, _a: f64, _b: f64) -> f64 { 0.0 }
+    pub fn call_i32_2(_addr: usize, _a: i64, _b: i64) -> i64 { 0 }
+    pub fn call_i32_1(_addr: usize, _a: i64) -> i64 { 0 }
+}
+
+pub use ffi_impl::*;
+
 pub fn status_text(status: i64) -> &'static str {
     match status {
         200 => "OK", 201 => "Created", 204 => "No Content", 301 => "Moved Permanently",

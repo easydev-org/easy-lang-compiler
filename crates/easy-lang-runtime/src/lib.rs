@@ -397,6 +397,8 @@ pub enum HostObj {
     JdkCurrency(String),
     /// Boxed `Double` value (so `String.format("%f", ...)` receives a `Double`, not a `Long`).
     DoubleBox(f64),
+    /// A JDK `Collector` carrying a lambda/closure argument (e.g. `summingInt`, `groupingBy`).
+    JdkCollectorFn(String, SVal, SVal),
 }
 
 #[derive(Clone, Debug)]
@@ -517,6 +519,7 @@ impl Interp {
             Some(HostObj::JdkOptional(opt)) => Some(match opt { Some(x) => alloc::format!("Optional[{}]", self.val_to_string(x)), None => String::from("Optional.empty") }),
             Some(HostObj::JdkOptionalInt(opt)) => Some(match opt { Some(x) => alloc::format!("OptionalInt[{}]", self.val_to_string(x)), None => String::from("OptionalInt.empty") }),
             Some(HostObj::JdkCollector(k, sep)) => Some(alloc::format!("Collector[{}{}]", k, sep)),
+            Some(HostObj::JdkCollectorFn(k, _, _)) => Some(alloc::format!("Collector[{}]", k)),
             Some(HostObj::JdkAtomic(kind, v)) => Some(match kind.as_str() {
                 "bool" => match v { SVal::Bool(true) | SVal::Int(1) => String::from("true"), _ => String::from("false") },
                 _ => self.val_to_string(&self.host_value(v)),
@@ -587,10 +590,10 @@ impl Interp {
         let rest = name.strip_prefix("ext/jvm/").unwrap_or(name);
         if let Some(lp) = rest.find('(') {
             let f = &rest[..lp];
-            if matches!(f, "unbox" | "box-str" | "box-int" | "unbox-str" | "list-from-obj" | "box" | "null-obj" | "list-to-str" | "map-to-str" | "stream-list" | "stream-adapter" | "obj-to-str" | "stream-intof" | "stream-range"
+            if matches!(f, "unbox" | "unbox-double" | "box-str" | "box-int" | "unbox-str" | "list-from-obj" | "map-from-obj" | "box" | "null-obj" | "list-to-str" | "map-to-str" | "stream-list" | "stream-adapter" | "obj-to-str" | "stream-intof" | "stream-range"
                 | "list-new" | "int-array-of" | "field-get" | "field-set" | "map-put" | "map-compute"
-                | "list-get" | "list-set" | "list-remove-obj" | "list-remove-idx" | "list-add-idx"
-                | "str-bytes" | "str-from-bytes" | "new-bytes" | "bytes-len" | "byte-get" | "byte-set" | "box-double") {
+                | "list-get" | "list-set" | "list-remove-obj" | "list-remove-idx" | "list-add-idx" | "map-from-obj"
+                | "str-bytes" | "str-from-bytes" | "new-bytes" | "bytes-len" | "byte-get" | "byte-set" | "box-double" | "unbox-double") {
                 return (f.to_string(), String::new(), rest.to_string());
             }
         }
@@ -626,6 +629,29 @@ impl Interp {
     }
     /// Unwrap a hosted object value (`HostObj::IntBox` / `StrBuilder`) into a plain `SVal` so the
     /// reference interpreter sees the same value the JVM backend would unbox.
+    /// Deeply convert hosted container values (JdkList/JdkMap) into plain interpreter cells so
+    /// they print and behave like ordinary lists/dicts.
+    fn to_plain_value(&mut self, v: &SVal) -> SVal {
+        if let Some(idx) = Self::host_idx(v) {
+            match self.host_objs.get(idx).cloned() {
+                Some(HostObj::JdkList(xs)) | Some(HostObj::JdkStream(xs)) => {
+                    let mut out = Vec::new();
+                    for x in xs { out.push(self.to_plain_value(&x)); }
+                    self.cells.push(SVal::List(out));
+                    return SVal::Cell(self.cells.len() - 1);
+                }
+                Some(HostObj::JdkMap(kv)) => {
+                    let mut out = Vec::new();
+                    for (k, v) in kv { out.push((self.to_plain_value(&k), self.to_plain_value(&v))); }
+                    self.cells.push(SVal::Dict(out));
+                    return SVal::Cell(self.cells.len() - 1);
+                }
+                Some(HostObj::JdkOptional(Some(x))) => return self.to_plain_value(&x),
+                _ => {}
+            }
+        }
+        v.clone()
+    }
     fn host_value(&self, v: &SVal) -> SVal {
         if let Some(idx) = Self::host_idx(v) {
             match self.host_objs.get(idx) {
@@ -1544,10 +1570,20 @@ impl Interp {
                 ("Collectors", "toList") => return Ok(self.host_new(HostObj::JdkCollector(String::from("toList"), String::new()))),
                 ("Collectors", "toSet") => return Ok(self.host_new(HostObj::JdkCollector(String::from("toSet"), String::new()))),
                 ("Collectors", "joining") => {
-                    let sep = vals.first().map(|v| self.val_to_string(v)).unwrap_or_default();
+                    let sep = if vals.len() == 3 {
+                        alloc::format!("{}\u{1}{}\u{1}{}", self.val_to_string(&vals[0]), self.val_to_string(&vals[1]), self.val_to_string(&vals[2]))
+                    } else {
+                        vals.first().map(|v| self.val_to_string(v)).unwrap_or_default()
+                    };
                     return Ok(self.host_new(HostObj::JdkCollector(String::from("joining"), sep)));
                 }
                 ("Collectors", "counting") => return Ok(self.host_new(HostObj::JdkCollector(String::from("counting"), String::new()))),
+                ("Collectors", "summingInt") | ("Collectors", "summingDouble") | ("Collectors", "averagingInt") | ("Collectors", "summarizingInt") | ("Collectors", "groupingBy") | ("Collectors", "partitioningBy") | ("Collectors", "toCollection") => {
+                    let f = vals.first().cloned().unwrap_or(SVal::Unit);
+                    let f = match Self::host_idx(&f).and_then(|i| self.host_objs.get(i).cloned()) { Some(HostObj::JdkFn(c)) => c, _ => f };
+                    let g = vals.get(1).cloned().unwrap_or(SVal::Unit);
+                    return Ok(self.host_new(HostObj::JdkCollectorFn(m.clone(), f, g)));
+                }
                 ("IntStream", "range") | ("IntStream", "rangeClosed") => {
                     let a = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
                     let b = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
@@ -1959,6 +1995,84 @@ impl Interp {
                     "collect" => {
                         let col = args.first().cloned().unwrap_or(SVal::Unit);
                         if let Some(idx) = Self::host_idx(&col) {
+                            if let Some(HostObj::JdkCollectorFn(kind, f, g)) = self.host_objs.get(idx).cloned() {
+                                let call = |this: &mut Self, fnv: &SVal, a: &[SVal]| -> Result<SVal, SsaError> {
+                                    if let Some(fi) = Self::host_idx(fnv) {
+                                        if let Some(HostObj::JdkFn(c)) = this.host_objs.get(fi).cloned() {
+                                            return this.jvm_call_closure(prog, &c, a);
+                                        }
+                                    }
+                                    this.jvm_call_closure(prog, fnv, a)
+                                };
+                                match kind.as_str() {
+                                    "summingInt" | "summarizingInt" | "averagingInt" | "summingDouble" => {
+                                        let mut vals_i: Vec<i64> = Vec::new();
+                                        let mut total_d = 0.0f64;
+                                        let mut total_i = 0i64;
+                                        for x in &items {
+                                            let r = call(self, &f, &[x.clone()])?;
+                                            let v = match &r { SVal::Float(ff) => *ff, _ => r.as_int().unwrap_or(0) as f64 };
+                                            total_d += v; total_i += v as i64; vals_i.push(v as i64);
+                                        }
+                                        return Ok(match kind.as_str() {
+                                            "summingInt" => SVal::Int(total_i),
+                                            "summingDouble" => SVal::Float(total_d),
+                                            "averagingInt" => SVal::Float(if vals_i.is_empty() { 0.0 } else { total_d / vals_i.len() as f64 }),
+                                            _ => {
+                                                let count = vals_i.len() as i64;
+                                                let min = if vals_i.is_empty() { i32::MAX as i64 } else { *vals_i.iter().min().unwrap() };
+                                                let max = if vals_i.is_empty() { i32::MIN as i64 } else { *vals_i.iter().max().unwrap() };
+                                                let avg = if vals_i.is_empty() { 0.0 } else { total_d / count as f64 };
+                                                SVal::Str(alloc::format!("IntSummaryStatistics{{count={}, sum={}, min={}, average={:.6}, max={}}}", count, total_i, min, avg, max))
+                                            }
+                                        });
+                                    }
+                                    "groupingBy" => {
+                                        let mut map = build_grouping(self, prog, &items, &f)?;
+                                        // Downstream collector: counting / toSet / joining / toList.
+                                        let down = if let Some(gi) = Self::host_idx(&g) { self.host_objs.get(gi).cloned() } else { None };
+                                        match down {
+                                            Some(HostObj::JdkCollector(k2, sep2)) => {
+                                                for (_, v) in map.iter_mut() {
+                                                    let xs = match Self::host_idx(v).and_then(|i| self.host_objs.get(i).cloned()) { Some(HostObj::JdkList(xs)) => xs, _ => Vec::new() };
+                                                    *v = match k2.as_str() {
+                                                        "counting" => SVal::Int(xs.len() as i64),
+                                                        "joining" => { let parts: Vec<String> = xs.iter().map(|x| self.val_to_string(&self.host_value(x))).collect(); SVal::Str(parts.join(&sep2)) }
+                                                        "toSet" => { let mut out: Vec<SVal> = Vec::new(); for x in xs { if !out.iter().any(|y| crate::cmp_vals(y, &x) == core::cmp::Ordering::Equal) { out.push(x); } } self.host_new(HostObj::JdkList(out)) }
+                                                        _ => {
+                                                            let mut out = Vec::new();
+                                                            for x in xs { out.push(self.to_plain_value(&x)); }
+                                                            self.cells.push(SVal::List(out));
+                                                            SVal::Cell(self.cells.len() - 1)
+                                                        }
+                                                    };
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                        return Ok(self.host_new(HostObj::JdkMap(map)));
+                                    }
+                                    "partitioningBy" => {
+                                        let mut yes: Vec<SVal> = Vec::new(); let mut no: Vec<SVal> = Vec::new();
+                                        for x in &items {
+                                            let r = call(self, &f, &[x.clone()])?;
+                                            let t = !matches!(r, SVal::Int(0) | SVal::Unit | SVal::Bool(false));
+                                            if t { yes.push(self.host_value(x)); } else { no.push(self.host_value(x)); }
+                                        }
+                                        let map = alloc::vec![
+                                            (SVal::Bool(false), self.host_new(HostObj::JdkList(no))),
+                                            (SVal::Bool(true), self.host_new(HostObj::JdkList(yes))),
+                                        ];
+                                        return Ok(self.host_new(HostObj::JdkMap(map)));
+                                    }
+                                    "toCollection" => {
+                                        let mut out: Vec<SVal> = Vec::new();
+                                        for x in &items { out.push(self.host_value(x)); }
+                                        return Ok(self.host_new(HostObj::JdkList(out)));
+                                    }
+                                    _ => {}
+                                }
+                            }
                             if let Some(HostObj::JdkCollector(kind, sep)) = self.host_objs.get(idx).cloned() {
                                 match kind.as_str() {
                                     "toList" => return Ok(self.host_new(HostObj::JdkList(items))),
@@ -1969,9 +2083,77 @@ impl Interp {
                                     }
                                     "joining" => {
                                         let parts: Vec<String> = items.iter().map(|x| self.val_to_string(&self.host_value(x))).collect();
+                                        if sep.contains('\u{1}') {
+                                            let ps: Vec<&str> = sep.splitn(3, '\u{1}').collect();
+                                            return Ok(SVal::Str(alloc::format!("{}{}{}", ps.get(1).copied().unwrap_or(""), parts.join(ps.first().copied().unwrap_or("")), ps.get(2).copied().unwrap_or(""))));
+                                        }
                                         return Ok(SVal::Str(parts.join(&sep)));
                                     }
                                     "counting" => return Ok(SVal::Int(items.len() as i64)),
+                                    "summingInt" => {
+                                        let f = args.get(1).cloned().unwrap_or(SVal::Unit);
+                                        let mut total = 0i64;
+                                        for x in &items { let rv = call_fn(self, &f, &[x.clone()])?; total += if let SVal::Float(ff) = rv { ff as i64 } else { rv.as_int().unwrap_or(0) }; }
+                                        return Ok(SVal::Int(total));
+                                    }
+                                    "summingDouble" => {
+                                        let f = args.get(1).cloned().unwrap_or(SVal::Unit);
+                                        let mut total = 0.0f64;
+                                        for x in &items { let v = call_fn(self, &f, &[x.clone()])?; total += if let SVal::Float(ff) = v { ff } else { v.as_int().unwrap_or(0) as f64 }; }
+                                        return Ok(SVal::Float(total));
+                                    }
+                                    "averagingInt" => {
+                                        let f = args.get(1).cloned().unwrap_or(SVal::Unit);
+                                        let mut total = 0i64;
+                                        for x in &items { let rv = call_fn(self, &f, &[x.clone()])?; total += if let SVal::Float(ff) = rv { ff as i64 } else { rv.as_int().unwrap_or(0) }; }
+                                        let avg = if items.is_empty() { 0.0 } else { total as f64 / items.len() as f64 };
+                                        return Ok(SVal::Float(avg));
+                                    }
+                                    "summarizingInt" => {
+                                        let f = args.get(1).cloned().unwrap_or(SVal::Unit);
+                                        let mut vals: Vec<i64> = Vec::new();
+                                        for x in &items { let v = call_fn(self, &f, &[x.clone()])?; vals.push(if let SVal::Float(ff) = v { ff as i64 } else { v.as_int().unwrap_or(0) }); }
+                                        let count = vals.len() as i64;
+                                        let sum: i64 = vals.iter().sum();
+                                        let min = if vals.is_empty() { i32::MAX as i64 } else { *vals.iter().min().unwrap() };
+                                        let max = if vals.is_empty() { i32::MIN as i64 } else { *vals.iter().max().unwrap() };
+                                        let avg = if vals.is_empty() { 0.0 } else { sum as f64 / count as f64 };
+                                        return Ok(SVal::Str(alloc::format!("IntSummaryStatistics{{count={}, sum={}, min={}, average={:.6}, max={}}}", count, sum, min, avg, max)));
+                                    }
+                                    "groupingBy" => {
+                                        let f = args.get(1).cloned().unwrap_or(SVal::Unit);
+                                        let map = build_grouping(self, prog, &items, &f)?;
+                                        return Ok(self.host_new(HostObj::JdkMap(map)));
+                                    }
+                                    "groupingByCount" => {
+                                        let f = args.get(1).cloned().unwrap_or(SVal::Unit);
+                                        let map = build_grouping_count(self, prog, &items, &f)?;
+                                        return Ok(self.host_new(HostObj::JdkMap(map)));
+                                    }
+                                    "partitioningBy" => {
+                                        let f = args.get(1).cloned().unwrap_or(SVal::Unit);
+                                        let mut yes: Vec<SVal> = Vec::new(); let mut no: Vec<SVal> = Vec::new();
+                                        for x in &items {
+                                            let r = Self::jvm_word(&call_fn(self, &f, &[x.clone()])?);
+                                            let t = !matches!(r, SVal::Int(0) | SVal::Unit | SVal::Bool(false));
+                                            if t { yes.push(self.host_value(x)); } else { no.push(self.host_value(x)); }
+                                        }
+                                        let map = alloc::vec![
+                                            (SVal::Bool(false), self.host_new(HostObj::JdkList(no))),
+                                            (SVal::Bool(true), self.host_new(HostObj::JdkList(yes))),
+                                        ];
+                                        return Ok(self.host_new(HostObj::JdkMap(map)));
+                                    }
+                                    "toCollection" => {
+                                        let f = args.get(1).cloned().unwrap_or(SVal::Unit);
+                                        let mut out: Vec<SVal> = Vec::new();
+                                        for x in &items {
+                                            let empty = self.host_new(HostObj::JdkList(Vec::new()));
+                                            let _ = call_fn(self, &f, &[empty])?;
+                                            out.push(self.host_value(x));
+                                        }
+                                        return Ok(self.host_new(HostObj::JdkList(out)));
+                                    }
                                     _ => {}
                                 }
                             }
@@ -1989,7 +2171,8 @@ impl Interp {
                         let res = match m.as_str() { "anyMatch" => any, "allMatch" => all, _ => !any };
                         return Ok(SVal::Bool(res));
                     }
-                    "findFirst" => return Ok(self.host_new(HostObj::JdkOptional(items.into_iter().next()))),
+                    "findFirst" | "findAny" => return Ok(self.host_new(HostObj::JdkOptional(items.into_iter().next()))),
+                    "parallel" | "sequential" | "unordered" => return Ok(self.host_new(HostObj::JdkStream(items))),
                     "reduce" if args.len() == 2 => {
                         let init = args[0].clone();
                         let f = args[1].clone();
@@ -2134,6 +2317,14 @@ impl Interp {
     /// Arrays.sort/toString, Integer boxing).
     fn jvm_extern(&mut self, name: &str, vals: &[SVal]) -> Result<SVal, SsaError> {
         let (form, owner, member) = Self::jvm_split_sym(name);
+        if form == "unbox-double" {
+            let v = vals.first().cloned().unwrap_or(SVal::Int(0));
+            if let Some(idx) = Self::host_idx(&v) {
+                if let Some(HostObj::DoubleBox(f)) = self.host_objs.get(idx) { return Ok(SVal::Float(*f)); }
+            }
+            let d = match v { SVal::Float(f) => f, SVal::Int(i) => i as f64, _ => self.val_to_string(&v).parse::<f64>().unwrap_or(0.0) };
+            return Ok(SVal::Float(d));
+        }
         if form == "box-double" {
             let f = match vals.first() { Some(SVal::Float(f)) => *f, Some(SVal::Int(i)) => *i as f64, Some(SVal::Bool(b)) => if *b { 1.0 } else { 0.0 }, Some(v) => self.val_to_string(v).parse().unwrap_or(0.0), None => 0.0 };
             return Ok(self.host_new(HostObj::DoubleBox(f)));
@@ -2164,6 +2355,23 @@ impl Interp {
         }
         if form == "null-obj" {
             return Ok(SVal::Unit);
+        }
+        if form == "map-from-obj" {
+            if let Some(v) = vals.first() {
+                if let Some(idx) = Self::host_idx(v) {
+                    if let Some(HostObj::JdkMap(kv)) = self.host_objs.get(idx).cloned() {
+                        let mut pairs: Vec<(SVal, SVal)> = Vec::new();
+                        for (k, v) in kv.iter() {
+                            let kk = self.host_value(k);
+                            let vv = self.to_plain_value(v);
+                            pairs.push((kk, vv));
+                        }
+                        self.cells.push(SVal::Dict(pairs));
+                        return Ok(SVal::Cell(self.cells.len() - 1));
+                    }
+                }
+            }
+            return Ok(vals.first().cloned().unwrap_or(SVal::Unit));
         }
         if form == "list-from-obj" {
             if let Some(v) = vals.first() {
@@ -2708,7 +2916,7 @@ impl Interp {
                         "remove" => { self.host_objs[idx] = HostObj::JdkThreadLocal(None, init); Ok(SVal::Unit) }
                         _ => Ok(self.host_value(&cur.unwrap_or(SVal::Unit))),
                     },
-                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) | Some(HostObj::JdkServerSocket(_)) | Some(HostObj::JdkSocket(_)) | Some(HostObj::JdkStreamWrap(..)) | Some(HostObj::JdkByteStr(..)) | Some(HostObj::JdkInetAddr(..)) | Some(HostObj::JdkHttpUrlConn(..)) | Some(HostObj::JdkHttpConn(..)) | Some(HostObj::JdkHttpOut(..)) | Some(HostObj::JdkMemIn(..)) | Some(HostObj::JdkLocale(_)) | Some(HostObj::JdkCurrency(_)) | Some(HostObj::DoubleBox(_)) => Ok(SVal::Unit),
+                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) | Some(HostObj::JdkServerSocket(_)) | Some(HostObj::JdkSocket(_)) | Some(HostObj::JdkStreamWrap(..)) | Some(HostObj::JdkByteStr(..)) | Some(HostObj::JdkInetAddr(..)) | Some(HostObj::JdkHttpUrlConn(..)) | Some(HostObj::JdkHttpConn(..)) | Some(HostObj::JdkHttpOut(..)) | Some(HostObj::JdkMemIn(..)) | Some(HostObj::JdkLocale(_)) | Some(HostObj::JdkCurrency(_)) | Some(HostObj::DoubleBox(_)) | Some(HostObj::JdkCollectorFn(..)) => Ok(SVal::Unit),
                     Some(HostObj::Other(_)) | None => Ok(SVal::Int(0)),
                 }
             }
@@ -3796,8 +4004,8 @@ impl Interp {
                 if name.starts_with("ext/jvm/") {
                     let mut vals = Vec::with_capacity(args.len());
                     for a in args { vals.push(self.get(regs, *a)?.clone()); }
-                    let is_stream = name.starts_with("ext/jvm/stream-") || name.starts_with("ext/jvm/obj-to-str") || name.starts_with("ext/jvm/str-bytes") || name.starts_with("ext/jvm/str-from-bytes") || name.starts_with("ext/jvm/new-bytes") || name.starts_with("ext/jvm/bytes-len") || name.starts_with("ext/jvm/byte-get") || name.starts_with("ext/jvm/byte-set") || name.contains("/String/") || name.contains("java/io/") || name.contains("ServerSocket/") || name.contains("/Socket/") || name.contains("InetSocketAddress/") || name.contains("HttpURLConnection/") || name.contains("java/net/URL/") || name.contains("java/net/URL/openConnection") || name.contains("java/util/Locale/") || name.contains("java/util/Currency/")
-                        || name.starts_with("ext/jvm/map-") || name.starts_with("ext/jvm/list-") || name.starts_with("ext/jvm/field-")
+                    let is_stream = name.starts_with("ext/jvm/stream-") || name.starts_with("ext/jvm/obj-to-str") || name.starts_with("ext/jvm/str-bytes") || name.starts_with("ext/jvm/str-from-bytes") || name.starts_with("ext/jvm/new-bytes") || name.starts_with("ext/jvm/bytes-len") || name.starts_with("ext/jvm/byte-get") || name.starts_with("ext/jvm/byte-set") || name.starts_with("ext/jvm/unbox-double") || name.contains("/String/") || name.contains("java/io/") || name.contains("ServerSocket/") || name.contains("/Socket/") || name.contains("InetSocketAddress/") || name.contains("HttpURLConnection/") || name.contains("java/net/URL/") || name.contains("java/net/URL/openConnection") || name.contains("java/util/Locale/") || name.contains("java/util/Currency/")
+                        || name.starts_with("ext/jvm/map-") || name.starts_with("ext/jvm/list-") || name.starts_with("ext/jvm/map-from-obj") || name.starts_with("ext/jvm/field-")
                         || name.starts_with("ext/jvm/static-field/") || name.starts_with("ext/jvm/int-array-of")
                         || name.contains("/ThreadLocal/") || name.contains("/CopyOnWrite") || name.contains("/ConcurrentLinked")
                         || name.contains("/LinkedBlockingQueue/") || name.contains("/ArrayBlockingQueue/")
@@ -5705,6 +5913,46 @@ fn eval_builtin(b: easy_lang_ir::B, args: &[SVal]) -> Result<SVal, SsaError> {
 /// Supports `{}`, `{n}`, and a simple `{:>N}`, `{:<N}`, `{:^N}`, `{:0N}`, `{:N}` alignment spec.
 /// Java `String.format` subset (`%s`, `%d`, `%i`, `%f`, `%n`, `%%`, optional width) over `SVal`
 /// arguments (used by the reference interpreter for `ext/jvm/type-method/java/lang/String/format`).
+fn build_grouping(interp: &mut Interp, prog: &Program, items: &[SVal], f: &SVal) -> Result<Vec<(SVal, SVal)>, SsaError> {
+    let mut keys: Vec<SVal> = Vec::new();
+    let mut groups: Vec<Vec<SVal>> = Vec::new();
+    for x in items {
+        let k = interp.jvm_call_closure(prog, f, &[x.clone()])?;
+        if let Some(i) = keys.iter().position(|y| crate::cmp_vals(y, &k) == core::cmp::Ordering::Equal) {
+            groups[i].push(interp.host_value(x));
+        } else {
+            keys.push(k);
+            groups.push(alloc::vec![interp.host_value(x)]);
+        }
+    }
+    let mut out = Vec::new();
+    let mut order: Vec<usize> = (0..keys.len()).collect();
+    order.sort_by(|&a, &b| crate::cmp_vals(&keys[a], &keys[b]));
+    for i in order {
+        let l = interp.host_new(HostObj::JdkList(groups[i].clone()));
+        out.push((keys[i].clone(), l));
+    }
+    Ok(out)
+}
+fn build_grouping_count(interp: &mut Interp, prog: &Program, items: &[SVal], f: &SVal) -> Result<Vec<(SVal, SVal)>, SsaError> {
+    let mut keys: Vec<SVal> = Vec::new();
+    let mut counts: Vec<i64> = Vec::new();
+    for x in items {
+        let k = interp.jvm_call_closure(prog, f, &[x.clone()])?;
+        if let Some(i) = keys.iter().position(|y| crate::cmp_vals(y, &k) == core::cmp::Ordering::Equal) {
+            counts[i] += 1;
+        } else {
+            keys.push(k);
+            counts.push(1);
+        }
+    }
+    let mut out = Vec::new();
+    let mut order: Vec<usize> = (0..keys.len()).collect();
+    order.sort_by(|&a, &b| crate::cmp_vals(&keys[a], &keys[b]));
+    for i in order { out.push((keys[i].clone(), SVal::Int(counts[i]))); }
+    Ok(out)
+}
+
 pub(crate) fn format_java(fmt: &str, args: &SVal) -> String { format_java_loc(fmt, args, None) }
 
 /// Java `String.format` with an optional locale (decimal separator / grouping separator).

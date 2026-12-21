@@ -192,7 +192,7 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
     let mut interfaces: Vec<String> = Vec::new();
     let mut instance_fields: Vec<(String, String)> = Vec::new();
     if uses_stream {
-        for i in ["java/util/function/Function", "java/util/function/BiFunction", "java/util/function/BinaryOperator", "java/util/function/UnaryOperator", "java/util/function/Predicate", "java/util/function/BiPredicate", "java/util/function/Consumer", "java/util/function/Supplier", "java/util/function/ToIntFunction", "java/util/Comparator", "java/util/function/IntPredicate", "java/util/function/IntUnaryOperator", "java/util/function/IntBinaryOperator", "java/util/function/IntFunction"] {
+        for i in ["java/util/function/Function", "java/util/function/BiFunction", "java/util/function/BinaryOperator", "java/util/function/UnaryOperator", "java/util/function/Predicate", "java/util/function/BiPredicate", "java/util/function/Consumer", "java/util/function/Supplier", "java/util/function/ToIntFunction", "java/util/function/ToDoubleFunction", "java/util/function/ToLongFunction", "java/util/Comparator", "java/util/function/IntPredicate", "java/util/function/IntUnaryOperator", "java/util/function/IntBinaryOperator", "java/util/function/IntFunction"] {
             interfaces.push(i.to_string());
         }
         instance_fields.push((String::from("c_clo"), String::from("J")));
@@ -289,13 +289,13 @@ fn parse_jvm_symbol(name: &str) -> Option<(String, String, String, String)> {
     // Value-shape adapters have no owner segment: `ext/jvm/unbox(J)J`, `ext/jvm/box-int(J)J`, ...
     if let Some(lp) = rest.find('(') {
         if rest[..lp] == *"unbox" || rest[..lp] == *"box-str" || rest[..lp] == *"box-int"
-            || rest[..lp] == *"unbox-str" || rest[..lp] == *"list-from-obj" || rest[..lp] == *"null-obj"
+            || rest[..lp] == *"unbox-str" || rest[..lp] == *"list-from-obj" || rest[..lp] == *"map-from-obj" || rest[..lp] == *"null-obj"
             || rest[..lp] == *"list-to-str" || rest[..lp] == *"map-to-str"
             || rest[..lp] == *"stream-adapter" || rest[..lp] == *"stream-list" || rest[..lp] == *"obj-to-str" || rest[..lp] == *"stream-intof" || rest[..lp] == *"stream-range"
             || rest[..lp] == *"list-new" || rest[..lp] == *"int-array-of"
             || rest[..lp] == *"field-get" || rest[..lp] == *"field-set" || rest[..lp] == *"map-put"
             || rest[..lp] == *"list-get" || rest[..lp] == *"list-set" || rest[..lp] == *"list-remove-obj" || rest[..lp] == *"list-remove-idx" || rest[..lp] == *"list-add-idx"
-            || rest[..lp] == *"map-compute" || rest[..lp] == *"str-bytes" || rest[..lp] == *"str-from-bytes" || rest[..lp] == *"new-bytes" || rest[..lp] == *"bytes-len" || rest[..lp] == *"byte-get" || rest[..lp] == *"byte-set"
+            || rest[..lp] == *"map-compute" || rest[..lp] == *"unbox-double" || rest[..lp] == *"str-bytes" || rest[..lp] == *"str-from-bytes" || rest[..lp] == *"new-bytes" || rest[..lp] == *"bytes-len" || rest[..lp] == *"byte-get" || rest[..lp] == *"byte-set"
             || rest[..lp] == *"box-double" {
             return Some((rest[..lp].to_string(), String::new(), String::new(), rest[lp..].to_string()));
         }
@@ -800,6 +800,24 @@ fn jvm_stream_adapter_methods() -> Vec<JvmMethod> {
         L2I, IReturn,
     ];
     v.push(JvmMethod { name: String::from("applyAsInt"), desc: String::from("(Ljava/lang/Object;)I"), is_static: false, max_locals: 4, max_stack: 12, code: applyi });
+    // applyAsDouble(Object)D — ToDoubleFunction
+    let applyd = alloc::vec![
+        ALoad(0), GetField(String::from(CLASS), String::from("c_clo"), String::from("J")),
+        ALoad(1), InvokeStatic(String::from(CLASS), String::from("__obj_word"), String::from("(Ljava/lang/Object;)J")),
+        Const(0), Const(1),
+        InvokeStatic(String::from(CLASS), String::from("__clo_invoke"), String::from("(JJJJ)J")),
+        L2D, DReturn,
+    ];
+    v.push(JvmMethod { name: String::from("applyAsDouble"), desc: String::from("(Ljava/lang/Object;)D"), is_static: false, max_locals: 4, max_stack: 12, code: applyd });
+    // applyAsLong(Object)J — ToLongFunction
+    let applyl = alloc::vec![
+        ALoad(0), GetField(String::from(CLASS), String::from("c_clo"), String::from("J")),
+        ALoad(1), InvokeStatic(String::from(CLASS), String::from("__obj_word"), String::from("(Ljava/lang/Object;)J")),
+        Const(0), Const(1),
+        InvokeStatic(String::from(CLASS), String::from("__clo_invoke"), String::from("(JJJJ)J")),
+        LReturn,
+    ];
+    v.push(JvmMethod { name: String::from("applyAsLong"), desc: String::from("(Ljava/lang/Object;)J"), is_static: false, max_locals: 4, max_stack: 12, code: applyl });
     // compare(Object,Object)I — Comparator
     let cmp = alloc::vec![
         ALoad(0), GetField(String::from(CLASS), String::from("c_clo"), String::from("J")),
@@ -1791,6 +1809,20 @@ fn lower_jvm_ext(
 ) -> Result<(), String> {
     let (form, owner, method, desc) = parse_jvm_symbol(name).ok_or_else(|| format!("mir-jvm: bad ext/jvm symbol `{}`", name))?;
     // Value-shape adapters: box a value for an Object argument; unbox an Object result.
+    if form == "unbox-double" {
+        // (handle) -> double word: Number.doubleValue of the host object.
+        use JOp::*;
+        load_as_long(code, args[0], rty, sl);
+        code.push(JOp::Store(tmp_long));
+        push_boxed_ref(code, tmp_long, tmp_long, tmp_ref, fresh, true);
+        code.push(JOp::Checkcast(String::from("java/lang/Number")));
+        code.push(JOp::InvokeVirtual(String::from("java/lang/Number"), String::from("doubleValue"), String::from("()D")));
+        if let Some(d) = dst {
+            if matches!(rty[*d as usize], MTy::F64 | MTy::F32) { code.push(JOp::DStore(sl(*d))); }
+            else { code.push(JOp::D2L); code.push(JOp::Store(sl(*d))); }
+        } else { code.push(JOp::D2L); code.push(JOp::Pop); }
+        return Ok(());
+    }
     if form == "box-double" {
         // (f64 handle word) -> java.lang.Double boxed as a host object handle.
         use JOp::*;
@@ -2126,7 +2158,7 @@ fn lower_jvm_ext(
         if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
         return Ok(());
     }
-    if matches!(form.as_str(), "box-str" | "box-int" | "unbox" | "unbox-str" | "list-from-obj" | "null-obj" | "list-to-str" | "map-to-str" | "stream-adapter" | "stream-list" | "obj-to-str" | "stream-intof" | "stream-range" | "list-new" | "int-array-of" | "field-get" | "field-set" | "map-put" | "list-get" | "list-set" | "list-remove-obj" | "list-remove-idx" | "list-add-idx" | "map-compute") {
+    if matches!(form.as_str(), "box-str" | "box-int" | "unbox" | "unbox-str" | "list-from-obj" | "map-from-obj" | "null-obj" | "list-to-str" | "map-to-str" | "stream-adapter" | "stream-list" | "obj-to-str" | "stream-intof" | "stream-range" | "list-new" | "int-array-of" | "field-get" | "field-set" | "map-put" | "list-get" | "list-set" | "list-remove-obj" | "list-remove-idx" | "list-add-idx" | "map-compute") {
         if form == "null-obj" {
             code.push(JOp::Const(0));
             if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
@@ -2138,10 +2170,17 @@ fn lower_jvm_ext(
             "box-int" => "__box_int",
             "unbox-str" => "__objstr_new",
             "list-from-obj" => "__list_from_obj",
+            "map-from-obj" => "__map_from_obj",
             "list-to-str" => "__list_to_str",
             "map-to-str" => "__map_to_str",
             _ => "__unbox",
         };
+        if form == "map-from-obj" {
+            // Host Map object handle passes through unchanged; Java Map.toString renders it.
+            load_as_long(code, args[0], rty, sl);
+            if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+            return Ok(());
+        }
         code.push(JOp::InvokeStatic(String::from(CLASS), String::from(helper), String::from("(J)J")));
         if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
         return Ok(());

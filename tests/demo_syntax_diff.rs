@@ -4305,3 +4305,84 @@ fn damo_dart_ffi_pointer_memory_vs_dart() {
         }
     }
 }
+
+
+/// jamo stream collectors surface vs real `javac` + `java`: `Collectors.groupingBy` (plain and
+/// with counting/joining downstream collectors), `partitioningBy`, `summingInt`,
+/// `averagingInt`, `summarizingInt`, `summingDouble`, `joining(delim, prefix, suffix)`,
+/// `toCollection(ArrayList::new)`, plus `parallel()`/`findAny()` no-op pipeline methods.
+/// Emitted as real `java.util.stream.Collectors` calls on the JVM target; compared line-by-line
+/// with `javac`+`java` on both the reference interpreter and the JVM target.
+#[test]
+fn jamo_stream_collectors_map_stats_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo collectors diff: no javac"); return; }
+    if !have("jasmin") { eprintln!("skip jamo collectors diff: no jasmin"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let prep = |body: &str| format!("import java.util.*; import java.util.stream.*; class P {{ static void main() {{ {body} }} }}");
+    let real_of = |ours: &str| -> String {
+        ours.replacen("class P { static void main() {", "class P { public static void main(String[] a) {", 1)
+    };
+    let cases: &[(&str, &str, &str)] = &[
+        ("groupingBy-list", "List<String> xs = Arrays.asList(\"aa\", \"ab\", \"b\", \"b\", \"ccc\"); System.out.println(xs.stream().collect(Collectors.groupingBy(s -> s.length())));",
+         "{1=[b, b], 2=[aa, ab], 3=[ccc]}"),
+        ("groupingBy-counting", "List<String> xs = Arrays.asList(\"aa\", \"ab\", \"b\", \"b\"); System.out.println(xs.stream().collect(Collectors.groupingBy(s -> s.length(), Collectors.counting())));",
+         "{1=2, 2=2}"),
+        ("groupingBy-joining", "List<String> xs = Arrays.asList(\"aa\", \"b\"); System.out.println(xs.stream().collect(Collectors.groupingBy(s -> s.length(), Collectors.joining(\",\"))));",
+         "{1=b, 2=aa}"),
+        ("partitioningBy", "List<String> xs = Arrays.asList(\"aa\", \"b\"); System.out.println(xs.stream().collect(Collectors.partitioningBy(s -> s.length() > 1)));",
+         "{false=[b], true=[aa]}"),
+        ("summarizingInt", "List<Integer> xs = Arrays.asList(1, 2, 3, 4); System.out.println(xs.stream().collect(Collectors.summarizingInt(x -> x)));",
+         "IntSummaryStatistics{count=4, sum=10, min=1, average=2.500000, max=4}"),
+        ("summarizingInt-empty", "List<Integer> xs = Arrays.asList(1, 2); System.out.println(xs.stream().filter(x -> x > 9).collect(Collectors.summarizingInt(x -> x)));",
+         "IntSummaryStatistics{count=0, sum=0, min=2147483647, average=0.000000, max=-2147483648}"),
+        ("summingInt", "List<Integer> xs = Arrays.asList(1, 2, 3); System.out.println(xs.stream().collect(Collectors.summingInt(x -> x)));",
+         "6"),
+        ("averagingInt", "List<Integer> xs = Arrays.asList(1, 2, 3, 4); System.out.println(xs.stream().collect(Collectors.averagingInt(x -> x)));",
+         "2.5"),
+        ("summingDouble", "List<Integer> xs = Arrays.asList(1, 2, 3, 4); System.out.println(xs.stream().collect(Collectors.summingDouble(x -> x)));",
+         "10.0"),
+        ("joining-three-args", "List<String> xs = Arrays.asList(\"a\", \"b\"); System.out.println(xs.stream().collect(Collectors.joining(\"-\", \"[\", \"]\")));",
+         "[a-b]"),
+        ("toCollection", "List<String> xs = Arrays.asList(\"a\", \"b\"); ArrayList<String> ys = xs.stream().collect(Collectors.toCollection(ArrayList::new)); System.out.println(ys);",
+         "[a, b]"),
+        ("parallel-findAny", "List<Integer> xs = Arrays.asList(1, 2, 3); System.out.println(xs.stream().parallel().map(x -> x * 2).collect(Collectors.toList())); System.out.println(xs.stream().filter(x -> x > 1).findAny().get());",
+         "[2, 4, 6]\n2"),
+    ];
+    let mut combined = String::new();
+    for (tag, body, expect) in cases {
+        let ours = prep(body);
+        let real = real_of(&ours);
+        let p = l.lower_ssa(&ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let interp_lines: Vec<String> = interp.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+        let dir = tmpdir("jamo_coll");
+        let jf = format!("{dir}/P.java");
+        std::fs::write(&jf, &real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(interp_lines, theirs, "jamo {tag}: interpreter output != javac+java\nours: {ours}");
+        assert_eq!(interp_lines, expect.split('\n').map(|s| s.to_string()).collect::<Vec<_>>(), "jamo {tag}: snapshot");
+        let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm)
+            .unwrap_or_else(|e| panic!("jamo {tag}: jvm compile: {e}"));
+        combined.push_str(&String::from_utf8_lossy(&asm));
+        let jdir = format!("{dir}/j");
+        std::fs::create_dir_all(&jdir).unwrap();
+        std::fs::write(format!("{jdir}/EasyProgram.j"), &asm).unwrap();
+        let jc = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&jdir).output().unwrap();
+        assert!(jc.status.success(), "jamo {tag}: jasmin failed: {}", String::from_utf8_lossy(&jc.stderr));
+        let jo = std::process::Command::new("java").arg("-cp").arg(&jdir).arg("EasyProgram").output().unwrap();
+        assert!(jo.status.success(), "jamo {tag}: java EasyProgram failed: {}", String::from_utf8_lossy(&jo.stderr));
+        let jvm_out = norm(&String::from_utf8_lossy(&jo.stdout));
+        assert_eq!(jvm_out, theirs, "jamo {tag}: JVM output != javac+java");
+    }
+    for expect_ref in [
+        "java/util/stream/Collectors/groupingBy", "java/util/stream/Collectors/partitioningBy",
+        "java/util/stream/Collectors/summarizingInt", "java/util/stream/Collectors/averagingInt",
+        "java/util/stream/Collectors/toCollection", "java/util/stream/Collectors/joining",
+    ] {
+        assert!(combined.contains(expect_ref), "jamo collectors: emitted bytecode lacks real JDK reference `{expect_ref}`");
+    }
+}

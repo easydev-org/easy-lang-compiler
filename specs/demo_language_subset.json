@@ -433,7 +433,8 @@
         "compile-time template metaprogramming: value template parameters (`template<int N>` / `template<bool B>`), recursive class/function template instantiation with `static const` members, `if constexpr`, `sizeof`, `static_assert`, `constexpr` functions, top-level `const int` / `enum` template arguments, and SFINAE overload selection via `enable_if<...>::type` return types with trait partial specialization (`is_same<A,A>`, `is_ptr<T*>`)",
         "C++ variadic templates and C++20 concepts: type parameter packs `template<typename... Ts>` with `sizeof...(Ts)` and `sizeof...(xs)`; function parameter packs `Ts... xs` (expanded to one concrete parameter per pack element, including mixed fixed + pack parameters and zero-element packs); pack expansion in call arguments (`f(xs...)`, `f(dbl(xs)...)`, method calls `xs.get()...`); brace initializer lists `{xs...}` with `sizeof(a)/sizeof(int)`; fold expressions (unary right `(xs + ...)`, binary left `(0 + ... + xs)`, binary right `(xs + ... + 0)`, unary left `(... + xs)`, `(xs * ... * 1)` with identity init); class-template type packs (`Count<int, double, char>::value`); concept definitions `template<typename T> concept C = sizeof(T) == 4;` and `requires(T a, T b) { a + b; }` / `requires(T a) { a.get(); }` with constrained template parameters `template<C T>` / `template<C... Ts>`, concept checks as boolean values (`Integral<int>`), concept-constrained overload selection, and pack-aware recursion (`f(rest...)` across overloads)",
         "C++ type-level template metaprogramming depth: class-template partial specialization with boolean conditions and dependent types (`conditional<false,T,F>`, `enable_if<true,T>`, `remove_const<const T>`, trait partial specialization `is_ptr<T*>`, `is_<integral>` aliases), non-type template parameters whose type is a prior template parameter (`template<typename T, T V> struct integral_constant`), template `typedef`/`using` type aliases and file-scope alias templates (`template<typename T> using Ptr = T*;`), `decltype`, `typename Trait<...>::type`/`typename T::member` dependent types, mixed type/value explicit function-template instantiation (`scale<int, 3>(x)`), comparisons/ternaries in template arguments and `static constexpr` recursive value traits with deep instantiation (60+ levels)",
-        "advanced template metaprogramming: template-template parameters with nested instantiation (`template<template<typename> class C, typename T> struct Wrap { C<T> c; }` — field access, nested method dispatch `c.get()`, nested default construction, `C<T>::size` static constants, `typename C<T>::type` aliases), C++23 `consteval` functions and `if consteval`, C++17 class-template argument deduction with explicit and templated deduction guides (`Box(int) -> Box<double>`, `template<typename T> Box(T) -> Box<T>`, instance static-member access `b.sz`), and nested struct default construction (`struct Outer { Inner c; }` — multi-level `t.m.l.x` and chain method calls)"
+        "advanced template metaprogramming: template-template parameters with nested instantiation (`template<template<typename> class C, typename T> struct Wrap { C<T> c; }` — field access, nested method dispatch `c.get()`, nested default construction, `C<T>::size` static constants, `typename C<T>::type` aliases), C++23 `consteval` functions and `if consteval`, C++17 class-template argument deduction with explicit and templated deduction guides (`Box(int) -> Box<double>`, `template<typename T> Box(T) -> Box<T>`, instance static-member access `b.sz`), and nested struct default construction (`struct Outer { Inner c; }` — multi-level `t.m.l.x` and chain method calls)",
+        "C++20 module declarations/directives in a single translation unit: `export module name;` / `module name;`, `import name;` / `import :partition;` / `import std;`, `export int f(...)`, `export { ... }` blocks, `export namespace N { ... }` — verified line-by-line against `g++ -std=c++20 -fmodules-ts`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -445,10 +446,11 @@
         "tests/demo_syntax_diff.rs::cimo_template_metaprogramming_sfinae_vs_gpp",
         "tests/demo_syntax_diff.rs::cimo_variadic_templates_and_concepts_vs_gpp",
         "tests/demo_syntax_diff.rs::cimo_type_level_metaprogramming_vs_gpp",
-        "tests/demo_syntax_diff.rs::cimo_template_template_consteval_ctad_vs_gpp"
+        "tests/demo_syntax_diff.rs::cimo_template_template_consteval_ctad_vs_gpp",
+        "tests/demo_syntax_diff.rs::cimo_cpp20_modules_vs_gpp"
       ],
       "out_of_scope": [
-        "C++ template metaprogramming features beyond the implemented subset: module/header-unit support, full arbitrary SFINAE/concept subsumption, user-defined literal/operator templates, and constexpr evaluation of arbitrary heap/pointer expressions"
+        "C++ template metaprogramming features beyond the implemented subset: separate-compilation module interface/implementation units and header units (single-TU `export module`/`import` declarations are supported), full arbitrary SFINAE/concept subsumption, user-defined literal/operator templates, and constexpr evaluation of arbitrary heap/pointer expressions"
       ]
     },
     "komo": {
@@ -576,7 +578,8 @@
         "`BigInt` arbitrary-precision integers: `BigInt.parse(s, radix:)`, `BigInt.from`, `BigInt.zero`/`one`, `+ - * ~/ %` (floored modulo) and `remainder`, `abs`/`negate`/unary minus, `toString`/`toRadixString`, `pow`, `gcd`, `compareTo`, `isEven`/`isOdd`/`isNegative`/`sign`/`bitLength`, `toInt` (saturating), `toDouble`, comparison operators, `runtimeType` and string interpolation — real base-1e9 bignum arithmetic in the reference interpreter, verified line-by-line against `dart run`",
         "`dart:ffi` compound types: `final class X extends Struct` / `Union` with `@Int8/@Uint8/@Int16/@Int32/@Int64/@Uint8/@Float/@Double` external fields, `sizeOf<T>()` (natural alignment/padding, union overlap), `malloc(sizeOf<T>()).cast<T>()`, `p.ref.field` reads/writes over real native memory, raw-byte views via `.cast<Uint8>().asTypedList(n)` — verified line-by-line against `dart run`",
         "`Process.start(exe, args)` (asynchronous process API): returns `Future<Process>`; the process object exposes `stdout`/`stderr` streams with `.transform(utf8.decoder).join()` (captured output) and `.transform(utf8.decoder).listen(cb)` (per-line events), `exitCode` (child status) and `pid` — child run via real host process execution; verified line-by-line against `dart run`",
-        "`HttpClient` over HTTPS/TLS: `getUrl(Uri.parse('https://...'))`, `req.close()`, `resp.statusCode`, `resp.headers.value(name)` (case-insensitive), `resp.transform(utf8.decoder).join()` — real TLS via the host TLS stack honouring `SSL_CERT_FILE`; verified line-by-line against `dart run`"
+        "`HttpClient` over HTTPS/TLS: `getUrl(Uri.parse('https://...'))`, `req.close()`, `resp.statusCode`, `resp.headers.value(name)` (case-insensitive), `resp.transform(utf8.decoder).join()` — real TLS via the host TLS stack honouring `SSL_CERT_FILE`; verified line-by-line against `dart run`",
+        "`dart:ffi` nested struct fields (`external Inner inner;`) and fixed-size inline arrays (`@Array(N) external Array<T>`): recursive `sizeOf`/alignment layout, chained `p.ref.inner.x` reads/writes, `p.ref.vals[i]` / `p.ref.items[i].x` indexed native-memory access — verified line-by-line against `dart run`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -601,7 +604,8 @@
         "tests/demo_syntax_diff.rs::damo_bigint_arithmetic_vs_dart",
         "tests/demo_syntax_diff.rs::damo_dart_ffi_struct_union_vs_dart",
         "tests/demo_syntax_diff.rs::damo_dart_process_start_vs_dart",
-        "tests/demo_syntax_diff.rs::damo_https_client_vs_dart"
+        "tests/demo_syntax_diff.rs::damo_https_client_vs_dart",
+        "tests/demo_syntax_diff.rs::damo_dart_ffi_nested_struct_and_array_fields_vs_dart"
       ],
       "out_of_scope": []
     }

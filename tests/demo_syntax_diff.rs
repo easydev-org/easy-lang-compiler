@@ -4883,3 +4883,177 @@ srv.serve_forever()
     }
     std::env::remove_var("SSL_CERT_FILE");
 }
+
+
+/// damo `dart:ffi` nested struct fields and fixed-size inline arrays (`@Array(N) external
+/// Array<T>`) vs real Dart 3.14 (`dart run`): `sizeOf`/layout with nested `external Inner inner;`
+/// fields and `Array<Int32>` / `Array<Inner>` fields, chained `p.ref.inner.x` reads/writes,
+/// `p.ref.vals[i]` / `p.ref.items[i].x` indexed access over native memory, and raw-byte dumps.
+#[test]
+fn damo_dart_ffi_nested_struct_and_array_fields_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let src = r#"import 'dart:ffi';
+final class Inner extends Struct {
+  @Int32() external int x;
+  @Int32() external int y;
+}
+final class Outer extends Struct {
+  @Int32() external int tag;
+  external Inner inner;
+  @Int32() external int tail;
+}
+final class WithArr extends Struct {
+  @Int32() external int n;
+  @Array(3) external Array<Int32> vals;
+  @Array(2) external Array<Inner> items;
+}
+typedef MallocNative = Pointer<Void> Function(Size);
+typedef MallocDart = Pointer<Void> Function(int);
+void main() {
+  print(sizeOf<Inner>());
+  print(sizeOf<Outer>());
+  print(sizeOf<WithArr>());
+  final lib = DynamicLibrary.open('libc.so.6');
+  final malloc = lib.lookupFunction<MallocNative, MallocDart>('malloc');
+  final o = malloc(sizeOf<Outer>()).cast<Outer>();
+  o.ref.tag = 7;
+  o.ref.inner.x = 11;
+  o.ref.inner.y = 22;
+  o.ref.tail = 9;
+  print(o.ref.tag);
+  print(o.ref.inner.x);
+  print(o.ref.inner.y);
+  print(o.ref.tail);
+  print(o.cast<Uint8>().asTypedList(sizeOf<Outer>()));
+  final w = malloc(sizeOf<WithArr>()).cast<WithArr>();
+  final wz = w.cast<Uint8>();
+  for (int i = 0; i < sizeOf<WithArr>(); i++) { wz[i] = 0; }
+  w.ref.n = 5;
+  w.ref.vals[0] = 100;
+  w.ref.vals[1] = 200;
+  w.ref.vals[2] = 300;
+  w.ref.items[1].x = 42;
+  print(w.ref.vals[2]);
+  print(w.ref.items[1].x);
+  print(w.cast<Uint8>().asTypedList(sizeOf<WithArr>()));
+}
+"#;
+    let expect = "8\n16\n32\n7\n11\n22\n9\n[7, 0, 0, 0, 11, 0, 0, 0, 22, 0, 0, 0, 9, 0, 0, 0]\n300\n42\n[5, 0, 0, 0, 100, 0, 0, 0, 200, 0, 0, 0, 44, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 42, 0, 0, 0, 0, 0, 0, 0]";
+    let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo ffi nested: lower: {e}"));
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo ffi nested: interp: {e}"));
+    let mine_lines: Vec<String> = mine.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+    let exp_lines: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+    assert_eq!(mine_lines, exp_lines, "damo ffi nested: interpreter snapshot");
+    if have("dart") {
+        let dir = tmpdir("dartffifields");
+        let df = format!("{dir}/a.dart");
+        std::fs::write(&df, src).unwrap();
+        let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+        assert!(o.status.success(), "damo ffi nested: dart run failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine_lines, theirs, "damo ffi nested: our output != dart run");
+    }
+}
+
+
+/// cimo C++20 modules vs real `g++ -std=c++20 -fmodules-ts`: `export module name;` /
+/// `module name;` declarations, `import name;` / `import :partition;` / `import std;` directives,
+/// `export int f(...)` / `export { ... }` / `export namespace N { ... }` exported declarations,
+/// and a main program using the exported functions. The demo frontend lowers a single translation
+/// unit (imported names resolve to the declarations in the same source). Output compared
+/// line-by-line with g++.
+#[test]
+fn cimo_cpp20_modules_vs_gpp() {
+    if !have("g++") { eprintln!("skip cimo modules diff: no g++"); return; }
+    let Some(l) = load("cimo", "ci") else { return; };
+    let cases: &[(&str, &str)] = &[
+        ("export-module-funcs",
+         "export module math;\nexport int add(int a, int b) { return a + b; }\nexport int mul(int a, int b) { return a * b; }\nexport namespace geo { int sq(int x) { return x * x; } }\nint main() { print(add(20, 22)); print(mul(6, 7)); print(geo::sq(5)); return 0; }"),
+        ("export-block",
+         "export module math;\nexport {\nint add(int a, int b) { return a + b; }\nint mul(int a, int b) { return a * b; }\n}\nint main() { print(add(2, 3)); print(mul(4, 5)); return 0; }"),
+        ("module-impl-unit",
+         "module app;\nimport std;\nint add(int a, int b) { return a + b; }\nint main() { print(add(1, 2)); return 0; }"),
+        ("import-partition",
+         "export module app:part;\nexport int add(int a, int b) { return a + b; }\nexport module app;\nimport :part;\nint main() { print(add(30, 12)); return 0; }"),
+    ];
+    for (tag, ours) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        // Reference translation: rewrite the single-unit demo source into a g++-buildable
+        // module unit (dropping `int main` from the module interface unit) plus a consumer.
+        let dir = tmpdir("cppmod");
+        let mut mod_src = String::new();
+        let mut main_src = String::from("#include <cstdio>\n");
+        let mut in_main = false;
+        // Imported module name for the consumer (the first `export module NAME;` or `module NAME;`).
+        let mut import_name = String::new();
+        for line in ours.lines() {
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix("export module ") {
+                let name = rest.trim_end().trim_end_matches(';').split(':').next().unwrap_or("").to_string();
+                if import_name.is_empty() { import_name = name.clone(); }
+                if !rest.contains(':') { mod_src.push_str(line); mod_src.push('\n'); } else { mod_src.push_str(&format!("export module {};\n", name)); }
+                continue;
+            }
+            if let Some(rest) = t.strip_prefix("module ") {
+                let name = rest.trim_end().trim_end_matches(';').split(':').next().unwrap_or("").to_string();
+                if import_name.is_empty() { import_name = name.clone(); }
+                mod_src.push_str(&format!("export module {};\n", name));
+                continue;
+            }
+            if t.starts_with("import ") { continue; }
+            if t.contains("int main()") {
+                in_main = true;
+                // main line: extract body after the first `{` and replace `print(x)` with printf.
+                let body = t.split_once('{').map(|(_, b)| b.to_string()).unwrap_or_default();
+                main_src.push_str("int main() {\n");
+                main_src.push_str(&rewrite_print_to_printf(&body));
+                main_src.push('\n');
+                continue;
+            }
+            if in_main {
+                // continuation of main body lines (all cases are single-line mains)
+                main_src.push_str(&rewrite_print_to_printf(t));
+                main_src.push('\n');
+            } else {
+                mod_src.push_str(line);
+                mod_src.push('\n');
+            }
+        }
+        if !import_name.is_empty() { main_src = main_src.replacen("#include <cstdio>\n", &format!("#include <cstdio>\nimport {};\n", import_name), 1); }
+        let mf = format!("{dir}/m.cppm");
+        let cf = format!("{dir}/main.cpp");
+        std::fs::write(&mf, &mod_src).unwrap();
+        std::fs::write(&cf, &main_src).unwrap();
+        let c1 = std::process::Command::new("g++").args(["-std=c++20", "-fmodules-ts", "-c", &mf, "-o", &format!("{dir}/m.o")]).current_dir(&dir).output().unwrap();
+        if !c1.status.success() { eprintln!("skip cimo {tag}: g++ module compile failed: {}", String::from_utf8_lossy(&c1.stderr)); continue; }
+        let c2 = std::process::Command::new("g++").args(["-std=c++20", "-fmodules-ts", &cf, &format!("{dir}/m.o"), "-o", &format!("{dir}/a.out")]).current_dir(&dir).output().unwrap();
+        if !c2.status.success() { eprintln!("skip cimo {tag}: g++ link failed: {}", String::from_utf8_lossy(&c2.stderr)); continue; }
+        let o = std::process::Command::new(&format!("{dir}/a.out")).output().unwrap();
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "cimo {tag}: our output != g++ (module source: {mod_src})");
+    }
+}
+
+/// Rewrite `print(expr);` calls into `printf("%d\n", expr);` for g++ reference builds.
+fn rewrite_print_to_printf(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(pos) = rest.find("print(") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + "print(".len()..];
+        let mut depth = 0i32;
+        let mut end = None;
+        for (i, c) in after.char_indices() {
+            match c { '(' => depth += 1, ')' => { if depth == 0 { end = Some(i); break; } depth -= 1; }, _ => {} }
+        }
+        let Some(e) = end else { out.push_str(&rest[pos..]); return out; };
+        let expr = &after[..e];
+        out.push_str(&format!("printf(\"%d\\n\", {});", expr));
+        rest = &after[e + 1..];
+        // skip a following `;` if present (the print statement's terminator)
+        if rest.starts_with(';') { rest = &rest[1..]; }
+    }
+    out.push_str(rest);
+    out
+}

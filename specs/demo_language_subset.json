@@ -570,7 +570,8 @@
         "`dart:io` raw TCP sockets: `ServerSocket.bind(InternetAddress.loopbackIPv4, 0)` + `listen((sock) { sock.listen((data) { ... }); sock.write(...); sock.close(); })`, `Socket.connect(host, port)` with `listen`/`write`/`close`, and `Future.delayed` for event-loop draining — real loopback TCP sockets in the interpreter, verified line-by-line against `dart run`",
         "`dart:ffi` dynamic library coverage: `typedef Native/Dart` signatures, `DynamicLibrary.open('libc.so.6'/'libm.so.6')`, `lookupFunction` for `Int32 Function(Int32)`, `Int64 Function(Int64)` and `Double Function(Double, Double)` (real host `dlopen`/`dlsym` and native calls in the interpreter), verified line-by-line against `dart run`",
         "`dart:isolate` messaging: `ReceivePort()` with `rp.sendPort` / `await rp.first` / `rp.close()`, `Isolate.spawn(worker, arg)` for top-level workers taking `SendPort` and closures receiving an argument list (scheduled asynchronously on the microtask queue), verified line-by-line against `dart run`",
-        "`dart:ffi` native memory: `malloc`/`free`/`strlen` with `Pointer`/`IntPtr` signatures, `Pointer.address`, `cast<Uint8>()` typed byte read/write, `asTypedList(n)` snapshot, passing `cast<Char>()` pointers — real host memory in the interpreter, verified line-by-line against `dart run`"
+        "`dart:ffi` native memory: `malloc`/`free`/`strlen` with `Pointer`/`IntPtr` signatures, `Pointer.address`, `cast<Uint8>()` typed byte read/write, `asTypedList(n)` snapshot, passing `cast<Char>()` pointers — real host memory in the interpreter, verified line-by-line against `dart run`",
+        "`BigInt` arbitrary-precision integers: `BigInt.parse(s, radix:)`, `BigInt.from`, `BigInt.zero`/`one`, `+ - * ~/ %` (floored modulo) and `remainder`, `abs`/`negate`/unary minus, `toString`/`toRadixString`, `pow`, `gcd`, `compareTo`, `isEven`/`isOdd`/`isNegative`/`sign`/`bitLength`, `toInt` (saturating), `toDouble`, comparison operators, `runtimeType` and string interpolation — real base-1e9 bignum arithmetic in the reference interpreter, verified line-by-line against `dart run`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -591,10 +592,12 @@
         "tests/demo_syntax_diff.rs::damo_dart_io_raw_socket_server_vs_dart",
         "tests/demo_syntax_diff.rs::damo_dart_ffi_dynamic_library_vs_dart",
         "tests/demo_syntax_diff.rs::damo_dart_isolate_spawn_receiveport_vs_dart",
-        "tests/demo_syntax_diff.rs::damo_dart_ffi_pointer_memory_vs_dart"
+        "tests/demo_syntax_diff.rs::damo_dart_ffi_pointer_memory_vs_dart",
+        "tests/demo_syntax_diff.rs::damo_bigint_arithmetic_vs_dart"
       ],
       "out_of_scope": [
-        "full dart: libraries beyond the documented subset (e.g. multi-isolate worker pools/`Isolate.kill`/`TransferableTypedData`, HTTPS/TLS, `Struct`/`Union` FFI compound types and `NativeCallable`, asynchronous `Process.start`/process stdin streams, arbitrary precision/`BigInt` JSON numbers)"
+        "full dart: libraries beyond the documented subset (e.g. multi-isolate worker pools/`Isolate.kill`/`TransferableTypedData`, HTTPS/TLS, `Struct`/`Union` FFI compound types and `NativeCallable`, asynchronous `Process.start`/process stdin streams, arbitrary precision/`BigInt` JSON numbers)",
+        "full dart: libraries beyond the documented subset (e.g. multi-isolate worker pools/`Isolate.kill`/`TransferableTypedData`, HTTPS/TLS, `Struct`/`Union` FFI compound types and `NativeCallable`, asynchronous `Process.start`/process stdin streams, `jsonEncode` of `BigInt`)"
       ]
     }
   }

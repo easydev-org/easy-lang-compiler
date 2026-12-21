@@ -31,6 +31,7 @@ pub mod dartlib;
 pub mod javatimelib;
 pub mod jnetlib;
 pub mod httplib;
+pub mod bigint;
 pub mod host;
 pub mod managed;
 pub mod nodule;
@@ -320,6 +321,7 @@ pub struct Interp {
     http_streams: Vec<Option<crate::httplib::Stream>>,
     http_handler_for_sid: BTreeMap<i64, SVal>,
     http_sock_objs: BTreeMap<i64, SVal>,
+    bigints: Vec<crate::bigint::BigInt>,
     ffi_libs: Vec<crate::httplib::Lib>,
 }
 
@@ -492,7 +494,7 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new(), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), ffi_libs: Vec::new() }
+        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new(), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new() }
     }
     /// Recursively replace cell references with their backing values (so prints/builtins see
     /// real nested lists/dicts rather than `Cell` handles).
@@ -3976,6 +3978,7 @@ impl Interp {
                 if matches!(b, easy_lang_ir::B::IoHttpBind | easy_lang_ir::B::IoHttpClose | easy_lang_ir::B::IoHttpConnClose | easy_lang_ir::B::IoHttpConnWrite | easy_lang_ir::B::IoHttpAccept | easy_lang_ir::B::IoHttpRequest | easy_lang_ir::B::IoHttpListen | easy_lang_ir::B::IoHttpConnStatus | easy_lang_ir::B::IoHttpClientClose
                     | easy_lang_ir::B::IoDlOpen | easy_lang_ir::B::IoDlLookup | easy_lang_ir::B::IoFfiCallI32 | easy_lang_ir::B::IoFfiCallI32x2 | easy_lang_ir::B::IoFfiCallI64 | easy_lang_ir::B::IoFfiCallI64x2 | easy_lang_ir::B::IoFfiCallF64 | easy_lang_ir::B::IoFfiCallF64x2
                     | easy_lang_ir::B::IoMemAlloc | easy_lang_ir::B::IoMemRead | easy_lang_ir::B::IoMemWrite | easy_lang_ir::B::IoFfiCallPtr1 | easy_lang_ir::B::IoFfiCallVoid1
+                    | easy_lang_ir::B::IoBigIntFrom | easy_lang_ir::B::IoBigIntToStr | easy_lang_ir::B::IoBigIntOp | easy_lang_ir::B::IoBigIntCmp | easy_lang_ir::B::IoBigIntUnary
                     | easy_lang_ir::B::IoServerSocketBind | easy_lang_ir::B::IoServerSocketListen | easy_lang_ir::B::IoServerSocketClose
                     | easy_lang_ir::B::IoSocketConnect | easy_lang_ir::B::IoSocketListen | easy_lang_ir::B::IoSocketWrite | easy_lang_ir::B::IoSocketClose) {
                     let mut vals = Vec::with_capacity(args.len());
@@ -4901,6 +4904,9 @@ impl Interp {
         self.set(regs, r, out)
     }
 
+    fn bigint_at(&self, handle: i64) -> Option<&crate::bigint::BigInt> {
+        if handle < -1000000 { self.bigints.get((-1000001 - handle) as usize) } else { None }
+    }
     fn ival_obj_get(&self, o: &SVal, name: &str) -> SVal {
         if let SVal::Obj(i) = o {
             if let Some(m) = self.objs.get(*i) {
@@ -5302,6 +5308,75 @@ impl Interp {
                 let a = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
                 crate::httplib::call_void_1(addr, a);
                 Ok(SVal::Int(0))
+            }
+            IoBigIntFrom => {
+                let b = match vals.first() {
+                    Some(SVal::Int(i)) => crate::bigint::BigInt::from_i64(*i),
+                    Some(SVal::Float(f)) => crate::bigint::BigInt::from_f64(*f),
+                    Some(SVal::Bool(t)) => crate::bigint::BigInt::from_i64(if *t { 1 } else { 0 }),
+                    Some(SVal::Str(s)) => {
+                        let radix = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(10).clamp(2, 36) as u32;
+                        crate::bigint::BigInt::parse(s, radix).unwrap_or_else(crate::bigint::BigInt::zero)
+                    }
+                    _ => crate::bigint::BigInt::zero(),
+                };
+                self.bigints.push(b);
+                Ok(SVal::Int(-1000000 - (self.bigints.len() as i64)))
+            }
+            IoBigIntToStr => {
+                let a = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                let radix = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(10).clamp(2, 36) as u32;
+                let txt = match self.bigint_at(a) { Some(b) => b.to_radix(radix), None => String::from("0") };
+                Ok(SVal::Str(txt))
+            }
+            IoBigIntOp => {
+                let a = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                let op = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                let bv = vals.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                let x = self.bigint_at(a).cloned().unwrap_or_else(crate::bigint::BigInt::zero);
+                let y = self.bigint_at(bv).cloned().unwrap_or_else(crate::bigint::BigInt::zero);
+                let r = match op {
+                    0 => crate::bigint::BigInt::add(&x, &y),
+                    1 => crate::bigint::BigInt::sub(&x, &y),
+                    2 => crate::bigint::BigInt::mul(&x, &y),
+                    3 => crate::bigint::BigInt::div_rem(&x, &y).map(|(q, _)| q).unwrap_or_else(crate::bigint::BigInt::zero),
+                    4 => crate::bigint::BigInt::div_rem(&x, &y).map(|(_, r)| r).unwrap_or_else(crate::bigint::BigInt::zero),
+                    5 => {
+                        // Exponent may be a plain int literal/value or a BigInt handle.
+                        let e = self.bigint_at(bv).map(|n| n.limbs.first().copied().unwrap_or(0)).unwrap_or(bv.max(0) as u32);
+                        x.pow(e)
+                    }
+                    6 => crate::bigint::BigInt::gcd(&x, &y),
+                    7 => crate::bigint::BigInt::modulo(&x, &y).unwrap_or_else(crate::bigint::BigInt::zero),
+                    _ => crate::bigint::BigInt::zero(),
+                };
+                self.bigints.push(r);
+                Ok(SVal::Int(-1000000 - (self.bigints.len() as i64)))
+            }
+            IoBigIntCmp => {
+                let a = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                let b = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                let x = self.bigint_at(a).cloned().unwrap_or_else(crate::bigint::BigInt::zero);
+                let y = self.bigint_at(b).cloned().unwrap_or_else(crate::bigint::BigInt::zero);
+                Ok(SVal::Int(match crate::bigint::BigInt::cmp(&x, &y) { core::cmp::Ordering::Less => -1, core::cmp::Ordering::Equal => 0, core::cmp::Ordering::Greater => 1 }))
+            }
+            IoBigIntUnary => {
+                let a = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                let op = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                let x = self.bigint_at(a).cloned().unwrap_or_else(crate::bigint::BigInt::zero);
+                match op {
+                    0 | 1 => {
+                        let r = if op == 0 { x.neg() } else { x.abs() };
+                        self.bigints.push(r);
+                        Ok(SVal::Int(-1000000 - (self.bigints.len() as i64)))
+                    }
+                    2 => Ok(SVal::Int(x.to_i64())),
+                    3 => Ok(SVal::Int(x.sign())),
+                    4 => Ok(SVal::Bool(x.limbs.first().map(|l| l % 2 == 0).unwrap_or(true))),
+                    5 => Ok(SVal::Int(x.bit_len())),
+                    6 => Ok(SVal::Float(x.to_f64())),
+                    _ => Ok(SVal::Int(0)),
+                }
             }
             IoFfiCallF64x2 => {
                 let addr = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;

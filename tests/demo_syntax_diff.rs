@@ -4386,3 +4386,66 @@ fn jamo_stream_collectors_map_stats_vs_javac() {
         assert!(combined.contains(expect_ref), "jamo collectors: emitted bytecode lacks real JDK reference `{expect_ref}`");
     }
 }
+
+
+/// damo `BigInt` arbitrary-precision arithmetic vs real Dart 3.14 (`dart run`): `BigInt.parse`
+/// with radix, `BigInt.from`, `BigInt.zero`/`one`, `+ - * ~/ %` (floored modulo), `remainder`,
+/// `abs`, `negate`, unary minus, `toString`/`toRadixString`, `pow`, `gcd`, `compareTo`,
+/// `isEven`/`isOdd`/`isNegative`/`sign`/`bitLength`, `toInt` (saturating), `toDouble`,
+/// equality/relational operators, `runtimeType` and string interpolation — compared line-by-line
+/// with the reference Dart VM.
+#[test]
+fn damo_bigint_arithmetic_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let src = r#"void main() {
+  BigInt a = BigInt.parse('123456789012345678901234567890');
+  BigInt b = BigInt.from(10);
+  print(a + b);
+  print(a - b);
+  print(a * b);
+  print(a ~/ b);
+  print(a % b);
+  print(BigInt.parse('-10') % BigInt.from(3));
+  print(BigInt.parse('-10').remainder(BigInt.from(3)));
+  print(BigInt.parse('-10') ~/ BigInt.from(3));
+  print(BigInt.parse('ff', radix: 16));
+  print(BigInt.parse('-ff', radix: 16));
+  print(BigInt.from(-7).abs());
+  print(BigInt.from(1234).toRadixString(16));
+  print(BigInt.from(1234).toString());
+  print(BigInt.from(2).pow(10));
+  print(BigInt.from(12).gcd(BigInt.from(18)));
+  print(BigInt.parse('-255').bitLength);
+  print(BigInt.parse('255').bitLength);
+  print(BigInt.parse('-255').sign);
+  print(BigInt.parse('-255').isNegative);
+  print(BigInt.parse('-255').isEven);
+  print(BigInt.parse('-255').isOdd);
+  print(BigInt.parse('10') == BigInt.from(10));
+  print(BigInt.parse('10') < BigInt.from(11));
+  print(BigInt.parse('10').compareTo(BigInt.from(11)));
+  print(BigInt.from(5).runtimeType);
+  print('x=${BigInt.from(5)}');
+  print(BigInt.parse('12345678901234567890').toInt());
+  print(BigInt.from(3).toDouble());
+  print(BigInt.zero);
+  print(BigInt.one);
+  print(-BigInt.from(5));
+}
+"#;
+    let expect = "123456789012345678901234567900\n123456789012345678901234567880\n1234567890123456789012345678900\n12345678901234567890123456789\n0\n2\n-1\n-3\n255\n-255\n7\n4d2\n1234\n1024\n6\n8\n8\n-1\ntrue\nfalse\ntrue\ntrue\ntrue\n-1\n_BigIntImpl\nx=5\n9223372036854775807\n3.0\n0\n1\n-5";
+    let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo bigint: lower: {e}"));
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo bigint: interp: {e}"));
+    let mine_lines: Vec<String> = mine.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+    let exp_lines: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+    assert_eq!(mine_lines, exp_lines, "damo bigint: interpreter snapshot");
+    if have("dart") {
+        let dir = tmpdir("dartbigint");
+        let df = format!("{dir}/a.dart");
+        std::fs::write(&df, src).unwrap();
+        let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+        assert!(o.status.success(), "damo bigint: dart run failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine_lines, theirs, "damo bigint: our output != dart run");
+    }
+}

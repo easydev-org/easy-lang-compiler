@@ -2705,6 +2705,16 @@ pub enum B {
     IoFfiCallPtr1,
     /// `(addr, arg) -> 0` — call a native `Void fn(Int64)` (e.g. `free`).
     IoFfiCallVoid1,
+    /// `(str, radix) -> BigInt handle` — Dart `BigInt.parse(s, radix: r)` / `BigInt.from(n)`.
+    IoBigIntFrom,
+    /// `(bigint, radix) -> str` — `toString()` / `toRadixString(radix)`.
+    IoBigIntToStr,
+    /// `(a, op, b) -> bigint` — arithmetic: 0 add, 1 sub, 2 mul, 3 trunc-div, 4 rem, 5 pow.
+    IoBigIntOp,
+    /// `(a, b) -> int` — compare (also equals / less / greater / max / min via op?).
+    IoBigIntCmp,
+    /// `(a) -> int` — unary: 0 neg, 1 abs, 2 toInt, 3 sign, 4 isEven, 5 bitLength, 6 hashCode.
+    IoBigIntUnary,
 }
 
 pub const CORE_STDLIB: &str = r#"

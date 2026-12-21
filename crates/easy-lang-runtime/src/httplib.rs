@@ -2,11 +2,13 @@
 //! (`TcpListener` + handler closure) and a synchronous `HttpClient` request performed over a real
 //! `TcpStream` to the bound listener. Only non-wasm targets perform I/O; wasm builds return
 //! inert stubs.
-use alloc::string::String;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
     extern crate std;
+    use alloc::format;
     use alloc::string::{String, ToString};
     use alloc::vec::Vec;
     use std::io::{Read, Write};
@@ -124,6 +126,27 @@ mod imp {
         }
     }
 
+    /// Perform a live HTTPS request through the host `curl` client (system TLS stack, honouring
+    /// `SSL_CERT_FILE` for custom trust roots). Returns the raw HTTP response bytes.
+    pub fn https_fetch(method: &str, url: &str, req_headers: &[(String, String)], body: &[u8]) -> Option<Vec<u8>> {
+        let mut cmd = std::process::Command::new("curl");
+        cmd.args(["-sS", "-i", "--max-time", "15", "-X", method]);
+        for (k, v) in req_headers {
+            cmd.arg("-H").arg(format!("{}: {}", k, v));
+        }
+        if !body.is_empty() {
+            let path = format!("/tmp/easy_https_body_{}_{}.bin", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+            if std::fs::write(&path, body).is_ok() {
+                cmd.arg("--data-binary").arg(format!("@{}", path));
+                let out = cmd.arg(url).output().ok();
+                let _ = std::fs::remove_file(&path);
+                return out.map(|o| o.stdout);
+            }
+        }
+        cmd.arg(url);
+        cmd.output().ok().map(|o| o.stdout)
+    }
+
     pub fn read_response(s: &mut Stream) -> Option<(i64, Vec<(String, String)>, Vec<u8>)> {
         let sock = s.sock.as_mut()?;
         let mut buf: Vec<u8> = Vec::new();
@@ -173,9 +196,27 @@ mod imp {
     pub fn read_exact(_s: &mut Stream, _n: usize) -> Vec<u8> { Vec::new() }
     pub fn read_request(_s: &mut Stream) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> { None }
     pub fn read_response(_s: &mut Stream) -> Option<(i64, Vec<(String, String)>, Vec<u8>)> { None }
+    pub fn https_fetch(_m: &str, _u: &str, _h: &[(String, String)], _b: &[u8]) -> Option<Vec<u8>> { None }
 }
 
 pub use imp::*;
+
+/// Parse raw HTTP response bytes (status line, headers, body) from a complete response buffer.
+pub fn parse_response(buf: &[u8]) -> Option<(i64, Vec<(String, String)>, Vec<u8>)> {
+    let end = buf.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = alloc::string::String::from_utf8_lossy(&buf[..end]).into_owned();
+    let body = buf[end + 4..].to_vec();
+    let mut lines = head.split("\r\n");
+    let first = lines.next().unwrap_or("");
+    let status: i64 = first.split(' ').nth(1).and_then(|x| x.parse().ok()).unwrap_or(0);
+    let mut headers: Vec<(String, String)> = Vec::new();
+    for l in lines {
+        if let Some((k, v)) = l.split_once(':') {
+            headers.push((k.trim().to_ascii_lowercase().to_string(), v.trim().to_string()));
+        }
+    }
+    Some((status, headers, body))
+}
 
 /// Build an HTTP/1.1 request head.
 pub fn request_head(method: &str, path: &str, host: &str, port: i64) -> String {

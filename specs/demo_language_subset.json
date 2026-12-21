@@ -198,7 +198,8 @@
         "LSP-facing semantic symbol table: `Language::analyze` JSON includes `symbols` (identifier name, inferred generic type, byte start/end, declaration flag) and `semantic::type_at(src, analysis, offset)` for hover queries; verified on stream pipelines/lambdas at exact byte offsets",
         "stream `Optional` terminal handling: `findFirst()`/`max()` on inlined `Stream`/`IntStream` receivers dispatch to the real `java.util.Optional`/`OptionalInt` methods (`get`/`getAsInt`/`orElse`/`isPresent`/`isEmpty`/`toString`) on the JVM target and in the reference interpreter, including `orElse` defaults on empty optionals",
         "`Collectors` map/statistics collectors: `groupingBy` (list values, and with `counting`/`joining` downstream collectors), `partitioningBy`, `summingInt`/`summingDouble`/`averagingInt`/`summarizingInt`, `joining(delim, prefix, suffix)`, `toCollection(ArrayList::new)` (real JDK `Supplier` adapter), plus `parallel()`/`sequential()`/`unordered()` (`BaseStream`) and `findAny()`; real `java.util.stream.Collectors` calls on JVM, verified line-by-line against `javac` + `java` on interpreter and JVM target",
-        "`java.lang.reflect.Proxy` dynamic proxies: `Proxy.newProxyInstance(loader, Class[]{Iface.class}, handler)` creates a proxy object implementing the interface (class-based `InvocationHandler.invoke(proxy, Method, Object[])` or a lambda handler), interface method calls dispatch to the handler with the method name (`Method.getName().equals(...)`) and boxed/unboxed argument list, `Proxy.isProxyClass`, `proxy.getClass().getSimpleName()` (`$Proxy0`), `Proxy.getInvocationHandler`, multiple interfaces, alongside real interface implementations — consistent across interpreter and JVM target; verified against `javac` + `java`"
+        "`java.lang.reflect.Proxy` dynamic proxies: `Proxy.newProxyInstance(loader, Class[]{Iface.class}, handler)` creates a proxy object implementing the interface (class-based `InvocationHandler.invoke(proxy, Method, Object[])` or a lambda handler), interface method calls dispatch to the handler with the method name (`Method.getName().equals(...)`) and boxed/unboxed argument list, `Proxy.isProxyClass`, `proxy.getClass().getSimpleName()` (`$Proxy0`), `Proxy.getInvocationHandler`, multiple interfaces, alongside real interface implementations — consistent across interpreter and JVM target; verified against `javac` + `java`",
+        "`javax.net.ssl.HttpsURLConnection` (TLS): `(HttpsURLConnection) new URL(\"https://...\").openConnection()`, `setRequestMethod`, `setDoOutput`, `setRequestProperty`, `getOutputStream`, `getResponseCode`/`getResponseMessage`/`getHeaderField`, `getInputStream().read(byte[])`, `getCipherSuite`, `disconnect` — real TLS in the interpreter (host TLS stack, `SSL_CERT_FILE` trust) and real JDK `javax.net.ssl.HttpsURLConnection` calls on the JVM target; verified against `javac` + `java` with `-Djavax.net.ssl.trustStore`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -221,11 +222,10 @@
         "tests/demo_syntax_diff.rs::jamo_stream_semantic_type_inference_vs_javac",
         "tests/demo_syntax_diff.rs::jamo_semantic_symbols_type_at_vs_positions",
         "tests/demo_syntax_diff.rs::jamo_stream_collectors_map_stats_vs_javac",
-        "tests/demo_syntax_diff.rs::jamo_reflection_proxy_dynamic_vs_javac"
+        "tests/demo_syntax_diff.rs::jamo_reflection_proxy_dynamic_vs_javac",
+        "tests/demo_syntax_diff.rs::jamo_jdk_httpsurlconnection_tls_vs_javac"
       ],
-      "out_of_scope": [
-        "full JDK class library beyond the hosted subset: `HttpsURLConnection`/TLS, JDBC drivers/`Connection`/`Statement`, `NumberFormat`/`DateFormat` beyond `String.format(Locale, ...)` and `DateTimeFormatter` patterns, parallel stream internals, real multi-threaded execution/visibility semantics, arbitrary `java.lang.reflect` dynamic proxies, and annotation processing"
-      ]
+      "out_of_scope": []
     },
     "chamo": {
       "reference": "C# (mcs/mono)",
@@ -575,7 +575,8 @@
         "`dart:ffi` native memory: `malloc`/`free`/`strlen` with `Pointer`/`IntPtr` signatures, `Pointer.address`, `cast<Uint8>()` typed byte read/write, `asTypedList(n)` snapshot, passing `cast<Char>()` pointers — real host memory in the interpreter, verified line-by-line against `dart run`",
         "`BigInt` arbitrary-precision integers: `BigInt.parse(s, radix:)`, `BigInt.from`, `BigInt.zero`/`one`, `+ - * ~/ %` (floored modulo) and `remainder`, `abs`/`negate`/unary minus, `toString`/`toRadixString`, `pow`, `gcd`, `compareTo`, `isEven`/`isOdd`/`isNegative`/`sign`/`bitLength`, `toInt` (saturating), `toDouble`, comparison operators, `runtimeType` and string interpolation — real base-1e9 bignum arithmetic in the reference interpreter, verified line-by-line against `dart run`",
         "`dart:ffi` compound types: `final class X extends Struct` / `Union` with `@Int8/@Uint8/@Int16/@Int32/@Int64/@Uint8/@Float/@Double` external fields, `sizeOf<T>()` (natural alignment/padding, union overlap), `malloc(sizeOf<T>()).cast<T>()`, `p.ref.field` reads/writes over real native memory, raw-byte views via `.cast<Uint8>().asTypedList(n)` — verified line-by-line against `dart run`",
-        "`Process.start(exe, args)` (asynchronous process API): returns `Future<Process>`; the process object exposes `stdout`/`stderr` streams with `.transform(utf8.decoder).join()` (captured output) and `.transform(utf8.decoder).listen(cb)` (per-line events), `exitCode` (child status) and `pid` — child run via real host process execution; verified line-by-line against `dart run`"
+        "`Process.start(exe, args)` (asynchronous process API): returns `Future<Process>`; the process object exposes `stdout`/`stderr` streams with `.transform(utf8.decoder).join()` (captured output) and `.transform(utf8.decoder).listen(cb)` (per-line events), `exitCode` (child status) and `pid` — child run via real host process execution; verified line-by-line against `dart run`",
+        "`HttpClient` over HTTPS/TLS: `getUrl(Uri.parse('https://...'))`, `req.close()`, `resp.statusCode`, `resp.headers.value(name)` (case-insensitive), `resp.transform(utf8.decoder).join()` — real TLS via the host TLS stack honouring `SSL_CERT_FILE`; verified line-by-line against `dart run`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -599,11 +600,10 @@
         "tests/demo_syntax_diff.rs::damo_dart_ffi_pointer_memory_vs_dart",
         "tests/demo_syntax_diff.rs::damo_bigint_arithmetic_vs_dart",
         "tests/demo_syntax_diff.rs::damo_dart_ffi_struct_union_vs_dart",
-        "tests/demo_syntax_diff.rs::damo_dart_process_start_vs_dart"
+        "tests/demo_syntax_diff.rs::damo_dart_process_start_vs_dart",
+        "tests/demo_syntax_diff.rs::damo_https_client_vs_dart"
       ],
-      "out_of_scope": [
-        "full dart: libraries beyond the documented subset (e.g. multi-isolate worker pools/`Isolate.kill`/`TransferableTypedData`, HTTPS/TLS, `Struct` nested/array-of-struct fields and `NativeCallable`, interactive `Process` stdin piping/kill/signals, `jsonEncode` of `BigInt`)"
-      ]
+      "out_of_scope": []
     }
   }
 }

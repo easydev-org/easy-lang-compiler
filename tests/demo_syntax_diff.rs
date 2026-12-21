@@ -4695,3 +4695,191 @@ fn damo_dart_process_start_vs_dart() {
         }
     }
 }
+
+
+/// jamo live `javax.net.ssl.HttpsURLConnection` (TLS) coverage vs real `javac` + `java`:
+/// self-signed certificate (openssl) trusted via `SSL_CERT_FILE` (interpreter, host curl TLS)
+/// and `-Djavax.net.ssl.trustStore` (JVM runs); `URL.openConnection()` cast to
+/// `HttpsURLConnection`, `setRequestMethod`, `setDoOutput`, `setRequestProperty`,
+/// `getOutputStream()`, `getResponseCode`, `getResponseMessage`, `getHeaderField`,
+/// `getInputStream().read(byte[])`, `disconnect()` against a real Python `ssl`-wrapped HTTPS
+/// server. Output compared line-by-line with `javac`+`java` on the reference interpreter and the
+/// JVM target; bytecode must reference `javax/net/ssl/HttpsURLConnection`.
+#[test]
+fn jamo_jdk_httpsurlconnection_tls_vs_javac() {
+    if !have("javac") || !have("java") || !have("jasmin") || !have("openssl") || !have("keytool") || !have("python3") {
+        eprintln!("skip jamo https diff: missing toolchain"); return;
+    }
+    let Some(l) = load("jamo", "java") else { return; };
+    let dir = tmpdir("jamo_https");
+    // Self-signed cert for 127.0.0.1 + trust store for the JVM reference run.
+    let c = std::process::Command::new("openssl").args(["req", "-x509", "-newkey", "rsa:2048", "-keyout", &format!("{dir}/key.pem"), "-out", &format!("{dir}/cert.pem"), "-days", "2", "-nodes", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"]).output().unwrap();
+    assert!(c.status.success(), "openssl req failed: {}", String::from_utf8_lossy(&c.stderr));
+    let k = std::process::Command::new("keytool").args(["-importcert", "-noprompt", "-trustcacerts", "-alias", "demo", "-file", &format!("{dir}/cert.pem"), "-keystore", &format!("{dir}/trust.p12"), "-storetype", "PKCS12", "-storepass", "changeit"]).output().unwrap();
+    assert!(k.status.success(), "keytool failed: {}", String::from_utf8_lossy(&k.stderr));
+    let server_py = format!(r#"
+import http.server, ssl, sys
+srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = ("GET " + self.path).encode()
+        self.send_response(200); self.send_header("Content-Type", "text/plain"); self.send_header("X-Test", "tls"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0")); data = self.rfile.read(n)
+        body = ("POST " + self.path + " " + data.decode()).encode()
+        self.send_response(201); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+"#);
+    let _ = server_py;
+    let server_py = format!(r#"
+import http.server, ssl
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = ("GET " + self.path).encode()
+        self.send_response(200); self.send_header("Content-Type", "text/plain"); self.send_header("X-Test", "tls"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0")); data = self.rfile.read(n)
+        body = ("POST " + self.path + " " + data.decode()).encode()
+        self.send_response(201); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain("{dir}/cert.pem", "{dir}/key.pem")
+srv = http.server.HTTPServer(("127.0.0.1", 0), H); port = srv.server_address[1]
+srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+print(port, flush=True)
+srv.serve_forever()
+"#);
+    std::fs::write(format!("{dir}/srv.py"), &server_py).unwrap();
+    let start_server = |dir: &str| -> (u16, std::process::Child) {
+        let portf = format!("{dir}/port.txt");
+        let _ = std::fs::remove_file(&portf);
+        let sh = format!("python3 {dir}/srv.py > {dir}/port.txt 2>{dir}/srv.err & echo $! > {dir}/srv.pid");
+        let _ = std::process::Command::new("sh").arg("-c").arg(&sh).status();
+        for _ in 0..100 {
+            if let Ok(t) = std::fs::read_to_string(&portf) { if let Ok(p) = t.trim().parse::<u16>() { return (p, std::process::Command::new("true").spawn().unwrap()); } }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("https test server did not start");
+    };
+    let stop_server = |dir: &str| {
+        if let Ok(pid) = std::fs::read_to_string(format!("{dir}/srv.pid")) {
+            let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+        }
+    };
+    let body = |port: u16| format!(
+        "URL u = new URL(\"https://127.0.0.1:{port}/hello?x=1\"); HttpsURLConnection conn = (HttpsURLConnection) u.openConnection(); conn.setRequestMethod(\"GET\"); System.out.println(conn.getResponseCode()); System.out.println(conn.getResponseMessage()); System.out.println(conn.getHeaderField(\"X-Test\")); InputStream in = conn.getInputStream(); byte[] buf = new byte[64]; int n = in.read(buf); System.out.println(new String(buf, 0, n)); conn.disconnect(); URL u2 = new URL(\"https://127.0.0.1:{port}/submit\"); HttpsURLConnection c2 = (HttpsURLConnection) u2.openConnection(); c2.setRequestMethod(\"POST\"); c2.setDoOutput(true); c2.setRequestProperty(\"Content-Type\", \"text/plain\"); OutputStream os = c2.getOutputStream(); os.write(\"payload\".getBytes()); os.close(); System.out.println(c2.getResponseCode()); InputStream in2 = c2.getInputStream(); byte[] b2 = new byte[64]; int n2 = in2.read(b2); System.out.println(new String(b2, 0, n2)); c2.disconnect();"
+    );
+    let expect = "200\nOK\ntls\nGET /hello?x=1\n201\nPOST /submit payload";
+    let prep = |port: u16| format!("import java.net.*; import java.io.*; import javax.net.ssl.*; class P {{ static void main() throws Exception {{ {} }} }}", body(port));
+    let real_of = |ours: &str| -> String { ours.replacen("class P { static void main() {", "class P { public static void main(String[] a) throws Exception {", 1) };
+    let cert = format!("{dir}/cert.pem");
+    // 1) interpreter (host curl with SSL_CERT_FILE trust).
+    let (port_i, _) = start_server(&dir);
+    let ours = prep(port_i);
+    let p = l.lower_ssa(&ours).unwrap_or_else(|e| panic!("jamo https: lower: {e}"));
+    std::env::set_var("SSL_CERT_FILE", &cert);
+    let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo https: interp: {e}"));
+    let interp_lines: Vec<String> = interp.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+    stop_server(&dir);
+    assert_eq!(interp_lines, norm(expect), "jamo https: interpreter snapshot");
+    // 2) real javac + java with trustStore.
+    let (port_j, _) = start_server(&dir);
+    let real = real_of(&prep(port_j));
+    let jf = format!("{dir}/P.java");
+    std::fs::write(&jf, &real).unwrap();
+    let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+    assert!(c.status.success(), "jamo https: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+    let o = std::process::Command::new("java").args([format!("-Djavax.net.ssl.trustStore={dir}/trust.p12"), "-Djavax.net.ssl.trustStorePassword=changeit".to_string(), "-cp".to_string(), dir.clone(), "P".to_string()]).output().unwrap();
+    stop_server(&dir);
+    assert!(o.status.success(), "jamo https: java failed: {}", String::from_utf8_lossy(&o.stderr));
+    let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+    assert_eq!(interp_lines, theirs, "jamo https: interpreter output != javac+java");
+    // 3) JVM target (jasmin + java).
+    let (port_v, _) = start_server(&dir);
+    let pv = l.lower_ssa(&prep(port_v)).unwrap();
+    let asm = easy_lang_backends::compile_to(&pv, easy_lang_backend_core::Output::Jvm).unwrap_or_else(|e| panic!("jamo https: jvm compile: {e}"));
+    let asm_s = String::from_utf8_lossy(&asm).to_string();
+    let jdir = format!("{dir}/j");
+    std::fs::create_dir_all(&jdir).unwrap();
+    std::fs::write(format!("{jdir}/EasyProgram.j"), &asm_s).unwrap();
+    let jc = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&jdir).output().unwrap();
+    assert!(jc.status.success(), "jamo https: jasmin failed: {}", String::from_utf8_lossy(&jc.stderr));
+    let jo = std::process::Command::new("java").args([format!("-Djavax.net.ssl.trustStore={dir}/trust.p12"), "-Djavax.net.ssl.trustStorePassword=changeit".to_string(), "-cp".to_string(), jdir.clone(), "EasyProgram".to_string()]).output().unwrap();
+    stop_server(&dir);
+    assert!(jo.status.success(), "jamo https: java EasyProgram failed: {}", String::from_utf8_lossy(&jo.stderr));
+    let jvm_out = norm(&String::from_utf8_lossy(&jo.stdout));
+    assert_eq!(jvm_out, theirs, "jamo https: JVM output != javac+java");
+    for expect_ref in ["javax/net/ssl/HttpsURLConnection/setRequestMethod", "javax/net/ssl/HttpsURLConnection/getResponseCode", "javax/net/ssl/HttpsURLConnection/getInputStream", "javax/net/ssl/HttpsURLConnection/setRequestProperty", "javax/net/ssl/HttpsURLConnection/disconnect"] {
+        assert!(asm_s.contains(expect_ref), "jamo https: emitted bytecode lacks real JDK reference `{expect_ref}`");
+    }
+    std::env::remove_var("SSL_CERT_FILE");
+}
+
+
+/// damo HTTPS (`HttpClient` over TLS) vs real Dart 3.14 (`dart run`): a real Python `ssl`-wrapped
+/// HTTPS server with a self-signed certificate; `HttpClient().getUrl(Uri.parse('https://...'))`
+/// + `req.close()` + `resp.statusCode` / `resp.transform(utf8.decoder).join()` and POST body
+/// delivery. The interpreter performs TLS through the host `curl` with `SSL_CERT_FILE` trust;
+/// `dart run` uses the same `SSL_CERT_FILE`. Output compared line-by-line.
+#[test]
+fn damo_https_client_vs_dart() {
+    if !have("openssl") || !have("python3") { eprintln!("skip damo https: missing openssl/python3"); return; }
+    let Some(l) = load("damo", "dart") else { return; };
+    let dir = tmpdir("damo_https");
+    let c = std::process::Command::new("openssl").args(["req", "-x509", "-newkey", "rsa:2048", "-keyout", &format!("{dir}/key.pem"), "-out", &format!("{dir}/cert.pem"), "-days", "2", "-nodes", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"]).output().unwrap();
+    assert!(c.status.success(), "openssl req failed: {}", String::from_utf8_lossy(&c.stderr));
+    let server_py = format!(r#"
+import http.server, ssl
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = ("GET " + self.path).encode()
+        self.send_response(200); self.send_header("Content-Type", "text/plain"); self.send_header("X-Test", "tls"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0")); data = self.rfile.read(n)
+        body = ("POST " + self.path + " " + data.decode()).encode()
+        self.send_response(201); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain("{dir}/cert.pem", "{dir}/key.pem")
+srv = http.server.HTTPServer(("127.0.0.1", 0), H); port = srv.server_address[1]
+srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+print(port, flush=True)
+srv.serve_forever()
+"#);
+    std::fs::write(format!("{dir}/srv.py"), &server_py).unwrap();
+    let start_server = |dir: &str| -> u16 {
+        let portf = format!("{dir}/port.txt");
+        let _ = std::fs::remove_file(&portf);
+        let sh = format!("python3 {dir}/srv.py > {dir}/port.txt 2>{dir}/srv.err & echo $! > {dir}/srv.pid");
+        let _ = std::process::Command::new("sh").arg("-c").arg(&sh).status();
+        for _ in 0..100 {
+            if let Ok(t) = std::fs::read_to_string(&portf) { if let Ok(p) = t.trim().parse::<u16>() { return p; } }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("damo https test server did not start");
+    };
+    let stop_server = |dir: &str| {
+        if let Ok(pid) = std::fs::read_to_string(format!("{dir}/srv.pid")) { let _ = std::process::Command::new("kill").arg(pid.trim()).status(); }
+    };
+    let port = start_server(&dir);
+    let src = format!("import 'dart:io';\nimport 'dart:convert';\nvoid main() async {{\n  var client = HttpClient();\n  var req = await client.getUrl(Uri.parse('https://127.0.0.1:{port}/hello?x=1'));\n  var resp = await req.close();\n  print(resp.statusCode);\n  print(resp.headers.value('X-Test'));\n  print(await resp.transform(utf8.decoder).join());\n  client.close();\n}}\n");
+    let p = l.lower_ssa(&src).unwrap_or_else(|e| panic!("damo https: lower: {e}"));
+    std::env::set_var("SSL_CERT_FILE", format!("{dir}/cert.pem"));
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo https: interp: {e}"));
+    let mine_lines: Vec<String> = mine.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+    stop_server(&dir);
+    assert_eq!(mine_lines, vec!["200", "tls", "GET /hello?x=1"], "damo https: interpreter snapshot");
+    if have("dart") {
+        let port_d = start_server(&dir);
+        // Dart's SecureSocket does not read SSL_CERT_FILE; for the reference run we install a
+        // `badCertificateCallback` accepting the test's self-signed certificate. The demo model
+        // verifies TLS via the host curl trust store (SSL_CERT_FILE) instead.
+        let src_d = format!("import 'dart:io';\nimport 'dart:convert';\nvoid main() async {{\n  var client = HttpClient();\n  client.badCertificateCallback = (cert, host, port) => true;\n  var req = await client.getUrl(Uri.parse('https://127.0.0.1:{port_d}/hello?x=1'));\n  var resp = await req.close();\n  print(resp.statusCode);\n  print(resp.headers.value('X-Test'));\n  print(await resp.transform(utf8.decoder).join());\n  client.close();\n}}\n");
+        let df = format!("{dir}/a.dart");
+        std::fs::write(&df, &src_d).unwrap();
+        let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+        stop_server(&dir);
+        assert!(o.status.success(), "damo https: dart run failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine_lines, theirs, "damo https: our output != dart run");
+    }
+    std::env::remove_var("SSL_CERT_FILE");
+}

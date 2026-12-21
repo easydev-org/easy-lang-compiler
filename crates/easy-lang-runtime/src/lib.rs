@@ -1132,7 +1132,14 @@ impl Interp {
         let mut code = 0i64;
         let mut resp_body: Vec<u8> = Vec::new();
         let mut resp_headers: Vec<(String, String)> = Vec::new();
-        if let Some(mut stream) = crate::httplib::connect(&host, port) {
+        if u.scheme == "https" {
+            // Live TLS request via the host curl (system trust store / SSL_CERT_FILE).
+            if let Some(raw) = crate::httplib::https_fetch(&h.method, &h.url, &h.req_headers, &h.body) {
+                if let Some((c, hs, b)) = crate::httplib::parse_response(&raw) {
+                    code = c; resp_headers = hs; resp_body = b;
+                }
+            }
+        } else if let Some(mut stream) = crate::httplib::connect(&host, port) {
             crate::httplib::send_all(&mut stream, req.as_bytes());
             if !h.body.is_empty() { crate::httplib::send_all(&mut stream, &h.body); }
             if let Some((c, hs, b)) = crate::httplib::read_response(&mut stream) {
@@ -4008,7 +4015,7 @@ impl Interp {
                 if name.starts_with("ext/jvm/") {
                     let mut vals = Vec::with_capacity(args.len());
                     for a in args { vals.push(self.get(regs, *a)?.clone()); }
-                    let is_stream = name.starts_with("ext/jvm/stream-") || name.starts_with("ext/jvm/obj-to-str") || name.starts_with("ext/jvm/str-bytes") || name.starts_with("ext/jvm/str-from-bytes") || name.starts_with("ext/jvm/new-bytes") || name.starts_with("ext/jvm/bytes-len") || name.starts_with("ext/jvm/byte-get") || name.starts_with("ext/jvm/byte-set") || name.starts_with("ext/jvm/unbox-double") || name.contains("/String/") || name.contains("java/io/") || name.contains("ServerSocket/") || name.contains("/Socket/") || name.contains("InetSocketAddress/") || name.contains("HttpURLConnection/") || name.contains("java/net/URL/") || name.contains("java/net/URL/openConnection") || name.contains("java/util/Locale/") || name.contains("java/util/Currency/")
+                    let is_stream = name.starts_with("ext/jvm/stream-") || name.starts_with("ext/jvm/obj-to-str") || name.starts_with("ext/jvm/str-bytes") || name.starts_with("ext/jvm/str-from-bytes") || name.starts_with("ext/jvm/new-bytes") || name.starts_with("ext/jvm/bytes-len") || name.starts_with("ext/jvm/byte-get") || name.starts_with("ext/jvm/byte-set") || name.starts_with("ext/jvm/unbox-double") || name.contains("/String/") || name.contains("java/io/") || name.contains("ServerSocket/") || name.contains("/Socket/") || name.contains("InetSocketAddress/") || name.contains("HttpURLConnection/") || name.contains("HttpsURLConnection/") || name.contains("javax/net/ssl/HttpsURLConnection/") || name.contains("java/net/URL/") || name.contains("java/net/URL/openConnection") || name.contains("java/util/Locale/") || name.contains("java/util/Currency/")
                         || name.starts_with("ext/jvm/map-") || name.starts_with("ext/jvm/list-") || name.starts_with("ext/jvm/map-from-obj") || name.starts_with("ext/jvm/field-")
                         || name.starts_with("ext/jvm/static-field/") || name.starts_with("ext/jvm/int-array-of")
                         || name.contains("/ThreadLocal/") || name.contains("/CopyOnWrite") || name.contains("/ConcurrentLinked")
@@ -4941,10 +4948,12 @@ impl Interp {
     fn ival_http_perform(&mut self, prog: &Program, req_obj: &SVal) -> Result<SVal, SsaError> {
         let method = match self.ival_obj_get(req_obj, "__method") { SVal::Str(s) => s, _ => String::from("GET") };
         let uri = self.ival_obj_get(req_obj, "__uri");
+        let mut scheme = String::from("http");
         let (host, port, path) = match &uri {
             SVal::List(xs) => {
+                if let Some(SVal::Str(sh)) = xs.first() { scheme = sh.clone(); }
                 let h = match xs.get(1) { Some(SVal::Str(s)) if !s.is_empty() => s.clone(), _ => String::from("127.0.0.1") };
-                let p = xs.get(2).and_then(|v| v.as_int().ok()).unwrap_or(80);
+                let p = xs.get(2).and_then(|v| v.as_int().ok()).unwrap_or(if scheme == "https" { 443 } else { 80 });
                 let mut path = match xs.get(3) { Some(SVal::Str(s)) => s.clone(), _ => String::from("/") };
                 if let Some(SVal::Dict(qp)) = xs.get(4) {
                     if !qp.is_empty() {
@@ -4958,15 +4967,27 @@ impl Interp {
             }
             _ => (String::from("127.0.0.1"), 80, String::from("/")),
         };
-        let mut stream = match crate::httplib::connect(&host, port) { Some(s) => s, None => {
-            return Ok(SVal::List(alloc::vec![SVal::Int(0), SVal::List(Vec::new()), SVal::Str(String::new())]));
-        } };
-        let head = crate::httplib::request_head(&method, &path, &host, port);
-        crate::httplib::send_all(&mut stream, head.as_bytes());
-        let _ = self.ival_serve_once(prog, port)?;
-        let (status, headers, body) = match crate::httplib::read_response(&mut stream) {
-            Some(r) => r, None => (0, Vec::new(), Vec::new()) };
-        crate::httplib::close(&mut stream);
+        let (status, headers, body) = if scheme == "https" {
+            // Live TLS request via the host curl client (trust roots from SSL_CERT_FILE/system).
+            let body = match self.ival_obj_get(req_obj, "__body") {
+                SVal::Str(s) if !s.is_empty() => s.into_bytes(),
+                _ => Vec::new(),
+            };
+            let url = alloc::format!("https://{}:{}{}", host, port, path);
+            let raw = crate::httplib::https_fetch(&method, &url, &[], &body).unwrap_or_default();
+            match crate::httplib::parse_response(&raw) { Some(r) => r, None => (0, Vec::new(), Vec::new()) }
+        } else {
+            let mut stream = match crate::httplib::connect(&host, port) { Some(s) => s, None => {
+                return Ok(SVal::List(alloc::vec![SVal::Int(0), SVal::List(Vec::new()), SVal::Str(String::new())]));
+            } };
+            let head = crate::httplib::request_head(&method, &path, &host, port);
+            crate::httplib::send_all(&mut stream, head.as_bytes());
+            let _ = self.ival_serve_once(prog, port)?;
+            let (status, headers, body) = match crate::httplib::read_response(&mut stream) {
+                Some(r) => r, None => (0, Vec::new(), Vec::new()) };
+            crate::httplib::close(&mut stream);
+            (status, headers, body)
+        };
         let hdrs: alloc::vec::Vec<SVal> = headers.iter().map(|(k, v)| SVal::List(alloc::vec![SVal::Str(k.clone()), SVal::Str(v.clone())])).collect();
         let body_s = String::from_utf8_lossy(&body).into_owned();
         Ok(SVal::List(alloc::vec![SVal::Int(status), SVal::List(hdrs), SVal::Str(body_s)]))

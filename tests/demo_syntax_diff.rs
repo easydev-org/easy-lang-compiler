@@ -5994,3 +5994,85 @@ fn jamo_multithread_thread_synchronized_executor_vs_javac() {
         assert!(combined.contains(expect), "jamo multithread: emitted bytecode lacks real JDK reference `{expect}`");
     }
 }
+
+
+/// komo coroutine context keys and thread-context elements vs real kotlinx-coroutines:
+/// `coroutineContext[ContinuationInterceptor]` identity (`Dispatchers.Default` inside
+/// `withContext(Dispatchers.Default)`, distinct from the root/IO interceptor and preserved under
+/// `Dispatchers.Default + CoroutineName`), `coroutineContext[Job]` (`!= null`, `isActive`),
+/// `ThreadLocal.asContextElement(value)` applied on `launch`/`withContext` resume and restored
+/// afterwards (including across `delay` suspension and nested child coroutines, with multiple
+/// elements combined via `+`), `kotlin.concurrent.thread { }.join()` mutating a captured variable
+/// and shared atomic counters across threads, and `MutableStateFlow` updates from
+/// `Dispatchers.Default`/`Dispatchers.IO` coroutines observed by the root. Every case is compared
+/// line-by-line with real kotlinc + kotlinx-coroutines-core.
+#[test]
+fn komo_continuation_interceptor_thread_context_element_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("continuation-interceptor-identity",
+         "import kotlin.coroutines.*\nfun main() = runBlocking { println(coroutineContext[ContinuationInterceptor] == Dispatchers.Default); println(withContext(Dispatchers.Default) { coroutineContext[ContinuationInterceptor] == Dispatchers.Default }); println(withContext(Dispatchers.IO) { coroutineContext[ContinuationInterceptor] == Dispatchers.Default }); println(withContext(Dispatchers.Default + CoroutineName(\"c\")) { coroutineContext[ContinuationInterceptor] == Dispatchers.Default }); println(withContext(Dispatchers.Unconfined) { coroutineContext[ContinuationInterceptor] == Dispatchers.Unconfined }) }",
+         "false\ntrue\nfalse\ntrue\ntrue"),
+        ("job-in-context",
+         "fun main() = runBlocking { val j = coroutineContext[Job]; println(j != null); println(j?.isActive); println(coroutineContext[Job]?.isActive) }",
+         "true\ntrue\ntrue"),
+        ("context-name-absent-and-present",
+         "fun main() = runBlocking { println(coroutineContext[CoroutineName] == null); println(withContext(CoroutineName(\"x\")) { coroutineContext[CoroutineName]?.name }); println(coroutineContext[CoroutineName] == null) }",
+         "true\nx\ntrue"),
+        ("thread-context-element-launch",
+         "fun main() = runBlocking { val tl = ThreadLocal<String>(); tl.set(\"main\"); val e = tl.asContextElement(\"coro\"); launch(e) { println(\"launch=\" + tl.get()) }.join(); println(\"after=\" + tl.get()) }",
+         "launch=coro\nafter=main"),
+        ("thread-context-element-with-context",
+         "fun main() = runBlocking { val tl = ThreadLocal<String>(); tl.set(\"main\"); val e = tl.asContextElement(\"coro\"); withContext(e) { println(\"wc=\" + tl.get()) }; println(\"after=\" + tl.get()) }",
+         "wc=coro\nafter=main"),
+        ("thread-context-element-across-delay",
+         "fun main() = runBlocking { val tl = ThreadLocal<String>(); tl.set(\"m\"); val e = tl.asContextElement(\"c\"); launch(e) { println(tl.get()); delay(10); println(tl.get()) }.join(); println(tl.get()) }",
+         "c\nc\nm"),
+        ("thread-context-element-with-dispatcher",
+         "fun main() = runBlocking { val tl = ThreadLocal<String>(); tl.set(\"main\"); val e = tl.asContextElement(\"coro\"); launch(Dispatchers.Default + e) { delay(10); println(tl.get()) }.join(); println(tl.get()) }",
+         "coro\nmain"),
+        ("thread-context-element-nested",
+         "fun main() = runBlocking { val tl = ThreadLocal<String>(); tl.set(\"m\"); val e = tl.asContextElement(\"c\"); launch(e) { launch { println(\"inner=\" + tl.get()) }.join(); println(\"outer=\" + tl.get()) }.join(); println(\"after=\" + tl.get()) }",
+         "inner=c\nouter=c\nafter=m"),
+        ("two-thread-context-elements",
+         "fun main() = runBlocking { val a = ThreadLocal<String>(); val b = ThreadLocal<String>(); a.set(\"x\"); b.set(\"y\"); val e = a.asContextElement(\"A\") + b.asContextElement(\"B\"); launch(e) { println(a.get() + b.get()) }.join(); println(a.get() + b.get()) }",
+         "AB\nxy"),
+        ("stateflow-updated-from-default",
+         "fun main() = runBlocking { val sf = MutableStateFlow(0); val j = launch(Dispatchers.Default) { delay(10); sf.value = 1; delay(10); sf.value = 2 }; j.join(); println(sf.value) }",
+         "2"),
+        ("stateflow-updated-from-io",
+         "fun main() = runBlocking { val sf = MutableStateFlow(0); val j = launch(Dispatchers.IO) { delay(5); sf.value = 42 }; j.join(); println(sf.value) }",
+         "42"),
+        ("stateflow-update-from-default",
+         "fun main() = runBlocking { val sf = MutableStateFlow(0); launch(Dispatchers.Default) { sf.update { it + 5 } }.join(); println(sf.value) }",
+         "5"),
+        ("thread-join-mutates-capture",
+         "fun main() { var x = 0; val t = thread { x = 7 }; t.join(); println(x) }",
+         "7"),
+        ("threads-shared-atomic-counter",
+         "fun main() { val n = AtomicInteger(0); val ts = (1..4).map { thread { repeat(1000) { n.incrementAndGet() } } }; ts.forEach { it.join() }; println(n.get()) }",
+         "4000"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "komo {tag}: interpreter");
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktctx");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\nimport kotlinx.coroutines.flow.*\nimport kotlin.concurrent.thread\nimport java.util.concurrent.atomic.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinx.coroutines\nsrc: {src}");
+        }
+    }
+}

@@ -521,7 +521,8 @@
         "advanced `kotlinx.coroutines.flow` surface: Flow operators (`take`/`drop`/`first`/`first{}`/`last`/`single`/`fold`/`reduce`/`onEach`/`onStart`/`onCompletion` with lazy side-effect ordering/`distinctUntilChanged`/`takeWhile`/`dropWhile`/`flatMapConcat`/`zip`/`chunked`/`scan`/`runningFold`/`collectIndexed`/`count{}`/`toSet`), `emptyFlow`, `List.asFlow`, `MutableStateFlow` (`value` read/write, `update`) and `MutableSharedFlow` (`replay = n` replay cache, `emit`, `replayCache`), verified line-by-line against real `kotlinc 2.2` + `kotlinx-coroutines 1.9.0`",
         "`select<T> { ... }` expressions: `Deferred.onAwait` (earliest-due deferred wins; losers still complete later), inline `async { }.onAwait`, `Channel.onReceive` (pre-filled, queued items, delayed sender wake-up, `ch.isEmpty`), `onTimeout(ms)`, and branch result transforms — modeled on the virtual-time scheduler with interpreter-side channel/deferred readiness polling; verified line-by-line against real `kotlinc` + `kotlinx-coroutines-core` (`kotlinx.coroutines.selects`)",
         "hot flows `MutableSharedFlow` / `MutableStateFlow`: multiple concurrent `collect`ors via the virtual-time scheduler — SharedFlow broadcast with replay cache, buffered vs rendezvous emit scheduling and late-collector replay; StateFlow conflation (latest value, duplicate suppression, `value`/`update`), `replayCache` contents — verified line-by-line against `kotlinc` + `kotlinx-coroutines-core`",
-        "`java.*` JDK interop on the JVM target (with the reference interpreter mirroring the JDK results): `java.time` (`LocalDate`/`Duration`/`DateTimeFormatter`), `java.lang.String.format`/`valueOf`/`join`/`repeat`, `Math.*`, `Character.*`, `Integer`/`Long` (`parseInt`/`parseLong`/`toString`/`MAX_VALUE`/`MIN_VALUE`), `java.util.Objects`/`HashMap`/`ArrayList`/`Collections`, `java.nio.file.Paths`/`Files` (`readString`/`writeString`/`exists`/`delete`), `StringBuilder` — emitted as real `java.*` calls and verified line-by-line against `kotlinc` + `java`"
+        "`java.*` JDK interop on the JVM target (with the reference interpreter mirroring the JDK results): `java.time` (`LocalDate`/`Duration`/`DateTimeFormatter`), `java.lang.String.format`/`valueOf`/`join`/`repeat`, `Math.*`, `Character.*`, `Integer`/`Long` (`parseInt`/`parseLong`/`toString`/`MAX_VALUE`/`MIN_VALUE`), `java.util.Objects`/`HashMap`/`ArrayList`/`Collections`, `java.nio.file.Paths`/`Files` (`readString`/`writeString`/`exists`/`delete`), `StringBuilder` — emitted as real `java.*` calls and verified line-by-line against `kotlinc` + `java`",
+        "coroutine context keys and thread-context elements: `coroutineContext[ContinuationInterceptor]` dispatcher identity (`Dispatchers.Default`/`IO`/`Unconfined`/`newSingleThreadContext`, preserved across `+ CoroutineName` and `withContext`), `coroutineContext[Job]` (`!= null`, `isActive`), `coroutineContext[CoroutineName]` absent/present, `ThreadLocal.asContextElement(value)` applied on coroutine resume and restored afterwards across `launch`/`withContext`/`delay`/nested children and combined via `+`, `kotlin.concurrent.thread { }.join()` with captured-variable mutation and shared atomic counters, and `MutableStateFlow` updates from `Dispatchers.Default`/`IO` coroutines — verified line-by-line against kotlinc + kotlinx-coroutines-core"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -536,10 +537,11 @@
         "tests/demo_syntax_diff.rs::komo_flow_operators_stateflow_sharedflow_vs_kotlinx",
         "tests/demo_syntax_diff.rs::komo_select_expressions_vs_kotlinx",
         "tests/demo_syntax_diff.rs::komo_sharedflow_broadcast_stateflow_conflation_vs_kotlinx",
-        "tests/demo_syntax_diff.rs::komo_java_interop_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_java_interop_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_continuation_interceptor_thread_context_element_vs_kotlinx"
       ],
       "out_of_scope": [
-        "full kotlinx.coroutines surface beyond the documented subset (e.g. cross-dispatcher StateFlow conflation with thread-safe atomic updates, custom `ContinuationInterceptor`/`ThreadContextElement`, true OS-thread parallelism; the cooperative virtual-time scheduler is single-threaded)"
+        "full kotlinx.coroutines surface beyond the documented subset (e.g. true OS-thread parallelism: the cooperative virtual-time scheduler is single-threaded and dispatcher identity/thread names are modeled, custom `CoroutineDispatcher`/`ContinuationInterceptor` subclasses, `ThreadContextElement.updateThreadContext`/`restoreThreadContext` custom hooks, `wait`/`notify`)"
       ]
     },
     "damo": {

@@ -343,6 +343,17 @@ pub struct Interp {
     par_prog: Option<alloc::sync::Arc<Program>>,
     /// Configured `schedulers_online` (defaults to the host's core count).
     sched_online: u32,
+    /// Dart finalizers (`Finalizer` / `NativeFinalizer`) keyed by object-arena index:
+    /// kind (0 core Finalizer, 1 NativeFinalizer), callback (closure / native code address),
+    /// and attachment list `(token, detach_key)`.
+    dart_finalizers: BTreeMap<usize, DartFinalizerState>,
+}
+
+#[derive(Clone, Debug)]
+struct DartFinalizerState {
+    kind: i64,
+    cb: SVal,
+    attached: Vec<(SVal, Option<SVal>)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -546,7 +557,7 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new(), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers() }
+        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new(), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new() }
     }
     /// Recursively replace cell references with their backing values (so prints/builtins see
     /// real nested lists/dicts rather than `Cell` handles).
@@ -3829,7 +3840,35 @@ impl Interp {
         // Event loop: drain queued microtasks (FIFO) after the synchronous main body completes.
         // Microtask scheduling is a no-op for programs that never emit `Schedule`.
         it.drain_microtasks(prog)?;
+        it.run_shutdown_finalizers(prog);
         Ok(it.output)
+    }
+
+    /// Dart `NativeFinalizer` semantics: at isolate shutdown every still-attached native
+    /// finalizer callback is invoked once per attachment with its token (in attachment order).
+    /// Core `Finalizer` callbacks are not guaranteed to run, so they are only tracked.
+    fn run_shutdown_finalizers(&mut self, prog: &Program) {
+        for _round in 0..8 {
+            if self.dart_finalizers.is_empty() { break; }
+            let states = core::mem::take(&mut self.dart_finalizers);
+            let sig = match crate::ffilib::FfiSig::parse("void(ptr)") { Some(s) => s, None => return };
+            let mut any = false;
+            for (_, st) in states {
+                if st.kind != 1 { continue; }
+                let addr = match st.cb { SVal::Int(a) if a > 0 => a as usize, _ => continue };
+                any = true;
+                unsafe { FFI_CB = Some((self as *mut Interp, prog as *const Program)); }
+                crate::ffilib::set_trampoline(Some(ffi_cb_trampoline));
+                for (token, _det) in st.attached {
+                    let v = self.deep_resolve(&token);
+                    let iv = match v { SVal::Int(i) => i, SVal::Bool(b) => if b { 1 } else { 0 }, SVal::Float(f) => f as i64, _ => 0 };
+                    let _ = crate::ffilib::call(addr, &sig, &[crate::ffilib::FfiArg::Int(iv)]);
+                }
+                unsafe { FFI_CB = None; }
+                crate::ffilib::set_trampoline(None);
+            }
+            if !any { break; }
+        }
     }
 
     /// Run the program entry (`funcs[0]`). If the program uses lightweight processes
@@ -4599,7 +4638,7 @@ impl Interp {
                     | easy_lang_ir::B::IoServerSocketBind | easy_lang_ir::B::IoServerSocketListen | easy_lang_ir::B::IoServerSocketClose
                     | easy_lang_ir::B::IoSocketConnect | easy_lang_ir::B::IoSocketListen | easy_lang_ir::B::IoSocketWrite | easy_lang_ir::B::IoSocketClose
                     | easy_lang_ir::B::IoProcSpawn | easy_lang_ir::B::IoProcStdin | easy_lang_ir::B::IoProcCloseStdin | easy_lang_ir::B::IoProcWait | easy_lang_ir::B::IoProcKill
-                    | easy_lang_ir::B::IoFfiCallGeneric | easy_lang_ir::B::IoFfiClosure | easy_lang_ir::B::IoFfiClosureClose) {
+                    | easy_lang_ir::B::IoFfiCallGeneric | easy_lang_ir::B::IoFfiClosure | easy_lang_ir::B::IoFfiClosureClose | easy_lang_ir::B::DartFinalizer) {
                     let mut vals = Vec::with_capacity(args.len());
                     for a in args { vals.push(self.get(regs, *a)?.clone()); }
                     let out = self.exec_http_builtin(prog, b, &vals)?;
@@ -5785,6 +5824,34 @@ impl Interp {
                 let code = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;
                 if let Some(pos) = self.ffi_closure_codes.iter().position(|c| *c == code) {
                     if pos < self.ffi_closures.len() { self.ffi_closures[pos] = None; }
+                }
+                Ok(SVal::Int(0))
+            }
+            DartFinalizer => {
+                let op = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                let obj = vals.get(1).cloned().unwrap_or(SVal::Unit);
+                let key = match &obj { SVal::Obj(i) => *i, _ => return Ok(SVal::Int(0)) };
+                match op {
+                    0 => {
+                        let kind = vals.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                        let cb = vals.get(3).cloned().unwrap_or(SVal::Unit);
+                        self.dart_finalizers.insert(key, DartFinalizerState { kind, cb, attached: Vec::new() });
+                    }
+                    1 => {
+                        let token = vals.get(3).cloned().unwrap_or(SVal::Unit);
+                        let has_det = vals.get(4).and_then(|v| v.as_int().ok()).unwrap_or(0) != 0;
+                        let det = if has_det { Some(vals.get(5).cloned().unwrap_or(SVal::Unit)) } else { None };
+                        if let Some(st) = self.dart_finalizers.get_mut(&key) {
+                            st.attached.push((token, det));
+                        }
+                    }
+                    2 => {
+                        let want = vals.get(2).cloned().unwrap_or(SVal::Unit);
+                        if let Some(st) = self.dart_finalizers.get_mut(&key) {
+                            st.attached.retain(|(_, det)| det.as_ref() != Some(&want));
+                        }
+                    }
+                    _ => {}
                 }
                 Ok(SVal::Int(0))
             }

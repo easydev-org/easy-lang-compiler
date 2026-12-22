@@ -2760,6 +2760,11 @@ pub enum B {
     /// (`value` ignored). Enabling >1 schedulers switches the interpreter to real OS-thread
     /// parallel execution of lightweight processes.
     ProcSchedulers,
+    /// Dart `dart:ffi`/`dart:core` finalizer operations (reference interpreter model):
+    /// `(op, finalizer_obj, a, b, c, d)` where op 0 registers a finalizer (a=kind 0 core /
+    /// 1 native, b=callback closure or native code pointer), op 1 attaches (a=value, b=token,
+    /// c=has_detach, d=detach key), op 2 detaches attachments matching key `a`.
+    DartFinalizer,
 }
 
 pub const CORE_STDLIB: &str = r#"

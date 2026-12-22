@@ -6325,3 +6325,66 @@ fn cimo_multi_file_modules_and_header_units_vs_gpp() {
         }
     }
 }
+
+
+/// damo `dart:ffi` / `dart:core` finalizers vs real Dart 3.14 (`dart run`): `NativeFinalizer`
+/// constructed from a raw `lib.lookup<NativeFunction<Int32 Function(Pointer<Char>)>>('system')`
+/// pointer (`.cast()`), `NativeFinalizer.callback.address` identity, `attach(value, token)` /
+/// `attach(value, token, detach: key)` / `detach(key)` (detached attachments never fire, the
+/// remaining ones fire once each at isolate shutdown in attachment order, calling the real libc
+/// `system` callback with the token pointer so the native side writes a marker file), and
+/// `Pointer.fromAddress`. `Finalizer(callback).attach/detach` is also exercised for its
+/// deterministic detach path. `lib.lookup<NativeFunction<Sig>>(...).asFunction<DartSig>()` is
+/// called directly. Interpreter stdout and the native marker file are compared with `dart run`.
+#[test]
+fn damo_handle_finalizer_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let dir = tmpdir("damo_fin");
+    let mark = format!("{dir}/fin.txt");
+    let bytes_list = |s: &str| -> String {
+        let bs: Vec<String> = s.bytes().map(|b| b.to_string()).collect();
+        format!("[{}]", bs.join(", "))
+    };
+    let mk_fill = |name: &str| format!(
+        "void {name}(Pointer<Char> p, List<int> bytes) {{\n  for (int i = 0; i < bytes.length; i++) {{ p[i] = bytes[i]; }}\n  p[bytes.length] = 0;\n}}\n"
+    );
+    let header = "import 'dart:ffi';\ntypedef SystemNative = Int32 Function(Pointer<Char>);\ntypedef MallocNative = Pointer<Void> Function(Size);\ntypedef MallocDart = Pointer<Void> Function(int);\nclass Token implements Finalizable {}\n";
+    let cmd_one = format!("echo one >> {mark}");
+    let cmd_two = format!("echo two >> {mark}");
+    let cmd_three = format!("echo three >> {mark}");
+    let src_order = format!(
+        "{header}{}void main() {{\n  final lib = DynamicLibrary.open('libc.so.6');\n  final malloc = lib.lookupFunction<MallocNative, MallocDart>('malloc');\n  final sysPtr = lib.lookup<NativeFunction<SystemNative>>('system');\n  final nf = NativeFinalizer(sysPtr.cast());\n  final c1 = malloc(128).cast<Char>();\n  final c2 = malloc(128).cast<Char>();\n  final c3 = malloc(128).cast<Char>();\n  fill(c1, {});\n  fill(c2, {});\n  fill(c3, {});\n  final key = Token();\n  nf.attach(Token(), c1.cast());\n  nf.attach(Token(), c2.cast(), detach: key);\n  nf.attach(Token(), c3.cast());\n  nf.detach(key);\n  print('end');\n  print(nf.callback.address == sysPtr.address);\n}}\n",
+        mk_fill("fill"), bytes_list(&cmd_one), bytes_list(&cmd_two), bytes_list(&cmd_three));
+    let src_all_detached = format!(
+        "{header}{}void main() {{\n  final lib = DynamicLibrary.open('libc.so.6');\n  final malloc = lib.lookupFunction<MallocNative, MallocDart>('malloc');\n  final sysPtr = lib.lookup<NativeFunction<SystemNative>>('system');\n  final nf = NativeFinalizer(sysPtr.cast());\n  final c1 = malloc(128).cast<Char>();\n  final c2 = malloc(128).cast<Char>();\n  fill(c1, {});\n  fill(c2, {});\n  final k1 = Token();\n  final k2 = Token();\n  nf.attach(Token(), c1.cast(), detach: k1);\n  nf.attach(Token(), c2.cast(), detach: k2);\n  nf.detach(k1);\n  nf.detach(k2);\n  print('end');\n}}\n",
+        mk_fill("fill"), bytes_list(&cmd_one), bytes_list(&cmd_two));
+    let src_core = "import 'dart:ffi';\nclass Token implements Finalizable {}\nvoid main() {\n  final f = Finalizer((t) { print('fin:$t'); });\n  final o = Token();\n  f.attach(o, 42);\n  f.detach(o);\n  final p = Pointer.fromAddress(123);\n  print(p.address);\n  print('end');\n}\n";
+    let src_asfn = "import 'dart:ffi';\ntypedef StrlenNative = IntPtr Function(Pointer<Char>);\ntypedef StrlenDart = int Function(Pointer<Char>);\ntypedef MallocNative = Pointer<Void> Function(Size);\ntypedef MallocDart = Pointer<Void> Function(int);\nvoid main() {\n  final lib = DynamicLibrary.open('libc.so.6');\n  final malloc = lib.lookupFunction<MallocNative, MallocDart>('malloc');\n  final p = lib.lookup<NativeFunction<StrlenNative>>('strlen');\n  final strlen = p.asFunction<StrlenDart>();\n  final b = malloc(8).cast<Char>();\n  b[0] = 104; b[1] = 105; b[2] = 0;\n  print(strlen(b));\n  print(p.address > 0);\n}\n";
+    let cases: &[(&str, &str, &str, Option<&str>)] = &[
+        ("native-finalizer-shutdown-order", &src_order, "end\ntrue", Some(&mark)),
+        ("native-finalizer-all-detached", &src_all_detached, "end", Some(&mark)),
+        ("core-finalizer-detach", src_core, "123\nend", None),
+        ("lookup-asfunction-call", src_asfn, "2\ntrue", None),
+    ];
+    for (tag, src, expect_stdout, file) in cases {
+        let _ = std::fs::remove_file(&mark);
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect_stdout, "damo {tag}: interpreter stdout");
+        let mine_file = file.and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+        if have("dart") {
+            let _ = std::fs::remove_file(&mark);
+            let df = format!("{dir}/a.dart");
+            std::fs::write(&df, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+            assert!(o.status.success(), "damo {tag}: dart run failed: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "damo {tag}: our stdout != dart run");
+            let theirs_file = file.and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+            assert_eq!(mine_file, theirs_file, "damo {tag}: native finalizer marker file mismatch (ours {mine_file:?}, dart {theirs_file:?})");
+        }
+    }
+    // `Finalizer` callback after an undetached attach is not guaranteed to run in Dart, so only
+    // the deterministic detach path above is compared; attach + NativeFinalizer callback
+    // identity/order are covered by the marker-file cases.
+}

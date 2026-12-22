@@ -2451,7 +2451,7 @@ fn lower_builtin(
         | B::IoBigIntFrom | B::IoBigIntToStr | B::IoBigIntOp | B::IoBigIntCmp | B::IoBigIntUnary
         | B::IoMemReadN | B::IoMemWriteN | B::IoMemReadF | B::IoMemWriteF | B::IoProcessStart
         | B::IoProcSpawn | B::IoProcStdin | B::IoProcCloseStdin | B::IoProcWait | B::IoProcKill
-        | B::IoFfiCallGeneric | B::IoFfiClosure | B::IoFfiClosureClose => {
+        | B::IoFfiCallGeneric | B::IoFfiClosure | B::IoFfiClosureClose | B::DartFinalizer => {
             // These dart: library helpers are only modeled in the reference interpreter; other
             // backends fall back on the runtime's "not implemented" error.
             return Err(format!("mir: builtin {:?} not yet lowered", b));

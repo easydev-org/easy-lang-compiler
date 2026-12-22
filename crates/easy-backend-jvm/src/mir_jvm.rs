@@ -82,7 +82,9 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
 
     let uses_mem = !p.fields.is_empty() || p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
         MInst::Call { callee: Callee::Runtime(Rt::Alloc), .. } | MInst::Load { .. } | MInst::Store { .. }))));
-    let uses_ext = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
+    let uses_printval = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
+        i, MInst::Call { callee: Callee::Runtime(Rt::PrintVal), .. }))));
+    let uses_ext = uses_printval || p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
         i, MInst::Call { callee: Callee::Foreign(n), .. } if n.starts_with("ext/jvm/")))));
     // The ext/jvm marshalling helpers use the arena (list/dict conversion, host arrays).
     let uses_mem = uses_mem || uses_ext;
@@ -2802,8 +2804,14 @@ fn lower_rt(
             code.push(JOp::Const(0)); code.push(JOp::LCmp); code.push(JOp::IfLt(l_num.clone()));
             load_as_long(code, args[0], rty, sl);
             code.push(JOp::Const(HOST_OBJ_TAG)); code.push(JOp::LAnd);
-            code.push(JOp::Const(0)); code.push(JOp::LCmp); code.push(JOp::IfNe(l_obj.clone()));
-            code.push(JOp::Goto(l_num.clone()));
+            code.push(JOp::Const(0)); code.push(JOp::LCmp); code.push(JOp::IfEq(l_num.clone()));
+            // Only a handle whose index is within objtabN is a host object (a big positive long
+            // can also have the tag bit set).
+            load_as_long(code, args[0], rty, sl);
+            code.push(JOp::Const(HOST_OBJ_TAG)); code.push(JOp::LXor);
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("objtabN"), String::from("J")));
+            code.push(JOp::LCmp); code.push(JOp::IfGe(l_num.clone()));
+            code.push(JOp::Goto(l_obj.clone()));
             code.push(JOp::Label(l_str));
             code.push(JOp::GetStatic(String::from("java/lang/System"), String::from("out"), String::from("Ljava/io/PrintStream;")));
             code.push(JOp::GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")));
@@ -2978,7 +2986,7 @@ fn lower_rt(
             code.push(JOp::GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")));
             load_as_long(code, args[0], rty, sl); code.push(JOp::Const(STR_TAG)); code.push(JOp::LXor); code.push(JOp::L2I); code.push(JOp::AALoad);
             let need_second = matches!(rt, Rt::StrCmp | Rt::StrContains | Rt::StrFind | Rt::StrLastIndex
-                | Rt::StrStartsWith | Rt::StrEndsWith | Rt::StrReplace | Rt::StrRepeat);
+                | Rt::StrStartsWith | Rt::StrEndsWith | Rt::StrReplace);
             if need_second && args.len() >= 2 {
                 code.push(JOp::GetStatic(String::from(CLASS), String::from("strtab"), String::from("[Ljava/lang/String;")));
                 load_as_long(code, args[1], rty, sl); code.push(JOp::Const(STR_TAG)); code.push(JOp::LXor); code.push(JOp::L2I); code.push(JOp::AALoad);
@@ -2988,7 +2996,7 @@ fn lower_rt(
                 }
             } else if matches!(rt, Rt::StrTrim | Rt::StrUpper | Rt::StrLower) {
                 // no extra arg
-            } else if matches!(rt, Rt::StrCharAt | Rt::StrIndex) && args.len() >= 2 {
+            } else if matches!(rt, Rt::StrCharAt | Rt::StrIndex | Rt::StrRepeat) && args.len() >= 2 {
                 load_as_long(code, args[1], rty, sl); code.push(JOp::L2I);
             }
             // call the real java.lang.String method

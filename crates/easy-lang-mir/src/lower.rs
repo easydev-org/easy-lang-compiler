@@ -611,8 +611,8 @@ fn lower_inst(
                         return Ok(());
                     }
                     hir::BinOp::Mul => {
-                        // string repetition: "ab" * 3
-                        let (sv, nv) = if ta == Some(hir::Ty::Str) { (av, bv) } else { (bv, av) };
+                        // string repetition: "ab" * 3 — the count is the raw integer operand.
+                        let (sv, nv) = if ta == Some(hir::Ty::Str) { (av, as_i64(func, out, *b)) } else { (bv, as_i64(func, out, *a)) };
                         let tmp = func.new_reg(MTy::I64);
                         out.push(MInst::Call { dst: Some(tmp), callee: Callee::Runtime(Rt::StrRepeat), args: alloc::vec![sv, nv] });
                         store_into(func, out, *r, tmp, MTy::I64);

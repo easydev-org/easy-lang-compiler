@@ -2849,7 +2849,7 @@ impl Interp {
                         let s = vals.first().map(|v| self.val_to_string(v)).unwrap_or_default();
                         Ok(SVal::Int(s.trim().parse::<i64>().unwrap_or(0)))
                     }
-                    ("Integer", "toString") => {
+                    ("Integer", "toString") | ("Long", "toString") => {
                         let v = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
                         Ok(SVal::Str(alloc::format!("{}", v)))
                     }
@@ -6574,8 +6574,27 @@ pub(crate) fn format_java_loc(fmt: &str, args: &SVal, locale: Option<&str>) -> S
                         'S' => match &v { SVal::Str(s) => s.to_uppercase(), other => other.show().to_uppercase() },
                         _ => match &v { SVal::Str(s) => s.clone(), SVal::Int(n) => alloc::format!("{}", n), SVal::Bool(b) => String::from(if *b { "true" } else { "false" }), SVal::Float(f) => alloc::format!("{}", f), other => other.show() },
                     };
-                    if width > txt.chars().count() { for _ in 0..(width - txt.chars().count()) { out.push(' '); } }
-                    out.push_str(&txt);
+                    // Java '0' flag: zero-pad numeric conversions (`%05d` -> `00042`).
+                    let zero_pad = spec.contains('0') && matches!(conv, 'd' | 'i' | 'x' | 'X' | 'f');
+                    if width > txt.chars().count() {
+                        let pad = width - txt.chars().count();
+                        if zero_pad {
+                            // Java '0' flag: sign first, then zeros, then the digits (`-0042`).
+                            let (sign, digits) = match txt.strip_prefix('-') { Some(d) => ("-", d), None => ("", txt.as_str()) };
+                            out.push_str(sign);
+                            for _ in 0..pad { out.push('0'); }
+                            out.push_str(digits);
+                        } else if spec.contains('-') {
+                            // Java '-' flag: left-justify.
+                            out.push_str(&txt);
+                            for _ in 0..pad { out.push(' '); }
+                        } else {
+                            for _ in 0..pad { out.push(' '); }
+                            out.push_str(&txt);
+                        }
+                    } else {
+                        out.push_str(&txt);
+                    }
                     i = j + 1;
                     continue;
                 }

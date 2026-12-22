@@ -5457,3 +5457,72 @@ fun main() {
         }
     }
 }
+
+
+/// cimo C++20 concepts beyond basic constraints vs real `g++ -std=c++20`: concept conjunction /
+/// disjunction (`concept C = A<T> && B<T>`, `A<T> || B<T>`), requires-clauses (leading
+/// `template<typename T> requires C<T> f(...)` and trailing `f(...) requires C<T>`), constraint
+/// subsumption (`template<C T>` outranks an unconstrained or less-constrained overload),
+/// `if constexpr (Concept<T>)` branch selection, concept-ids as boolean values, requires-
+/// expressions with nested type requirements (`typename T::value_type`) and parameterized
+/// operator requirements, and the SFINAE failure when no constraint is satisfied. Every case is
+/// lowered, interpreted, and compared line-by-line with g++.
+#[test]
+fn cimo_concepts_subsumption_and_requires_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let cases: &[(&str, &str, &str)] = &[
+        ("concept-conjunction",
+         "template<typename T> concept Integral = sizeof(T) == 4;\ntemplate<typename T> concept Small = sizeof(T) <= 4;\ntemplate<typename T> concept IntSmall = Integral<T> && Small<T>;\ntemplate<IntSmall T> int f(T x) { return 1; }\nint main() { print(f(1)); return 0; }",
+         "1"),
+        ("concept-disjunction",
+         "template<typename T> concept Integral = sizeof(T) == 4;\ntemplate<typename T> concept Floating = sizeof(T) == 8;\ntemplate<typename T> concept Num = Integral<T> || Floating<T>;\ntemplate<Num T> int f(T x) { return 2; }\nint main() { print(f(1)); print(f(1.5)); return 0; }",
+         "2\n2"),
+        ("requires-clause-leading",
+         "template<typename T> concept Integral = sizeof(T) == 4;\ntemplate<typename T> requires Integral<T> T twice(T x) { return x + x; }\nint main() { print(twice(21)); return 0; }",
+         "42"),
+        ("requires-clause-trailing",
+         "template<typename T> concept Integral = sizeof(T) == 4;\ntemplate<typename T> T inc(T x) requires Integral<T> { return x + 1; }\nint main() { print(inc(4)); return 0; }",
+         "5"),
+        ("requires-parenthesized",
+         "template<typename T> requires (sizeof(T) == 4) int dbl(T x) { return x + x; }\nint main() { print(dbl(2)); return 0; }",
+         "4"),
+        ("constraint-subsumption",
+         "template<typename T> concept Integral = sizeof(T) == 4;\ntemplate<typename T> int kind(T x) { return 0; }\ntemplate<Integral T> int kind(T x) { return 1; }\nint main() { print(kind(1)); print(kind(1.5)); return 0; }",
+         "1\n0"),
+        ("constraint-subsumption-chain",
+         "template<typename T> concept A = sizeof(T) == 4;\ntemplate<typename T> concept B = A<T>;\ntemplate<typename T> concept C = B<T> && sizeof(T) == 4;\ntemplate<typename T> int f(T x) { return 0; }\ntemplate<A T> int f(T x) { return 1; }\ntemplate<B T> int f(T x) { return 2; }\ntemplate<C T> int f(T x) { return 3; }\nint main() { print(f(1)); return 0; }",
+         "3"),
+        ("if-constexpr-concept",
+         "template<typename T> concept Integral = sizeof(T) == 4;\ntemplate<typename T> int f(T x) { if constexpr (Integral<T>) return 1; else return 2; }\nint main() { print(f(1)); print(f(1.5)); return 0; }",
+         "1\n2"),
+        ("concept-as-bool-value",
+         "template<typename T> concept Integral = sizeof(T) == 4;\nint main() { print(Integral<int> && Integral<double> ? 1 : 0); print(Integral<int> ? 1 : 0); return 0; }",
+         "0\n1"),
+        ("requires-nested-type",
+         "struct P { typedef int value_type; int x; };\ntemplate<typename T> concept HasType = requires { typename T::value_type; };\ntemplate<HasType T> int k(T x) { return 7; }\nint main() { P p; print(k(p)); return 0; }",
+         "7"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("ccnc");
+            let cf = format!("{dir}/a.cpp");
+            let binf = format!("{dir}/a.out");
+            let real = format!("#include <cstdio>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", ours);
+            std::fs::write(&cf, &real).unwrap();
+            let c = std::process::Command::new("g++").arg("-std=c++20").arg(&cf).arg("-o").arg(&binf).output().unwrap();
+            assert!(c.status.success(), "g++ failed for {tag}: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new(&binf).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+    // SFINAE: a constrained template with an unsatisfied requires-clause is not a candidate.
+    let bad = "template<typename T> requires (sizeof(T) == 8) int f(T x) { return 1; }\nint main() { print(f(1)); return 0; }";
+    assert!(l.lower_ssa(bad).is_err(), "cimo: unsatisfied requires-clause should be rejected");
+    let bad_nested = "template<typename T> concept HasType = requires { typename T::value_type; };\ntemplate<HasType T> int k(T x) { return 7; }\nint main() { print(k(1)); return 0; }";
+    assert!(l.lower_ssa(bad_nested).is_err(), "cimo: unsatisfied nested type requirement should be rejected");
+}

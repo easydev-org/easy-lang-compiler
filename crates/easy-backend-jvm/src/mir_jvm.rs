@@ -157,6 +157,17 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
         cc.push(JOp::PutStatic(String::from(CLASS), String::from("mbox"), String::from("[J")));
     }
     if uses_ext {
+        static_fields.push((String::from("syncDepth"), String::from("J")));
+        static_fields.push((String::from("syncLock"), String::from("Ljava/lang/Object;")));
+        cc.push(JOp::New(String::from("java/lang/Object")));
+        cc.push(JOp::DupRef);
+        cc.push(JOp::InvokeSpecial(String::from("java/lang/Object"), String::from("<init>"), String::from("()V")));
+        cc.push(JOp::PutStatic(String::from(CLASS), String::from("syncLock"), String::from("Ljava/lang/Object;")));
+        static_fields.push((String::from("locktab"), String::from("Ljava/util/HashMap;")));
+        cc.push(JOp::New(String::from("java/util/HashMap")));
+        cc.push(JOp::DupRef);
+        cc.push(JOp::InvokeSpecial(String::from("java/util/HashMap"), String::from("<init>"), String::from("()V")));
+        cc.push(JOp::PutStatic(String::from(CLASS), String::from("locktab"), String::from("Ljava/util/HashMap;")));
         static_fields.push((String::from("objtab"), String::from("[Ljava/lang/Object;")));
         static_fields.push((String::from("objtabN"), String::from("J")));
         cc.push(JOp::Const(65536)); cc.push(JOp::L2I);
@@ -184,7 +195,9 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
         });
     }
     let uses_stream = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
-        i, MInst::Call { callee: Callee::Foreign(n), .. } if n.starts_with("ext/jvm/stream-") || n.starts_with("ext/jvm/map-compute") || n.contains("java/util/stream/")))));
+        i, MInst::Call { callee: Callee::Foreign(n), .. } if n.starts_with("ext/jvm/stream-") || n.starts_with("ext/jvm/map-compute") || n.contains("java/util/stream/")
+            || n.contains("java/lang/Thread") || n.contains("java/lang/Runnable") || n.contains("java/util/concurrent/")
+            || n.contains("java/lang/Object()V")))));
     let uses_clo = uses_stream || p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, MInst::CallClosure { .. }))));
     if uses_clo {
         methods.push(jvm_closure_dispatcher(p));
@@ -194,7 +207,7 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
     let mut interfaces: Vec<String> = Vec::new();
     let mut instance_fields: Vec<(String, String)> = Vec::new();
     if uses_stream {
-        for i in ["java/util/function/Function", "java/util/function/BiFunction", "java/util/function/BinaryOperator", "java/util/function/UnaryOperator", "java/util/function/Predicate", "java/util/function/BiPredicate", "java/util/function/Consumer", "java/util/function/Supplier", "java/util/function/ToIntFunction", "java/util/function/ToDoubleFunction", "java/util/function/ToLongFunction", "java/util/Comparator", "java/util/function/IntPredicate", "java/util/function/IntUnaryOperator", "java/util/function/IntBinaryOperator", "java/util/function/IntFunction"] {
+        for i in ["java/util/function/Function", "java/util/function/BiFunction", "java/util/function/BinaryOperator", "java/util/function/UnaryOperator", "java/util/function/Predicate", "java/util/function/BiPredicate", "java/util/function/Consumer", "java/util/function/Supplier", "java/util/function/ToIntFunction", "java/util/function/ToDoubleFunction", "java/util/function/ToLongFunction", "java/util/Comparator", "java/util/function/IntPredicate", "java/util/function/IntUnaryOperator", "java/util/function/IntBinaryOperator", "java/util/function/IntFunction", "java/util/concurrent/Callable", "java/lang/Runnable"] {
             interfaces.push(i.to_string());
         }
         instance_fields.push((String::from("c_clo"), String::from("J")));
@@ -298,7 +311,9 @@ fn parse_jvm_symbol(name: &str) -> Option<(String, String, String, String)> {
             || rest[..lp] == *"field-get" || rest[..lp] == *"field-set" || rest[..lp] == *"map-put"
             || rest[..lp] == *"list-get" || rest[..lp] == *"list-set" || rest[..lp] == *"list-remove-obj" || rest[..lp] == *"list-remove-idx" || rest[..lp] == *"list-add-idx"
             || rest[..lp] == *"map-compute" || rest[..lp] == *"unbox-double" || rest[..lp] == *"str-bytes" || rest[..lp] == *"str-from-bytes" || rest[..lp] == *"new-bytes" || rest[..lp] == *"bytes-len" || rest[..lp] == *"byte-get" || rest[..lp] == *"byte-set"
-            || rest[..lp] == *"box-double" || rest[..lp] == *"char-str" {
+            || rest[..lp] == *"box-double" || rest[..lp] == *"char-str"
+            || rest[..lp] == *"monitor-enter" || rest[..lp] == *"monitor-exit"
+            || rest[..lp] == *"monitor-enter-class" || rest[..lp] == *"monitor-exit-class" {
             return Some((rest[..lp].to_string(), String::new(), String::new(), rest[lp..].to_string()));
         }
     }
@@ -793,6 +808,23 @@ fn jvm_stream_adapter_methods() -> Vec<JvmMethod> {
         AReturn,
     ];
     v.push(JvmMethod { name: String::from("get"), desc: String::from("()Ljava/lang/Object;"), is_static: false, max_locals: 2, max_stack: 12, code: get });
+    // run()V — Runnable (Thread / ExecutorService.execute)
+    let runm = alloc::vec![
+        ALoad(0), GetField(String::from(CLASS), String::from("c_clo"), String::from("J")),
+        Const(0), Const(0), Const(0),
+        InvokeStatic(String::from(CLASS), String::from("__clo_invoke"), String::from("(JJJJ)J")),
+        Pop, Return,
+    ];
+    v.push(JvmMethod { name: String::from("run"), desc: String::from("()V"), is_static: false, max_locals: 2, max_stack: 12, code: runm });
+    // call()Ljava/lang/Object; — Callable (ExecutorService.submit)
+    let callm = alloc::vec![
+        ALoad(0), GetField(String::from(CLASS), String::from("c_clo"), String::from("J")),
+        Const(0), Const(0), Const(0),
+        InvokeStatic(String::from(CLASS), String::from("__clo_invoke"), String::from("(JJJJ)J")),
+        InvokeStatic(String::from(CLASS), String::from("__box_word"), String::from("(J)Ljava/lang/Object;")),
+        AReturn,
+    ];
+    v.push(JvmMethod { name: String::from("call"), desc: String::from("()Ljava/lang/Object;"), is_static: false, max_locals: 2, max_stack: 12, code: callm });
     // applyAsInt(Object)I — ToIntFunction
     let applyi = alloc::vec![
         ALoad(0), GetField(String::from(CLASS), String::from("c_clo"), String::from("J")),
@@ -914,6 +946,33 @@ fn jvm_ext_helpers() -> Vec<JvmMethod> {
             Load(0), Const(HOST_OBJ_TAG), LXor, L2I, AALoad, AReturn,
         ];
         v.push(JvmMethod { name: String::from("__box_word"), desc: String::from("(J)Ljava/lang/Object;"), is_static: true, max_locals: 4, max_stack: 8, code });
+    }
+    // __lock_for(J)Ljava/lang/Object; : canonical monitor object for an internal handle.
+    // Declared `synchronized` so concurrent threads agree on the same lock object.
+    {
+        use JOp::*;
+        let code = alloc::vec![
+            GetStatic(String::from(CLASS), String::from("locktab"), String::from("Ljava/util/HashMap;")),
+            AStore(2),
+            // key = Long.valueOf(h)
+            Load(0), InvokeStatic(String::from("java/lang/Long"), String::from("valueOf"), String::from("(J)Ljava/lang/Long;")),
+            AStore(3),
+            // existing = locktab.get(key)
+            ALoad(2), ALoad(3), InvokeVirtual(String::from("java/util/HashMap"), String::from("get"), String::from("(Ljava/lang/Object;)Ljava/lang/Object;")),
+            AStore(4),
+            ALoad(4), IfNonNull(String::from("lf_have")),
+            // lock = new Object(); locktab.put(key, lock)
+            New(String::from("java/lang/Object")), DupRef,
+            InvokeSpecial(String::from("java/lang/Object"), String::from("<init>"), String::from("()V")),
+            AStore(4),
+            ALoad(2), ALoad(3), ALoad(4),
+            InvokeVirtual(String::from("java/util/HashMap"), String::from("put"), String::from("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;")),
+            PopInt,
+            Label(String::from("lf_have")),
+            ALoad(4),
+            AReturn,
+        ];
+        v.push(JvmMethod { name: String::from("__lock_for"), desc: String::from("(J)Ljava/lang/Object;"), is_static: true, max_locals: 6, max_stack: 8, code });
     }
     // __clo_invoke(J clo, J a0, J a1, J argc)J : invoke a closure handle with up to 2 explicit args.
     {
@@ -1918,6 +1977,50 @@ fn lower_jvm_ext(
         code.push(JOp::InvokeStatic(String::from("java/lang/Character"), String::from("toString"), String::from("(C)Ljava/lang/String;")));
         code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__hoststr_new"), String::from("(Ljava/lang/String;)J")));
         if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+        return Ok(());
+    }
+    if form == "monitor-enter" || form == "monitor-exit" {
+        // (handle) -> lock object from the canonical lock table, then monitorenter/exit
+        use JOp::*;
+        load_as_long(code, args[0], rty, sl);
+        code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__lock_for"), String::from("(J)Ljava/lang/Object;")));
+        code.push(if form == "monitor-enter" { JOp::MonitorEnter } else { JOp::MonitorExit });
+        if let Some(d) = dst { let dt = rty[*d as usize]; store_default(code, dt, sl(*d)); }
+        return Ok(());
+    }
+    if form == "monitor-enter-class" || form == "monitor-exit-class" {
+        // static synchronized methods: monitor on the per-program syncLock object, with a
+        // re-entrancy depth counter so rewritten returns / nested synchronized blocks stay balanced.
+        use JOp::*;
+        let enter = form == "monitor-enter-class";
+        let have = fresh(); let done = fresh();
+        if enter {
+            // if (syncDepth == 0) { syncLock.monitorenter(); } syncDepth++
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("syncDepth"), String::from("J")));
+            code.push(JOp::Const(0)); code.push(JOp::LCmp);
+            code.push(JOp::IfNe(have.clone()));
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("syncLock"), String::from("Ljava/lang/Object;")));
+            code.push(JOp::MonitorEnter);
+            code.push(JOp::Label(have.clone()));
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("syncDepth"), String::from("J")));
+            code.push(JOp::Const(1)); code.push(JOp::LAdd);
+            code.push(JOp::PutStatic(String::from(CLASS), String::from("syncDepth"), String::from("J")));
+        } else {
+            // if (syncDepth > 0) { syncDepth--; if (syncDepth == 0) { syncLock.monitorexit(); } }
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("syncDepth"), String::from("J")));
+            code.push(JOp::Const(0)); code.push(JOp::LCmp);
+            code.push(JOp::IfLe(done.clone()));
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("syncDepth"), String::from("J")));
+            code.push(JOp::Const(1)); code.push(JOp::LSub);
+            code.push(JOp::PutStatic(String::from(CLASS), String::from("syncDepth"), String::from("J")));
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("syncDepth"), String::from("J")));
+            code.push(JOp::Const(0)); code.push(JOp::LCmp);
+            code.push(JOp::IfNe(done.clone()));
+            code.push(JOp::GetStatic(String::from(CLASS), String::from("syncLock"), String::from("Ljava/lang/Object;")));
+            code.push(JOp::MonitorExit);
+        }
+        code.push(JOp::Label(done));
+        if let Some(d) = dst { let dt = rty[*d as usize]; store_default(code, dt, sl(*d)); }
         return Ok(());
     }
     if form == "stream-adapter" {

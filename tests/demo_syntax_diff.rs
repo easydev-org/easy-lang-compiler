@@ -5853,3 +5853,144 @@ fn cimo_heap_struct_pointer_arith_and_constexpr_vs_gpp() {
         }
     }
 }
+
+
+/// jamo real multithread / memory-model surface vs real `javac` + `java`: `Thread` construction
+/// (no-arg, `Runnable` lambda, `Runnable` + name), `Thread.currentThread().getName()`,
+/// `Thread.sleep`, `start`/`join`/`run`, `synchronized (lock) { ... }` blocks (including a
+/// `return` inside the block), `synchronized` static and instance methods, static fields shared
+/// across static methods, `Executors.newFixedThreadPool` / `newSingleThreadExecutor` with
+/// `submit` + `Future.get`/`isDone`, `execute`, `shutdown`, `awaitTermination`/`isShutdown`, and a
+/// `Callable` anonymous class. Each case is checked line-by-line three ways: interpreter, real
+/// `javac` + `java`, and the JVM target (`jasmin` + `java`). Emitted bytecode is also asserted to
+/// contain the real JDK thread/executor symbols and `monitorenter`/`monitorexit` instructions.
+#[test]
+fn jamo_multithread_thread_synchronized_executor_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo multithread diff: no javac"); return; }
+    if !have("jasmin") { eprintln!("skip jamo multithread JVM: no jasmin"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    // (tag, our source, real Java source, expected output)
+    let cases: &[(&str, &str, &str, &str)] = &[
+        ("thread-lambda",
+         "class P { static void main() { Thread t = new Thread(() -> { System.out.println(7); }); t.start(); t.join(); } }",
+         "class P { public static void main(String[] a) throws Exception { Thread t = new Thread(() -> { System.out.println(7); }); t.start(); t.join(); } }",
+         "7"),
+        ("thread-named",
+         "class P { static void main() { Thread t = new Thread(() -> { System.out.println(1); }, \"w1\"); System.out.println(t.getName()); t.start(); t.join(); } }",
+         "class P { public static void main(String[] a) throws Exception { Thread t = new Thread(() -> { System.out.println(1); }, \"w1\"); System.out.println(t.getName()); t.start(); t.join(); } }",
+         "w1\n1"),
+        ("thread-run-inline",
+         "class P { static void main() { Thread t = new Thread(() -> { System.out.println(5); }); t.run(); } }",
+         "class P { public static void main(String[] a) throws Exception { Thread t = new Thread(() -> { System.out.println(5); }); t.run(); } }",
+         "5"),
+        ("current-thread-name",
+         "class P { static void main() { Thread t = Thread.currentThread(); System.out.println(t.getName()); } }",
+         "class P { public static void main(String[] a) throws Exception { Thread t = Thread.currentThread(); System.out.println(t.getName()); } }",
+         "main"),
+        ("thread-sleep",
+         "class P { static void main() { Thread.sleep(1); System.out.println(1); } }",
+         "class P { public static void main(String[] a) throws Exception { Thread.sleep(1); System.out.println(1); } }",
+         "1"),
+        ("synchronized-block",
+         "class P { static void main() { Object o = new Object(); int x = 0; synchronized (o) { x = 5; } System.out.println(x); } }",
+         "class P { public static void main(String[] a) throws Exception { Object o = new Object(); int x = 0; synchronized (o) { x = 5; } System.out.println(x); } }",
+         "5"),
+        ("synchronized-return",
+         "class P { static int f() { synchronized (P.class) { return 7; } } static void main() { System.out.println(f()); } }",
+         "class P { static int f() { synchronized (P.class) { return 7; } } public static void main(String[] a) throws Exception { System.out.println(f()); } }",
+         "7"),
+        ("static-synchronized-method",
+         "class P { static int n = 0; static synchronized void inc() { n = n + 1; } static void main() { inc(); inc(); System.out.println(n); } }",
+         "class P { static int n = 0; static synchronized void inc() { n = n + 1; } public static void main(String[] a) throws Exception { inc(); inc(); System.out.println(n); } }",
+         "2"),
+        ("static-synchronized-return",
+         "class P { static int n = 0; static synchronized int bump() { n = n + 1; return n; } static void main() { System.out.println(bump()); System.out.println(bump()); System.out.println(n); } }",
+         "class P { static int n = 0; static synchronized int bump() { n = n + 1; return n; } public static void main(String[] a) throws Exception { System.out.println(bump()); System.out.println(bump()); System.out.println(n); } }",
+         "1\n2\n2"),
+        ("instance-synchronized-method",
+         "class C { int v = 0; synchronized void inc() { v = v + 1; } int get() { return v; } } class P { static void main() { C c = new C(); c.inc(); c.inc(); System.out.println(c.get()); } }",
+         "class C { int v = 0; synchronized void inc() { v = v + 1; } int get() { return v; } } class P { public static void main(String[] a) throws Exception { C c = new C(); c.inc(); c.inc(); System.out.println(c.get()); } }",
+         "2"),
+        ("static-field-shared",
+         "class P { static int n = 0; static void inc() { n = n + 1; } static void main() { inc(); inc(); inc(); System.out.println(n); } }",
+         "class P { static int n = 0; static void inc() { n = n + 1; } public static void main(String[] a) throws Exception { inc(); inc(); inc(); System.out.println(n); } }",
+         "3"),
+        ("executor-submit-future",
+         "import java.util.concurrent.*; class P { static void main() throws Exception { ExecutorService ex = Executors.newFixedThreadPool(2); Future<Integer> f = ex.submit(() -> 42); System.out.println(f.get()); ex.shutdown(); } }",
+         "import java.util.concurrent.*; class P { public static void main(String[] a) throws Exception { ExecutorService ex = Executors.newFixedThreadPool(2); Future<Integer> f = ex.submit(() -> 42); System.out.println(f.get()); ex.shutdown(); } }",
+         "42"),
+        ("executor-two-futures",
+         "import java.util.concurrent.*; class P { static void main() throws Exception { ExecutorService ex = Executors.newFixedThreadPool(2); Future<Integer> x = ex.submit(() -> 20); Future<Integer> y = ex.submit(() -> 22); System.out.println(x.get() + y.get()); ex.shutdown(); } }",
+         "import java.util.concurrent.*; class P { public static void main(String[] a) throws Exception { ExecutorService ex = Executors.newFixedThreadPool(2); Future<Integer> x = ex.submit(() -> 20); Future<Integer> y = ex.submit(() -> 22); System.out.println(x.get() + y.get()); ex.shutdown(); } }",
+         "42"),
+        ("executor-execute-await",
+         "import java.util.concurrent.*; class P { static void main() throws Exception { ExecutorService ex = Executors.newSingleThreadExecutor(); ex.execute(() -> { System.out.println(9); }); ex.shutdown(); ex.awaitTermination(1, TimeUnit.SECONDS); System.out.println(ex.isShutdown()); } }",
+         "import java.util.concurrent.*; class P { public static void main(String[] a) throws Exception { ExecutorService ex = Executors.newSingleThreadExecutor(); ex.execute(() -> { System.out.println(9); }); ex.shutdown(); ex.awaitTermination(1, TimeUnit.SECONDS); System.out.println(ex.isShutdown()); } }",
+         "9\ntrue"),
+        ("executor-string-future",
+         "import java.util.concurrent.*; class P { static void main() throws Exception { ExecutorService ex = Executors.newSingleThreadExecutor(); Future<String> f = ex.submit(() -> \"ok\"); System.out.println(f.get()); System.out.println(f.isDone()); ex.shutdown(); } }",
+         "import java.util.concurrent.*; class P { public static void main(String[] a) throws Exception { ExecutorService ex = Executors.newSingleThreadExecutor(); Future<String> f = ex.submit(() -> \"ok\"); System.out.println(f.get()); System.out.println(f.isDone()); ex.shutdown(); } }",
+         "ok\ntrue"),
+        ("executor-callable-anon",
+         "import java.util.concurrent.*; class P { static void main() throws Exception { ExecutorService ex = Executors.newSingleThreadExecutor(); Future<Integer> f = ex.submit(new Callable<Integer>() { public Integer call() { return 42; } }); System.out.println(f.get()); ex.shutdown(); } }",
+         "import java.util.concurrent.*; class P { public static void main(String[] a) throws Exception { ExecutorService ex = Executors.newSingleThreadExecutor(); Future<Integer> f = ex.submit(new Callable<Integer>() { public Integer call() { return 42; } }); System.out.println(f.get()); ex.shutdown(); } }",
+         "42"),
+        ("static-array-field",
+         "class P { static int[] c = new int[2]; static void main() { c[0] = 5; c[1] = 7; System.out.println(c[0] + c[1]); } }",
+         "class P { static int[] c = new int[2]; public static void main(String[] a) throws Exception { c[0] = 5; c[1] = 7; System.out.println(c[0] + c[1]); } }",
+         "12"),
+        ("instance-array-field",
+         "class C { int[] a = new int[2]; } class P { static void main() { C c = new C(); c.a[1] = 7; System.out.println(c.a[1]); } }",
+         "class C { int[] a = new int[2]; } class P { public static void main(String[] a) throws Exception { C c = new C(); c.a[1] = 7; System.out.println(c.a[1]); } }",
+         "7"),
+        ("thread-runnable-anon",
+         "class P { static void main() { Thread t = new Thread(new Runnable() { public void run() { System.out.println(7); } }); t.start(); t.join(); } }",
+         "class P { public static void main(String[] a) throws Exception { Thread t = new Thread(new Runnable() { public void run() { System.out.println(7); } }); t.start(); t.join(); } }",
+         "7"),
+    ];
+    let mut combined = String::new();
+    for (tag, ours, real, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let interp_lines: Vec<String> = interp.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+        let exp_lines: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+        assert_eq!(interp_lines, exp_lines, "jamo {tag}: interpreter snapshot\nsrc: {ours}");
+        let dir = tmpdir("jamo_mt");
+        let jf = format!("{dir}/P.java");
+        std::fs::write(&jf, real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(interp_lines, theirs, "jamo {tag}: interpreter output != javac+java\nours: {ours}\nreal: {real}");
+        let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm)
+            .unwrap_or_else(|e| panic!("jamo {tag}: jvm compile: {e}"));
+        let asm_s = String::from_utf8_lossy(&asm).to_string();
+        let jdir = format!("{dir}/j");
+        std::fs::create_dir_all(&jdir).unwrap();
+        std::fs::write(format!("{jdir}/EasyProgram.j"), &asm).unwrap();
+        let jc = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&jdir).output().unwrap();
+        assert!(jc.status.success(), "jamo {tag}: jasmin failed: {}", String::from_utf8_lossy(&jc.stderr));
+        let jo = std::process::Command::new("java").arg("-cp").arg(&jdir).arg("EasyProgram").output().unwrap();
+        assert!(jo.status.success(), "jamo {tag}: java EasyProgram failed: {}", String::from_utf8_lossy(&jo.stderr));
+        let jvm_out = norm(&String::from_utf8_lossy(&jo.stdout));
+        assert_eq!(jvm_out, theirs, "jamo {tag}: JVM output != javac+java\nours: {ours}\nreal: {real}");
+        combined.push_str(&asm_s);
+    }
+    for expect in [
+        "java/lang/Thread/start",
+        "java/lang/Thread/join",
+        "java/lang/Thread/currentThread",
+        "java/lang/Thread/sleep",
+        "java/util/concurrent/Executors/newFixedThreadPool",
+        "java/util/concurrent/Executors/newSingleThreadExecutor",
+        "java/util/concurrent/ExecutorService/submit",
+        "java/util/concurrent/ExecutorService/execute",
+        "java/util/concurrent/Future/get",
+        "monitorenter",
+        "monitorexit",
+    ] {
+        assert!(combined.contains(expect), "jamo multithread: emitted bytecode lacks real JDK reference `{expect}`");
+    }
+}

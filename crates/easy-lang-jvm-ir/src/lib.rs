@@ -185,6 +185,12 @@ pub enum JOp {
     D2I, I2D,
     /// `freturn` — return a float (unused for now, keeps the enum complete).
     FReturn,
+    /// `monitorenter` / `monitorexit` — enter/exit an object monitor (synchronized blocks).
+    MonitorEnter,
+    MonitorExit,
+    /// `ldc <class>` — push a `java.lang.Class` object for the named class (used as a stable
+    /// class-level monitor for `synchronized` static methods).
+    ClassConst(String),
 }
 
 /// A method in the JVM-target IR.
@@ -375,6 +381,9 @@ fn jasmin_op(op: &JOp) -> String {
         JOp::D2I => "d2i".to_string(),
         JOp::I2D => "i2d".to_string(),
         JOp::FReturn => "freturn".to_string(),
+        JOp::MonitorEnter => "monitorenter".to_string(),
+        JOp::MonitorExit => "monitorexit".to_string(),
+        JOp::ClassConst(c) => format!("ldc {c}"),
         JOp::ConstInt(v) => {
             if *v == 0 { "iconst_0".to_string() }
             else if *v == 1 { "iconst_1".to_string() }

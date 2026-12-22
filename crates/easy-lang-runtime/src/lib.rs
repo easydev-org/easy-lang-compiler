@@ -447,6 +447,12 @@ pub enum HostObj {
     JdkSqlRs(usize),
     /// `java.sql.ResultSetMetaData` (index into the SQL result-set table).
     JdkSqlRsMeta(usize),
+    /// `java.lang.Thread`: name, optional runnable closure, started flag.
+    JdkThread(String, SVal, bool),
+    /// `java.util.concurrent.ExecutorService` (synchronous interpreter model).
+    JdkExecutor,
+    /// `java.util.concurrent.Future`: completed value.
+    JdkFuture(SVal),
 }
 
 #[derive(Clone, Debug)]
@@ -2792,6 +2798,98 @@ impl Interp {
         let ret_is_void = desc.rsplit_once(')').map(|(_, r)| r == "V").unwrap_or(false);
         let short_owner = owner.rsplit('/').next().unwrap_or(owner.as_str());
         let _ = &short_owner;
+        // ---- java.lang.Thread / java.util.concurrent.Executors / ExecutorService / Future ----
+        if form == "monitor-enter" || form == "monitor-exit" || form == "monitor-enter-class" || form == "monitor-exit-class" {
+            return Ok(SVal::Int(0));
+        }
+        if short_owner == "Executors" && form == "type-method" {
+            match mname.as_str() {
+                "newFixedThreadPool" | "newSingleThreadExecutor" | "newCachedThreadPool" | "newWorkStealingPool" => return Ok(self.host_new(HostObj::JdkExecutor)),
+                _ => {}
+            }
+        }
+        if short_owner == "Thread" && form == "type-method" {
+            match mname.as_str() {
+                "currentThread" => return Ok(self.host_new(HostObj::JdkThread(String::from("main"), SVal::Unit, true))),
+                "sleep" => return Ok(SVal::Unit),
+                _ => {}
+            }
+        }
+        if short_owner == "Thread" {
+            if form == "new" {
+                let runnable = if vals.len() == 1 && matches!(vals[0], SVal::Str(_)) { SVal::Unit } else { vals.first().cloned().unwrap_or(SVal::Unit) };
+                let name = match vals.last() { Some(SVal::Str(s)) if vals.len() >= 1 && matches!(vals.last(), Some(SVal::Str(_))) => s.clone(), _ => String::from("Thread-0") };
+                let name = if vals.len() == 1 && matches!(vals[0], SVal::Str(_)) { match &vals[0] { SVal::Str(s) => s.clone(), _ => name } } else { name };
+                return Ok(self.host_new(HostObj::JdkThread(name, runnable, false)));
+            }
+            if form == "obj-method" {
+                if let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) {
+                    if let Some(HostObj::JdkThread(name, runnable, started)) = self.host_objs.get(idx).cloned() {
+                        match mname.as_str() {
+                            "getName" => return Ok(SVal::Str(name)),
+                            "setName" => {
+                                let n = vals.get(1).map(|v| self.val_to_string(v)).unwrap_or_default();
+                                self.host_objs[idx] = HostObj::JdkThread(n, runnable, started);
+                                return Ok(SVal::Unit);
+                            }
+                            "start" | "run" => {
+                                // Interpreter model: run the thread body inline (deterministic).
+                                let clo = if let Some(i) = Self::host_idx(&runnable) {
+                                    match self.host_objs.get(i).cloned() { Some(HostObj::JdkFn(c)) => c, _ => runnable.clone() }
+                                } else { runnable.clone() };
+                                if !matches!(clo, SVal::Unit | SVal::Int(0)) {
+                                    if let Some(prog) = self.cur_prog {
+                                        let r = unsafe { self.jvm_call_closure(&*prog, &clo, &[]) };
+                                        self.host_objs[idx] = HostObj::JdkThread(name, runnable, true);
+                                        r?;
+                                    }
+                                }
+                                return Ok(SVal::Unit);
+                            }
+                            "join" => return Ok(SVal::Unit),
+                            "isAlive" => return Ok(SVal::Bool(false)),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        if short_owner == "ExecutorService" && (form == "obj-method" || form == "iface-method") {
+            let recv = vals.first().cloned().unwrap_or(SVal::Unit);
+            let args = &vals[1..];
+            match mname.as_str() {
+                "submit" | "execute" | "invokeAll" | "invokeAny" => {
+                    let task = args.first().cloned().unwrap_or(SVal::Unit);
+                    let task = if let Some(i) = Self::host_idx(&task) {
+                        match self.host_objs.get(i).cloned() { Some(HostObj::JdkFn(c)) => c, _ => task }
+                    } else { task };
+                    let mut result = SVal::Unit;
+                    if !matches!(task, SVal::Unit | SVal::Int(0)) {
+                        if let Some(prog) = self.cur_prog {
+                            result = unsafe { self.jvm_call_closure(&*prog, &task, &[])? };
+                        }
+                    }
+                    if mname == "submit" { return Ok(self.host_new(HostObj::JdkFuture(result))); }
+                    return Ok(SVal::Unit);
+                }
+                "shutdown" | "shutdownNow" | "close" => return Ok(if mname == "shutdownNow" { self.host_new(HostObj::JdkList(Vec::new())) } else { SVal::Unit }),
+                "awaitTermination" => return Ok(SVal::Bool(true)),
+                "isShutdown" | "isTerminated" => return Ok(SVal::Bool(true)),
+                _ => { let _ = recv; }
+            }
+        }
+        if short_owner == "Future" && (form == "obj-method" || form == "iface-method") {
+            if let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) {
+                if let Some(HostObj::JdkFuture(v)) = self.host_objs.get(idx).cloned() {
+                    match mname.as_str() {
+                        "get" => return Ok(self.host_value(&v)),
+                        "isDone" => return Ok(SVal::Bool(true)),
+                        "isCancelled" | "cancel" => return Ok(SVal::Bool(false)),
+                        _ => {}
+                    }
+                }
+            }
+        }
         match form.as_str() {
             "new" => {
                 match short_owner {
@@ -3305,7 +3403,7 @@ impl Interp {
                         "remove" => { self.host_objs[idx] = HostObj::JdkThreadLocal(None, init); Ok(SVal::Unit) }
                         _ => Ok(self.host_value(&cur.unwrap_or(SVal::Unit))),
                     },
-                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) | Some(HostObj::JdkServerSocket(_)) | Some(HostObj::JdkSocket(_)) | Some(HostObj::JdkStreamWrap(..)) | Some(HostObj::JdkByteStr(..)) | Some(HostObj::JdkInetAddr(..)) | Some(HostObj::JdkHttpUrlConn(..)) | Some(HostObj::JdkHttpConn(..)) | Some(HostObj::JdkHttpOut(..)) | Some(HostObj::JdkMemIn(..)) | Some(HostObj::JdkLocale(_)) | Some(HostObj::JdkCurrency(_)) | Some(HostObj::DoubleBox(_)) | Some(HostObj::JdkCollectorFn(..)) => Ok(SVal::Unit),
+                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) | Some(HostObj::JdkServerSocket(_)) | Some(HostObj::JdkSocket(_)) | Some(HostObj::JdkStreamWrap(..)) | Some(HostObj::JdkByteStr(..)) | Some(HostObj::JdkInetAddr(..)) | Some(HostObj::JdkHttpUrlConn(..)) | Some(HostObj::JdkHttpConn(..)) | Some(HostObj::JdkHttpOut(..)) | Some(HostObj::JdkMemIn(..)) | Some(HostObj::JdkLocale(_)) | Some(HostObj::JdkCurrency(_)) | Some(HostObj::DoubleBox(_)) | Some(HostObj::JdkCollectorFn(..)) | Some(HostObj::JdkThread(..)) | Some(HostObj::JdkExecutor) | Some(HostObj::JdkFuture(_)) => Ok(SVal::Unit),
                     Some(HostObj::JdkSqlConn(_)) | Some(HostObj::JdkSqlStmt(_)) | Some(HostObj::JdkSqlRs(_)) | Some(HostObj::JdkSqlRsMeta(_)) | Some(HostObj::Other(_)) | None => Ok(SVal::Int(0)),
                 }
             }
@@ -4528,6 +4626,10 @@ impl Interp {
                 if name.starts_with("ext/jvm/") {
                     let mut vals = Vec::with_capacity(args.len());
                     for a in args { vals.push(self.get(regs, *a)?.clone()); }
+                    // Host callbacks (Thread/ExecutorService closures, JDK functional interfaces)
+                    // need the active program to invoke interpreter closures.
+                    let prev_prog = self.cur_prog;
+                    self.cur_prog = Some(prog as *const Program);
                     let is_stream = name.starts_with("ext/jvm/stream-") || name.starts_with("ext/jvm/char-str") || name.starts_with("ext/jvm/obj-to-str") || name.starts_with("ext/jvm/str-bytes") || name.starts_with("ext/jvm/str-from-bytes") || name.starts_with("ext/jvm/new-bytes") || name.starts_with("ext/jvm/bytes-len") || name.starts_with("ext/jvm/byte-get") || name.starts_with("ext/jvm/byte-set") || name.starts_with("ext/jvm/unbox-double") || name.contains("/String/") || name.contains("java/io/") || name.contains("ServerSocket/") || name.contains("/Socket/") || name.contains("InetSocketAddress/") || name.contains("HttpURLConnection/") || name.contains("HttpsURLConnection/") || name.contains("javax/net/ssl/HttpsURLConnection/") || name.contains("java/net/URL/") || name.contains("java/net/URL/openConnection") || name.contains("java/util/Locale/") || name.contains("java/util/Currency/")
                         || name.starts_with("ext/jvm/map-") || name.starts_with("ext/jvm/list-") || name.starts_with("ext/jvm/map-from-obj") || name.starts_with("ext/jvm/field-")
                         || name.starts_with("ext/jvm/static-field/") || name.starts_with("ext/jvm/int-array-of")
@@ -4541,16 +4643,13 @@ impl Interp {
                         || name.contains("/List/") || name.contains("/Set/") || name.contains("/Collection/")
                         || name.contains("/ArrayList/") || name.contains("/HashSet/") || name.contains("/LinkedList/")
                         || name.contains("/String/valueOf") || name.contains("/String/format") || name.contains("java/util/Optional") || name.contains("java/util/OptionalInt");
-                    let out = if is_stream {
-                        let prev = self.cur_prog;
-                        self.cur_prog = Some(prog as *const Program);
-                        let res = self.jvm_stream_extern(prog, name, &vals);
-                        self.cur_prog = prev;
-                        res?
+                    let res = if is_stream {
+                        self.jvm_stream_extern(prog, name, &vals)
                     } else {
-                        self.jvm_extern(name, &vals)?
+                        self.jvm_extern(name, &vals)
                     };
-                    return self.set(regs, *r, out);
+                    self.cur_prog = prev_prog;
+                    return self.set(regs, *r, res?);
                 }
                 let fidx = prog.find(name).ok_or_else(|| SsaError::Msg(alloc::format!("unresolved extern fn `{}`", name)))?;
                 let mut vals = Vec::with_capacity(args.len());
@@ -5346,6 +5445,8 @@ impl Interp {
                             SVal::Dict(d) => d.iter().find(|(kk, _)| *kk == kv).map(|(_, v)| v.clone()).unwrap_or(SVal::Unit),
                             // String receiver: index -> one-character string (matches `.chars()`).
                             SVal::Str(st) => match kv { SVal::Int(i) if i >= 0 => st.chars().nth(i as usize).map(|c| SVal::Str(c.to_string())).unwrap_or(SVal::Unit), _ => SVal::Unit },
+                            // Numeric array (`ArrOp::Zeros` / field-backed arrays): element as Int.
+                            SVal::Arr { data, .. } => match kv { SVal::Int(i) if i >= 0 => data.get(i as usize).copied().map(SVal::Int).unwrap_or(SVal::Unit), _ => SVal::Unit },
                             _ => SVal::Unit,
                         }
                     }
@@ -5369,6 +5470,7 @@ impl Interp {
                                 match slot {
                                     SVal::Dict(d) => match d.iter_mut().find(|(kk, _)| *kk == k) { Some(s) => s.1 = v, None => d.push((k, v)) },
                                     SVal::List(l) => { if let SVal::Int(idx) = k { let idx = idx as usize; if idx < l.len() { l[idx] = v; } else { l.push(v); } } }
+                                    SVal::Arr { data, .. } => { if let (SVal::Int(idx), SVal::Int(x)) = (k, v) { let idx = idx as usize; if idx < data.len() { data[idx] = x; } else { data.resize(idx + 1, 0); data[idx] = x; } } }
                                     _ => {}
                                 }
                             }

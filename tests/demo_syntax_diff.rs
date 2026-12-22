@@ -5775,3 +5775,81 @@ fn eramo_parallel_schedulers_vs_erlc() {
         d4, d1
     );
 }
+
+
+/// cimo heap objects, struct/array pointers and pointer arithmetic in both runtime and
+/// `constexpr` evaluation vs real `g++ -std=c++20`: `new T()` heap structs (`p->x`), linked native
+/// structures (`Node { int v; Node* next; }`, `a->next = b`, `a->next->v`), `new int[n]` arrays and
+/// `new int` scalars (`p[i]`, `*p = v`), pointer arithmetic aliases (`int* q = p + 2; *q`,
+/// `*(q - 1)`, chained `p + 1` then `+ 2`, writes through `*q` mutating the base array), and the
+/// same programs evaluated at compile time in `constexpr` functions checked by `static_assert`.
+/// Every case is lowered, interpreted, and compared line-by-line with g++.
+#[test]
+fn cimo_heap_struct_pointer_arith_and_constexpr_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let cases: &[(&str, &str, &str)] = &[
+        ("runtime-struct-ptr",
+         "struct P { int x; int y; };\nint f() { P* p = new P(); p->x = 3; p->y = 4; return p->x + p->y; }\nint main() { print(f()); return 0; }",
+         "7"),
+        ("runtime-linked-list",
+         "struct Node { int v; Node* next; };\nint f() { Node* a = new Node(); a->v = 1; Node* b = new Node(); b->v = 2; a->next = b; b->next = nullptr; int s = a->v + a->next->v; return s; }\nint main() { print(f()); return 0; }",
+         "3"),
+        ("runtime-struct-array",
+         "struct P { int x; int y; };\nint f() { P* arr = new P[2]; arr[0].x = 3; arr[1].x = 4; return arr[0].x + arr[1].x; }\nint main() { print(f()); return 0; }",
+         "7"),
+        ("runtime-ptr-arith",
+         "int f() { int a[4] = {1,2,3,4}; int* p = &a[0]; int* q = p + 2; *q = 30; return a[2] + a[0]; }\nint main() { print(f()); return 0; }",
+         "31"),
+        ("runtime-ptr-sub-deref",
+         "int f() { int a[4] = {1,2,3,4}; int* p = &a[0]; int* q = p + 3; return *(q - 1); }\nint main() { print(f()); return 0; }",
+         "3"),
+        ("runtime-ptr-chain",
+         "int f() { int a[4] = {1,2,3,4}; int* p = &a[0]; int* q = p + 1; int* r = q + 2; return *r; }\nint main() { print(f()); return 0; }",
+         "4"),
+        ("runtime-ptr-index",
+         "int f() { int a[4] = {1,2,3,4}; int* p = &a[0]; int* q = p + 1; return q[2]; }\nint main() { print(f()); return 0; }",
+         "4"),
+        ("constexpr-new-scalar",
+         "constexpr int f() { int* p = new int; *p = 4; int r = *p; delete p; return r; }\nstatic_assert(f() == 4, \"scalar\");\nint main() { print(f()); return 0; }",
+         "4"),
+        ("constexpr-new-array",
+         "constexpr int f() { int* p = new int[4]; p[0]=1; p[1]=2; p[2]=3; p[3]=4; int s = p[0]+p[1]+p[2]+p[3]; delete[] p; return s; }\nstatic_assert(f() == 10, \"array\");\nint main() { print(f()); return 0; }",
+         "10"),
+        ("constexpr-struct-ptr",
+         "struct P { int x; int y; };\nconstexpr int f() { P* p = new P(); p->x = 3; p->y = 4; int r = p->x + p->y; delete p; return r; }\nstatic_assert(f() == 7, \"struct\");\nint main() { print(f()); return 0; }",
+         "7"),
+        ("constexpr-linked-list",
+         "struct Node { int v; Node* next; };\nconstexpr int f() { Node* a = new Node(); a->v = 10; Node* b = new Node(); b->v = 20; a->next = b; b->next = nullptr; int r = a->v + a->next->v; delete b; delete a; return r; }\nstatic_assert(f() == 30, \"linked\");\nint main() { print(f()); return 0; }",
+         "30"),
+        ("constexpr-struct-array",
+         "struct P { int x; int y; };\nconstexpr int f() { P* arr = new P[2]; arr[0].x = 3; arr[1].x = 4; int r = arr[0].x + arr[1].x; delete[] arr; return r; }\nstatic_assert(f() == 7, \"struct array\");\nint main() { print(f()); return 0; }",
+         "7"),
+        ("constexpr-ptr-arith-write",
+         "constexpr int f() { int a[4] = {1,2,3,4}; int* p = &a[0]; int* q = p + 2; *q = 30; return a[2] + a[0]; }\nstatic_assert(f() == 31, \"ptr arith\");\nint main() { print(f()); return 0; }",
+         "31"),
+        ("constexpr-ptr-sub",
+         "constexpr int f() { int a[4] = {1,2,3,4}; int* p = &a[0]; int* q = p + 3; return *(q - 2); }\nstatic_assert(f() == 2, \"ptr sub\");\nint main() { print(f()); return 0; }",
+         "2"),
+        ("constexpr-ptr-chain",
+         "constexpr int f() { int a[4] = {1,2,3,4}; int* p = &a[0]; int* q = p + 1; int* r = q + 2; return *r; }\nstatic_assert(f() == 4, \"ptr chain\");\nint main() { print(f()); return 0; }",
+         "4"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("cppheap");
+            let cf = format!("{dir}/a.cpp");
+            let binf = format!("{dir}/a.out");
+            let real = format!("#include <cstdio>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", ours);
+            std::fs::write(&cf, &real).unwrap();
+            let c = std::process::Command::new("g++").arg("-std=c++20").arg(&cf).arg("-o").arg(&binf).output().unwrap();
+            if !c.status.success() { panic!("g++ failed for {tag}: {}", String::from_utf8_lossy(&c.stderr)); }
+            let o = std::process::Command::new(&binf).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+}

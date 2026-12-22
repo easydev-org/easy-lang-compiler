@@ -629,7 +629,7 @@ impl Interp {
         let rest = name.strip_prefix("ext/jvm/").unwrap_or(name);
         if let Some(lp) = rest.find('(') {
             let f = &rest[..lp];
-            if matches!(f, "unbox" | "unbox-double" | "box-str" | "box-int" | "unbox-str" | "list-from-obj" | "map-from-obj" | "box" | "null-obj" | "list-to-str" | "map-to-str" | "stream-list" | "stream-adapter" | "obj-to-str" | "stream-intof" | "stream-range"
+            if matches!(f, "unbox" | "unbox-double" | "box-str" | "box-int" | "unbox-str" | "list-from-obj" | "map-from-obj" | "box" | "null-obj" | "list-to-str" | "map-to-str" | "char-str" | "stream-list" | "stream-adapter" | "obj-to-str" | "stream-intof" | "stream-range"
                 | "list-new" | "int-array-of" | "field-get" | "field-set" | "map-put" | "map-compute"
                 | "list-get" | "list-set" | "list-remove-obj" | "list-remove-idx" | "list-add-idx" | "map-from-obj"
                 | "str-bytes" | "str-from-bytes" | "new-bytes" | "bytes-len" | "byte-get" | "byte-set" | "box-double" | "unbox-double") {
@@ -1566,6 +1566,11 @@ impl Interp {
         if matches!(short_owner.as_str(), "DriverManager" | "Connection" | "Statement" | "PreparedStatement" | "ResultSet" | "ResultSetMetaData")
             || (short_owner == "Class" && member.starts_with("forName(")) {
             return self.jdbc_extern(&form, &short_owner, &member, vals);
+        }
+        if form == "char-str" {
+            // `char-str(code)`: one-character string for a Unicode code point.
+            let n = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as u32;
+            return Ok(SVal::Str(char::from_u32(n).map(|c| c.to_string()).unwrap_or_default()));
         }
         if form == "stream-list" {
             let items = self.host_list_items(vals.first().unwrap_or(&SVal::Unit));
@@ -4383,7 +4388,7 @@ impl Interp {
                 if name.starts_with("ext/jvm/") {
                     let mut vals = Vec::with_capacity(args.len());
                     for a in args { vals.push(self.get(regs, *a)?.clone()); }
-                    let is_stream = name.starts_with("ext/jvm/stream-") || name.starts_with("ext/jvm/obj-to-str") || name.starts_with("ext/jvm/str-bytes") || name.starts_with("ext/jvm/str-from-bytes") || name.starts_with("ext/jvm/new-bytes") || name.starts_with("ext/jvm/bytes-len") || name.starts_with("ext/jvm/byte-get") || name.starts_with("ext/jvm/byte-set") || name.starts_with("ext/jvm/unbox-double") || name.contains("/String/") || name.contains("java/io/") || name.contains("ServerSocket/") || name.contains("/Socket/") || name.contains("InetSocketAddress/") || name.contains("HttpURLConnection/") || name.contains("HttpsURLConnection/") || name.contains("javax/net/ssl/HttpsURLConnection/") || name.contains("java/net/URL/") || name.contains("java/net/URL/openConnection") || name.contains("java/util/Locale/") || name.contains("java/util/Currency/")
+                    let is_stream = name.starts_with("ext/jvm/stream-") || name.starts_with("ext/jvm/char-str") || name.starts_with("ext/jvm/obj-to-str") || name.starts_with("ext/jvm/str-bytes") || name.starts_with("ext/jvm/str-from-bytes") || name.starts_with("ext/jvm/new-bytes") || name.starts_with("ext/jvm/bytes-len") || name.starts_with("ext/jvm/byte-get") || name.starts_with("ext/jvm/byte-set") || name.starts_with("ext/jvm/unbox-double") || name.contains("/String/") || name.contains("java/io/") || name.contains("ServerSocket/") || name.contains("/Socket/") || name.contains("InetSocketAddress/") || name.contains("HttpURLConnection/") || name.contains("HttpsURLConnection/") || name.contains("javax/net/ssl/HttpsURLConnection/") || name.contains("java/net/URL/") || name.contains("java/net/URL/openConnection") || name.contains("java/util/Locale/") || name.contains("java/util/Currency/")
                         || name.starts_with("ext/jvm/map-") || name.starts_with("ext/jvm/list-") || name.starts_with("ext/jvm/map-from-obj") || name.starts_with("ext/jvm/field-")
                         || name.starts_with("ext/jvm/static-field/") || name.starts_with("ext/jvm/int-array-of")
                         || name.contains("/ThreadLocal/") || name.contains("/CopyOnWrite") || name.contains("/ConcurrentLinked")

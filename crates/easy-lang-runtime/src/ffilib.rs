@@ -44,15 +44,20 @@ impl FfiTy {
     pub fn is_float(self) -> bool { matches!(self, FfiTy::F32 | FfiTy::F64) }
 }
 
-/// A parsed native signature `ret(args...)`.
+/// A parsed native signature `ret(args...)`. When `variadic` is true the parameters at
+/// index >= `fixed` come from a Dart `VarArgs<(...)>` tuple and the call is prepared with
+/// `ffi_prep_cif_var` (correct SysV variadic register classification).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FfiSig {
     pub ret: FfiTy,
     pub params: Vec<FfiTy>,
+    pub variadic: bool,
+    pub fixed: usize,
 }
 
 impl FfiSig {
-    /// Parse a compact signature like `i32(i32,ptr)` or `f64(f64,f64)`.
+    /// Parse a compact signature like `i32(i32,ptr)`, `f64(f64,f64)` or a variadic
+    /// `i32(ptr,i64,ptr,...i32,i32)`.
     pub fn parse(s: &str) -> Option<FfiSig> {
         let s = s.trim();
         let lp = s.find('(')?;
@@ -60,12 +65,20 @@ impl FfiSig {
         let ret = FfiTy::from_tag(&s[..lp]);
         let inner = &s[lp + 1..rp];
         let mut params = Vec::new();
+        let mut variadic = false;
+        let mut fixed = 0usize;
         for p in inner.split(',') {
-            let p = p.trim();
+            let mut p = p.trim();
             if p.is_empty() { continue; }
+            if let Some(rest) = p.strip_prefix("...") {
+                if !variadic { variadic = true; fixed = params.len(); }
+                p = rest.trim();
+                if p.is_empty() { continue; }
+            }
             params.push(FfiTy::from_tag(p));
         }
-        Some(FfiSig { ret, params })
+        if !variadic { fixed = params.len(); }
+        Some(FfiSig { ret, params, variadic, fixed })
     }
     pub fn compact(&self) -> String {
         let tag = |t: FfiTy| -> &'static str {
@@ -75,7 +88,9 @@ impl FfiSig {
                 FfiTy::U64 => "u64", FfiTy::F32 => "f32", FfiTy::F64 => "f64", FfiTy::Ptr => "ptr",
             }
         };
-        let ps: Vec<&str> = self.params.iter().map(|t| tag(*t)).collect();
+        let ps: Vec<String> = self.params.iter().enumerate().map(|(i, t)| {
+            if self.variadic && i == self.fixed { alloc::format!("...{}", tag(*t)) } else { String::from(tag(*t)) }
+        }).collect();
         alloc::format!("{}({})", tag(self.ret), ps.join(","))
     }
 }
@@ -124,12 +139,14 @@ mod imp {
         flags: u32,
     }
     type PrepCifFn = unsafe extern "C" fn(*mut FfiCif, u32, u32, *mut FfiType, *mut *mut FfiType) -> i32;
+    type PrepCifVarFn = unsafe extern "C" fn(*mut FfiCif, u32, u32, u32, *mut FfiType, *mut *mut FfiType) -> i32;
     type CallFn = unsafe extern "C" fn(*mut FfiCif, *mut c_void, *mut c_void, *mut *mut c_void);
     type ClosureAllocFn = unsafe extern "C" fn(usize, *mut *mut c_void) -> *mut c_void;
     type PrepClosureFn = unsafe extern "C" fn(*mut c_void, *mut FfiCif, extern "C" fn(*mut FfiCif, *mut c_void, *mut *mut c_void, *mut c_void), *mut c_void, *mut c_void) -> i32;
 
     struct Lib {
         prep_cif: PrepCifFn,
+        prep_cif_var: PrepCifVarFn,
         call: CallFn,
         closure_alloc: ClosureAllocFn,
         prep_closure: PrepClosureFn,
@@ -167,6 +184,7 @@ mod imp {
                 macro_rules! ty { ($n:literal) => { g(concat!($n, "\0").as_bytes()) as *mut FfiType }; }
                 let lib = Lib {
                     prep_cif: f!("ffi_prep_cif"),
+                    prep_cif_var: f!("ffi_prep_cif_var"),
                     call: f!("ffi_call"),
                     closure_alloc: f!("ffi_closure_alloc"),
                     prep_closure: f!("ffi_prep_closure_loc"),
@@ -202,7 +220,11 @@ mod imp {
         let mut cif: alloc::boxed::Box<FfiCif> = unsafe { alloc::boxed::Box::new(core::mem::zeroed()) };
         // FFI_DEFAULT_ABI = 2 (FFI_UNIX64) on x86_64 SysV; libffi checks the ABI value.
         let abi: u32 = 2;
-        let rc = unsafe { (lib.prep_cif)(&mut *cif, abi, atypes.len() as u32, ty_ptr(lib, sig.ret), atypes.as_mut_ptr()) };
+        let rc = if sig.variadic && sig.fixed < sig.params.len() {
+            unsafe { (lib.prep_cif_var)(&mut *cif, abi, sig.fixed as u32, atypes.len() as u32, ty_ptr(lib, sig.ret), atypes.as_mut_ptr()) }
+        } else {
+            unsafe { (lib.prep_cif)(&mut *cif, abi, atypes.len() as u32, ty_ptr(lib, sig.ret), atypes.as_mut_ptr()) }
+        };
         if rc != 0 { return None; }
         let p = alloc::boxed::Box::into_raw(cif);
         Some((p, atypes))

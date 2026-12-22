@@ -5639,3 +5639,64 @@ void main() {
         }
     }
 }
+
+
+/// damo `dart:ffi` variadic calls (`VarArgs<(Int32, Int32)>` on `snprintf`) and arrays of
+/// pointers inside structs (`@Array(N) external Array<Pointer<Int32>>`) vs real Dart 3.14
+/// (`dart run`): a variadic `Int32 Function(Pointer<Char>, Size, Pointer<Char>,
+/// VarArgs<(Int32, Int32)>)` signature prepared through `ffi_prep_cif_var` (SysV variadic
+/// register classification), formatting into a `malloc`ed `Char` buffer read back with
+/// `String.fromCharCode(buf[i])`; and a struct whose field is an array of `Pointer<Int32>`
+/// (`w.ref.ptrs[i] = p`, `w.ref.ptrs[i].value`, `w.ref.ptrs[1] == nullptr`). Output compared
+/// line-by-line with `dart run`.
+#[test]
+fn damo_dart_ffi_varargs_and_pointer_array_fields_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let src = r#"import 'dart:ffi';
+typedef SnprintfNative = Int32 Function(Pointer<Char>, Size, Pointer<Char>, VarArgs<(Int32, Int32)>);
+typedef SnprintfDart = int Function(Pointer<Char>, int, Pointer<Char>, int, int);
+typedef MallocNative = Pointer<Void> Function(Size);
+typedef MallocDart = Pointer<Void> Function(int);
+final class WithPtrs extends Struct {
+  @Array(3) external Array<Pointer<Int32>> ptrs;
+}
+void main() {
+  final lib = DynamicLibrary.open('libc.so.6');
+  final malloc = lib.lookupFunction<MallocNative, MallocDart>('malloc');
+  final snprintf = lib.lookupFunction<SnprintfNative, SnprintfDart>('snprintf');
+  final buf = malloc(64).cast<Char>();
+  final fmt = malloc(8).cast<Char>();
+  fmt[0] = 37; fmt[1] = 100; fmt[2] = 43; fmt[3] = 37; fmt[4] = 100; fmt[5] = 0;
+  final n = snprintf(buf, 64, fmt, 20, 22);
+  print(n);
+  var s = '';
+  for (int i = 0; i < n; i++) { s += String.fromCharCode(buf[i]); }
+  print(s);
+  print(snprintf(buf, 64, fmt, 1, 2));
+  print(String.fromCharCode(buf[0]) + String.fromCharCode(buf[1]) + String.fromCharCode(buf[2]));
+  final w = malloc(sizeOf<WithPtrs>()).cast<WithPtrs>();
+  final wz = w.cast<Uint8>();
+  for (int i = 0; i < sizeOf<WithPtrs>(); i++) { wz[i] = 0; }
+  final a = malloc(4).cast<Int32>(); a.value = 7;
+  final b = malloc(4).cast<Int32>(); b.value = 9;
+  w.ref.ptrs[0] = a; w.ref.ptrs[2] = b;
+  print(w.ref.ptrs[0].value + w.ref.ptrs[2].value);
+  print(w.ref.ptrs[1] == nullptr);
+  print(w.ref.ptrs[0].address == a.address);
+}"#;
+    let expect = "5\n20+22\n3\n1+2\n16\ntrue\ntrue";
+    let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo varargs/ptr-array: lower: {e}"));
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo varargs/ptr-array: interp: {e}"));
+    let mine_lines: Vec<String> = mine.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+    let exp_lines: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+    assert_eq!(mine_lines, exp_lines, "damo varargs/ptr-array: interpreter snapshot");
+    if have("dart") {
+        let dir = tmpdir("dartffiva");
+        let df = format!("{dir}/a.dart");
+        std::fs::write(&df, src).unwrap();
+        let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+        assert!(o.status.success(), "damo varargs/ptr-array: dart run failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine_lines, theirs, "damo varargs/ptr-array: our output != dart run");
+    }
+}

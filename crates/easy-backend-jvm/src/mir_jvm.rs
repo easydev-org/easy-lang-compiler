@@ -298,7 +298,7 @@ fn parse_jvm_symbol(name: &str) -> Option<(String, String, String, String)> {
             || rest[..lp] == *"field-get" || rest[..lp] == *"field-set" || rest[..lp] == *"map-put"
             || rest[..lp] == *"list-get" || rest[..lp] == *"list-set" || rest[..lp] == *"list-remove-obj" || rest[..lp] == *"list-remove-idx" || rest[..lp] == *"list-add-idx"
             || rest[..lp] == *"map-compute" || rest[..lp] == *"unbox-double" || rest[..lp] == *"str-bytes" || rest[..lp] == *"str-from-bytes" || rest[..lp] == *"new-bytes" || rest[..lp] == *"bytes-len" || rest[..lp] == *"byte-get" || rest[..lp] == *"byte-set"
-            || rest[..lp] == *"box-double" {
+            || rest[..lp] == *"box-double" || rest[..lp] == *"char-str" {
             return Some((rest[..lp].to_string(), String::new(), String::new(), rest[lp..].to_string()));
         }
     }
@@ -1907,6 +1907,15 @@ fn lower_jvm_ext(
         load_as_long(code, args[1], rty, sl); code.push(JOp::L2I);
         load_as_long(code, args[2], rty, sl); code.push(JOp::L2I);
         code.push(JOp::InvokeSpecial(String::from("java/lang/String"), String::from("<init>"), String::from("([BII)V")));
+        code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__hoststr_new"), String::from("(Ljava/lang/String;)J")));
+        if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+        return Ok(());
+    }
+    if form == "char-str" {
+        // (code) -> one-character string handle: String.valueOf((char)code) -> __hoststr_new
+        use JOp::*;
+        load_as_long(code, args[0], rty, sl); code.push(JOp::L2I);
+        code.push(JOp::InvokeStatic(String::from("java/lang/Character"), String::from("toString"), String::from("(C)Ljava/lang/String;")));
         code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__hoststr_new"), String::from("(Ljava/lang/String;)J")));
         if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
         return Ok(());

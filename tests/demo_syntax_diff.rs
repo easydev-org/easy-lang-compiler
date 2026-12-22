@@ -6143,3 +6143,89 @@ fn komo_continuation_interceptor_thread_context_element_vs_kotlinx() {
         }
     }
 }
+
+
+/// cimo separate-compilation constructs vs real `g++ -std=c++20`: function prototypes
+/// (`int add(int, int);`) merged with later definitions, exported module declarations
+/// (`export int add(int, int);` + `module math;` definition + `export inline` definitions),
+/// template declarations (`template<typename T> T id(T);` + definition), out-of-line member
+/// definitions (`int Box::get() { ... }`, `int C::add(int x) { ... }`), header-unit import lines
+/// (`import "util.hpp";` with the header declarations in the same source), and C++20
+/// unrelated-constraint ambiguity rejection (`template<A T>` vs `template<B T>` with neither
+/// subsuming the other is an error, matching g++'s "ambiguous" diagnostic). Each accepted case is
+/// lowered, interpreted, and compared line-by-line with g++.
+#[test]
+fn cimo_prototypes_out_of_line_members_and_constraint_ambiguity_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let cases: &[(&str, &str, &str)] = &[
+        ("prototype-then-definition",
+         "int add(int a, int b);\nint add(int a, int b) { return a + b; }\nint main() { print(add(20, 22)); return 0; }",
+         "42"),
+        ("module-export-declarations",
+         "export module math;\nexport int add(int a, int b);\nexport int twice(int x);\nmodule math;\nint add(int a, int b) { return a + b; }\nint twice(int x) { return add(x, x); }\nint main() { print(add(20, 22)); print(twice(21)); return 0; }",
+         "42\n42"),
+        ("export-inline-definition",
+         "export module math;\nexport int add(int a, int b);\nexport inline int sq(int x) { return x * x; }\nint add(int a, int b) { return a + b; }\nint main() { print(add(2, 3)); print(sq(5)); return 0; }",
+         "5\n25"),
+        ("template-declaration-then-definition",
+         "template<typename T> T id(T x);\ntemplate<typename T> T id(T x) { return x; }\nint main() { print(id(7)); return 0; }",
+         "7"),
+        ("out-of-line-member-definition",
+         "struct Box { int v; int get(); };\nint Box::get() { return v; }\nint main() { Box b; b.v = 9; print(b.get()); return 0; }",
+         "9"),
+        ("out-of-line-member-with-parameter",
+         "struct C { int base; int add(int x); };\nint C::add(int x) { return base + x; }\nint main() { C c; c.base = 40; print(c.add(2)); return 0; }",
+         "42"),
+        ("mixed-inline-and-out-of-line-members",
+         "struct Box { int v; int get() { return v; } int get2(); };\nint Box::get2() { return v + 1; }\nint main() { Box b; b.v = 9; print(b.get()); print(b.get2()); return 0; }",
+         "9\n10"),
+        ("header-unit-import-line",
+         "import \"util.hpp\";\ninline int inc(int x) { return x + 1; }\nstruct Pair { int a; int b; };\nint main() { print(inc(41)); Pair p; p.a = 3; p.b = 4; print(p.a + p.b); return 0; }",
+         "42\n7"),
+        ("unrelated-constraints-different-pattern",
+         "template<typename T> concept A = sizeof(T) == 4;\ntemplate<typename T> concept B = sizeof(T) >= 4;\ntemplate<A T> int f(T* p) { return 1; }\ntemplate<B T> int f(T x) { return 2; }\nint main() { int x = 5; print(f(&x)); print(f(1.5)); return 0; }",
+         "1\n2"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("cppsep");
+            // Reference translation for g++: strip module/import lines and place declarations in
+            // a header included by the main TU (a single translation unit mirroring the demo
+            // frontend's single-TU model).
+            let mut body = String::new();
+            for line in ours.lines() {
+                let t = line.trim();
+                if t.starts_with("export module ") || t.starts_with("module ") || t.starts_with("import ") { continue; }
+                let t = t.strip_prefix("export ").unwrap_or(t);
+                body.push_str(t);
+                body.push('\n');
+            }
+            let real = format!("#include <cstdio>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", body);
+            let cf = format!("{dir}/a.cpp");
+            let binf = format!("{dir}/a.out");
+            std::fs::write(&cf, &real).unwrap();
+            let c = std::process::Command::new("g++").arg("-std=c++20").arg(&cf).arg("-o").arg(&binf).output().unwrap();
+            assert!(c.status.success(), "g++ failed for {tag}: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new(&binf).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+    // Unrelated constraints with the same pattern are ambiguous: the frontend must reject the
+    // call (matching g++'s "ambiguous" error).
+    let amb = "template<typename T> concept A = sizeof(T) == 4;\ntemplate<typename T> concept B = sizeof(T) >= 4;\ntemplate<A T> int f(T x) { return 1; }\ntemplate<B T> int f(T x) { return 2; }\nint main() { print(f(1)); return 0; }";
+    assert!(l.lower_ssa(amb).is_err(), "cimo: unrelated constraints should be rejected as ambiguous");
+    if gpp {
+        let dir = tmpdir("cppamb");
+        let real = format!("#include <cstdio>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", amb);
+        let cf = format!("{dir}/a.cpp");
+        std::fs::write(&cf, &real).unwrap();
+        let c = std::process::Command::new("g++").arg("-std=c++20").arg("-fsyntax-only").arg(&cf).output().unwrap();
+        assert!(!c.status.success(), "g++ unexpectedly accepted ambiguous call");
+        assert!(String::from_utf8_lossy(&c.stderr).contains("ambiguous"), "g++ diagnostic missing ambiguous: {}", String::from_utf8_lossy(&c.stderr));
+    }
+}

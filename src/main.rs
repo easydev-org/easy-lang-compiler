@@ -209,6 +209,23 @@ fn main() {
         return;
     }
 
+    // --demo-cppmod <entry.cpp>: link a multi-file C++20 module/header-unit graph from disk
+    // (cimo), lower and run it. Resolves `import name;` (name.cppm + name.cpp implementation
+    // unit) and `import "header.hpp";` (header unit), then flattens the graph into one source.
+    if argv[0] == "--demo-cppmod" {
+        let entry = match argv.get(1) { Some(f) => std::path::PathBuf::from(f), None => { eprintln!("usage: easyc --demo-cppmod <entry.cpp>"); std::process::exit(2); } };
+        let linked = link_cppmod_entry(&entry).unwrap_or_else(|e| { eprintln!("{}", e); std::process::exit(1); });
+        let wasm_path = format!("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/cimo.wasm");
+        let bytes = std::fs::read(&wasm_path).unwrap_or_else(|e| { eprintln!("cimo.wasm unreadable ({}): {}", wasm_path, e); std::process::exit(2); });
+        let plugin = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "cimo", "ci", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap_or_else(|e| { eprintln!("load wasm: {}", e); std::process::exit(2); });
+        let prog = easy_lang_frontends::plugin::Language::lower_ssa(&plugin, &linked).unwrap_or_else(|e| { eprintln!("lower: {}", e); std::process::exit(1); });
+        match easy_lang_frontends::ssa::Interp::run_program(&prog) {
+            Ok(lines) => { for l in lines { println!("{}", l); } }
+            Err(e) => { eprintln!("runtime: {}", e); std::process::exit(1); }
+        }
+        return;
+    }
+
     // --plugin-new <name>: scaffold a new WASM language plugin (SDK template + manifest) under
     // plugins/<name>/. Gives authors a ready-to-build starting point.
     if argv[0] == "--plugin-new" { cmd_plugin_new(&argv); return; }
@@ -977,6 +994,26 @@ fn link_esm_entry(entry: &std::path::Path) -> Result<String, String> {
         Some((canon.to_string_lossy().into_owned(), src))
     };
     let linked = easy_lang_frontends::esm::link_esm(&entry_path, &entry_src, &mut loader)?;
+    Ok(linked.source)
+}
+
+/// Host-side C++ module loader: read `entry` and resolve `import name;` (name.cppm / name.cpp)
+/// and `import "header.hpp";` relative to the importing file.
+fn link_cppmod_entry(entry: &std::path::Path) -> Result<String, String> {
+    let entry_src = std::fs::read_to_string(entry).map_err(|e| format!("cppmod: read {}: {}", entry.display(), e))?;
+    let base_dir = entry.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
+    let entry_path = entry.canonicalize().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| entry.to_string_lossy().into_owned());
+    let mut loader = move |importer: &str, spec: &str| -> Option<(String, String)> {
+        let importer_dir = std::path::Path::new(importer).parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
+        let dir = if spec.starts_with("./") || spec.starts_with("../") { importer_dir } else { base_dir.clone() };
+        let mut cand = dir.join(spec);
+        if !cand.exists() { cand = base_dir.join(spec); }
+        if !cand.exists() { return None; }
+        let canon = cand.canonicalize().ok()?;
+        let src = std::fs::read_to_string(&canon).ok()?;
+        Some((canon.to_string_lossy().into_owned(), src))
+    };
+    let linked = easy_lang_frontends::cppmod::link_cpp_modules(&entry_path, &entry_src, &mut loader)?;
     Ok(linked.source)
 }
 

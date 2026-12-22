@@ -5901,6 +5901,24 @@ fn cimo_heap_struct_pointer_arith_and_constexpr_vs_gpp() {
         ("constexpr-ptr-chain",
          "constexpr int f() { int a[4] = {1,2,3,4}; int* p = &a[0]; int* q = p + 1; int* r = q + 2; return *r; }\nstatic_assert(f() == 4, \"ptr chain\");\nint main() { print(f()); return 0; }",
          "4"),
+        ("constexpr-dynamic-alloc-in-loop",
+         "constexpr int f() { int total = 0; for (int i = 1; i <= 3; i++) { int* p = new int[i]; for (int j = 0; j < i; j++) p[j] = i; for (int j = 0; j < i; j++) total = total + p[j]; delete[] p; } return total; }\nstatic_assert(f() == 14, \"dynamic alloc loop\");\nint main() { print(f()); return 0; }",
+         "14"),
+        ("constexpr-linked-list-build",
+         "struct N { int v; N* next; };\nconstexpr int f() { N* head = nullptr; for (int i = 1; i <= 4; i++) { N* n = new N(); n->v = i; n->next = head; head = n; } int s = 0; N* c = head; while (c != nullptr) { s = s + c->v; c = c->next; } while (head != nullptr) { N* nx = head->next; delete head; head = nx; } return s; }\nstatic_assert(f() == 10, \"linked build\");\nint main() { print(f()); return 0; }",
+         "10"),
+        ("constexpr-new-param-template",
+         "constexpr int f(int n) { int* p = new int[n]; for (int i = 0; i < n; i++) p[i] = i * i; int s = 0; for (int i = 0; i < n; i++) s = s + p[i]; delete[] p; return s; }\ntemplate<int N> struct S { static const int v = f(N); };\nint main() { print(S<4>::v); return 0; }",
+         "14"),
+        ("constexpr-ptr-param-fn",
+         "constexpr int sum(int* p, int n) { int s = 0; for (int i = 0; i < n; i++) s = s + p[i]; return s; }\nconstexpr int f() { int a[3] = {4,5,6}; return sum(a, 3); }\nstatic_assert(f() == 15, \"ptr param\");\nint main() { print(f()); return 0; }",
+         "15"),
+        ("runtime-new-in-branch",
+         "int f(int n) { if (n > 0) { int* p = new int(n); int v = *p; delete p; return v; } return 0; }\nint main() { print(f(5)); print(f(0)); return 0; }",
+         "5\n0"),
+        ("constexpr-new-bool-branch",
+         "constexpr int f(bool b) { int* p = new int(b ? 10 : 20); int v = *p; delete p; return v; }\nint main() { print(f(true)); print(f(false)); return 0; }",
+         "10\n20"),
     ];
     for (tag, ours, expect) in cases {
         let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
@@ -6227,5 +6245,83 @@ fn cimo_prototypes_out_of_line_members_and_constraint_ambiguity_vs_gpp() {
         let c = std::process::Command::new("g++").arg("-std=c++20").arg("-fsyntax-only").arg(&cf).output().unwrap();
         assert!(!c.status.success(), "g++ unexpectedly accepted ambiguous call");
         assert!(String::from_utf8_lossy(&c.stderr).contains("ambiguous"), "g++ diagnostic missing ambiguous: {}", String::from_utf8_lossy(&c.stderr));
+    }
+}
+
+
+
+/// Host-side C++20 multi-file module / header-unit linker helper (mirrors `easyc --demo-cppmod`).
+fn link_cppmod_host(entry: &std::path::Path) -> Result<String, String> {
+    let entry_src = std::fs::read_to_string(entry).map_err(|e| format!("read {}: {}", entry.display(), e))?;
+    let base_dir = entry.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
+    let entry_path = entry.canonicalize().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| entry.to_string_lossy().into_owned());
+    let mut loader = move |importer: &str, spec: &str| -> Option<(String, String)> {
+        let importer_dir = std::path::Path::new(importer).parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
+        let dir = if spec.starts_with("./") || spec.starts_with("../") { importer_dir } else { base_dir.clone() };
+        let mut cand = dir.join(spec);
+        if !cand.exists() { cand = base_dir.join(spec); }
+        if !cand.exists() { return None; }
+        let canon = cand.canonicalize().ok()?;
+        let src = std::fs::read_to_string(&canon).ok()?;
+        Some((canon.to_string_lossy().into_owned(), src))
+    };
+    easy_lang_frontends::cppmod::link_cpp_modules(&entry_path, &entry_src, &mut loader).map(|l| l.source)
+}
+
+/// cimo multi-file C++20 modules and header units vs real `g++ -std=c++20 -fmodules-ts`:
+/// a module interface unit (`export module math;` with exported declarations and inline
+/// definitions) plus its implementation unit (`module math;` defining the exported functions),
+/// a second module importing the first (`export module stats;` + `module stats;`), a header unit
+/// (`import "util.hpp";` with inline functions and a struct), and an entry translation unit
+/// importing all of them. The host linker flattens the module graph (`cppmod::link_cpp_modules`),
+/// the demo frontend lowers the flattened source, and the interpreter output is compared
+/// line-by-line with the real g++ build of the same multi-file project. Missing modules/headers
+/// and circular imports are rejected by the linker.
+#[test]
+fn cimo_multi_file_modules_and_header_units_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let dir = tmpdir("cppmulti");
+    let write = |name: &str, body: &str| { std::fs::write(format!("{dir}/{name}"), body).unwrap(); };
+    write("math.cppm", "export module math;\nexport int add(int a, int b);\nexport int twice(int x);\nexport inline int sq(int x) { return x * x; }\nexport template<typename T> T id(T x) { return x; }\n");
+    write("math.cpp", "module math;\nint add(int a, int b) { return a + b; }\nint twice(int x) { return add(x, x); }\n");
+    write("stats.cppm", "export module stats;\nimport math;\nexport int sum_sq(int n);\n");
+    write("stats.cpp", "module stats;\nimport math;\nint sum_sq(int n) { int s = 0; for (int i = 1; i <= n; i++) s = s + sq(i); return s; }\n");
+    write("util.hpp", "#pragma once\ninline int inc(int x) { return x + 1; }\nstruct Pair { int a; int b; };\ninline int sum_pair(Pair p) { return p.a + p.b; }\n");
+    write("main.cpp", "import math;\nimport stats;\nimport \"util.hpp\";\nint main() { print(add(20, 22)); print(twice(21)); print(sq(5)); print(id(7)); print(sum_sq(4)); print(inc(41)); Pair p; p.a = 3; p.b = 4; print(sum_pair(p)); return 0; }\n");
+    let linked = link_cppmod_host(std::path::Path::new(&format!("{dir}/main.cpp"))).unwrap_or_else(|e| panic!("cppmod link: {e}"));
+    let p = l.lower_ssa(&linked).unwrap_or_else(|e| panic!("cimo multi-file modules: lower: {e}\nlinked: {linked}"));
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo multi-file modules: interp: {e}"));
+    let expect = "42\n42\n25\n7\n30\n42\n7";
+    assert_eq!(mine.join("\n"), expect, "cimo multi-file modules: interpreter");
+    // Missing module/header and circular imports are link errors.
+    let bad = format!("{dir}/bad.cpp");
+    std::fs::write(&bad, "import nosuchmodule;\nint main() { return 0; }\n").unwrap();
+    assert!(link_cppmod_host(std::path::Path::new(&bad)).is_err(), "missing module must be rejected");
+    let cyc_a = format!("{dir}/cyc_a.cppm");
+    let cyc_b = format!("{dir}/cyc_b.cppm");
+    std::fs::write(&cyc_a, "export module cyc_a;\nimport cyc_b;\nexport int a();\n").unwrap();
+    std::fs::write(&cyc_b, "export module cyc_b;\nimport cyc_a;\nexport int b();\n").unwrap();
+    std::fs::write(format!("{dir}/cycmain.cpp"), "import cyc_a;\nint main() { return 0; }\n").unwrap();
+    let cyc = link_cppmod_host(std::path::Path::new(&format!("{dir}/cycmain.cpp")));
+    assert!(cyc.is_err(), "circular module import must be rejected");
+    if gpp {
+        // Real g++ build of the same project: compile the interface/implementation units and the
+        // consumer with the module TS, then compare output.
+        let ok = std::process::Command::new("g++").args(["-std=c++20", "-fmodules-ts", "-c", &format!("{dir}/math.cppm"), "-o", &format!("{dir}/math.o")]).current_dir(&dir).output().unwrap();
+        let ok2 = std::process::Command::new("g++").args(["-std=c++20", "-fmodules-ts", "-c", &format!("{dir}/math.cpp"), "-o", &format!("{dir}/math_impl.o")]).current_dir(&dir).output().unwrap();
+        let ok3 = std::process::Command::new("g++").args(["-std=c++20", "-fmodules-ts", "-c", &format!("{dir}/stats.cppm"), "-o", &format!("{dir}/stats.o")]).current_dir(&dir).output().unwrap();
+        let ok4 = std::process::Command::new("g++").args(["-std=c++20", "-fmodules-ts", "-c", &format!("{dir}/stats.cpp"), "-o", &format!("{dir}/stats_impl.o")]).current_dir(&dir).output().unwrap();
+        let ok5 = std::process::Command::new("g++").args(["-std=c++20", "-fmodules-ts", "-fmodule-header", &format!("{dir}/util.hpp")]).current_dir(&dir).output().unwrap();
+        let main_src = format!("#include <cstdio>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", std::fs::read_to_string(format!("{dir}/main.cpp")).unwrap());
+        std::fs::write(format!("{dir}/main_g.cpp"), &main_src).unwrap();
+        let link = std::process::Command::new("g++").args(["-std=c++20", "-fmodules-ts", &format!("{dir}/main_g.cpp"), &format!("{dir}/math.o"), &format!("{dir}/math_impl.o"), &format!("{dir}/stats.o"), &format!("{dir}/stats_impl.o"), "-o", &format!("{dir}/a.out")]).current_dir(&dir).output().unwrap();
+        if ok.status.success() && ok2.status.success() && ok3.status.success() && ok4.status.success() && ok5.status.success() && link.status.success() {
+            let o = std::process::Command::new(format!("{dir}/a.out")).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo multi-file modules: our output != g++\nlinked: {linked}");
+        } else {
+            eprintln!("skip cimo multi-file g++ build: {}{}", String::from_utf8_lossy(&link.stderr), String::from_utf8_lossy(&ok.stderr));
+        }
     }
 }

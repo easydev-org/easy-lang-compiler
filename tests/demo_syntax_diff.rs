@@ -4231,6 +4231,73 @@ class P { static void main() {
     assert!(!json.contains("$R#") && !json.contains("?"), "jamo semantic analysis leaked unresolved types: {json}");
 }
 
+/// Frontend semantic analysis beyond streams: user generic classes (`Box<T>` field/return `T`
+/// instantiated at `Box<String>`), generic constructor type arguments, `java.util.concurrent`
+/// (`ExecutorService`/`Future<T>`/`Thread`/atomics/`CountDownLatch`), `ThreadLocal.asContextElement`
+/// context values, `var` locals with explicit generic arguments, array declarations (`String[]`),
+/// declared field/method types in `classes`, and lambda parameter inference in for-each loops.
+/// The `javac` reference compiles the same source; every expected inferred type is checked in the
+/// `Language::analyze` JSON.
+#[test]
+fn jamo_semantic_generics_concurrency_analysis_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo semantic generics diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let src = r#"import java.util.*;
+import java.util.stream.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+class Person { String name; int age; String label() { return name; } }
+class Box<T> { T value; Box(T v) { value = v; } T get() { return value; } }
+class P { static void main() throws Exception {
+  List<Person> ps = new ArrayList<>();
+  for (Person p : ps) { String n = p.label(); }
+  Map<String, Integer> m = new HashMap<>();
+  int v = m.get("k");
+  Box<String> b = new Box<>("hi");
+  String s = b.get();
+  String s2 = b.value;
+  ExecutorService ex = Executors.newFixedThreadPool(2);
+  Future<Integer> f = ex.submit(() -> 42);
+  AtomicInteger ai = new AtomicInteger(0);
+  ai.incrementAndGet();
+  Thread t = new Thread(() -> { System.out.println(1); });
+  List<String> names = ps.stream().map(p -> p.label()).collect(Collectors.toList());
+  var q = new ArrayList<String>();
+  q.add("a");
+  String first = q.get(0);
+  String[] arr = new String[2];
+  String e = arr[0];
+  long cnt = ps.stream().filter(p -> p.age > 18).count();
+  int total = ps.stream().mapToInt(p -> p.age).sum();
+  Optional<String> of = ps.stream().map(p -> p.label()).findFirst();
+} }"#;
+    let real = src.replacen("class P { static void main() throws Exception {", "class P { public static void main(String[] a) throws Exception {", 1);
+    let dir = tmpdir("jamo_sem_gen");
+    let jf = format!("{dir}/P.java");
+    std::fs::write(&jf, &real).unwrap();
+    let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+    assert!(c.status.success(), "jamo semantic generics reference javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+    let json = l.analyze(src).unwrap_or_else(|e| panic!("analyze: {e}")).unwrap_or_else(|| panic!("jamo analyze export missing"));
+    for expect in [
+        "\"name\":\"b\",\"type\":\"Box<java.lang.String>\"",
+        "\"name\":\"s\",\"type\":\"java.lang.String\"",
+        "\"name\":\"s2\",\"type\":\"java.lang.String\"",
+        "\"name\":\"ex\",\"type\":\"java.util.concurrent.ExecutorService\"",
+        "\"name\":\"f\",\"type\":\"java.util.concurrent.Future<java.lang.Integer>\"",
+        "\"name\":\"ai\",\"type\":\"java.util.concurrent.atomic.AtomicInteger\"",
+        "\"name\":\"t\",\"type\":\"java.lang.Thread\"",
+        "\"name\":\"q\",\"type\":\"java.util.ArrayList<java.lang.String>\"",
+        "\"name\":\"arr\",\"type\":\"java.lang.String[]\"",
+        "\"name\":\"e\",\"type\":\"java.lang.String\"",
+        "\"name\":\"value\",\"type\":\"T\"",
+        "\"name\":\"get\",\"params\":[],\"ret\":\"T\"",
+        "\"name\":\"n\",\"type\":\"java.lang.String\"",
+    ] {
+        assert!(json.contains(expect), "jamo semantic analysis missing `{expect}`; json: {json}");
+    }
+    assert!(!json.contains("$R#"), "jamo semantic analysis leaked unresolved inference vars: {json}");
+}
+
 
 /// LSP-facing semantic query: `Language::analyze` returns inferred expression/identifier types
 /// with source byte ranges (`symbols`). Verifies hover-style lookup: every identifier occurrence

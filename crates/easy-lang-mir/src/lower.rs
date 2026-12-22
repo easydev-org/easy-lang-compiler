@@ -2393,6 +2393,13 @@ fn lower_builtin(
             out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::ProcYield), args: Vec::new() });
             store_into(func, out, r, t, MTy::I64);
         }
+        B::ProcSchedulers => {
+            let m = a64(func, out, args[0]);
+            let v = a64(func, out, args[1]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::ProcSchedulers), args: alloc::vec![m, v] });
+            store_into(func, out, r, t, MTy::I64);
+        }
         B::FloatSqrt | B::FloatExp | B::FloatLog | B::FloatSin | B::FloatCos => {
             let x = af64(func, out, args[0]);
             let rt = match b { B::FloatSqrt => Rt::FloatSqrt, B::FloatExp => Rt::FloatExp, B::FloatLog => Rt::FloatLog, B::FloatSin => Rt::FloatSin, _ => Rt::FloatCos };

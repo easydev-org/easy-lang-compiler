@@ -1404,6 +1404,10 @@ fn lower_rt_call(
             fb.switch_to_block(done);
             Ok(None)
         }
+        Rt::ProcSchedulers => {
+            let one = fb.ins().iconst(types::I64, 1);
+            Ok(Some(one))
+        }
         Rt::Memcpy => {
             let d = args.first().copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));
             let s = args.get(1).copied().unwrap_or_else(|| fb.ins().iconst(types::I64, 0));

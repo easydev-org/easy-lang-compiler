@@ -5700,3 +5700,78 @@ void main() {
         assert_eq!(mine_lines, theirs, "damo varargs/ptr-array: our output != dart run");
     }
 }
+
+
+/// eramo real OS-thread parallel scheduling vs real `erlc` + `erl`: `erlang:system_flag(
+/// schedulers_online, N)` / `erlang:system_info(schedulers_online)` query and configure the
+/// number of schedulers; with N > 1 each lightweight process runs on its own host OS thread
+/// (private interpreter + shared, mutex-protected mailboxes / liveness / exit status) while
+/// messages keep Erlang copy semantics. Verified: scheduler query/update, four CPU-bound workers
+/// whose tagged replies are collected in order, eight parallel `spawn` workers, a stateful
+/// receive loop, ping-pong round trips, and `exit(Pid, kill)` of a busy process. Output is
+/// compared line-by-line with `erlc` + `erl`. In addition, a timing check asserts the same
+/// 4-worker CPU program finishes measurably faster with `schedulers_online = 4` than with `1`
+/// (the single-scheduler path uses the deterministic cooperative interpreter), proving the
+/// processes really execute concurrently on separate host threads.
+#[test]
+fn eramo_parallel_schedulers_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("schedulers-query-and-set",
+         "-module(d).\n-export([main/0]).\nmain() -> Old = erlang:system_flag(schedulers_online, 4), io:format(\"~p~n\", [Old > 0]), io:format(\"~p~n\", [erlang:system_info(schedulers_online)]).",
+         "true\n4"),
+        ("four-parallel-workers",
+         "-module(d).\n-export([main/0]).\nsum(0, A) -> A;\nsum(N, A) -> sum(N - 1, A + N).\nmain() -> erlang:system_flag(schedulers_online, 4), P = self(), spawn(fun() -> P ! {a, sum(2000, 0)} end), spawn(fun() -> P ! {b, sum(2000, 0)} end), spawn(fun() -> P ! {c, sum(2000, 0)} end), spawn(fun() -> P ! {d, sum(2000, 0)} end), receive {a, A} -> io:format(\"~p~n\", [A]) end, receive {b, B} -> io:format(\"~p~n\", [B]) end, receive {c, C} -> io:format(\"~p~n\", [C]) end, receive {d, D} -> io:format(\"~p~n\", [D]) end.",
+         "2001000\n2001000\n2001000\n2001000"),
+        ("eight-parallel-workers",
+         "-module(d).\n-export([main/0]).\nsq(N) -> N * N.\nmain() -> erlang:system_flag(schedulers_online, 8), P = self(), spawn(fun() -> P ! {1, sq(1)} end), spawn(fun() -> P ! {2, sq(2)} end), spawn(fun() -> P ! {3, sq(3)} end), spawn(fun() -> P ! {4, sq(4)} end), spawn(fun() -> P ! {5, sq(5)} end), spawn(fun() -> P ! {6, sq(6)} end), spawn(fun() -> P ! {7, sq(7)} end), spawn(fun() -> P ! {8, sq(8)} end), receive {1, V1} -> io:format(\"~p~n\", [V1]) end, receive {2, V2} -> io:format(\"~p~n\", [V2]) end, receive {3, V3} -> io:format(\"~p~n\", [V3]) end, receive {4, V4} -> io:format(\"~p~n\", [V4]) end, receive {5, V5} -> io:format(\"~p~n\", [V5]) end, receive {6, V6} -> io:format(\"~p~n\", [V6]) end, receive {7, V7} -> io:format(\"~p~n\", [V7]) end, receive {8, V8} -> io:format(\"~p~n\", [V8]) end.",
+         "1\n4\n9\n16\n25\n36\n49\n64"),
+        ("parallel-message-loop",
+         "-module(d).\n-export([main/0]).\nloop(S) -> receive {add, N} -> loop(S + N); {get, From} -> From ! S, loop(S) end.\nmain() -> erlang:system_flag(schedulers_online, 4), P = self(), S = spawn(fun() -> loop(0) end), S ! {add, 20}, S ! {add, 22}, S ! {get, P}, receive X -> io:format(\"~p~n\", [X]) end.",
+         "42"),
+        ("parallel-ping-pong",
+         "-module(d).\n-export([main/0]).\nping(0, _Pong, P) -> P ! done;\nping(N, Pong, P) -> Pong ! {ping, self()}, receive pong -> ping(N - 1, Pong, P) end.\npong() -> receive {ping, From} -> From ! pong, pong() end.\nmain() -> erlang:system_flag(schedulers_online, 4), P = self(), Pong = spawn(fun() -> pong() end), spawn(fun() -> ping(500, Pong, P) end), receive done -> io:format(\"~p~n\", [done]) end.",
+         "done"),
+        ("parallel-kill-busy-process",
+         "-module(d).\n-export([main/0]).\nhog(0) -> ok;\nhog(N) -> hog(N - 1).\nmain() -> erlang:system_flag(schedulers_online, 4), H = spawn(fun() -> hog(100000000) end), exit(H, kill), timer:sleep(50), io:format(\"~p~n\", [is_process_alive(H)]).",
+         "false"),
+    ];
+    let erl = have("erlc") && have("erl");
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "eramo {tag}: interpreter");
+        if erl {
+            let dir = tmpdir("erlpar");
+            let real = format!("-module(m).\n-export([main/0]).\n{}", ours.replace("-module(d).\n-export([main/0]).\n", ""));
+            let f = format!("{dir}/m.erl");
+            std::fs::write(&f, &real).unwrap();
+            let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+            assert!(c.status.success(), "erlc failed for {tag}: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "eramo {tag}: our output != erlc+erl");
+        }
+    }
+    // Real parallelism evidence: the same 4-worker CPU program is measurably faster with 4
+    // schedulers (one host thread per process) than with 1 (cooperative interpreter).
+    let mk = |n: u32, work: u32| format!(
+        "-module(d).\n-export([main/0]).\nsum(0, A) -> A;\nsum(N, A) -> sum(N - 1, A + N).\nmain() -> erlang:system_flag(schedulers_online, {}), P = self(), spawn(fun() -> P ! {{a, sum({}, 0)}} end), spawn(fun() -> P ! {{b, sum({}, 0)}} end), spawn(fun() -> P ! {{c, sum({}, 0)}} end), spawn(fun() -> P ! {{d, sum({}, 0)}} end), receive {{a, A}} -> io:format(\"~p~n\", [A]) end, receive {{b, B}} -> io:format(\"~p~n\", [B]) end, receive {{c, C}} -> io:format(\"~p~n\", [C]) end, receive {{d, D}} -> io:format(\"~p~n\", [D]) end.",
+        n, work, work, work, work);
+    let work = 40000u32;
+    let p1 = l.lower_ssa(&mk(1, work)).unwrap();
+    let t1 = std::time::Instant::now();
+    let o1 = easy_lang_frontends::ssa::Interp::run_program(&p1).unwrap();
+    let d1 = t1.elapsed();
+    let p4 = l.lower_ssa(&mk(4, work)).unwrap();
+    let t4 = std::time::Instant::now();
+    let o4 = easy_lang_frontends::ssa::Interp::run_program(&p4).unwrap();
+    let d4 = t4.elapsed();
+    assert_eq!(o1, o4, "eramo parallel timing: outputs differ");
+    assert_eq!(o1, vec![format!("{}", work as i64 * (work as i64 + 1) / 2); 4], "eramo parallel timing: wrong sums");
+    assert!(
+        d4.as_secs_f64() * 1.25 < d1.as_secs_f64(),
+        "eramo parallel schedulers: expected 4 OS-thread workers ({:?}) to beat the single-scheduler run ({:?})",
+        d4, d1
+    );
+}

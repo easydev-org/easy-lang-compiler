@@ -2755,6 +2755,11 @@ pub enum B {
     IoFfiClosure,
     /// `(code-pointer) -> 0` — release a native closure created by `IoFfiClosure`.
     IoFfiClosureClose,
+    /// `(mode, value) -> old` — Erlang scheduler configuration: mode 0 sets
+    /// `schedulers_online` to `value` and returns the previous value; mode 1 queries it
+    /// (`value` ignored). Enabling >1 schedulers switches the interpreter to real OS-thread
+    /// parallel execution of lightweight processes.
+    ProcSchedulers,
 }
 
 pub const CORE_STDLIB: &str = r#"

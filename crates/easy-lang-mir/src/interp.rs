@@ -428,6 +428,7 @@ impl Interp {
                 Ok(Val::Int(r as i64))
             }
             Rt::ProcSelf => Ok(Val::Int(0)),
+            Rt::ProcSchedulers => Ok(Val::Int(1)),
             Rt::CtxSwitch | Rt::Tick => Ok(Val::Int(0)),
             Rt::AggSet => Err(String::from("interp: rt AggSet should be linked as direct call")),
             Rt::GenNew => Err(String::from("interp: rt GenNew should be lowered away")),

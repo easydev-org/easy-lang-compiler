@@ -2961,6 +2961,11 @@ fn lower_rt(
             } else { code.push(JOp::Pop); }
             Ok(())
         }
+        Rt::ProcSchedulers => {
+            code.push(JOp::Const(1));
+            if let Some(d) = dst { code.push(JOp::Store(sl(*d))); } else { code.push(JOp::Pop); }
+            Ok(())
+        }
         Rt::NumFloor | Rt::NumCeil | Rt::NumRound => {
             let m = match rt { Rt::NumFloor => "floor", Rt::NumCeil => "ceil", _ => "round" };
             if matches!(rty[args[0] as usize], MTy::F64 | MTy::F32) { code.push(JOp::DLoad(sl(args[0]))); }

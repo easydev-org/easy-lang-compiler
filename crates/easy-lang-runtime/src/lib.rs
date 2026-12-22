@@ -33,6 +33,7 @@ pub mod jnetlib;
 pub mod httplib;
 pub mod sqllib;
 pub mod ffilib;
+pub mod erlang_par;
 pub mod bigint;
 pub mod host;
 pub mod managed;
@@ -334,6 +335,14 @@ pub struct Interp {
     /// Native callbacks created via `NativeCallable` (`ffilib` closure handle -> Dart closure).
     ffi_closures: Vec<Option<SVal>>,
     ffi_closure_codes: Vec<usize>,
+    /// eramo parallel scheduler state (Some only when this process runs on its own OS thread).
+    par: Option<alloc::sync::Arc<crate::erlang_par::ParShared>>,
+    /// Process id of this process in the parallel scheduler (None outside parallel mode).
+    par_pid: Option<i64>,
+    /// Shared program handle for spawning nested worker threads in parallel mode.
+    par_prog: Option<alloc::sync::Arc<Program>>,
+    /// Configured `schedulers_online` (defaults to the host's core count).
+    sched_online: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -531,7 +540,7 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new(), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new() }
+        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new(), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers() }
     }
     /// Recursively replace cell references with their backing values (so prints/builtins see
     /// real nested lists/dicts rather than `Cell` handles).
@@ -3729,6 +3738,14 @@ impl Interp {
     /// (`ProcSpawn/ProcSelf/ProcSend/ProcRecvIf`), main runs as process #1 under the cooperative
     /// scheduler and the other processes run until main returns; otherwise it is a plain call.
     fn run_entry(&mut self, prog: &Program) -> Result<SVal, SsaError> {
+        if let Some(n) = Interp::prog_parallel_schedulers(prog) {
+            if n <= 1 {
+                let main_tid = self.start_proc(prog, 0, &[])?;
+                self.run_process_scheduler(prog, main_tid)?;
+                return Ok(self.tasks.get(main_tid).map(|t| t.result.clone()).unwrap_or(SVal::Unit));
+            }
+            return self.run_parallel_entry(prog);
+        }
         if Interp::prog_uses_processes(prog) {
             let main_tid = self.start_proc(prog, 0, &[])?;
             self.run_process_scheduler(prog, main_tid)?;
@@ -3920,6 +3937,71 @@ impl Interp {
         Ok(self.tasks.len() - 1)
     }
 
+    /// Does this program explicitly configure Erlang schedulers (`erlang:system_flag` /
+    /// `system_info(schedulers_online)`)? Such programs run processes on real OS threads.
+    /// Returns the literal scheduler count when it can be determined (`Some(1)` selects the
+    /// single-threaded cooperative scheduler).
+    pub fn prog_parallel_schedulers(prog: &Program) -> Option<u32> {
+        let mut found = false;
+        let mut literal: Option<u32> = None;
+        for f in &prog.funcs {
+            let mut consts: BTreeMap<Reg, i64> = BTreeMap::new();
+            for b in &f.blocks {
+                for i in &b.insts {
+                    if let Inst::I64(r, v) = i { consts.insert(*r, *v); }
+                }
+            }
+            for b in &f.blocks {
+                for i in &b.insts {
+                    if let Inst::Builtin(_, easy_lang_ir::B::ProcSchedulers, args) = i {
+                        found = true;
+                        if args.len() == 2 {
+                            if consts.get(&args[0]) == Some(&0) {
+                                if let Some(v) = consts.get(&args[1]) { literal = Some((*v).max(1) as u32); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !found { None } else { Some(literal.unwrap_or(2)) }
+    }
+
+    /// Run the entry function on the calling thread as process #1 of the parallel scheduler.
+    /// Spawned processes run on their own OS threads; mailboxes and exit status are shared.
+    fn run_parallel_entry(&mut self, prog: &Program) -> Result<SVal, SsaError> {
+        #[cfg(target_arch = "wasm32")]
+        { let _ = prog; return Err(SsaError::Msg("parallel scheduler is unavailable on wasm".into())); }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let shared = crate::erlang_par::new_shared();
+            shared.set_schedulers(self.sched_online);
+            self.par = Some(shared.clone());
+            self.par_pid = Some(1);
+            self.par_prog = Some(alloc::sync::Arc::new(prog.clone()));
+            shared.register(1);
+            let tid = self.start_proc(prog, 0, &[])?;
+            loop {
+                if shared.is_killed(1) || shared.halted() { break; }
+                match self.run_proc_task(prog, tid)? {
+                    Step::Done => break,
+                    Step::Yielded => { self.tasks[tid].reductions = 2000; }
+                    Step::Blocked => { shared.wait_for_change(); }
+                }
+            }
+            let res = self.tasks.get(tid).map(|t| t.result.clone()).unwrap_or(SVal::Unit);
+            shared.finish(1, 1);
+            shared.set_halt();
+            let handles = shared.take_handles();
+            for h in handles { let _ = h.join(); }
+            let outs = shared.take_output();
+            self.output.extend(outs);
+            self.par = None;
+            self.par_prog = None;
+            Ok(res)
+        }
+    }
+
     /// Does this program use lightweight processes (spawn/send/receive)?
     pub fn prog_uses_processes(prog: &Program) -> bool {
         prog.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
@@ -4063,6 +4145,16 @@ impl Interp {
         'outer: loop {
             if self.budget == 0 { save!(); return Err(SsaError::Msg("step budget exhausted".into())); }
             self.budget -= 1;
+            // Parallel mode: notice kill/halt requests from other OS threads promptly.
+            if self.par.is_some() && (self.tasks[tid].reductions % 64) == 0 {
+                if let (Some(sh), Some(pid)) = (&self.par, self.par_pid) {
+                    if sh.is_killed(pid) || sh.halted() {
+                        save!();
+                        self.tasks[tid].done = true;
+                        return Ok(Step::Done);
+                    }
+                }
+            }
             // BEAM-style preemption: each process runs for a bounded number of reductions
             // (instructions / back-edges) before yielding to the scheduler. This guarantees
             // fairness for CPU-bound processes: a non-yielding loop cannot starve its peers.
@@ -4251,6 +4343,36 @@ impl Interp {
     }
 
 
+    /// Encode a value for cross-process transfer (Erlang copy semantics): resolve heap cells
+    /// into plain structural values so the receiver in another interpreter can use it directly.
+    fn wire_encode(&self, v: &SVal) -> SVal {
+        match v {
+            SVal::Clo(fi, caps) => SVal::Clo(*fi, caps.iter().map(|c| self.wire_encode(c)).collect()),
+            SVal::Thunk(fi, caps) => SVal::Thunk(*fi, caps.iter().map(|c| self.wire_encode(c)).collect()),
+            other => self.deep_resolve(other),
+        }
+    }
+
+    /// Evaluate a receive predicate (closure or named function) against a message; returns the
+    /// matched clause index (0 = no match).
+    fn eval_msg_pred(&mut self, prog: &Program, pv: &SVal, m: &SVal) -> Result<i64, SsaError> {
+        match pv.clone() {
+            SVal::Clo(fi, caps) => {
+                let mut args = caps.clone();
+                args.push(m.clone());
+                let rv = self.call(prog, fi, &args)?;
+                Ok(match rv { SVal::Int(n) => n, SVal::Bool(b) => if b { 1 } else { 0 }, _ => 0 })
+            }
+            SVal::Str(name) => {
+                if let Some(pos) = prog.funcs.iter().position(|g| g.name == name) {
+                    let rv = self.call(prog, pos as u16, &[m.clone()])?;
+                    Ok(match rv { SVal::Int(n) => n, SVal::Bool(b) => if b { 1 } else { 0 }, _ => 0 })
+                } else { Ok(0) }
+            }
+            _ => Ok(0),
+        }
+    }
+
     /// Handle the lightweight-process builtins (`ProcAlive`/`ProcExit`/`ProcExitKind`).
     /// Returns `Some(value)` when `b` is one of them.
     fn exec_proc_builtin(&mut self, regs: &mut [SVal], b: &easy_lang_ir::B, args: &[u32]) -> Result<Option<SVal>, SsaError> {
@@ -4258,8 +4380,20 @@ impl Interp {
             Ok(match it.get(regs, r)? { SVal::Int(i) => *i, _ => 0 })
         };
         match b {
+            easy_lang_ir::B::ProcSchedulers => {
+                let mode = pid_of(self, args[0])?;
+                let val = pid_of(self, args[1])?;
+                let old = if let Some(sh) = &self.par { sh.schedulers() as i64 } else { self.sched_online as i64 };
+                if mode == 0 {
+                    let n = val.max(1) as u32;
+                    self.sched_online = n;
+                    if let Some(sh) = &self.par { sh.set_schedulers(n); }
+                }
+                Ok(Some(SVal::Int(old)))
+            }
             easy_lang_ir::B::ProcAlive => {
                 let pid = pid_of(self, args[0])?;
+                if let Some(sh) = &self.par { return Ok(Some(SVal::Bool(sh.is_alive(pid)))); }
                 let alive = if pid >= 1 {
                     let t = (pid - 1) as usize;
                     t < self.tasks.len() && self.tasks[t].is_proc && !self.tasks[t].done
@@ -4269,6 +4403,11 @@ impl Interp {
             easy_lang_ir::B::ProcExit => {
                 let pid = pid_of(self, args[0])?;
                 let reason = match self.get(regs, args[1])? { SVal::Str(s) => s.clone(), _ => String::new() };
+                let kind = if matches!(reason.as_str(), "normal" | "shutdown") { 1 } else { 2 };
+                if let Some(sh) = &self.par {
+                    if pid >= 1 { sh.kill(pid, kind); }
+                    return Ok(Some(SVal::Int(0)));
+                }
                 if pid >= 1 {
                     let t = (pid - 1) as usize;
                     if t < self.tasks.len() && self.tasks[t].is_proc && !self.tasks[t].done {
@@ -4282,6 +4421,7 @@ impl Interp {
             easy_lang_ir::B::ProcYield => Ok(Some(SVal::Int(0))),
             easy_lang_ir::B::ProcExitKind => {
                 let pid = pid_of(self, args[0])?;
+                if let Some(sh) = &self.par { return Ok(Some(SVal::Int(sh.exit_kind(pid)))); }
                 let k = if pid >= 1 {
                     let t = (pid - 1) as usize;
                     if t < self.tasks.len() && self.tasks[t].is_proc {
@@ -4493,16 +4633,28 @@ impl Interp {
                     },
                     _ => return Err(SsaError::Type("spawn non-closure".into())),
                 };
+                if let (Some(shared), Some(par_prog)) = (self.par.clone(), self.par_prog.clone()) {
+                    let pid = shared.alloc_pid();
+                    shared.register(pid);
+                    let caps_w: Vec<SVal> = caps.iter().map(|c| self.wire_encode(c)).collect();
+                    crate::erlang_par::spawn_worker(&shared, &par_prog, pid, fi, caps_w);
+                    return self.set(regs, *r, SVal::Int(pid));
+                }
                 let tid = self.start_proc(prog, fi, &caps)?;
                 self.set(regs, *r, SVal::Int((tid + 1) as i64))
             }
             Inst::ProcSelf(r) => {
-                let pid = match self.cur_proc { Some(t) => (t + 1) as i64, None => 0 };
+                let pid = match self.par_pid { Some(p) => p, None => match self.cur_proc { Some(t) => (t + 1) as i64, None => 0 } };
                 self.set(regs, *r, SVal::Int(pid))
             }
             Inst::ProcSend(pid, val) => {
                 let p = self.get(regs, *pid)?.as_int()?;
                 let v = self.get(regs, *val)?.clone();
+                if let Some(shared) = self.par.clone() {
+                    let w = self.wire_encode(&v);
+                    if p >= 1 { shared.send(p, w); }
+                    return Ok(());
+                }
                 if p >= 1 {
                     let t = (p - 1) as usize;
                     if t < self.tasks.len() && self.tasks[t].is_proc {
@@ -4514,26 +4666,30 @@ impl Interp {
             }
             Inst::ProcRecvIf(r, pred) => {
                 let pv = self.get(regs, *pred)?.clone();
+                if let (Some(shared), Some(pid)) = (self.par.clone(), self.par_pid) {
+                    loop {
+                        if shared.is_killed(pid) || shared.halted() { return Err(SsaError::Yield); }
+                        let (msgs, _alive, killed) = shared.snapshot(pid);
+                        if killed { return Err(SsaError::Yield); }
+                        let mut chosen: Option<(usize, SVal, i64)> = None;
+                        for (i, m) in msgs.iter().enumerate() {
+                            let idx = self.eval_msg_pred(prog, &pv, m)?;
+                            if idx != 0 { chosen = Some((i, m.clone(), idx)); break; }
+                        }
+                        if let Some((i, m, idx)) = chosen {
+                            shared.take_at(pid, i);
+                            let out = SVal::List(alloc::vec![SVal::Int(idx), m]);
+                            return self.set(regs, *r, out);
+                        }
+                        shared.wait_for_change();
+                    }
+                }
                 let me = self.cur_proc;
                 // Snapshot mailbox length and scan FIFO for a message the predicate accepts.
                 let msgs = match me { Some(t) if t < self.tasks.len() => self.tasks[t].mailbox.clone(), _ => Vec::new() };
                 let mut chosen: Option<(usize, SVal, i64)> = None;
                 for (i, m) in msgs.iter().enumerate() {
-                    let idx = match pv.clone() {
-                        SVal::Clo(fi, caps) => {
-                            let mut args = caps.clone();
-                            args.push(m.clone());
-                            let rv = self.call(prog, fi, &args)?;
-                            match rv { SVal::Int(n) => n, SVal::Bool(b) => if b { 1 } else { 0 }, _ => 0 }
-                        }
-                        SVal::Str(name) => {
-                            if let Some(pos) = prog.funcs.iter().position(|g| g.name == name) {
-                                let rv = self.call(prog, pos as u16, &[m.clone()])?;
-                                match rv { SVal::Int(n) => n, SVal::Bool(b) => if b { 1 } else { 0 }, _ => 0 }
-                            } else { 0 }
-                        }
-                        _ => 0,
-                    };
+                    let idx = self.eval_msg_pred(prog, &pv, m)?;
                     if idx != 0 { chosen = Some((i, m.clone(), idx)); break; }
                 }
                 match chosen {

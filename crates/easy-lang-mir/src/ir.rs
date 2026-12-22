@@ -448,6 +448,8 @@ pub enum Rt {
     NumFloor,
     NumCeil,
     NumRound,
+    /// `(mode: I64, value: I64) -> I64` — query/set Erlang `schedulers_online`. Appended at END.
+    ProcSchedulers,
 }
 
 impl Rt {
@@ -536,6 +538,7 @@ impl Rt {
             Rt::ToDouble => (&[I64], Some(F64)),
             Rt::DartPow => (&[I64, I64], Some(F64)),
             Rt::NumFloor | Rt::NumCeil | Rt::NumRound => (&[F64], Some(I64)),
+            Rt::ProcSchedulers => (&[I64, I64], Some(I64)),
         }
     }
 }

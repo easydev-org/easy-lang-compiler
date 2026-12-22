@@ -2747,6 +2747,14 @@ pub enum B {
     IoProcWait,
     /// `(handle) -> 1|0` — send SIGKILL to the child (true when the process was killed).
     IoProcKill,
+    /// `(addr, sig, args-list) -> int|float` — call a native function through libffi with an
+    /// arbitrary typed signature (`sig` like `i32(i32,ptr)`).
+    IoFfiCallGeneric,
+    /// `(sig, closure) -> code-pointer` — create a real native function pointer (libffi closure)
+    /// that calls back into the interpreter closure.
+    IoFfiClosure,
+    /// `(code-pointer) -> 0` — release a native closure created by `IoFfiClosure`.
+    IoFfiClosureClose,
 }
 
 pub const CORE_STDLIB: &str = r#"

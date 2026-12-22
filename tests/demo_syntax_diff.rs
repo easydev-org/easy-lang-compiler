@@ -5526,3 +5526,116 @@ fn cimo_concepts_subsumption_and_requires_vs_gpp() {
     let bad_nested = "template<typename T> concept HasType = requires { typename T::value_type; };\ntemplate<HasType T> int k(T x) { return 7; }\nint main() { print(k(1)); return 0; }";
     assert!(l.lower_ssa(bad_nested).is_err(), "cimo: unsatisfied nested type requirement should be rejected");
 }
+
+
+/// damo `dart:ffi` `Pointer<Struct>` fields (linked native nodes) and `NativeCallable` callbacks
+/// (real libffi closures passed to native `qsort`) vs real Dart 3.14 (`dart run`):
+/// `external Pointer<Node> next;` / `external Pointer<Int32> pval;` struct fields,
+/// `p.ref.next.ref.val` chains, pointer `elementAt(i)` arithmetic, `Pointer<Int32>.value`
+/// read/write, `.address` equality, and `NativeCallable<CmpNative>.isolateLocal((a, b) { ... },
+/// exceptionalReturn: -1)` used as a `qsort` comparator over both an inline `@Array(5)` struct
+/// and a `cast<Int32>()` buffer (sorted values printed), with `cmp.close()`. Output compared
+/// line-by-line with `dart run`.
+#[test]
+fn damo_dart_ffi_pointer_struct_fields_and_native_callable_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("pointer-struct-linked-list",
+         r#"import 'dart:ffi';
+final class Node extends Struct {
+  @Int32() external int val;
+  external Pointer<Node> next;
+  external Pointer<Int32> pval;
+}
+typedef MallocNative = Pointer<Void> Function(Size);
+typedef MallocDart = Pointer<Void> Function(int);
+void main() {
+  final lib = DynamicLibrary.open('libc.so.6');
+  final malloc = lib.lookupFunction<MallocNative, MallocDart>('malloc');
+  final nodes = malloc(sizeOf<Node>() * 3).cast<Node>();
+  final p0 = nodes.elementAt(0);
+  final p1 = nodes.elementAt(1);
+  final p2 = nodes.elementAt(2);
+  p0.ref.val = 10; p1.ref.val = 20; p2.ref.val = 30;
+  p0.ref.next = p1; p1.ref.next = p2; p2.ref.next = nullptr;
+  print(p0.ref.val + p0.ref.next.ref.val + p0.ref.next.ref.next.ref.val);
+  final iv = malloc(4).cast<Int32>();
+  iv.value = 77;
+  p0.ref.pval = iv;
+  print(p0.ref.pval.value);
+  print(p0.ref.pval == iv);
+  print(p0.ref.next.ref.val);
+  print(p0.ref.next.address == p1.address);
+  print(p0.elementAt(2).ref.val);
+}"#,
+         "60\n77\ntrue\n20\ntrue\n30"),
+        ("native-callable-qsort-array",
+         r#"import 'dart:ffi';
+typedef CmpNative = Int32 Function(Pointer<Void>, Pointer<Void>);
+typedef CmpDart = int Function(Pointer<Void>, Pointer<Void>);
+typedef QsortNative = Void Function(Pointer<Void>, Size, Size, Pointer<NativeFunction<CmpNative>>);
+typedef QsortDart = void Function(Pointer<Void>, int, int, Pointer<NativeFunction<CmpNative>>);
+typedef MallocNative = Pointer<Void> Function(Size);
+typedef MallocDart = Pointer<Void> Function(int);
+final class Arr extends Struct {
+  @Array(5) external Array<Int32> v;
+}
+void main() {
+  final lib = DynamicLibrary.open('libc.so.6');
+  final malloc = lib.lookupFunction<MallocNative, MallocDart>('malloc');
+  final qsort = lib.lookupFunction<QsortNative, QsortDart>('qsort');
+  final arr = malloc(sizeOf<Arr>()).cast<Arr>();
+  arr.ref.v[0] = 5; arr.ref.v[1] = 1; arr.ref.v[2] = 4; arr.ref.v[3] = 2; arr.ref.v[4] = 3;
+  final cmp = NativeCallable<CmpNative>.isolateLocal((Pointer<Void> a, Pointer<Void> b) {
+    final x = a.cast<Int32>().value;
+    final y = b.cast<Int32>().value;
+    return x < y ? -1 : (x > y ? 1 : 0);
+  }, exceptionalReturn: -1);
+  qsort(arr.cast<Void>(), 5, 4, cmp.nativeFunction);
+  for (int i = 0; i < 5; i++) { print(arr.ref.v[i]); }
+  cmp.close();
+}"#,
+         "1\n2\n3\n4\n5"),
+        ("native-callable-qsort-pointer",
+         r#"import 'dart:ffi';
+typedef CmpNative = Int32 Function(Pointer<Void>, Pointer<Void>);
+typedef CmpDart = int Function(Pointer<Void>, Pointer<Void>);
+typedef QsortNative = Void Function(Pointer<Void>, Size, Size, Pointer<NativeFunction<CmpNative>>);
+typedef QsortDart = void Function(Pointer<Void>, int, int, Pointer<NativeFunction<CmpNative>>);
+typedef MallocNative = Pointer<Void> Function(Size);
+typedef MallocDart = Pointer<Void> Function(int);
+void main() {
+  final lib = DynamicLibrary.open('libc.so.6');
+  final malloc = lib.lookupFunction<MallocNative, MallocDart>('malloc');
+  final qsort = lib.lookupFunction<QsortNative, QsortDart>('qsort');
+  final arr = malloc(5 * 4).cast<Int32>();
+  for (int i = 0; i < 5; i++) { arr.elementAt(i).value = 5 - i; }
+  final cmp = NativeCallable<CmpNative>.isolateLocal((Pointer<Void> a, Pointer<Void> b) {
+    final x = a.cast<Int32>().value;
+    final y = b.cast<Int32>().value;
+    return x < y ? -1 : (x > y ? 1 : 0);
+  }, exceptionalReturn: -1);
+  qsort(arr.cast<Void>(), 5, 4, cmp.nativeFunction);
+  for (int i = 0; i < 5; i++) { print(arr.elementAt(i).value); }
+  cmp.close();
+}"#,
+         "1\n2\n3\n4\n5"),
+    ];
+    let dart = have("dart");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        let mine_lines: Vec<String> = mine.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+        let exp_lines: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+        assert_eq!(mine_lines, exp_lines, "damo {tag}: interpreter snapshot");
+        if dart {
+            let dir = tmpdir("dartffipn");
+            let df = format!("{dir}/a.dart");
+            std::fs::write(&df, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+            assert!(o.status.success(), "damo {tag}: dart run failed: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine_lines, theirs, "damo {tag}: our output != dart run");
+        }
+    }
+}

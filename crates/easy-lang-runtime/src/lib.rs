@@ -32,6 +32,7 @@ pub mod javatimelib;
 pub mod jnetlib;
 pub mod httplib;
 pub mod sqllib;
+pub mod ffilib;
 pub mod bigint;
 pub mod host;
 pub mod managed;
@@ -330,6 +331,9 @@ pub struct Interp {
     sql_rs: Vec<SqlRsState>,
     /// Live child processes spawned via `Process.start` (interactive stdin / kill / wait).
     live_procs: Vec<Option<crate::dartlib::LiveProc>>,
+    /// Native callbacks created via `NativeCallable` (`ffilib` closure handle -> Dart closure).
+    ffi_closures: Vec<Option<SVal>>,
+    ffi_closure_codes: Vec<usize>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -527,7 +531,7 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new(), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new() }
+        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new(), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new() }
     }
     /// Recursively replace cell references with their backing values (so prints/builtins see
     /// real nested lists/dicts rather than `Cell` handles).
@@ -4351,7 +4355,8 @@ impl Interp {
                     | easy_lang_ir::B::IoMemReadN | easy_lang_ir::B::IoMemWriteN | easy_lang_ir::B::IoMemReadF | easy_lang_ir::B::IoMemWriteF
                     | easy_lang_ir::B::IoServerSocketBind | easy_lang_ir::B::IoServerSocketListen | easy_lang_ir::B::IoServerSocketClose
                     | easy_lang_ir::B::IoSocketConnect | easy_lang_ir::B::IoSocketListen | easy_lang_ir::B::IoSocketWrite | easy_lang_ir::B::IoSocketClose
-                    | easy_lang_ir::B::IoProcSpawn | easy_lang_ir::B::IoProcStdin | easy_lang_ir::B::IoProcCloseStdin | easy_lang_ir::B::IoProcWait | easy_lang_ir::B::IoProcKill) {
+                    | easy_lang_ir::B::IoProcSpawn | easy_lang_ir::B::IoProcStdin | easy_lang_ir::B::IoProcCloseStdin | easy_lang_ir::B::IoProcWait | easy_lang_ir::B::IoProcKill
+                    | easy_lang_ir::B::IoFfiCallGeneric | easy_lang_ir::B::IoFfiClosure | easy_lang_ir::B::IoFfiClosureClose) {
                     let mut vals = Vec::with_capacity(args.len());
                     for a in args { vals.push(self.get(regs, *a)?.clone()); }
                     let out = self.exec_http_builtin(prog, b, &vals)?;
@@ -5473,6 +5478,53 @@ impl Interp {
     fn exec_http_builtin(&mut self, prog: &Program, b: &easy_lang_ir::B, vals: &[SVal]) -> Result<SVal, SsaError> {
         use easy_lang_ir::B::*;
         match b {
+            IoFfiCallGeneric => {
+                let addr = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;
+                let sig_s = match vals.get(1) { Some(SVal::Str(s)) => s.clone(), Some(v) => self.val_to_string(v), None => String::new() };
+                let raw_args = vals.get(2).map(|v| self.deep_resolve(v)).unwrap_or(SVal::Unit);
+                let list: Vec<SVal> = match raw_args { SVal::List(xs) => xs, other => alloc::vec![other] };
+                let sig = match crate::ffilib::FfiSig::parse(&sig_s) { Some(s) => s, None => return Ok(SVal::Int(0)) };
+                let mut fargs: Vec<crate::ffilib::FfiArg> = Vec::new();
+                for (i, t) in sig.params.iter().enumerate() {
+                    let v = list.get(i).cloned().unwrap_or(SVal::Int(0));
+                    let v = self.deep_resolve(&v);
+                    if t.is_float() {
+                        let f = match v { SVal::Float(f) => f, SVal::Int(i) => i as f64, _ => 0.0 };
+                        fargs.push(crate::ffilib::FfiArg::Float(f));
+                    } else {
+                        let iv = match v { SVal::Int(i) => i, SVal::Bool(b) => if b { 1 } else { 0 }, SVal::Float(f) => f as i64, _ => 0 };
+                        fargs.push(crate::ffilib::FfiArg::Int(iv));
+                    }
+                }
+                // Install the callback context so native closures can re-enter the interpreter.
+                unsafe { FFI_CB = Some((self as *mut Interp, prog as *const Program)); }
+                crate::ffilib::set_trampoline(Some(ffi_cb_trampoline));
+                let res = crate::ffilib::call(addr, &sig, &fargs);
+                unsafe { FFI_CB = None; }
+                crate::ffilib::set_trampoline(None);
+                Ok(match res {
+                    Some(crate::ffilib::FfiRet::Int(i)) => SVal::Int(i),
+                    Some(crate::ffilib::FfiRet::Float(f)) => SVal::Float(f),
+                    _ => SVal::Int(0),
+                })
+            }
+            IoFfiClosure => {
+                let sig_s = match vals.first() { Some(SVal::Str(s)) => s.clone(), Some(v) => self.val_to_string(v), None => String::new() };
+                let clo = vals.get(1).cloned().unwrap_or(SVal::Unit);
+                let sig = match crate::ffilib::FfiSig::parse(&sig_s) { Some(s) => s, None => return Ok(SVal::Int(0)) };
+                self.ffi_closures.push(Some(clo));
+                let handle = self.ffi_closures.len() - 1;
+                let code = crate::ffilib::closure_new(&sig, handle).unwrap_or(0);
+                self.ffi_closure_codes.push(code);
+                Ok(SVal::Int(code as i64))
+            }
+            IoFfiClosureClose => {
+                let code = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as usize;
+                if let Some(pos) = self.ffi_closure_codes.iter().position(|c| *c == code) {
+                    if pos < self.ffi_closures.len() { self.ffi_closures[pos] = None; }
+                }
+                Ok(SVal::Int(0))
+            }
             IoProcSpawn => {
                 let r0 = vals.first().map(|v| self.deep_resolve(v)).unwrap_or(SVal::Unit);
                 let r1 = vals.get(1).map(|v| self.deep_resolve(v)).unwrap_or(SVal::Unit);
@@ -6910,6 +6962,36 @@ fn eval_bin(op: BinOp, a: SVal, b: SVal) -> Result<SVal, SsaError> {
 // create blocks and thread the live variables through **block parameters** (phi), so the
 // result is well-formed SSA with no reconstruction guesswork.
 
+
+// ---------------------------------------------------------------------------------------------
+// libffi callback trampoline (Dart `NativeCallable`): native code calls back into the running
+// interpreter closure. The interpreter is single-threaded and the callback only fires while
+// `IoFfiCallGeneric` is executing, so a plain static context is sufficient.
+// ---------------------------------------------------------------------------------------------
+static mut FFI_CB: Option<(*mut Interp, *const Program)> = None;
+
+fn ffi_cb_trampoline(handle: usize, args: &[crate::ffilib::FfiArg]) -> crate::ffilib::FfiRet {
+    unsafe {
+        let Some((ip, prog)) = FFI_CB else { return crate::ffilib::FfiRet::Int(0) };
+        let interp = &mut *ip;
+        let prog = &*prog;
+        let clo = match interp.ffi_closures.get(handle).and_then(|c| c.clone()) { Some(c) => c, None => return crate::ffilib::FfiRet::Int(0) };
+        let mut sargs: Vec<SVal> = Vec::with_capacity(args.len());
+        for a in args {
+            sargs.push(match a {
+                crate::ffilib::FfiArg::Int(i) => SVal::Int(*i),
+                crate::ffilib::FfiArg::Float(f) => SVal::Float(*f),
+            });
+        }
+        match interp.jvm_call_closure(prog, &clo, &sargs) {
+            Ok(SVal::Float(f)) => crate::ffilib::FfiRet::Float(f),
+            Ok(SVal::Int(i)) => crate::ffilib::FfiRet::Int(i),
+            Ok(SVal::Bool(b)) => crate::ffilib::FfiRet::Int(if b { 1 } else { 0 }),
+            Ok(_) => crate::ffilib::FfiRet::Int(0),
+            Err(_) => crate::ffilib::FfiRet::Int(0),
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

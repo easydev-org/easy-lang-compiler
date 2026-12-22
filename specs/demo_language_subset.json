@@ -588,7 +588,8 @@
         "`Process.start(exe, args)` (asynchronous process API): returns `Future<Process>`; the process object exposes `stdout`/`stderr` streams with `.transform(utf8.decoder).join()` (captured output) and `.transform(utf8.decoder).listen(cb)` (per-line events), `exitCode` (child status) and `pid` — child run via real host process execution; verified line-by-line against `dart run`",
         "`HttpClient` over HTTPS/TLS: `getUrl(Uri.parse('https://...'))`, `req.close()`, `resp.statusCode`, `resp.headers.value(name)` (case-insensitive), `resp.transform(utf8.decoder).join()` — real TLS via the host TLS stack honouring `SSL_CERT_FILE`; verified line-by-line against `dart run`",
         "`dart:ffi` nested struct fields (`external Inner inner;`) and fixed-size inline arrays (`@Array(N) external Array<T>`): recursive `sizeOf`/alignment layout, chained `p.ref.inner.x` reads/writes, `p.ref.vals[i]` / `p.ref.items[i].x` indexed native-memory access — verified line-by-line against `dart run`",
-        "interactive `Process` and multi-isolate pools: `p.stdin.write/writeln/close` piped into the child's real stdin, `p.kill()` (SIGTERM, `exitCode` = -15), and multiple `Isolate.spawn` workers delivering messages to one `ReceivePort` observed via `rp.listen(cb)` (per-worker order preserved, every message delivered) — verified line-by-line against `dart run`"
+        "interactive `Process` and multi-isolate pools: `p.stdin.write/writeln/close` piped into the child's real stdin, `p.kill()` (SIGTERM, `exitCode` = -15), and multiple `Isolate.spawn` workers delivering messages to one `ReceivePort` observed via `rp.listen(cb)` (per-worker order preserved, every message delivered) — verified line-by-line against `dart run`",
+        "`dart:ffi` `Pointer<Struct>` / `Pointer<T>` struct fields (`external Pointer<Node> next;`, `external Pointer<Int32> pval;`): linked native structures (`p.ref.next.ref.val` chains), pointer `elementAt(i)` arithmetic, `Pointer<T>.value` native load/store, `.address` equality, and `NativeCallable<Sig>.isolateLocal((a, b) { ... }, exceptionalReturn: -1)` creating a real native function pointer (libffi closure) passed to `qsort` as a comparator — verified line-by-line against `dart run`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -615,10 +616,11 @@
         "tests/demo_syntax_diff.rs::damo_dart_process_start_vs_dart",
         "tests/demo_syntax_diff.rs::damo_https_client_vs_dart",
         "tests/demo_syntax_diff.rs::damo_dart_ffi_nested_struct_and_array_fields_vs_dart",
-        "tests/demo_syntax_diff.rs::damo_process_stdin_kill_and_isolate_pool_vs_dart"
+        "tests/demo_syntax_diff.rs::damo_process_stdin_kill_and_isolate_pool_vs_dart",
+        "tests/demo_syntax_diff.rs::damo_dart_ffi_pointer_struct_fields_and_native_callable_vs_dart"
       ],
       "out_of_scope": [
-        "`NativeCallable`, variadic/`Pointer<Struct>` FFI fields"
+        "variadic FFI fields (`VarArgs` / `@Array` of pointers beyond the supported subset)"
       ]
     }
   }

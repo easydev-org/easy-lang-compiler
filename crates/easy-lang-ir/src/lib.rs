@@ -559,13 +559,18 @@ impl Inst {
             Inst::I64(..) | Inst::F64(..) | Inst::Bool(..) | Inst::Str(..) | Inst::Null(..)
             | Inst::Copy(..) | Inst::Neg(..) | Inst::Not(..) | Inst::Bin(..) | Inst::Select(..)
             | Inst::TruncI32(..) | Inst::TyOf(..) | Inst::StrLenBytes(..) | Inst::StrCharCount(..)
-            | Inst::ObjGet(..) | Inst::FieldGet(..) | Inst::AggGet(..) | Inst::CollOp(..)
+            | Inst::ObjGet(..) | Inst::FieldGet(..) | Inst::AggGet(..)
             | Inst::VecOp(..) | Inst::MapOp(..) | Inst::MemLoad(..)
             | Inst::MemLoadN(..) | Inst::LocalGet(..) | Inst::HandleGet(..) | Inst::RefGet(..)
             | Inst::GenStep(..) | Inst::Await(..) => false,
             // Array element WRITES mutate in place (dst is a sentinel, never used) — keep them.
             Inst::ArrOp(_, ArrOp::Set | ArrOp::SetBounded, _) => true,
             Inst::ArrOp(..) => false,
+            // Collection element/key mutations happen in place even when the returned handle is
+            // unused (e.g. `CollOp(ListSet, [iter, 1, next])` advancing an iterator index, or
+            // `DictSet`/`DictRemove`): they must survive DCE.
+            Inst::CollOp(_, crate::CollOp::ListSet | crate::CollOp::DictSet | crate::CollOp::DictRemove, _) => true,
+            Inst::CollOp(..) => false,
             // Everything else may observe or mutate state.
             _ => true,
         }

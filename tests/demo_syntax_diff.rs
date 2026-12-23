@@ -7244,3 +7244,99 @@ fn jamo_semantic_driven_lowering_streams_lambdas_vs_javac() {
         assert_eq!(jvm_out, exp_lines, "jamo {tag}: JVM target");
     }
 }
+
+
+/// jamo hosted collection protocol driven by semantic types vs `javac`+`java` (three ways:
+/// interpreter = `javac`+`java` = JVM target): JDK `Iterator` (`iterator()` / `hasNext()` /
+/// `next()` / `remove()` over List/Set/Deque, including `var it = ...`), enhanced-for over
+/// hosted `Set`/`Deque`, `List.removeIf` / `replaceAll` / `sort(comparator)` / `subList`/
+/// `new ArrayList<>(collection)`, `Map.forEach((k, v) -> ...)` (lambda parameter types from the
+/// semantic analysis), and `Collections.sort`.
+#[test]
+fn jamo_iterator_collections_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo iterator diff: no javac"); return; }
+    if !have("jasmin") { eprintln!("skip jamo iterator JVM: no jasmin"); return; }
+    let Some(j) = load("jamo", "java") else { return; };
+    let prep = |body: &str| format!("import java.util.*; import java.util.stream.*; class P {{ static void main() {{ {body} }} }}");
+    let real_of = |ours: &str| -> String {
+        ours.replacen("class P { static void main() {", "class P { public static void main(String[] argv) {", 1)
+    };
+    let cases: &[(&str, &str, &str)] = &[
+        ("iterator-list",
+         "List<String> xs = new ArrayList<>(List.of(\"a\", \"b\", \"c\")); Iterator<String> it = xs.iterator(); while (it.hasNext()) { String v = it.next(); System.out.println(v.toUpperCase()); }",
+         "A\nB\nC"),
+        ("iterator-var",
+         "var xs = new ArrayList<String>(); xs.add(\"a\"); xs.add(\"b\"); var it = xs.iterator(); int n = 0; while (it.hasNext()) { it.next(); n++; } System.out.println(n);",
+         "2"),
+        ("iterator-remove",
+         "List<Integer> xs = new ArrayList<>(List.of(1, 2, 3, 4, 5, 6)); Iterator<Integer> it = xs.iterator(); while (it.hasNext()) { if (it.next() % 2 == 0) { it.remove(); } } System.out.println(xs);",
+         "[1, 3, 5]"),
+        ("iterator-remove-strings",
+         "List<String> xs = new ArrayList<>(List.of(\"a\", \"bb\", \"ccc\", \"dd\")); Iterator<String> it = xs.iterator(); while (it.hasNext()) { String v = it.next(); if (v.length() > 1) { it.remove(); } } System.out.println(xs);",
+         "[a]"),
+        ("set-iterator",
+         "Set<String> s = new HashSet<>(); s.add(\"ab\"); s.add(\"cd\"); Iterator<String> it = s.iterator(); int n = 0; while (it.hasNext()) { String w = it.next(); n += w.length(); } System.out.println(n);",
+         "4"),
+        ("deque-iterator",
+         "Deque<String> d = new ArrayDeque<>(); d.add(\"one\"); d.add(\"two\"); Iterator<String> it = d.iterator(); while (it.hasNext()) { System.out.println(it.next()); }",
+         "one\ntwo"),
+        ("foreach-set",
+         "Set<Integer> s = new LinkedHashSet<>(); s.add(10); s.add(20); s.add(30); int sum = 0; for (Integer x : s) { sum += x; } System.out.println(sum);",
+         "60"),
+        ("foreach-deque",
+         "Deque<String> d = new ArrayDeque<>(); d.addFirst(\"b\"); d.addFirst(\"a\"); for (String x : d) { System.out.println(x); }",
+         "a\nb"),
+        ("removeif",
+         "List<Integer> xs = new ArrayList<>(List.of(1, 2, 3, 4, 5)); xs.removeIf(x -> x % 2 == 1); System.out.println(xs);",
+         "[2, 4]"),
+        ("replaceall",
+         "List<String> xs = new ArrayList<>(List.of(\"a\", \"bb\", \"ccc\")); xs.replaceAll(s -> s.toUpperCase()); System.out.println(xs);",
+         "[A, BB, CCC]"),
+        ("list-sort-comparator",
+         "List<String> xs = new ArrayList<>(List.of(\"ccc\", \"a\", \"bb\", \"dddd\")); xs.sort((x, y) -> y.length() - x.length()); System.out.println(xs);",
+         "[dddd, ccc, bb, a]"),
+        ("list-sort-ints",
+         "List<Integer> xs = new ArrayList<>(List.of(5, 1, 4, 2, 3)); xs.sort((a, b) -> a - b); System.out.println(xs);",
+         "[1, 2, 3, 4, 5]"),
+        ("sublist",
+         "List<Integer> xs = new ArrayList<>(List.of(1, 2, 3, 4, 5)); List<Integer> mid = xs.subList(1, 4); System.out.println(mid); System.out.println(xs);",
+         "[2, 3, 4]\n[1, 2, 3, 4, 5]"),
+        ("arraylist-copy-ctor",
+         "List<Integer> a = new ArrayList<>(List.of(1, 2, 3)); List<Integer> b = new ArrayList<>(a); b.add(9); System.out.println(a); System.out.println(b);",
+         "[1, 2, 3]\n[1, 2, 3, 9]"),
+        ("map-foreach",
+         "Map<String, Integer> m = new LinkedHashMap<>(); m.put(\"a\", 1); m.put(\"b\", 2); m.forEach((k, v) -> System.out.println(k + \"=\" + v));",
+         "a=1\nb=2"),
+        ("collections-sort",
+         "List<Integer> xs = new ArrayList<>(List.of(3, 1, 2)); Collections.sort(xs); System.out.println(xs);",
+         "[1, 2, 3]"),
+    ];
+    for (tag, body, expect) in cases {
+        let src = prep(body);
+        let p = j.lower_ssa(&src).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let exp_lines: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+        assert_eq!(interp, exp_lines, "jamo {tag}: interpreter");
+        let dir = tmpdir("jamo_iter");
+        let real = real_of(&src);
+        let jf = format!("{dir}/P.java");
+        std::fs::write(&jf, real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(interp, theirs, "jamo {tag}: interpreter != javac+java");
+        let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm)
+            .unwrap_or_else(|e| panic!("jamo {tag}: jvm compile: {e}"));
+        let jdir = format!("{dir}/j");
+        std::fs::create_dir_all(&jdir).unwrap();
+        std::fs::write(format!("{jdir}/EasyProgram.j"), &asm).unwrap();
+        let jc = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&jdir).output().unwrap();
+        assert!(jc.status.success(), "jamo {tag}: jasmin failed: {}", String::from_utf8_lossy(&jc.stderr));
+        let jo = std::process::Command::new("java").arg("-cp").arg(&jdir).arg("EasyProgram").output().unwrap();
+        assert!(jo.status.success(), "jamo {tag}: java EasyProgram failed: {}", String::from_utf8_lossy(&jo.stderr));
+        let jvm_out = norm(&String::from_utf8_lossy(&jo.stdout));
+        assert_eq!(jvm_out, exp_lines, "jamo {tag}: JVM target");
+    }
+}

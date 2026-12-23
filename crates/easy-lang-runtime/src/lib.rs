@@ -2900,11 +2900,15 @@ impl Interp {
         if form == "list-from-obj" {
             if let Some(v) = vals.first() {
                 if let Some(idx) = Self::host_idx(v) {
-                    match self.host_objs.get(idx) {
-                        Some(HostObj::JdkList(xs)) | Some(HostObj::JdkStream(xs)) => {
-                            return Ok(SVal::Cell(self.cells.push(SVal::List(xs.clone()))));
-                        }
-                        _ => {}
+                    let items: Option<Vec<SVal>> = match self.host_objs.get(idx) {
+                        Some(HostObj::JdkList(xs)) | Some(HostObj::JdkStream(xs)) => Some(xs.clone()),
+                        Some(HostObj::HashSet(xs)) => Some(xs.clone()),
+                        Some(HostObj::Deque(dq)) => Some(dq.iter().cloned().collect()),
+                        Some(HostObj::HashMap(kv)) => Some(kv.iter().map(|(k, v)| SVal::List(alloc::vec![self.host_value(k), self.host_value(v)])).collect()),
+                        _ => None,
+                    };
+                    if let Some(xs) = items {
+                        return Ok(SVal::Cell(self.cells.push(SVal::List(xs))));
                     }
                 }
             }

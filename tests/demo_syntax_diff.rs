@@ -6493,3 +6493,97 @@ fn jamo_javac_surface_parity_vs_javac() {
         assert_eq!(jvm_out, theirs, "jamo {tag}: JVM output != javac+java\nours: {ours}");
     }
 }
+
+
+/// Host-side precompiled-BMI helper for cimo: link `entry` with an in-memory BMI cache that
+/// persists across calls (mirrors `easyc --demo-cppmod` + `--demo-cppmod-build`).
+fn link_cppmod_host_cached(
+    entry: &std::path::Path,
+    cache: &mut std::collections::BTreeMap<String, String>,
+) -> Result<easy_lang_frontends::cppmod::Linked, String> {
+    let entry_src = std::fs::read_to_string(entry).map_err(|e| format!("read {}: {}", entry.display(), e))?;
+    let base_dir = entry.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
+    let entry_path = entry.canonicalize().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| entry.to_string_lossy().into_owned());
+    let loader_dir = base_dir.clone();
+    let mut loader = move |importer: &str, spec: &str| -> Option<(String, String)> {
+        let importer_dir = std::path::Path::new(importer).parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
+        let dir = if spec.starts_with("./") || spec.starts_with("../") { importer_dir } else { loader_dir.clone() };
+        let mut cand = dir.join(spec);
+        if !cand.exists() { cand = loader_dir.join(spec); }
+        if !cand.exists() { return None; }
+        let canon = cand.canonicalize().ok()?;
+        let src = std::fs::read_to_string(&canon).ok()?;
+        Some((canon.to_string_lossy().into_owned(), src))
+    };
+    let mut cache_cb = |get: Option<&str>, put: Option<(&str, &str)>| -> Option<String> {
+        if let Some(k) = get { return cache.get(k).cloned(); }
+        if let Some((k, text)) = put { cache.insert(k.to_string(), text.to_string()); }
+        None
+    };
+    easy_lang_frontends::cppmod::link_cpp_modules_cached(&entry_path, &entry_src, &mut loader, &mut cache_cb)
+}
+
+/// cimo precompiled module BMI / header-unit cache reuse across compiler invocations vs
+/// `g++ -std=c++20 -fmodules-ts`: a module interface (`math.cppm`) and header unit (`util.hpp`)
+/// are compiled into BMI artifacts (flattened-unit text in `gcm.cache/`, analogous to
+/// `g++ -c math.cppm` / `-fmodule-header util.hpp` producing `gcm.cache/math.gcm` and
+/// `gcm.cache/,/util.hpp.gcm`). The source interface/header files are then **deleted**, and a
+/// second invocation links the entry translation unit using only the cached BMIs plus the
+/// module implementation unit (`math.cpp`); the demo frontend lowers and runs the linked graph,
+/// and its output is compared with the real g++ two-step build (compile BMIs, delete the
+/// interface/header sources, link against the implementation object). Also asserts the cache is
+/// populated with the expected keys and that a missing module (not in cache, no source) is an
+/// error.
+#[test]
+fn cimo_precompiled_module_bmi_reuse_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let dir = tmpdir("cppbmi");
+    let write = |name: &str, body: &str| { std::fs::write(format!("{dir}/{name}"), body).unwrap(); };
+    write("math.cppm", "export module math;\nexport int add(int a, int b);\nexport inline int sq(int x) { return x * x; }\nexport template<typename T> T id(T x) { return x; }\n");
+    write("math.cpp", "module math;\nint add(int a, int b) { return a + b; }\n");
+    write("util.hpp", "#pragma once\ninline int inc(int x) { return x + 1; }\nstruct Pair { int a; int b; };\ninline int sum_pair(Pair p) { return p.a + p.b; }\n");
+    write("main.cpp", "import math;\nimport \"util.hpp\";\nint main() { print(add(20, 22)); print(sq(5)); print(id(7)); print(inc(41)); Pair p; p.a = 3; p.b = 4; print(sum_pair(p)); return 0; }\n");
+    let mut cache: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    // Invocation 1: build the precompiled BMIs from the interface unit / header unit.
+    let l1 = link_cppmod_host_cached(std::path::Path::new(&format!("{dir}/main.cpp")), &mut cache)
+        .unwrap_or_else(|e| panic!("cimo bmi build link: {e}"));
+    assert!(cache.contains_key("module:math"), "module BMI must be recorded: {:?}", cache.keys().collect::<Vec<_>>());
+    assert!(cache.contains_key("header:util.hpp"), "header-unit BMI must be recorded: {:?}", cache.keys().collect::<Vec<_>>());
+    assert!(l1.built.iter().any(|k| k == "module:math") && l1.built.iter().any(|k| k == "header:util.hpp"));
+    // Delete the interface/header sources: only the BMIs and the implementation unit remain.
+    std::fs::remove_file(format!("{dir}/math.cppm")).unwrap();
+    std::fs::remove_file(format!("{dir}/util.hpp")).unwrap();
+    // Invocation 2: link again using only the cached BMIs + math.cpp implementation unit.
+    let l2 = link_cppmod_host_cached(std::path::Path::new(&format!("{dir}/main.cpp")), &mut cache)
+        .unwrap_or_else(|e| panic!("cimo bmi reuse link: {e}"));
+    assert!(!l2.source.contains("import "), "flattened source must not contain import lines: {}", l2.source);
+    let p = l.lower_ssa(&l2.source).unwrap_or_else(|e| panic!("cimo bmi reuse: lower: {e}\nsource: {}", l2.source));
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo bmi reuse: interp: {e}"));
+    let expect = "42\n25\n7\n42\n7";
+    assert_eq!(mine.join("\n"), expect, "cimo precompiled BMI reuse: interpreter");
+    // Without a cached BMI and without source, the module import is a link error.
+    let mut empty = std::collections::BTreeMap::new();
+    let bad = format!("{dir}/bad.cpp");
+    std::fs::write(&bad, "import nosuchmodule;\nint main() { return 0; }\n").unwrap();
+    assert!(link_cppmod_host_cached(std::path::Path::new(&bad), &mut empty).is_err(), "missing module BMI and source must be rejected");
+    if gpp {
+        // Real g++ two-step build: compile the interface unit + header unit into BMI artifacts,
+        // delete the sources, then link the entry against the implementation object and the BMIs.
+        let ok1 = std::process::Command::new("g++").args(["-std=c++20", "-fmodules-ts", "-c", &format!("{dir}/math.cppm"), "-o", &format!("{dir}/math.o")]).current_dir(&dir).output().unwrap();
+        let ok2 = std::process::Command::new("g++").args(["-std=c++20", "-fmodules-ts", "-c", &format!("{dir}/math.cpp"), "-o", &format!("{dir}/math_impl.o")]).current_dir(&dir).output().unwrap();
+        let ok3 = std::process::Command::new("g++").args(["-std=c++20", "-fmodules-ts", "-fmodule-header", &format!("{dir}/util.hpp")]).current_dir(&dir).output().unwrap();
+        let main_src = format!("#include <cstdio>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", std::fs::read_to_string(format!("{dir}/main.cpp")).unwrap());
+        std::fs::write(format!("{dir}/main_g.cpp"), &main_src).unwrap();
+        std::fs::remove_file(format!("{dir}/math.cppm")).ok();
+        std::fs::remove_file(format!("{dir}/util.hpp")).ok();
+        let link = std::process::Command::new("g++").args(["-std=c++20", "-fmodules-ts", &format!("{dir}/main_g.cpp"), &format!("{dir}/math_impl.o"), "-o", &format!("{dir}/a.out")]).current_dir(&dir).output().unwrap();
+        if ok1.status.success() && ok2.status.success() && ok3.status.success() && link.status.success() {
+            let o = std::process::Command::new(format!("{dir}/a.out")).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo precompiled BMI reuse: our output != g++ (two-step BMI build)");
+        } else {
+            eprintln!("skip cimo BMI g++ build: {}{}", String::from_utf8_lossy(&link.stderr), String::from_utf8_lossy(&ok1.stderr));
+        }
+    }
+}

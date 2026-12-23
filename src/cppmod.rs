@@ -21,6 +21,8 @@ pub struct Linked {
     pub source: String,
     /// Resolved module/header paths in load order (dependencies first, entry last).
     pub modules: Vec<String>,
+    /// Precompiled-BMI cache keys used or produced during this link.
+    pub built: Vec<String>,
 }
 
 pub fn link_cpp_modules(
@@ -28,9 +30,25 @@ pub fn link_cpp_modules(
     entry_src: &str,
     loader: &mut dyn FnMut(&str, &str) -> Option<(String, String)>,
 ) -> Result<Linked, String> {
-    let mut st = State { loader, loaded: BTreeMap::new(), loading: Vec::new(), out: Vec::new() };
+    let mut st = State { loader, loaded: BTreeMap::new(), loading: Vec::new(), out: Vec::new(), cache: None, built: Vec::new() };
     st.load(entry_path, entry_src, false)?;
-    Ok(Linked { source: st.out.join("\n"), modules: st.loaded.keys().cloned().collect() })
+    Ok(Linked { source: st.out.join("\n"), modules: st.loaded.keys().cloned().collect(), built: st.built })
+}
+
+/// Like [`link_cpp_modules`], but reuses/records **precompiled module BMI artifacts** through
+/// `cache`: `cache(Some(key), None)` reads a cached flattened unit (`key` is `module:<name>` or
+/// `header:<path>`), and `cache(None, Some((key, text)))` stores one. An import whose BMI is
+/// already cached is satisfied without loading its source (like `g++ -fmodules-ts` reusing
+/// `gcm.cache/*.gcm`), and every module interface/header unit loaded from source is recorded.
+pub fn link_cpp_modules_cached(
+    entry_path: &str,
+    entry_src: &str,
+    loader: &mut dyn FnMut(&str, &str) -> Option<(String, String)>,
+    cache: &mut dyn FnMut(Option<&str>, Option<(&str, &str)>) -> Option<String>,
+) -> Result<Linked, String> {
+    let mut st = State { loader, loaded: BTreeMap::new(), loading: Vec::new(), out: Vec::new(), cache: Some(cache), built: Vec::new() };
+    st.load(entry_path, entry_src, false)?;
+    Ok(Linked { source: st.out.join("\n"), modules: st.loaded.keys().cloned().collect(), built: st.built })
 }
 
 struct State<'a> {
@@ -38,6 +56,9 @@ struct State<'a> {
     loaded: BTreeMap<String, bool>,
     loading: Vec<String>,
     out: Vec<String>,
+    cache: Option<&'a mut dyn FnMut(Option<&str>, Option<(&str, &str)>) -> Option<String>>,
+    /// BMI keys produced/consumed in this link (module:<name> / header:<path>).
+    built: Vec<String>,
 }
 
 impl<'a> State<'a> {
@@ -62,8 +83,26 @@ impl<'a> State<'a> {
         for spec in &imports {
             if spec.starts_with('"') && spec.ends_with('"') && spec.len() >= 2 {
                 let hdr = &spec[1..spec.len() - 1];
+                let key = alloc::format!("header:{}", hdr);
+                // Precompiled header-unit BMI first.
+                let cached = self.cache.as_mut().and_then(|c| c(Some(&key), None));
+                if let Some(text) = cached {
+                    if !self.loaded.contains_key(&key) {
+                        self.loading.push(key.clone());
+                        let flat = Self::flatten_unit(&text);
+                        self.loading.pop();
+                        self.loaded.insert(key.clone(), true);
+                        self.out.push(flat);
+                        self.built.push(key);
+                    }
+                    continue;
+                }
                 match (self.loader)(path, hdr) {
-                    Some((p, s)) => { self.load(&p, &s, true)?; }
+                    Some((p, s)) => {
+                        let flat = self.load(&p, &s, true)?;
+                        if let Some(c) = self.cache.as_mut() { let _ = c(None, Some((&key, &flat))); }
+                        self.built.push(key);
+                    }
                     None => return Err(format!("cppmod: header unit `{}` not found (imported from {})", hdr, path)),
                 }
             } else if spec.starts_with('<') {
@@ -72,15 +111,33 @@ impl<'a> State<'a> {
                 // Module import `name` (optionally a partition `:part`): load `name.cppm` and the
                 // implementation unit `name.cpp` when present.
                 let base = spec.split(':').next().unwrap_or(spec).trim();
-                let iface = format!("{}.cppm", base);
-                match (self.loader)(path, &iface) {
-                    Some((p, s)) => { self.load(&p, &s, true)?; }
-                    None => {
-                        // A single implementation-only unit (`name.cpp` declaring `module name;`).
-                        let implu = format!("{}.cpp", base);
-                        match (self.loader)(path, &implu) {
-                            Some((p, s)) => { self.load(&p, &s, true)?; }
-                            None => return Err(format!("cppmod: module `{}` not found (imported from {})", base, path)),
+                let key = alloc::format!("module:{}", base);
+                // Precompiled module interface BMI first (no `name.cppm` source needed).
+                let cached = self.cache.as_mut().and_then(|c| c(Some(&key), None));
+                if let Some(text) = cached {
+                    if !self.loaded.contains_key(&key) {
+                        self.loading.push(key.clone());
+                        let flat = Self::flatten_unit(&text);
+                        self.loading.pop();
+                        self.loaded.insert(key.clone(), true);
+                        self.out.push(flat);
+                        self.built.push(key);
+                    }
+                } else {
+                    let iface = format!("{}.cppm", base);
+                    match (self.loader)(path, &iface) {
+                        Some((p, s)) => {
+                            let flat = self.load(&p, &s, true)?;
+                            if let Some(c) = self.cache.as_mut() { let _ = c(None, Some((&key, &flat))); }
+                            self.built.push(key);
+                        }
+                        None => {
+                            // A single implementation-only unit (`name.cpp` declaring `module name;`).
+                            let implu = format!("{}.cpp", base);
+                            match (self.loader)(path, &implu) {
+                                Some((p, s)) => { self.load(&p, &s, true)?; }
+                                None => return Err(format!("cppmod: module `{}` not found (imported from {})", base, path)),
+                            }
                         }
                     }
                 }
@@ -93,6 +150,15 @@ impl<'a> State<'a> {
             }
         }
         // Flatten this unit: strip module/import lines, `export ` prefixes and `export { }` wrappers.
+        let out = Self::flatten_unit(src);
+        self.loading.pop();
+        self.loaded.insert(path.to_string(), is_dep);
+        self.out.push(out.clone());
+        Ok(out)
+    }
+
+    /// Strip `export module`/`module`/`import` lines and `export` markers from a unit's source.
+    fn flatten_unit(src: &str) -> String {
         let mut out = String::new();
         let mut export_depth = 0i32;
         for line in src.lines() {
@@ -107,9 +173,6 @@ impl<'a> State<'a> {
             out.push_str(t);
             out.push('\n');
         }
-        self.loading.pop();
-        self.loaded.insert(path.to_string(), is_dep);
-        self.out.push(out.clone());
-        Ok(out)
+        out
     }
 }

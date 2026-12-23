@@ -226,6 +226,14 @@ fn main() {
         return;
     }
 
+    // --demo-cppmod-build <unit.cppm|header.hpp>: compile a C++20 module interface or header
+    // unit into a precompiled BMI under `<dir>/gcm.cache/` (cimo separate compilation).
+    if argv[0] == "--demo-cppmod-build" {
+        let entry = match argv.get(1) { Some(f) => std::path::PathBuf::from(f), None => { eprintln!("usage: easyc --demo-cppmod-build <unit.cppm|header.hpp>"); std::process::exit(2); } };
+        match build_cppmod_bmi(&entry) { Ok(p) => println!("{}", p), Err(e) => { eprintln!("{}", e); std::process::exit(1); } }
+        return;
+    }
+
     // --plugin-new <name>: scaffold a new WASM language plugin (SDK template + manifest) under
     // plugins/<name>/. Gives authors a ready-to-build starting point.
     if argv[0] == "--plugin-new" { cmd_plugin_new(&argv); return; }
@@ -1003,18 +1011,46 @@ fn link_cppmod_entry(entry: &std::path::Path) -> Result<String, String> {
     let entry_src = std::fs::read_to_string(entry).map_err(|e| format!("cppmod: read {}: {}", entry.display(), e))?;
     let base_dir = entry.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
     let entry_path = entry.canonicalize().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| entry.to_string_lossy().into_owned());
+    let loader_dir = base_dir.clone();
     let mut loader = move |importer: &str, spec: &str| -> Option<(String, String)> {
         let importer_dir = std::path::Path::new(importer).parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
-        let dir = if spec.starts_with("./") || spec.starts_with("../") { importer_dir } else { base_dir.clone() };
+        let dir = if spec.starts_with("./") || spec.starts_with("../") { importer_dir } else { loader_dir.clone() };
         let mut cand = dir.join(spec);
-        if !cand.exists() { cand = base_dir.join(spec); }
+        if !cand.exists() { cand = loader_dir.join(spec); }
         if !cand.exists() { return None; }
         let canon = cand.canonicalize().ok()?;
         let src = std::fs::read_to_string(&canon).ok()?;
         Some((canon.to_string_lossy().into_owned(), src))
     };
-    let linked = easy_lang_frontends::cppmod::link_cpp_modules(&entry_path, &entry_src, &mut loader)?;
+    // Precompiled BMI cache: `<entry dir>/gcm.cache/<key>.bmi` (text of the flattened unit).
+    let cache_dir = base_dir.join("gcm.cache");
+    let cdir = cache_dir.clone();
+    let mut cache = move |get: Option<&str>, put: Option<(&str, &str)>| -> Option<String> {
+        let path_of = |key: &str| cdir.join(format!("{}.bmi", key.replace(':', "_").replace('/', "_")));
+        if let Some(k) = get { return std::fs::read_to_string(path_of(k)).ok(); }
+        if let Some((k, text)) = put { let _ = std::fs::create_dir_all(&cdir); let _ = std::fs::write(path_of(k), text); }
+        None
+    };
+    let linked = easy_lang_frontends::cppmod::link_cpp_modules_cached(&entry_path, &entry_src, &mut loader, &mut cache)?;
     Ok(linked.source)
+}
+
+/// Compile a single C++20 module interface unit (`name.cppm`) or header unit (`hdr.hpp`) into a
+/// precompiled BMI text under `<dir>/gcm.cache/` (mirrors `g++ -fmodules-ts -c` / `-fmodule-header`).
+fn build_cppmod_bmi(entry: &std::path::Path) -> Result<String, String> {
+    let src = std::fs::read_to_string(entry).map_err(|e| format!("cppmod: read {}: {}", entry.display(), e))?;
+    let dir = entry.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
+    let name = entry.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+    let key = if name.ends_with(".cppm") {
+        format!("module:{}", name.trim_end_matches(".cppm"))
+    } else {
+        format!("header:{}", name)
+    };
+    let cache_dir = dir.join("gcm.cache");
+    std::fs::create_dir_all(&cache_dir).map_err(|e| format!("cppmod: mkdir: {}", e))?;
+    let path = cache_dir.join(format!("{}.bmi", key.replace(':', "_").replace('/', "_")));
+    std::fs::write(&path, &src).map_err(|e| format!("cppmod: write BMI: {}", e))?;
+    Ok(path.to_string_lossy().into_owned())
 }
 
 fn discover_core_wasm_plugins() -> Vec<(String, Vec<u8>)> {

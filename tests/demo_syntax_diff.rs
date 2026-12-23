@@ -7078,3 +7078,85 @@ fn cimo_user_defined_literals_and_operator_overloads_vs_gpp() {
         }
     }
 }
+
+
+/// Java virtual threads (`Thread.ofVirtual()` / `Thread.startVirtualThread` / `isVirtual()` /
+/// `Thread.Builder.OfVirtual`) in jamo, checked three ways against JDK 25: interpreter =
+/// `javac`+`java` = JVM target. Covers unnamed virtual threads (empty name, `isVirtual() == true`),
+/// literal names (`name("v1")`, `name("q%d")`), generated names (`name("w", 3)` -> w3/w4), a
+/// reused builder yielding w1/w2, `new Thread(...).isVirtual() == false`, `unstarted(...)` +
+/// `start()`, `Thread.startVirtualThread`, and real overlap (four virtual threads each sleep
+/// 150 ms and finish well under the 600 ms serial bound, with `main` printing first).
+#[test]
+fn jamo_virtual_threads_vs_javac_and_jvm() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo vt diff: no javac"); return; }
+    if !have("jasmin") { eprintln!("skip jamo vt JVM: no jasmin"); return; }
+    let Some(j) = load("jamo", "java") else { return; };
+    let sleep = "try { Thread.sleep(150); } catch (InterruptedException e) {}";
+    let cases: Vec<(&str, String, String)> = vec![
+        ("vt-start",
+         String::from("class P { static void main() { Thread t = Thread.ofVirtual().start(() -> { System.out.println(\"v\"); }); t.join(); } }"),
+         String::from("v")),
+        ("vt-start-static",
+         String::from("class P { static void main() { Thread t = Thread.startVirtualThread(() -> { System.out.println(\"svt\"); }); t.join(); } }"),
+         String::from("svt")),
+        ("vt-unnamed-is-virtual",
+         String::from("class P { static void main() { Thread t = Thread.ofVirtual().start(() -> { System.out.println(\"[\" + Thread.currentThread().getName() + \"]\"); System.out.println(Thread.currentThread().isVirtual()); }); t.join(); System.out.println(t.isVirtual()); } }"),
+         String::from("[]\ntrue\ntrue")),
+        ("vt-literal-name",
+         String::from("class P { static void main() { Thread t = Thread.ofVirtual().name(\"v1\").start(() -> { System.out.println(Thread.currentThread().getName()); }); t.join(); System.out.println(t.getName()); } }"),
+         String::from("v1\nv1")),
+        ("vt-name-percent-literal",
+         String::from("class P { static void main() { Thread t = Thread.ofVirtual().name(\"q%d\").start(() -> { System.out.println(Thread.currentThread().getName()); }); t.join(); } }"),
+         String::from("q%d")),
+        ("vt-name-counter",
+         String::from("class P { static void main() { Thread.Builder.OfVirtual b = Thread.ofVirtual().name(\"w\", 3); Thread a = b.start(() -> { System.out.println(Thread.currentThread().getName()); }); a.join(); Thread c = b.start(() -> { System.out.println(Thread.currentThread().getName()); }); c.join(); System.out.println(a.getName()); } }"),
+         String::from("w3\nw4\nw3")),
+        ("vt-start-unstarted",
+         String::from("class P { static void main() { Thread t = Thread.ofVirtual().unstarted(() -> { System.out.println(\"u\"); System.out.println(Thread.currentThread().isVirtual()); }); System.out.println(t.isVirtual()); t.start(); t.join(); } }"),
+         String::from("true\nu\ntrue")),
+        ("vt-new-thread-not-virtual",
+         String::from("class P { static void main() { Thread t = new Thread(() -> { System.out.println(\"p\"); }); System.out.println(t.isVirtual()); t.start(); t.join(); } }"),
+         String::from("false\np")),
+        ("vt-main-before-worker",
+         format!("class P {{ static void main() throws Exception {{ Thread t = Thread.ofVirtual().start(() -> {{ {} System.out.println(\"worker\"); }}); Thread.sleep(40); System.out.println(\"main\"); t.join(); }} }}", sleep),
+         String::from("main\nworker")),
+        ("vt-parallel-overlap",
+         format!("class P {{ static void main() throws Exception {{ int[] done = new int[1]; Object lock = new Object(); Thread t0 = Thread.ofVirtual().start(() -> {{ {} synchronized (lock) {{ done[0] = done[0] + 1; lock.notifyAll(); }} }}); Thread t1 = Thread.ofVirtual().start(() -> {{ {} synchronized (lock) {{ done[0] = done[0] + 1; lock.notifyAll(); }} }}); Thread t2 = Thread.ofVirtual().start(() -> {{ {} synchronized (lock) {{ done[0] = done[0] + 1; lock.notifyAll(); }} }}); Thread t3 = Thread.ofVirtual().start(() -> {{ {} synchronized (lock) {{ done[0] = done[0] + 1; lock.notifyAll(); }} }}); synchronized (lock) {{ while (done[0] < 4) {{ lock.wait(10); }} }} t0.join(); t1.join(); t2.join(); t3.join(); System.out.println(\"done\"); }} }}", sleep, sleep, sleep, sleep),
+         String::from("done")),
+    ];
+    for (tag, ours, expect) in &cases {
+        let ours: &str = ours;
+        let p = j.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let t0 = std::time::Instant::now();
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let ms = t0.elapsed().as_millis();
+        let exp_lines: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+        assert_eq!(interp, exp_lines, "jamo {tag}: interpreter");
+        if *tag == "vt-parallel-overlap" {
+            assert!(ms < 600, "jamo {tag}: 4 virtual threads sleeping 150ms in parallel took {ms}ms (serial would be 600ms+)");
+        }
+        let dir = tmpdir("jamo_vt");
+        let real = format!("class P {{ public static void main(String[] x) throws Exception {{ {} }} }}",
+            ours.trim_start_matches("class P { static void main() throws Exception { ").trim_start_matches("class P { static void main() { ").trim_end_matches(" } }").trim_end_matches(" }"));
+        let jf = format!("{dir}/P.java");
+        std::fs::write(&jf, real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(interp, theirs, "jamo {tag}: interpreter != javac+java");
+        let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm)
+            .unwrap_or_else(|e| panic!("jamo {tag}: jvm compile: {e}"));
+        let jdir = format!("{dir}/j");
+        std::fs::create_dir_all(&jdir).unwrap();
+        std::fs::write(format!("{jdir}/EasyProgram.j"), &asm).unwrap();
+        let jc = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&jdir).output().unwrap();
+        assert!(jc.status.success(), "jamo {tag}: jasmin failed: {}", String::from_utf8_lossy(&jc.stderr));
+        let jo = std::process::Command::new("java").arg("-cp").arg(&jdir).arg("EasyProgram").output().unwrap();
+        assert!(jo.status.success(), "jamo {tag}: java EasyProgram failed: {}", String::from_utf8_lossy(&jo.stderr));
+        let jvm_out = norm(&String::from_utf8_lossy(&jo.stdout));
+        assert_eq!(jvm_out, exp_lines, "jamo {tag}: JVM target");
+    }
+}

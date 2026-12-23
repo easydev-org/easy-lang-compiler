@@ -18,6 +18,7 @@ pub struct KtThreadSlot {
     pub alive: Arc<AtomicBool>,
     pub started: bool,
     pub name: String,
+    pub is_virtual: bool,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -25,6 +26,7 @@ pub struct KtThreadSlot {
     pub alive: Arc<AtomicBool>,
     pub started: bool,
     pub name: String,
+    pub is_virtual: bool,
 }
 
 /// Call the interpreter closure `(fi, caps)` on a fresh host OS thread sharing the parent's heaps.
@@ -39,19 +41,52 @@ pub fn spawn(
     name: String,
     start: bool,
 ) -> usize {
+    spawn_kind(parent, prog, fi, caps, name, start, false)
+}
+
+/// Like `spawn`, with an explicit flag marking the thread as a Java virtual thread (jamo
+/// `Thread.ofVirtual()` / `Thread.startVirtualThread`). Virtual threads still run on real host
+/// OS threads; the flag only affects `Thread.isVirtual()` and the logical thread name (unnamed
+/// virtual threads keep the empty-name semantics of JDK 21+).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn spawn_kind(
+    parent: &crate::Interp,
+    prog: Arc<crate::Program>,
+    fi: u16,
+    caps: alloc::vec::Vec<SVal>,
+    name: String,
+    start: bool,
+    is_virtual: bool,
+) -> usize {
     let alive = Arc::new(AtomicBool::new(false));
-    let name = if name.is_empty() { alloc::format!("Thread-{}", parent.kt_threads.len()) } else { name };
-    let slot = KtThreadSlot { handle: None, alive: alive.clone(), started: false, name: name.clone() };
+    let logical = name.clone();
+    let os_name = if name.is_empty() {
+        alloc::format!("{}-{}", if is_virtual { "vthread" } else { "Thread" }, parent.kt_threads.len())
+    } else { name };
+    let slot = KtThreadSlot { handle: None, alive: alive.clone(), started: false, name: logical, is_virtual };
     let idx = parent.kt_threads.push(Some(slot));
     parent.worker_results.push(None);
     if start {
-        start_thread(parent, prog, idx, fi, caps, name);
+        start_thread(parent, prog, idx, fi, caps, os_name);
     } else {
-        // Remember the pending body in the parent's `pending_kt_threads` map via worker_prog path:
-        // store it by spawning immediately but gating execution on a start flag.
-        start_gated(parent, prog, idx, fi, caps, name, alive);
+        // Register the body; the OS thread is spawned on the first `start()`/`join()`.
+        start_gated(parent, prog, idx, fi, caps, os_name, alive);
     }
     idx
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn spawn_kind(
+    parent: &crate::Interp,
+    _prog: Arc<crate::Program>,
+    _fi: u16,
+    _caps: alloc::vec::Vec<SVal>,
+    name: String,
+    _start: bool,
+    is_virtual: bool,
+) -> usize {
+    let slot = KtThreadSlot { alive: Arc::new(AtomicBool::new(false)), started: false, name, is_virtual };
+    parent.kt_threads.push(Some(slot))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -63,7 +98,7 @@ pub fn spawn(
     name: String,
     _start: bool,
 ) -> usize {
-    let slot = KtThreadSlot { alive: Arc::new(AtomicBool::new(false)), started: false, name };
+    let slot = KtThreadSlot { alive: Arc::new(AtomicBool::new(false)), started: false, name, is_virtual: false };
     parent.kt_threads.push(Some(slot))
 }
 
@@ -71,8 +106,9 @@ pub fn spawn(
 #[cfg(not(target_arch = "wasm32"))]
 pub fn start_pending(parent: &crate::Interp, prog: Arc<crate::Program>, idx: usize) {
     let (fi, caps) = match parent.pending_threads.borrow_mut().remove(&idx) { Some(x) => x, None => return };
-    let name = parent.kt_threads.read(|v| v.get(idx).and_then(|s| s.as_ref()).map(|s| s.name.clone())).unwrap_or_default();
-    start_thread(parent, prog, idx, fi, caps, name);
+    let (name, is_virtual) = parent.kt_threads.read(|v| v.get(idx).and_then(|s| s.as_ref()).map(|s| (s.name.clone(), s.is_virtual))).unwrap_or((String::new(), false));
+    let os_name = if name.is_empty() { alloc::format!("{}-{}", if is_virtual { "vthread" } else { "Thread" }, idx) } else { name };
+    start_thread(parent, prog, idx, fi, caps, os_name);
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -106,7 +142,9 @@ fn start_thread(
         Some(a) => a,
         None => return,
     };
-    let mut it = crate::Interp::new_worker(parent, prog.clone(), name.clone(), 200_000_000);
+    let (logical, is_virtual) = parent.kt_threads.read(|v| v.get(idx).and_then(|s| s.as_ref()).map(|s| (s.name.clone(), s.is_virtual))).unwrap_or((name.clone(), false));
+    let mut it = crate::Interp::new_worker(parent, prog.clone(), logical, 200_000_000);
+    it.thread_is_virtual = is_virtual;
     it.cur_prog = Some(&*prog as *const crate::Program);
     alive.store(true, Ordering::SeqCst);
     let alive2 = alive.clone();

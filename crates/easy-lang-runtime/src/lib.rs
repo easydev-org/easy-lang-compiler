@@ -364,6 +364,8 @@ pub struct Interp {
     kt_threads: crate::arena::SharedVec<Option<crate::kt_threads::KtThreadSlot>>,
     /// Name of the host OS thread this interpreter runs on ("main" for the entry thread).
     thread_name: String,
+    /// Whether this interpreter runs as a Java virtual thread (`Thread.ofVirtual()`).
+    thread_is_virtual: bool,
     /// Set when this Interp is a worker thread: the shared program for calling closures.
     worker_prog: Option<alloc::sync::Arc<Program>>,
     /// Kotlin threads created with `start = false`: body stored until `start()`/`join()`.
@@ -491,6 +493,12 @@ pub enum HostObj {
     JdkThreadHandle(String, SVal, bool, usize),
     /// `java.util.concurrent.Future` backed by a real host OS thread worker slot.
     JdkFutureSlot(usize),
+    /// Java virtual thread (`Thread.ofVirtual()` / `Thread.startVirtualThread`): the
+    /// `Thread.Builder.OfVirtual` state (configured name prefix, start index, started count)
+    /// or the unstarted virtual-thread handle (name, runnable, started, worker slot, is_virtual).
+    JdkVirtualBuilder(String, i64, i64),
+    /// A `Thread.Builder`-produced thread: name, runnable, started, worker slot index, virtual flag.
+    JdkThreadSlotEx(String, SVal, bool, usize, bool),
 }
 
 #[derive(Clone, Debug)]
@@ -584,7 +592,7 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), shared_out: None, pending_line: String::new(), budget, cells: crate::arena::SharedVec::new(Vec::new()), objs: crate::arena::SharedVec::new(Vec::new()), obj_live: crate::arena::SharedVec::new(Vec::new()), obj_rc: crate::arena::SharedVec::new(Vec::new()), obj_old: crate::arena::SharedVec::new(Vec::new()), obj_roots: crate::arena::SharedVec::new(Vec::new()), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: crate::arena::SharedVec::new(Vec::new()), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new(), kt_threads: crate::arena::SharedVec::new(Vec::new()), thread_name: String::from("main"), worker_prog: None, pending_threads: core::cell::RefCell::new(BTreeMap::new()), worker_results: crate::arena::SharedVec::new(Vec::new()) }
+        Interp { output: Vec::new(), shared_out: None, pending_line: String::new(), budget, cells: crate::arena::SharedVec::new(Vec::new()), objs: crate::arena::SharedVec::new(Vec::new()), obj_live: crate::arena::SharedVec::new(Vec::new()), obj_rc: crate::arena::SharedVec::new(Vec::new()), obj_old: crate::arena::SharedVec::new(Vec::new()), obj_roots: crate::arena::SharedVec::new(Vec::new()), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: crate::arena::SharedVec::new(Vec::new()), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new(), kt_threads: crate::arena::SharedVec::new(Vec::new()), thread_name: String::from("main"), thread_is_virtual: false, worker_prog: None, pending_threads: core::cell::RefCell::new(BTreeMap::new()), worker_results: crate::arena::SharedVec::new(Vec::new()) }
     }
 
     /// Public entry used by host worker threads: call function `fi` with `args`.
@@ -1290,12 +1298,37 @@ impl Interp {
         match r { SVal::List(xs) => xs, SVal::Tuple(xs) => xs, other => alloc::vec![other] }
     }
 
+    /// Start `runnable` on a real host OS thread (used by the `Thread.Builder` / virtual-thread
+    /// paths); returns a `JdkThreadSlotEx` handle value.
+    fn start_slot_thread(&mut self, name: String, runnable: SVal, is_virtual: bool) -> SVal {
+        let clo = if let Some(i) = Self::host_idx(&runnable) {
+            match self.host_objs.get(i) { Some(HostObj::JdkFn(c)) => c, _ => runnable.clone() }
+        } else { runnable.clone() };
+        if !matches!(clo, SVal::Unit | SVal::Int(0)) {
+            if let Some(prog) = self.cur_prog {
+                let prog_ref = unsafe { &*prog };
+                match self.spawn_jvm_thread_kind(prog_ref, &clo, name.clone(), is_virtual) {
+                    Some(slot) => return self.host_new(HostObj::JdkThreadSlotEx(name, runnable, true, slot + 1, is_virtual)),
+                    None => { let _ = unsafe { self.jvm_call_closure(prog_ref, &clo, &[]) }; }
+                }
+            }
+        }
+        self.host_new(HostObj::JdkThreadSlotEx(name, runnable, true, 0, is_virtual))
+    }
+
     /// Spawn a real host OS thread (jamo `Thread.start()` / `ExecutorService.submit`) that runs
     /// the closure `(fi, caps)` on a worker interpreter sharing the identity heaps and hosted
     /// object table. Returns a slot index into `kt_threads` (used as a `JdkThread` / `JdkFuture`
     /// state) — the caller joins or polls it.
     #[cfg(not(target_arch = "wasm32"))]
     fn spawn_jvm_thread(&mut self, prog: &Program, clo: &SVal, name: String) -> Option<usize> {
+        self.spawn_jvm_thread_kind(prog, clo, name, false)
+    }
+
+    /// Spawn a JVM worker thread, with `is_virtual` marking Java virtual threads (jamo
+    /// `Thread.ofVirtual()` / `Thread.startVirtualThread`).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn spawn_jvm_thread_kind(&mut self, prog: &Program, clo: &SVal, name: String, is_virtual: bool) -> Option<usize> {
         let (fi, caps) = match clo {
             SVal::Clo(fi, caps) => (*fi, caps.clone()),
             SVal::Thunk(fi, caps) => (*fi, caps.clone()),
@@ -1303,11 +1336,13 @@ impl Interp {
         };
         if self.worker_prog.is_none() { self.worker_prog = Some(alloc::sync::Arc::new(prog.clone())); }
         let pr = self.worker_prog.clone().unwrap();
-        let idx = crate::kt_threads::spawn(self, pr, fi, caps, name, true);
+        let idx = crate::kt_threads::spawn_kind(self, pr, fi, caps, name, true, is_virtual);
         Some(idx)
     }
     #[cfg(target_arch = "wasm32")]
     fn spawn_jvm_thread(&mut self, _prog: &Program, _clo: &SVal, _name: String) -> Option<usize> { None }
+    #[cfg(target_arch = "wasm32")]
+    fn spawn_jvm_thread_kind(&mut self, _prog: &Program, _clo: &SVal, _name: String, _is_virtual: bool) -> Option<usize> { None }
 
     fn jvm_call_closure(&mut self, prog: &Program, clo: &SVal, args: &[SVal]) -> Result<SVal, SsaError> {
         let (fi, mut full) = match clo {
@@ -2945,23 +2980,43 @@ impl Interp {
         }
         if short_owner == "Thread" && form == "type-method" {
             match mname.as_str() {
-                "currentThread" => return Ok(self.host_new(HostObj::JdkThread(self.thread_name.clone(), SVal::Unit, true))),
+                "currentThread" => return Ok(self.host_new(HostObj::JdkThreadSlotEx(self.thread_name.clone(), SVal::Unit, true, 0, self.thread_is_virtual))),
                 "sleep" => {
                     let ms = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
                     crate::arena::sleep_ms(ms);
                     return Ok(SVal::Unit);
                 }
+                // `Thread.ofVirtual()` -> a virtual-thread builder (empty name prefix, start 1).
+                "ofVirtual" => return Ok(self.host_new(HostObj::JdkVirtualBuilder(String::new(), 1, 0))),
+                // `Thread.startVirtualThread(Runnable)` -> start on a real host thread, logically
+                // an unnamed virtual thread (empty name, per JDK 21+ semantics).
+                "startVirtualThread" => {
+                    let runnable = vals.first().cloned().unwrap_or(SVal::Unit);
+                    let clo = if let Some(i) = Self::host_idx(&runnable) {
+                        match self.host_objs.get(i) { Some(HostObj::JdkFn(c)) => c, _ => runnable.clone() }
+                    } else { runnable.clone() };
+                    if !matches!(clo, SVal::Unit | SVal::Int(0)) {
+                        if let Some(prog) = self.cur_prog {
+                            let prog_ref = unsafe { &*prog };
+                            match self.spawn_jvm_thread_kind(prog_ref, &clo, String::new(), true) {
+                                Some(slot) => return Ok(self.host_new(HostObj::JdkThreadSlotEx(String::new(), runnable, true, slot + 1, true))),
+                                None => { let _ = unsafe { self.jvm_call_closure(prog_ref, &clo, &[]) }; return Ok(self.host_new(HostObj::JdkThreadSlotEx(String::new(), runnable, true, 0, true))); }
+                            }
+                        }
+                    }
+                    return Ok(self.host_new(HostObj::JdkThreadSlotEx(String::new(), runnable, true, 0, true)));
+                }
                 _ => {}
             }
         }
-        if short_owner == "Thread" {
+        if short_owner == "Thread" || short_owner == "Thread$Builder$OfVirtual" || short_owner == "Thread$Builder" {
             if form == "new" {
                 let runnable = if vals.len() == 1 && matches!(vals[0], SVal::Str(_)) { SVal::Unit } else { vals.first().cloned().unwrap_or(SVal::Unit) };
                 let name = match vals.last() { Some(SVal::Str(s)) if vals.len() >= 1 && matches!(vals.last(), Some(SVal::Str(_))) => s.clone(), _ => String::from("Thread-0") };
                 let name = if vals.len() == 1 && matches!(vals[0], SVal::Str(_)) { match &vals[0] { SVal::Str(s) => s.clone(), _ => name } } else { name };
                 return Ok(self.host_new(HostObj::JdkThreadHandle(name, runnable, false, 0)));
             }
-            if form == "obj-method" {
+            if form == "obj-method" || form == "iface-method" {
                 if let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) {
                     if let Some(HostObj::JdkThreadHandle(name, runnable, started, slot)) = self.host_objs.get(idx) {
                         match mname.as_str() {
@@ -3022,6 +3077,7 @@ impl Interp {
                                 let alive = if slot > 0 { crate::kt_threads::is_alive(self, slot - 1) } else { false };
                                 return Ok(SVal::Bool(alive));
                             }
+                            "isVirtual" => return Ok(SVal::Bool(false)),
                             "interrupt" => return Ok(SVal::Unit),
                             _ => {}
                         }
@@ -3036,6 +3092,95 @@ impl Interp {
                             }
                             "isAlive" => return Ok(SVal::Bool(true)),
                             "join" | "interrupt" => return Ok(SVal::Unit),
+                            _ => {}
+                        }
+                    } else if let Some(HostObj::JdkThreadSlotEx(name, runnable, started, slot, is_virtual)) = self.host_objs.get(idx) {
+                        // `Thread.ofVirtual()`-produced threads and `Thread.currentThread()`.
+                        match mname.as_str() {
+                            "getName" => return Ok(SVal::Str(name)),
+                            "setName" => {
+                                let n = vals.get(1).map(|v| self.val_to_string(v)).unwrap_or_default();
+                                self.host_objs.set(idx, HostObj::JdkThreadSlotEx(n, runnable, started, slot, is_virtual));
+                                return Ok(SVal::Unit);
+                            }
+                            "isVirtual" => return Ok(SVal::Bool(is_virtual)),
+                            "start" => {
+                                if started { return Ok(SVal::Unit); }
+                                let clo = if let Some(i) = Self::host_idx(&runnable) {
+                                    match self.host_objs.get(i) { Some(HostObj::JdkFn(c)) => c, _ => runnable.clone() }
+                                } else { runnable.clone() };
+                                if matches!(clo, SVal::Unit | SVal::Int(0)) {
+                                    self.host_objs.set(idx, HostObj::JdkThreadSlotEx(name, runnable, true, slot, is_virtual));
+                                    return Ok(SVal::Unit);
+                                }
+                                if let Some(prog) = self.cur_prog {
+                                    let prog_ref = unsafe { &*prog };
+                                    match self.spawn_jvm_thread_kind(prog_ref, &clo, name.clone(), is_virtual) {
+                                        Some(newslot) => { self.host_objs.set(idx, HostObj::JdkThreadSlotEx(name, runnable, true, newslot + 1, is_virtual)); }
+                                        None => {
+                                            let r = unsafe { self.jvm_call_closure(prog_ref, &clo, &[]) };
+                                            self.host_objs.set(idx, HostObj::JdkThreadSlotEx(name, runnable, true, slot, is_virtual));
+                                            r?;
+                                        }
+                                    }
+                                }
+                                return Ok(SVal::Unit);
+                            }
+                            "run" => {
+                                let clo = if let Some(i) = Self::host_idx(&runnable) {
+                                    match self.host_objs.get(i) { Some(HostObj::JdkFn(c)) => c, _ => runnable.clone() }
+                                } else { runnable.clone() };
+                                if !matches!(clo, SVal::Unit | SVal::Int(0)) {
+                                    if let Some(prog) = self.cur_prog {
+                                        let r = unsafe { self.jvm_call_closure(&*prog, &clo, &[]) };
+                                        self.host_objs.set(idx, HostObj::JdkThreadSlotEx(name, runnable, true, slot, is_virtual));
+                                        r?;
+                                    }
+                                }
+                                return Ok(SVal::Unit);
+                            }
+                            "join" => { if slot > 0 { crate::kt_threads::join(self, slot - 1); } return Ok(SVal::Unit); }
+                            "isAlive" => { let alive = if slot > 0 { crate::kt_threads::is_alive(self, slot - 1) } else { false }; return Ok(SVal::Bool(alive)); }
+                            "interrupt" => return Ok(SVal::Unit),
+                            _ => {}
+                        }
+                    } else if let Some(HostObj::JdkVirtualBuilder(prefix, next, _count)) = self.host_objs.get(idx) {
+                        // `Thread.ofVirtual()` builder: `.name(...)`, `.start(Runnable)`, `.unstarted(Runnable)`.
+                        match mname.as_str() {
+                            "name" => {
+                                let np = match vals.get(1) {
+                                    Some(SVal::Str(s)) => s.clone(),
+                                    Some(v) => self.val_to_string(v),
+                                    None => String::new(),
+                                };
+                                if vals.len() >= 3 {
+                                    let st = vals.get(2).and_then(|v| v.as_int().ok()).unwrap_or(1);
+                                    self.host_objs.set(idx, HostObj::JdkVirtualBuilder(np, st, 0));
+                                } else {
+                                    // Single-argument `name(String)`: the literal thread name.
+                                    self.host_objs.set(idx, HostObj::JdkVirtualBuilder(np, -1, 0));
+                                }
+                                return Ok(SVal::Int(HOST_OBJ_TAG | idx as i64));
+                            }
+                            "start" => {
+                                // Logical name: unnamed -> "" ; fixed `name(String)` -> the exact
+                                // name; `name(prefix, start)` -> `prefix + counter` bumped per thread.
+                                let runnable = vals.get(1).cloned().unwrap_or(SVal::Unit);
+                                let name = if next < 0 { prefix.clone() } else if prefix.is_empty() { String::new() } else { alloc::format!("{}{}", prefix, next) };
+                                if next >= 0 && !prefix.is_empty() {
+                                    self.host_objs.set(idx, HostObj::JdkVirtualBuilder(prefix, next + 1, _count));
+                                }
+                                let t = self.start_slot_thread(name, runnable, true);
+                                return Ok(t);
+                            }
+                            "unstarted" => {
+                                let runnable = vals.get(1).cloned().unwrap_or(SVal::Unit);
+                                let name = if next < 0 { prefix.clone() } else if prefix.is_empty() { String::new() } else { alloc::format!("{}{}", prefix, next) };
+                                if next >= 0 && !prefix.is_empty() {
+                                    self.host_objs.set(idx, HostObj::JdkVirtualBuilder(prefix, next + 1, _count));
+                                }
+                                return Ok(self.host_new(HostObj::JdkThreadSlotEx(name, runnable, false, 0, true)));
+                            }
                             _ => {}
                         }
                     }
@@ -3674,7 +3819,7 @@ impl Interp {
                         "remove" => { self.host_objs.set(idx, HostObj::JdkThreadLocal(None, init)); Ok(SVal::Unit) }
                         _ => Ok(self.host_value(&cur.unwrap_or(SVal::Unit))),
                     },
-                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) | Some(HostObj::JdkServerSocket(_)) | Some(HostObj::JdkSocket(_)) | Some(HostObj::JdkStreamWrap(..)) | Some(HostObj::JdkByteStr(..)) | Some(HostObj::JdkInetAddr(..)) | Some(HostObj::JdkHttpUrlConn(..)) | Some(HostObj::JdkHttpConn(..)) | Some(HostObj::JdkHttpOut(..)) | Some(HostObj::JdkMemIn(..)) | Some(HostObj::JdkLocale(_)) | Some(HostObj::JdkCurrency(_)) | Some(HostObj::DoubleBox(_)) | Some(HostObj::JdkCollectorFn(..)) | Some(HostObj::JdkThread(..)) | Some(HostObj::JdkExecutor) | Some(HostObj::JdkFuture(_)) | Some(HostObj::JdkThreadHandle(..)) | Some(HostObj::JdkFutureSlot(_)) => Ok(SVal::Unit),
+                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) | Some(HostObj::JdkServerSocket(_)) | Some(HostObj::JdkSocket(_)) | Some(HostObj::JdkStreamWrap(..)) | Some(HostObj::JdkByteStr(..)) | Some(HostObj::JdkInetAddr(..)) | Some(HostObj::JdkHttpUrlConn(..)) | Some(HostObj::JdkHttpConn(..)) | Some(HostObj::JdkHttpOut(..)) | Some(HostObj::JdkMemIn(..)) | Some(HostObj::JdkLocale(_)) | Some(HostObj::JdkCurrency(_)) | Some(HostObj::DoubleBox(_)) | Some(HostObj::JdkCollectorFn(..)) | Some(HostObj::JdkThread(..)) | Some(HostObj::JdkExecutor) | Some(HostObj::JdkFuture(_)) | Some(HostObj::JdkThreadHandle(..)) | Some(HostObj::JdkFutureSlot(_)) | Some(HostObj::JdkVirtualBuilder(..)) | Some(HostObj::JdkThreadSlotEx(..)) => Ok(SVal::Unit),
                     Some(HostObj::JdkSqlConn(_)) | Some(HostObj::JdkSqlStmt(_)) | Some(HostObj::JdkSqlRs(_)) | Some(HostObj::JdkSqlRsMeta(_)) | Some(HostObj::Other(_)) | None => Ok(SVal::Int(0)),
                 }
             }

@@ -43,6 +43,7 @@ pub fn spawn(
     let name = if name.is_empty() { alloc::format!("Thread-{}", parent.kt_threads.len()) } else { name };
     let slot = KtThreadSlot { handle: None, alive: alive.clone(), started: false, name: name.clone() };
     let idx = parent.kt_threads.push(Some(slot));
+    parent.worker_results.push(None);
     if start {
         start_thread(parent, prog, idx, fi, caps, name);
     } else {
@@ -109,8 +110,10 @@ fn start_thread(
     it.cur_prog = Some(&*prog as *const crate::Program);
     alive.store(true, Ordering::SeqCst);
     let alive2 = alive.clone();
+    let results = parent.worker_results.clone();
     let handle = std::thread::Builder::new().name(name.clone()).spawn(move || {
-        let _ = it.call_entry(&prog, fi, &caps);
+        let res = it.call_entry(&prog, fi, &caps).unwrap_or(SVal::Unit);
+        results.set(idx, Some(res));
         // Flush this thread's shared output lines into the shared queue.
         if !it.output.is_empty() {
             if let Some(q) = &it.shared_out {

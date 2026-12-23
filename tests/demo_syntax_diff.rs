@@ -6665,3 +6665,104 @@ fn komo_real_os_thread_parallelism_vs_kotlinx() {
     assert_eq!(mine.iter().filter(|s| *s == "w").count(), 4, "all four workers must print: {mine:?}");
     assert!(ms < 260, "workers must run concurrently (elapsed {ms}ms; sequential would be >= 260ms)");
 }
+
+
+/// jamo real parallel Java thread execution in the reference interpreter vs real `javac`+`java`
+/// (and the JVM target): `Thread.start()` / `ExecutorService.submit()` spawn host OS threads over
+/// shared static fields, `AtomicInteger`/`AtomicBoolean`/`AtomicReference` (linearizable
+/// read-modify-write), `synchronized` blocks / static & instance `synchronized` methods (reentrant
+/// monitors), `CountDownLatch.await`/`countDown` and `ReentrantLock.lock`/`unlock`; `join()`,
+/// `Future.get()`, `isAlive()` and `Thread.currentThread().getName()` behave like the JDK. Each
+/// case is checked three ways: interpreter, `javac`+`java`, and the JVM target. A final timing
+/// case proves real concurrency (two 120ms workers run in parallel; sequential would exceed
+/// 260ms).
+#[test]
+fn jamo_parallel_threads_shared_state_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo parallel diff: no javac"); return; }
+    if !have("jasmin") { eprintln!("skip jamo parallel JVM: no jasmin"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let cases: &[(&str, &str, &str, &str)] = &[
+        ("atomic-counter-two-threads",
+         "import java.util.concurrent.atomic.*; class P { static AtomicInteger n = new AtomicInteger(0); static void main() throws Exception { Thread a = new Thread(() -> { for (int i = 0; i < 500; i++) n.incrementAndGet(); }); Thread b = new Thread(() -> { for (int i = 0; i < 500; i++) n.incrementAndGet(); }); a.start(); b.start(); a.join(); b.join(); System.out.println(n.get()); } }",
+         "import java.util.concurrent.atomic.*; class P { public static void main(String[] x) throws Exception { AtomicInteger n = new AtomicInteger(0); Thread a = new Thread(() -> { for (int i = 0; i < 500; i++) n.incrementAndGet(); }); Thread b = new Thread(() -> { for (int i = 0; i < 500; i++) n.incrementAndGet(); }); a.start(); b.start(); a.join(); b.join(); System.out.println(n.get()); } }",
+         "1000"),
+        ("atomic-cas-spin",
+         "import java.util.concurrent.atomic.*; class P { static AtomicInteger n = new AtomicInteger(0); static void main() throws Exception { Thread a = new Thread(() -> { for (int i = 0; i < 400; i++) { boolean ok = false; while (!ok) { int c = n.get(); ok = n.compareAndSet(c, c + 1); } } }); Thread b = new Thread(() -> { for (int i = 0; i < 400; i++) { boolean ok = false; while (!ok) { int c = n.get(); ok = n.compareAndSet(c, c + 1); } } }); a.start(); b.start(); a.join(); b.join(); System.out.println(n.get()); } }",
+         "import java.util.concurrent.atomic.*; class P { public static void main(String[] x) throws Exception { AtomicInteger n = new AtomicInteger(0); Thread a = new Thread(() -> { for (int i = 0; i < 400; i++) { boolean ok = false; while (!ok) { int c = n.get(); ok = n.compareAndSet(c, c + 1); } } }); Thread b = new Thread(() -> { for (int i = 0; i < 400; i++) { boolean ok = false; while (!ok) { int c = n.get(); ok = n.compareAndSet(c, c + 1); } } }); a.start(); b.start(); a.join(); b.join(); System.out.println(n.get()); } }",
+         "800"),
+        ("synchronized-block-mutex",
+         "class P { static int n = 0; static void main() throws Exception { Object o = new Object(); Thread a = new Thread(() -> { for (int i = 0; i < 500; i++) { synchronized (o) { n = n + 1; } } }); Thread b = new Thread(() -> { for (int i = 0; i < 500; i++) { synchronized (o) { n = n + 1; } } }); a.start(); b.start(); a.join(); b.join(); System.out.println(n); } }",
+         "class P { static int n = 0; public static void main(String[] x) throws Exception { Object o = new Object(); Thread a = new Thread(() -> { for (int i = 0; i < 500; i++) { synchronized (o) { n = n + 1; } } }); Thread b = new Thread(() -> { for (int i = 0; i < 500; i++) { synchronized (o) { n = n + 1; } } }); a.start(); b.start(); a.join(); b.join(); System.out.println(n); } }",
+         "1000"),
+        ("static-synchronized-method-mutex",
+         "class P { static int n = 0; static synchronized void inc() { n = n + 1; } static void main() throws Exception { Thread a = new Thread(() -> { for (int i = 0; i < 500; i++) inc(); }); Thread b = new Thread(() -> { for (int i = 0; i < 500; i++) inc(); }); a.start(); b.start(); a.join(); b.join(); System.out.println(n); } }",
+         "class P { static int n = 0; static synchronized void inc() { n = n + 1; } public static void main(String[] x) throws Exception { Thread a = new Thread(() -> { for (int i = 0; i < 500; i++) inc(); }); Thread b = new Thread(() -> { for (int i = 0; i < 500; i++) inc(); }); a.start(); b.start(); a.join(); b.join(); System.out.println(n); } }",
+         "1000"),
+        ("instance-synchronized-method-mutex",
+         "class C { int v = 0; synchronized void inc() { v = v + 1; } int get() { return v; } } class P { static void main() throws Exception { C c = new C(); Thread a = new Thread(() -> { for (int i = 0; i < 500; i++) c.inc(); }); Thread b = new Thread(() -> { for (int i = 0; i < 500; i++) c.inc(); }); a.start(); b.start(); a.join(); b.join(); System.out.println(c.get()); } }",
+         "class C { int v = 0; synchronized void inc() { v = v + 1; } int get() { return v; } } class P { public static void main(String[] x) throws Exception { C c = new C(); Thread a = new Thread(() -> { for (int i = 0; i < 500; i++) c.inc(); }); Thread b = new Thread(() -> { for (int i = 0; i < 500; i++) c.inc(); }); a.start(); b.start(); a.join(); b.join(); System.out.println(c.get()); } }",
+         "1000"),
+        ("executor-submit-shared-atomic",
+         "import java.util.concurrent.*; import java.util.concurrent.atomic.*; class P { static AtomicInteger n = new AtomicInteger(0); static void main() throws Exception { ExecutorService ex = Executors.newFixedThreadPool(2); Future<?> a = ex.submit(() -> { for (int i = 0; i < 500; i++) n.incrementAndGet(); }); Future<?> b = ex.submit(() -> { for (int i = 0; i < 500; i++) n.incrementAndGet(); }); a.get(); b.get(); ex.shutdown(); System.out.println(n.get()); } }",
+         "import java.util.concurrent.*; import java.util.concurrent.atomic.*; class P { public static void main(String[] x) throws Exception { AtomicInteger n = new AtomicInteger(0); ExecutorService ex = Executors.newFixedThreadPool(2); Future<?> a = ex.submit(() -> { for (int i = 0; i < 500; i++) n.incrementAndGet(); }); Future<?> b = ex.submit(() -> { for (int i = 0; i < 500; i++) n.incrementAndGet(); }); a.get(); b.get(); ex.shutdown(); System.out.println(n.get()); } }",
+         "1000"),
+        ("executor-future-blocks",
+         "import java.util.concurrent.*; class P { static void main() throws Exception { ExecutorService ex = Executors.newFixedThreadPool(2); Future<Integer> f = ex.submit(() -> { Thread.sleep(100); return 7; }); System.out.println(\"waiting\"); System.out.println(f.get()); ex.shutdown(); } }",
+         "import java.util.concurrent.*; class P { public static void main(String[] x) throws Exception { ExecutorService ex = Executors.newFixedThreadPool(2); Future<Integer> f = ex.submit(() -> { try { Thread.sleep(100); } catch (InterruptedException e) {} return 7; }); System.out.println(\"waiting\"); System.out.println(f.get()); ex.shutdown(); } }",
+         "waiting\n7"),
+        ("countdown-latch-await",
+         "import java.util.concurrent.*; class P { static void main() throws Exception { CountDownLatch l = new CountDownLatch(2); Thread a = new Thread(() -> { System.out.println(\"a\"); l.countDown(); }); Thread b = new Thread(() -> { System.out.println(\"b\"); l.countDown(); }); a.start(); b.start(); l.await(); System.out.println(\"done\"); } }",
+         "import java.util.concurrent.*; class P { public static void main(String[] x) throws Exception { CountDownLatch l = new CountDownLatch(2); Thread a = new Thread(() -> { System.out.println(\"a\"); l.countDown(); }); Thread b = new Thread(() -> { System.out.println(\"b\"); l.countDown(); }); a.start(); b.start(); l.await(); System.out.println(\"done\"); } }",
+         "a\nb\ndone"),
+        ("reentrant-lock-mutex",
+         "import java.util.concurrent.locks.*; class P { static int n = 0; static void main() throws Exception { ReentrantLock l = new ReentrantLock(); Thread a = new Thread(() -> { for (int i = 0; i < 500; i++) { l.lock(); n = n + 1; l.unlock(); } }); Thread b = new Thread(() -> { for (int i = 0; i < 500; i++) { l.lock(); n = n + 1; l.unlock(); } }); a.start(); b.start(); a.join(); b.join(); System.out.println(n); } }",
+         "import java.util.concurrent.locks.*; class P { static int n = 0; public static void main(String[] x) throws Exception { ReentrantLock l = new ReentrantLock(); Thread a = new Thread(() -> { for (int i = 0; i < 500; i++) { l.lock(); n = n + 1; l.unlock(); } }); Thread b = new Thread(() -> { for (int i = 0; i < 500; i++) { l.lock(); n = n + 1; l.unlock(); } }); a.start(); b.start(); a.join(); b.join(); System.out.println(n); } }",
+         "1000"),
+        ("thread-is-alive",
+         "class P { static void main() throws Exception { Thread t = new Thread(() -> { Thread.sleep(80); }); t.start(); System.out.println(t.isAlive()); t.join(); System.out.println(t.isAlive()); } }",
+         "class P { public static void main(String[] x) throws Exception { Thread t = new Thread(() -> { try { Thread.sleep(80); } catch (InterruptedException e) {} }); t.start(); System.out.println(t.isAlive()); t.join(); System.out.println(t.isAlive()); } }",
+         "true\nfalse"),
+        ("thread-shared-atomic-reference-bool",
+         "import java.util.concurrent.atomic.*; class P { static AtomicReference<String> r = new AtomicReference<>(\"a\"); static AtomicBoolean b = new AtomicBoolean(false); static void main() throws Exception { Thread t = new Thread(() -> { r.set(\"b\"); b.set(true); }); t.start(); t.join(); System.out.println(r.get()); System.out.println(b.get()); } }",
+         "import java.util.concurrent.atomic.*; class P { static AtomicReference<String> r = new AtomicReference<>(\"a\"); static AtomicBoolean b = new AtomicBoolean(false); public static void main(String[] x) throws Exception { Thread t = new Thread(() -> { r.set(\"b\"); b.set(true); }); t.start(); t.join(); System.out.println(r.get()); System.out.println(b.get()); } }",
+         "b\ntrue"),
+    ];
+    for (tag, ours, real, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let interp_lines: Vec<String> = interp.iter().flat_map(|l| l.lines().map(|x| x.to_string())).collect();
+        let exp_lines: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+        assert_eq!(interp_lines, exp_lines, "jamo {tag}: interpreter\nsrc: {ours}");
+        let dir = tmpdir("jamo_par");
+        let jf = format!("{dir}/P.java");
+        std::fs::write(&jf, real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(interp_lines, theirs, "jamo {tag}: interpreter != javac+java\nours: {ours}\nreal: {real}");
+        let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm)
+            .unwrap_or_else(|e| panic!("jamo {tag}: jvm compile: {e}"));
+        let jdir = format!("{dir}/j");
+        std::fs::create_dir_all(&jdir).unwrap();
+        std::fs::write(format!("{jdir}/EasyProgram.j"), &asm).unwrap();
+        let jc = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&jdir).output().unwrap();
+        assert!(jc.status.success(), "jamo {tag}: jasmin failed: {}", String::from_utf8_lossy(&jc.stderr));
+        let jo = std::process::Command::new("java").arg("-cp").arg(&jdir).arg("EasyProgram").output().unwrap();
+        assert!(jo.status.success(), "jamo {tag}: java EasyProgram failed: {}", String::from_utf8_lossy(&jo.stderr));
+        let jvm_out = norm(&String::from_utf8_lossy(&jo.stdout));
+        assert_eq!(jvm_out, theirs, "jamo {tag}: JVM output != javac+java\nours: {ours}");
+    }
+    // Real concurrency proof: two workers each sleep 120ms, main sleeps 30ms then prints; the
+    // workers must print after main and the whole run must take far less than the sequential
+    // 120+120+30 = 270ms.
+    let src = "class P { static void main() throws Exception { Thread a = new Thread(() -> { Thread.sleep(120); System.out.println(\"a\"); }); Thread b = new Thread(() -> { Thread.sleep(120); System.out.println(\"b\"); }); a.start(); b.start(); Thread.sleep(30); System.out.println(\"main\"); a.join(); b.join(); } }";
+    let p = l.lower_ssa(src).expect("jamo parallel: lower");
+    let t0 = std::time::Instant::now();
+    let out = easy_lang_frontends::ssa::Interp::run_program(&p).expect("jamo parallel: interp");
+    let ms = t0.elapsed().as_millis();
+    assert_eq!(out.first().map(|s| s.as_str()), Some("main"), "main must print before the sleeping workers: {out:?}");
+    assert_eq!(out.len(), 3, "all three threads must print: {out:?}");
+    assert!(ms < 260, "threads must run concurrently (elapsed {ms}ms; sequential would be >= 270ms)");
+}

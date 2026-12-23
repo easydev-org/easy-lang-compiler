@@ -163,11 +163,11 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
         cc.push(JOp::DupRef);
         cc.push(JOp::InvokeSpecial(String::from("java/lang/Object"), String::from("<init>"), String::from("()V")));
         cc.push(JOp::PutStatic(String::from(CLASS), String::from("syncLock"), String::from("Ljava/lang/Object;")));
-        static_fields.push((String::from("locktab"), String::from("Ljava/util/HashMap;")));
-        cc.push(JOp::New(String::from("java/util/HashMap")));
+        static_fields.push((String::from("locktab"), String::from("Ljava/util/concurrent/ConcurrentHashMap;")));
+        cc.push(JOp::New(String::from("java/util/concurrent/ConcurrentHashMap")));
         cc.push(JOp::DupRef);
-        cc.push(JOp::InvokeSpecial(String::from("java/util/HashMap"), String::from("<init>"), String::from("()V")));
-        cc.push(JOp::PutStatic(String::from(CLASS), String::from("locktab"), String::from("Ljava/util/HashMap;")));
+        cc.push(JOp::InvokeSpecial(String::from("java/util/concurrent/ConcurrentHashMap"), String::from("<init>"), String::from("()V")));
+        cc.push(JOp::PutStatic(String::from(CLASS), String::from("locktab"), String::from("Ljava/util/concurrent/ConcurrentHashMap;")));
         static_fields.push((String::from("objtab"), String::from("[Ljava/lang/Object;")));
         static_fields.push((String::from("objtabN"), String::from("J")));
         cc.push(JOp::Const(65536)); cc.push(JOp::L2I);
@@ -948,27 +948,29 @@ fn jvm_ext_helpers() -> Vec<JvmMethod> {
         v.push(JvmMethod { name: String::from("__box_word"), desc: String::from("(J)Ljava/lang/Object;"), is_static: true, max_locals: 4, max_stack: 8, code });
     }
     // __lock_for(J)Ljava/lang/Object; : canonical monitor object for an internal handle.
-    // Declared `synchronized` so concurrent threads agree on the same lock object.
+    // Uses ConcurrentHashMap.putIfAbsent so concurrent threads always agree on one lock object
+    // (a plain get/put race would hand two threads different monitors).
     {
         use JOp::*;
         let code = alloc::vec![
-            GetStatic(String::from(CLASS), String::from("locktab"), String::from("Ljava/util/HashMap;")),
+            GetStatic(String::from(CLASS), String::from("locktab"), String::from("Ljava/util/concurrent/ConcurrentHashMap;")),
             AStore(2),
             // key = Long.valueOf(h)
             Load(0), InvokeStatic(String::from("java/lang/Long"), String::from("valueOf"), String::from("(J)Ljava/lang/Long;")),
             AStore(3),
-            // existing = locktab.get(key)
-            ALoad(2), ALoad(3), InvokeVirtual(String::from("java/util/HashMap"), String::from("get"), String::from("(Ljava/lang/Object;)Ljava/lang/Object;")),
-            AStore(4),
-            ALoad(4), IfNonNull(String::from("lf_have")),
-            // lock = new Object(); locktab.put(key, lock)
+            // fresh = new Object()
             New(String::from("java/lang/Object")), DupRef,
             InvokeSpecial(String::from("java/lang/Object"), String::from("<init>"), String::from("()V")),
             AStore(4),
+            // prev = locktab.putIfAbsent(key, fresh)
             ALoad(2), ALoad(3), ALoad(4),
-            InvokeVirtual(String::from("java/util/HashMap"), String::from("put"), String::from("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;")),
-            PopInt,
-            Label(String::from("lf_have")),
+            InvokeVirtual(String::from("java/util/concurrent/ConcurrentHashMap"), String::from("putIfAbsent"), String::from("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;")),
+            AStore(5),
+            // return prev != null ? prev : fresh
+            ALoad(5), IfNull(String::from("lf_fresh")),
+            ALoad(5),
+            AReturn,
+            Label(String::from("lf_fresh")),
             ALoad(4),
             AReturn,
         ];
@@ -1989,37 +1991,13 @@ fn lower_jvm_ext(
         return Ok(());
     }
     if form == "monitor-enter-class" || form == "monitor-exit-class" {
-        // static synchronized methods: monitor on the per-program syncLock object, with a
-        // re-entrancy depth counter so rewritten returns / nested synchronized blocks stay balanced.
+        // static synchronized methods / `synchronized (P.class)`: monitor on the per-program
+        // `syncLock` object. Java monitors are reentrant per thread, so plain monitorenter/exit
+        // (the frontend emits balanced pairs, including before rewritten returns) is both
+        // reentrant and safe across real threads.
         use JOp::*;
-        let enter = form == "monitor-enter-class";
-        let have = fresh(); let done = fresh();
-        if enter {
-            // if (syncDepth == 0) { syncLock.monitorenter(); } syncDepth++
-            code.push(JOp::GetStatic(String::from(CLASS), String::from("syncDepth"), String::from("J")));
-            code.push(JOp::Const(0)); code.push(JOp::LCmp);
-            code.push(JOp::IfNe(have.clone()));
-            code.push(JOp::GetStatic(String::from(CLASS), String::from("syncLock"), String::from("Ljava/lang/Object;")));
-            code.push(JOp::MonitorEnter);
-            code.push(JOp::Label(have.clone()));
-            code.push(JOp::GetStatic(String::from(CLASS), String::from("syncDepth"), String::from("J")));
-            code.push(JOp::Const(1)); code.push(JOp::LAdd);
-            code.push(JOp::PutStatic(String::from(CLASS), String::from("syncDepth"), String::from("J")));
-        } else {
-            // if (syncDepth > 0) { syncDepth--; if (syncDepth == 0) { syncLock.monitorexit(); } }
-            code.push(JOp::GetStatic(String::from(CLASS), String::from("syncDepth"), String::from("J")));
-            code.push(JOp::Const(0)); code.push(JOp::LCmp);
-            code.push(JOp::IfLe(done.clone()));
-            code.push(JOp::GetStatic(String::from(CLASS), String::from("syncDepth"), String::from("J")));
-            code.push(JOp::Const(1)); code.push(JOp::LSub);
-            code.push(JOp::PutStatic(String::from(CLASS), String::from("syncDepth"), String::from("J")));
-            code.push(JOp::GetStatic(String::from(CLASS), String::from("syncDepth"), String::from("J")));
-            code.push(JOp::Const(0)); code.push(JOp::LCmp);
-            code.push(JOp::IfNe(done.clone()));
-            code.push(JOp::GetStatic(String::from(CLASS), String::from("syncLock"), String::from("Ljava/lang/Object;")));
-            code.push(JOp::MonitorExit);
-        }
-        code.push(JOp::Label(done));
+        code.push(JOp::GetStatic(String::from(CLASS), String::from("syncLock"), String::from("Ljava/lang/Object;")));
+        code.push(if form == "monitor-enter-class" { JOp::MonitorEnter } else { JOp::MonitorExit });
         if let Some(d) = dst { let dt = rty[*d as usize]; store_default(code, dt, sl(*d)); }
         return Ok(());
     }

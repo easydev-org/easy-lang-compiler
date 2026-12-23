@@ -284,6 +284,11 @@ fn join_strings_in(it: &Interp, v: &SVal) -> String {
     }
 }
 
+/// Unwrap a hosted atomic's stored value without an `Interp` (for use inside arena closures).
+fn self_host_value_static(v: &SVal) -> SVal {
+    match v { SVal::Int(_) | SVal::Bool(_) | SVal::Float(_) | SVal::Str(_) | SVal::Unit => v.clone(), _ => SVal::Int(0) }
+}
+
 /// Maximum instructions executed (deterministic termination).
 pub struct Interp {
     pub output: Vec<String>,
@@ -320,7 +325,7 @@ pub struct Interp {
     /// function returns normally with the flag set, and every caller checks it after a call.
     pending_exc: Option<(SVal, String)>,
     /// Hosted objects created/used by `ext/jvm/...` external calls (see [`HostObj`]).
-    host_objs: alloc::vec::Vec<HostObj>,
+    host_objs: crate::arena::SharedVec<HostObj>,
     /// Task index of the currently running process (for `ProcSelf` / `ProcSend` targeting); None
     /// outside a process scheduler run.
     cur_proc: Option<usize>,
@@ -363,6 +368,8 @@ pub struct Interp {
     worker_prog: Option<alloc::sync::Arc<Program>>,
     /// Kotlin threads created with `start = false`: body stored until `start()`/`join()`.
     pending_threads: core::cell::RefCell<BTreeMap<usize, (u16, Vec<SVal>)>>,
+    /// Return values of finished host-thread workers (indexed by `kt_threads` slot).
+    worker_results: crate::arena::SharedVec<Option<SVal>>,
 }
 
 #[derive(Clone, Debug)]
@@ -480,6 +487,10 @@ pub enum HostObj {
     JdkExecutor,
     /// `java.util.concurrent.Future`: completed value.
     JdkFuture(SVal),
+    /// `java.lang.Thread` backed by a real host OS thread worker slot (index into `kt_threads`).
+    JdkThreadHandle(String, SVal, bool, usize),
+    /// `java.util.concurrent.Future` backed by a real host OS thread worker slot.
+    JdkFutureSlot(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -573,7 +584,7 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), shared_out: None, pending_line: String::new(), budget, cells: crate::arena::SharedVec::new(Vec::new()), objs: crate::arena::SharedVec::new(Vec::new()), obj_live: crate::arena::SharedVec::new(Vec::new()), obj_rc: crate::arena::SharedVec::new(Vec::new()), obj_old: crate::arena::SharedVec::new(Vec::new()), obj_roots: crate::arena::SharedVec::new(Vec::new()), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new(), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new(), kt_threads: crate::arena::SharedVec::new(Vec::new()), thread_name: String::from("main"), worker_prog: None, pending_threads: core::cell::RefCell::new(BTreeMap::new()) }
+        Interp { output: Vec::new(), shared_out: None, pending_line: String::new(), budget, cells: crate::arena::SharedVec::new(Vec::new()), objs: crate::arena::SharedVec::new(Vec::new()), obj_live: crate::arena::SharedVec::new(Vec::new()), obj_rc: crate::arena::SharedVec::new(Vec::new()), obj_old: crate::arena::SharedVec::new(Vec::new()), obj_roots: crate::arena::SharedVec::new(Vec::new()), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: crate::arena::SharedVec::new(Vec::new()), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new(), kt_threads: crate::arena::SharedVec::new(Vec::new()), thread_name: String::from("main"), worker_prog: None, pending_threads: core::cell::RefCell::new(BTreeMap::new()), worker_results: crate::arena::SharedVec::new(Vec::new()) }
     }
 
     /// Public entry used by host worker threads: call function `fi` with `args`.
@@ -592,17 +603,18 @@ impl Interp {
         it.obj_old = parent.obj_old.clone();
         it.obj_roots = parent.obj_roots.clone();
         it.shared_out = parent.shared_out.clone();
+        it.host_objs = parent.host_objs.clone();
         it.kt_threads = parent.kt_threads.clone();
         it.thread_name = name;
         it.worker_prog = Some(prog);
+        it.worker_results = parent.worker_results.clone();
         it
     }
     /// Recursively replace cell references with their backing values (so prints/builtins see
     /// real nested lists/dicts rather than `Cell` handles).
     /// Hosted-object helpers for `ext/jvm/...` external calls in the reference interpreter.
     fn host_new(&mut self, o: HostObj) -> SVal {
-        self.host_objs.push(o);
-        let idx = (self.host_objs.len() - 1) as i64;
+        let idx = self.host_objs.push(o) as i64;
         SVal::Int(HOST_OBJ_TAG | idx)
     }
     fn host_idx(h: &SVal) -> Option<usize> {
@@ -615,33 +627,33 @@ impl Interp {
             Some(HostObj::StrBuilder(s)) => Some(s.clone()),
             Some(HostObj::HashSet(items)) => { let parts: Vec<String> = items.iter().map(|x| self.val_to_string(x)).collect(); Some(alloc::format!("[{}]", parts.join(", "))) }
             Some(HostObj::Deque(dq)) => { let parts: Vec<String> = dq.iter().map(|x| self.val_to_string(x)).collect(); Some(alloc::format!("[{}]", parts.join(", "))) }
-            Some(HostObj::Optional(opt)) => Some(match opt { Some(x) => alloc::format!("Optional[{}]", self.val_to_string(x)), None => String::from("Optional.empty") }),
-            Some(HostObj::Time(t)) => Some(self.time_string(t)),
+            Some(HostObj::Optional(opt)) => Some(match opt { Some(x) => alloc::format!("Optional[{}]", self.val_to_string(&x)), None => String::from("Optional.empty") }),
+            Some(HostObj::Time(t)) => Some(self.time_string(&t)),
             Some(HostObj::JdkList(xs)) => { let parts: Vec<String> = xs.iter().map(|x| self.val_to_string(x)).collect(); Some(alloc::format!("[{}]", parts.join(", "))) }
             Some(HostObj::JdkStream(xs)) => { let parts: Vec<String> = xs.iter().map(|x| self.val_to_string(x)).collect(); Some(alloc::format!("[{}]", parts.join(", "))) }
-            Some(HostObj::JdkOptional(opt)) => Some(match opt { Some(x) => alloc::format!("Optional[{}]", self.val_to_string(x)), None => String::from("Optional.empty") }),
-            Some(HostObj::JdkOptionalInt(opt)) => Some(match opt { Some(x) => alloc::format!("OptionalInt[{}]", self.val_to_string(x)), None => String::from("OptionalInt.empty") }),
+            Some(HostObj::JdkOptional(opt)) => Some(match opt { Some(x) => alloc::format!("Optional[{}]", self.val_to_string(&x)), None => String::from("Optional.empty") }),
+            Some(HostObj::JdkOptionalInt(opt)) => Some(match opt { Some(x) => alloc::format!("OptionalInt[{}]", self.val_to_string(&x)), None => String::from("OptionalInt.empty") }),
             Some(HostObj::JdkCollector(k, sep)) => Some(alloc::format!("Collector[{}{}]", k, sep)),
             Some(HostObj::JdkCollectorFn(k, _, _)) => Some(alloc::format!("Collector[{}]", k)),
             Some(HostObj::JdkAtomic(kind, v)) => Some(match kind.as_str() {
                 "bool" => match v { SVal::Bool(true) | SVal::Int(1) => String::from("true"), _ => String::from("false") },
-                _ => self.val_to_string(&self.host_value(v)),
+                _ => self.val_to_string(&self.host_value(&v)),
             }),
             Some(HostObj::JdkMap(kv)) => {
                 let parts: Vec<String> = kv.iter().map(|(k, v)| alloc::format!("{}={}", self.val_to_string(&self.host_value(k)), self.val_to_string(&self.host_value(v)))).collect();
                 Some(alloc::format!("{{{}}}", parts.join(", ")))
             }
-            Some(HostObj::JdkThreadLocal(Some(v), _)) => Some(self.val_to_string(&self.host_value(v))),
+            Some(HostObj::JdkThreadLocal(Some(v), _)) => Some(self.val_to_string(&self.host_value(&v))),
             Some(HostObj::JdkTimeUnit(n)) => Some(n.clone()),
             Some(HostObj::JdkUri(u)) => Some(u.clone()),
             Some(HostObj::JdkUrl(u)) => Some(u.clone()),
-            Some(HostObj::JdkSqlDate(ms)) => Some(crate::jnetlib::format_date_millis(*ms)),
-            Some(HostObj::JdkSqlTime(ms)) => Some(crate::jnetlib::format_time_millis(*ms)),
-            Some(HostObj::JdkSqlTimestamp(ms, ns)) => Some(crate::jnetlib::format_timestamp(*ms, *ns)),
+            Some(HostObj::JdkSqlDate(ms)) => Some(crate::jnetlib::format_date_millis(ms)),
+            Some(HostObj::JdkSqlTime(ms)) => Some(crate::jnetlib::format_time_millis(ms)),
+            Some(HostObj::JdkSqlTimestamp(ms, ns)) => Some(crate::jnetlib::format_timestamp(ms, ns)),
             Some(HostObj::JdkInetAddr(h, p)) => Some(alloc::format!("{}:{}", h, p)),
             Some(HostObj::JdkByteStr(bytes, off, len)) => {
-                let s0 = (*off).max(0) as usize;
-                let l0 = (*len).max(0) as usize;
+                let s0 = (off).max(0) as usize;
+                let l0 = (len).max(0) as usize;
                 let end = (s0 + l0).min(bytes.len());
                 Some(String::from_utf8_lossy(&bytes[s0.min(bytes.len())..end]).into_owned())
             }
@@ -696,7 +708,8 @@ impl Interp {
             if matches!(f, "unbox" | "unbox-double" | "box-str" | "box-int" | "unbox-str" | "list-from-obj" | "map-from-obj" | "box" | "null-obj" | "list-to-str" | "map-to-str" | "char-str" | "stream-list" | "stream-adapter" | "obj-to-str" | "stream-intof" | "stream-range"
                 | "list-new" | "int-array-of" | "field-get" | "field-set" | "map-put" | "map-compute"
                 | "list-get" | "list-set" | "list-remove-obj" | "list-remove-idx" | "list-add-idx" | "map-from-obj"
-                | "str-bytes" | "str-from-bytes" | "new-bytes" | "bytes-len" | "byte-get" | "byte-set" | "box-double" | "unbox-double") {
+                | "str-bytes" | "str-from-bytes" | "new-bytes" | "bytes-len" | "byte-get" | "byte-set" | "box-double" | "unbox-double"
+                | "monitor-enter" | "monitor-exit" | "monitor-enter-class" | "monitor-exit-class") {
                 return (f.to_string(), String::new(), rest.to_string());
             }
         }
@@ -736,7 +749,7 @@ impl Interp {
     /// they print and behave like ordinary lists/dicts.
     fn to_plain_value(&mut self, v: &SVal) -> SVal {
         if let Some(idx) = Self::host_idx(v) {
-            match self.host_objs.get(idx).cloned() {
+            match self.host_objs.get(idx) {
                 Some(HostObj::JdkList(xs)) | Some(HostObj::JdkStream(xs)) => {
                     let mut out = Vec::new();
                     for x in xs { out.push(self.to_plain_value(&x)); }
@@ -758,11 +771,11 @@ impl Interp {
     fn host_value(&self, v: &SVal) -> SVal {
         if let Some(idx) = Self::host_idx(v) {
             match self.host_objs.get(idx) {
-                Some(HostObj::IntBox(x)) => return SVal::Int(*x),
+                Some(HostObj::IntBox(x)) => return SVal::Int(x),
                 Some(HostObj::StrBuilder(s)) => return SVal::Str(s.clone()),
-                Some(HostObj::JdkAtomic(_, x)) => return self.host_value(x),
-                Some(HostObj::JdkThreadLocal(Some(x), _)) => return self.host_value(x),
-                Some(HostObj::DoubleBox(f)) => return SVal::Float(*f),
+                Some(HostObj::JdkAtomic(_, x)) => return self.host_value(&x),
+                Some(HostObj::JdkThreadLocal(Some(x), _)) => return self.host_value(&x),
+                Some(HostObj::DoubleBox(f)) => return SVal::Float(f),
                 _ => {}
             }
         }
@@ -1184,15 +1197,15 @@ impl Interp {
                 _ => SVal::Str(alloc::format!("[{}]", xs.join(", "))),
             },
         };
-        self.host_objs[idx] = HostObj::Time(t);
+        self.host_objs.set(idx, HostObj::Time(t));
         Ok(out)
     }
 
     fn bytes_of_host(&self, v: &SVal) -> Vec<u8> {
         if let Some(fi) = Self::host_idx(v) {
             if let Some(HostObj::JdkByteStr(bs, bo, bl)) = self.host_objs.get(fi) {
-                let s0 = *bo as usize;
-                let l0 = if *bl > 0 { *bl as usize } else { bs.len().saturating_sub(s0) };
+                let s0 = bo as usize;
+                let l0 = if bl > 0 { bl as usize } else { bs.len().saturating_sub(s0) };
                 return bs[s0.min(bs.len())..(s0 + l0).min(bs.len())].to_vec();
             }
         }
@@ -1202,8 +1215,8 @@ impl Interp {
     fn host_bytes_arg(&self, v: &SVal) -> Vec<u8> {
         if let Some(idx) = Self::host_idx(v) {
             if let Some(HostObj::JdkByteStr(bytes, off, len)) = self.host_objs.get(idx) {
-                let s0 = (*off).max(0) as usize;
-                let l0 = if *len > 0 { *len as usize } else { bytes.len().saturating_sub(s0) };
+                let s0 = (off).max(0) as usize;
+                let l0 = if len > 0 { len as usize } else { bytes.len().saturating_sub(s0) };
                 let end = (s0 + l0).min(bytes.len());
                 return bytes[s0.min(bytes.len())..end].to_vec();
             }
@@ -1217,7 +1230,7 @@ impl Interp {
 
     /// Perform a live `HttpURLConnection` request over a real TCP socket.
     fn http_conn_fetch(&mut self, idx: usize) -> Result<(), SsaError> {
-        let h = match self.host_objs.get(idx).cloned() { Some(HostObj::JdkHttpConn(h)) => h, _ => return Ok(()) };
+        let h = match self.host_objs.get(idx) { Some(HostObj::JdkHttpConn(h)) => h, _ => return Ok(()) };
         if h.fetched { return Ok(()); }
         let u = crate::jnetlib::parse_uri(&h.url);
         let host = if u.host.is_empty() { String::from("127.0.0.1") } else { u.host.clone() };
@@ -1248,9 +1261,9 @@ impl Interp {
             }
             crate::httplib::close(&mut stream);
         }
-        if let Some(HostObj::JdkHttpConn(slot)) = self.host_objs.get_mut(idx) {
+        self.host_objs.update(idx, |o| if let HostObj::JdkHttpConn(slot) = o {
             slot.fetched = true; slot.code = code; slot.resp_body = resp_body; slot.resp_headers = resp_headers;
-        }
+        });
         Ok(())
     }
     fn coerce_atomic(kind: &str, v: SVal) -> SVal {
@@ -1275,6 +1288,25 @@ impl Interp {
         let r = self.deep_resolve(v);
         match r { SVal::List(xs) => xs, SVal::Tuple(xs) => xs, other => alloc::vec![other] }
     }
+
+    /// Spawn a real host OS thread (jamo `Thread.start()` / `ExecutorService.submit`) that runs
+    /// the closure `(fi, caps)` on a worker interpreter sharing the identity heaps and hosted
+    /// object table. Returns a slot index into `kt_threads` (used as a `JdkThread` / `JdkFuture`
+    /// state) — the caller joins or polls it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn spawn_jvm_thread(&mut self, prog: &Program, clo: &SVal, name: String) -> Option<usize> {
+        let (fi, caps) = match clo {
+            SVal::Clo(fi, caps) => (*fi, caps.clone()),
+            SVal::Thunk(fi, caps) => (*fi, caps.clone()),
+            _ => return None,
+        };
+        if self.worker_prog.is_none() { self.worker_prog = Some(alloc::sync::Arc::new(prog.clone())); }
+        let pr = self.worker_prog.clone().unwrap();
+        let idx = crate::kt_threads::spawn(self, pr, fi, caps, name, true);
+        Some(idx)
+    }
+    #[cfg(target_arch = "wasm32")]
+    fn spawn_jvm_thread(&mut self, _prog: &Program, _clo: &SVal, _name: String) -> Option<usize> { None }
 
     fn jvm_call_closure(&mut self, prog: &Program, clo: &SVal, args: &[SVal]) -> Result<SVal, SsaError> {
         let (fi, mut full) = match clo {
@@ -1353,14 +1385,14 @@ impl Interp {
             }
             ("obj-method" | "iface-method", "Connection", "createStatement") => {
                 let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Err(SsaError::Msg(String::from("SQLException: bad connection"))); };
-                let cidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlConn(c)) => *c, _ => return Err(SsaError::Msg(String::from("SQLException: bad connection"))) };
+                let cidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlConn(c)) => c, _ => return Err(SsaError::Msg(String::from("SQLException: bad connection"))) };
                 self.sql_stmts.push(SqlStmtState { conn: cidx, prepared_sql: None, params: Vec::new(), closed: false, last_changes: -1 });
                 let sidx = self.sql_stmts.len() - 1;
                 Ok(self.host_new(HostObj::JdkSqlStmt(sidx)))
             }
             ("obj-method" | "iface-method", "Connection", "prepareStatement") => {
                 let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Err(SsaError::Msg(String::from("SQLException: bad connection"))); };
-                let cidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlConn(c)) => *c, _ => return Err(SsaError::Msg(String::from("SQLException: bad connection"))) };
+                let cidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlConn(c)) => c, _ => return Err(SsaError::Msg(String::from("SQLException: bad connection"))) };
                 let sql = arg_str(self, 1);
                 self.sql_stmts.push(SqlStmtState { conn: cidx, prepared_sql: Some(sql), params: Vec::new(), closed: false, last_changes: -1 });
                 let sidx = self.sql_stmts.len() - 1;
@@ -1369,13 +1401,13 @@ impl Interp {
             ("obj-method" | "iface-method", "Connection", "close") => {
                 if let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) {
                     if let Some(HostObj::JdkSqlConn(c)) = self.host_objs.get(idx) {
-                        if let Some(slot) = self.sql_conns.get_mut(*c) { if let Some(db) = slot { db.close(); } *slot = None; }
+                        if let Some(slot) = self.sql_conns.get_mut(c) { if let Some(db) = slot { db.close(); } *slot = None; }
                     }
                 }
                 Ok(SVal::Unit)
             }
             ("obj-method" | "iface-method", "Connection", "isClosed") => {
-                let closed = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlConn(c)) => Some(*c), _ => None }) {
+                let closed = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlConn(c)) => Some(c), _ => None }) {
                     Some(c) => !matches!(self.sql_conns.get(c), Some(Some(_))),
                     None => true,
                 };
@@ -1387,13 +1419,13 @@ impl Interp {
             ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "close") => {
                 if let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) {
                     if let Some(HostObj::JdkSqlStmt(s)) = self.host_objs.get(idx) {
-                        if let Some(st) = self.sql_stmts.get_mut(*s) { st.closed = true; }
+                        if let Some(st) = self.sql_stmts.get_mut(s) { st.closed = true; }
                     }
                 }
                 Ok(SVal::Unit)
             }
             ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "isClosed") => {
-                let closed = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlStmt(s)) => Some(*s), _ => None }) {
+                let closed = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlStmt(s)) => Some(s), _ => None }) {
                     Some(s) => self.sql_stmts.get(s).map(|x| x.closed).unwrap_or(true),
                     None => true,
                 };
@@ -1404,7 +1436,7 @@ impl Interp {
                 let p = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(1).max(1) as usize;
                 let v = vals.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0);
                 if let Some(HostObj::JdkSqlStmt(s)) = self.host_objs.get(idx) {
-                    if let Some(st) = self.sql_stmts.get_mut(*s) {
+                    if let Some(st) = self.sql_stmts.get_mut(s) {
                         if st.params.len() < p { st.params.resize(p, crate::sqllib::SqlVal::Null); }
                         st.params[p - 1] = crate::sqllib::SqlVal::Int(v);
                     }
@@ -1416,7 +1448,7 @@ impl Interp {
                 let p = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(1).max(1) as usize;
                 let v = match vals.get(2) { Some(SVal::Float(f)) => *f, Some(v) => v.as_int().map(|i| i as f64).unwrap_or(0.0), None => 0.0 };
                 if let Some(HostObj::JdkSqlStmt(s)) = self.host_objs.get(idx) {
-                    if let Some(st) = self.sql_stmts.get_mut(*s) {
+                    if let Some(st) = self.sql_stmts.get_mut(s) {
                         if st.params.len() < p { st.params.resize(p, crate::sqllib::SqlVal::Null); }
                         st.params[p - 1] = crate::sqllib::SqlVal::Float(v);
                     }
@@ -1428,7 +1460,7 @@ impl Interp {
                 let p = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(1).max(1) as usize;
                 let v = arg_str(self, 2);
                 if let Some(HostObj::JdkSqlStmt(s)) = self.host_objs.get(idx) {
-                    if let Some(st) = self.sql_stmts.get_mut(*s) {
+                    if let Some(st) = self.sql_stmts.get_mut(s) {
                         if st.params.len() < p { st.params.resize(p, crate::sqllib::SqlVal::Null); }
                         st.params[p - 1] = crate::sqllib::SqlVal::Text(v);
                     }
@@ -1440,7 +1472,7 @@ impl Interp {
                 let p = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(1).max(1) as usize;
                 let v = vals.get(2).map(|v| match self.host_value(v) { SVal::Bool(b) => b, SVal::Int(i) => i != 0, _ => false }).unwrap_or(false);
                 if let Some(HostObj::JdkSqlStmt(s)) = self.host_objs.get(idx) {
-                    if let Some(st) = self.sql_stmts.get_mut(*s) {
+                    if let Some(st) = self.sql_stmts.get_mut(s) {
                         if st.params.len() < p { st.params.resize(p, crate::sqllib::SqlVal::Null); }
                         st.params[p - 1] = crate::sqllib::SqlVal::Int(if v { 1 } else { 0 });
                     }
@@ -1451,7 +1483,7 @@ impl Interp {
                 let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Ok(SVal::Unit); };
                 let p = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(1).max(1) as usize;
                 if let Some(HostObj::JdkSqlStmt(s)) = self.host_objs.get(idx) {
-                    if let Some(st) = self.sql_stmts.get_mut(*s) {
+                    if let Some(st) = self.sql_stmts.get_mut(s) {
                         if st.params.len() < p { st.params.resize(p, crate::sqllib::SqlVal::Null); }
                         st.params[p - 1] = crate::sqllib::SqlVal::Null;
                     }
@@ -1463,7 +1495,7 @@ impl Interp {
                 let p = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(1).max(1) as usize;
                 let v = vals.get(2).map(|v| to_sqlval(v)).unwrap_or(crate::sqllib::SqlVal::Null);
                 if let Some(HostObj::JdkSqlStmt(s)) = self.host_objs.get(idx) {
-                    if let Some(st) = self.sql_stmts.get_mut(*s) {
+                    if let Some(st) = self.sql_stmts.get_mut(s) {
                         if st.params.len() < p { st.params.resize(p, crate::sqllib::SqlVal::Null); }
                         st.params[p - 1] = v;
                     }
@@ -1473,14 +1505,14 @@ impl Interp {
             ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "clearParameters") => {
                 if let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) {
                     if let Some(HostObj::JdkSqlStmt(s)) = self.host_objs.get(idx) {
-                        if let Some(st) = self.sql_stmts.get_mut(*s) { st.params.clear(); }
+                        if let Some(st) = self.sql_stmts.get_mut(s) { st.params.clear(); }
                     }
                 }
                 Ok(SVal::Unit)
             }
             ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "executeQuery") => {
                 let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Err(SsaError::Msg(String::from("SQLException: bad statement"))); };
-                let sidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlStmt(s)) => *s, _ => return Err(SsaError::Msg(String::from("SQLException: bad statement"))) };
+                let sidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlStmt(s)) => s, _ => return Err(SsaError::Msg(String::from("SQLException: bad statement"))) };
                 let sql_override = if vals.len() > 1 { Some(arg_str(self, 1)) } else { None };
                 let r = run_stmt(self, sidx, sql_override.as_deref())?;
                 if let Some(st) = self.sql_stmts.get_mut(sidx) { st.last_changes = -1; }
@@ -1490,7 +1522,7 @@ impl Interp {
             }
             ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "executeUpdate") => {
                 let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Err(SsaError::Msg(String::from("SQLException: bad statement"))); };
-                let sidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlStmt(s)) => *s, _ => return Err(SsaError::Msg(String::from("SQLException: bad statement"))) };
+                let sidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlStmt(s)) => s, _ => return Err(SsaError::Msg(String::from("SQLException: bad statement"))) };
                 let sql_override = if vals.len() > 1 { Some(arg_str(self, 1)) } else { None };
                 let r = run_stmt(self, sidx, sql_override.as_deref())?;
                 // xerial sqlite-jdbc closes its internal statement pointer after executeUpdate,
@@ -1500,7 +1532,7 @@ impl Interp {
             }
             ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "execute") => {
                 let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Err(SsaError::Msg(String::from("SQLException: bad statement"))); };
-                let sidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlStmt(s)) => *s, _ => return Err(SsaError::Msg(String::from("SQLException: bad statement"))) };
+                let sidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlStmt(s)) => s, _ => return Err(SsaError::Msg(String::from("SQLException: bad statement"))) };
                 let sql_override = if vals.len() > 1 { Some(arg_str(self, 1)) } else { None };
                 let r = run_stmt(self, sidx, sql_override.as_deref())?;
                 let has_rows = !r.cols.is_empty();
@@ -1512,7 +1544,7 @@ impl Interp {
                 Ok(SVal::Bool(has_rows))
             }
             ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "getUpdateCount") => {
-                let n = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlStmt(s)) => Some(*s), _ => None }) {
+                let n = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlStmt(s)) => Some(s), _ => None }) {
                     Some(s) => self.sql_stmts.get(s).map(|st| st.last_changes).unwrap_or(-1),
                     None => -1,
                 };
@@ -1520,7 +1552,7 @@ impl Interp {
             }
             ("obj-method" | "iface-method", "ResultSet", "next") => {
                 let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Ok(SVal::Bool(false)); };
-                let ridx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlRs(r)) => *r, _ => return Ok(SVal::Bool(false)) };
+                let ridx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlRs(r)) => r, _ => return Ok(SVal::Bool(false)) };
                 if let Some(rs) = self.sql_rs.get_mut(ridx) {
                     if rs.closed { return Ok(SVal::Bool(false)); }
                     rs.cursor += 1;
@@ -1531,13 +1563,13 @@ impl Interp {
             ("obj-method" | "iface-method", "ResultSet", "close") => {
                 if let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) {
                     if let Some(HostObj::JdkSqlRs(r)) = self.host_objs.get(idx) {
-                        if let Some(rs) = self.sql_rs.get_mut(*r) { rs.closed = true; }
+                        if let Some(rs) = self.sql_rs.get_mut(r) { rs.closed = true; }
                     }
                 }
                 Ok(SVal::Unit)
             }
             ("obj-method" | "iface-method", "ResultSet", "isClosed") => {
-                let closed = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlRs(r)) => Some(*r), _ => None }) {
+                let closed = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlRs(r)) => Some(r), _ => None }) {
                     Some(r) => self.sql_rs.get(r).map(|x| x.closed).unwrap_or(true),
                     None => true,
                 };
@@ -1545,7 +1577,7 @@ impl Interp {
             }
             ("obj-method" | "iface-method", "ResultSet", "wasNull") => Ok(SVal::Bool(false)),
             ("obj-method" | "iface-method", "ResultSet", "getRow") => {
-                let row = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlRs(r)) => Some(*r), _ => None }) {
+                let row = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlRs(r)) => Some(r), _ => None }) {
                     Some(r) => self.sql_rs.get(r).map(|x| x.cursor + 1).unwrap_or(0),
                     None => 0,
                 };
@@ -1553,7 +1585,7 @@ impl Interp {
             }
             ("obj-method" | "iface-method", "ResultSet", "findColumn") => {
                 let name = arg_str(self, 1);
-                let col = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlRs(r)) => Some(*r), _ => None }) {
+                let col = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlRs(r)) => Some(r), _ => None }) {
                     Some(r) => self.sql_rs.get(r).and_then(|rs| rs.cols.iter().position(|c| c.eq_ignore_ascii_case(&name)).map(|p| p as i64 + 1)).unwrap_or(0),
                     None => 0,
                 };
@@ -1561,11 +1593,11 @@ impl Interp {
             }
             ("obj-method" | "iface-method", "ResultSet", "getMetaData") => {
                 let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Ok(SVal::Unit); };
-                let ridx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlRs(r)) => *r, _ => return Ok(SVal::Unit) };
+                let ridx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlRs(r)) => r, _ => return Ok(SVal::Unit) };
                 Ok(self.host_new(HostObj::JdkSqlRsMeta(ridx)))
             }
             ("obj-method" | "iface-method", "ResultSetMetaData", "getColumnCount") => {
-                let n = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlRsMeta(r)) => Some(*r), _ => None }) {
+                let n = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlRsMeta(r)) => Some(r), _ => None }) {
                     Some(r) => self.sql_rs.get(r).map(|rs| rs.cols.len()).unwrap_or(0),
                     None => 0,
                 };
@@ -1573,7 +1605,7 @@ impl Interp {
             }
             ("obj-method" | "iface-method", "ResultSetMetaData", "getColumnLabel") | ("obj-method" | "iface-method", "ResultSetMetaData", "getColumnName") => {
                 let c = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(1).max(1) as usize;
-                let name = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlRsMeta(r)) => Some(*r), _ => None }) {
+                let name = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlRsMeta(r)) => Some(r), _ => None }) {
                     Some(r) => self.sql_rs.get(r).and_then(|rs| rs.cols.get(c - 1).cloned()).unwrap_or_default(),
                     None => String::new(),
                 };
@@ -1607,7 +1639,7 @@ impl Interp {
     /// either a 1-based integer index or a column label (matched case-insensitively).
     fn jdbc_rs_get<F: Fn(&crate::sqllib::SqlVal) -> SVal>(&self, vals: &[SVal], conv: &F) -> Result<SVal, SsaError> {
         let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Err(SsaError::Msg(String::from("SQLException: bad result set"))); };
-        let ridx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlRs(r)) => *r, _ => return Err(SsaError::Msg(String::from("SQLException: bad result set"))) };
+        let ridx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlRs(r)) => r, _ => return Err(SsaError::Msg(String::from("SQLException: bad result set"))) };
         let rs = self.sql_rs.get(ridx).ok_or_else(|| SsaError::Msg(String::from("SQLException: bad result set")))?;
         if rs.cursor < 0 || (rs.cursor as usize) >= rs.rows.len() {
             return Err(SsaError::Msg(String::from("SQLException: cursor not on a row")));
@@ -1655,7 +1687,7 @@ impl Interp {
             let v = vals.first().cloned().unwrap_or(SVal::Unit);
             if let Some(idx) = Self::host_idx(&v) {
                 if let Some(HostObj::JdkByteStr(bytes, off, len)) = self.host_objs.get(idx) {
-                    let l = if *len > 0 { *len as usize } else { bytes.len().saturating_sub(*off as usize) };
+                    let l = if len > 0 { len as usize } else { bytes.len().saturating_sub(off as usize) };
                     return Ok(SVal::Int(l as i64));
                 }
             }
@@ -1666,7 +1698,7 @@ impl Interp {
             let i = vals.get(1).and_then(|x| x.as_int().ok()).unwrap_or(0).max(0) as usize;
             if let Some(idx) = Self::host_idx(&v) {
                 if let Some(HostObj::JdkByteStr(bytes, off, _)) = self.host_objs.get(idx) {
-                    return Ok(SVal::Int(*bytes.get(*off as usize + i).unwrap_or(&0) as i64));
+                    return Ok(SVal::Int(*bytes.get(off as usize + i).unwrap_or(&0) as i64));
                 }
             }
             return Ok(SVal::Int(0));
@@ -1676,10 +1708,10 @@ impl Interp {
             let i = vals.get(1).and_then(|x| x.as_int().ok()).unwrap_or(0).max(0) as usize;
             let b = vals.get(2).and_then(|x| x.as_int().ok()).unwrap_or(0) as u8;
             if let Some(idx) = Self::host_idx(&v) {
-                if let Some(HostObj::JdkByteStr(bytes, off, _)) = self.host_objs.get_mut(idx) {
+                self.host_objs.update(idx, |o| if let HostObj::JdkByteStr(bytes, off, _) = o {
                     let pos = *off as usize + i;
                     if pos < bytes.len() { bytes[pos] = b; }
-                }
+                });
             }
             return Ok(SVal::Unit);
         }
@@ -1742,11 +1774,11 @@ impl Interp {
         if form == "field-get" || form == "field-set" {
             let recv = vals.first().cloned().unwrap_or(SVal::Unit);
             if let Some(idx) = Self::host_idx(&recv) {
-                if let Some(HostObj::JdkAtomic(kind, cur)) = self.host_objs.get(idx).cloned() {
+                if let Some(HostObj::JdkAtomic(kind, cur)) = self.host_objs.get(idx) {
                     if form == "field-get" { return Ok(self.host_value(&cur)); }
                     let v = vals.get(1).cloned().unwrap_or(SVal::Unit);
                     let nv = Self::coerce_atomic(&kind, v);
-                    self.host_objs[idx] = HostObj::JdkAtomic(kind, nv);
+                    self.host_objs.set(idx, HostObj::JdkAtomic(kind, nv));
                     return Ok(SVal::Unit);
                 }
             }
@@ -1779,7 +1811,7 @@ impl Interp {
                 let old = d.iter().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal).map(|(_, vv)| vv.clone());
                 if let Some(slot) = d.iter_mut().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal) { slot.1 = v; }
                 else { d.push((k, v)); }
-                self.host_objs[idx] = HostObj::JdkMap(d);
+                self.host_objs.set(idx, HostObj::JdkMap(d));
                 return Ok(old.unwrap_or(SVal::Unit));
             }
             return Ok(SVal::Unit);
@@ -1792,7 +1824,7 @@ impl Interp {
                 let d = match self.host_objs.get(idx) { Some(HostObj::JdkMap(d)) => d.clone(), _ => Vec::new() };
                 let existing = d.iter().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal).map(|(_, v)| v.clone());
                 if let Some(v) = existing {
-                    self.host_objs[idx] = HostObj::JdkMap(d);
+                    self.host_objs.set(idx, HostObj::JdkMap(d));
                     return Ok(self.host_value(&v));
                 }
                 let clo = if let Some(fi) = Self::host_idx(&fnv) {
@@ -1802,7 +1834,7 @@ impl Interp {
                 let nv = self.host_value(&rv);
                 let mut d2 = d;
                 d2.push((k, nv.clone()));
-                self.host_objs[idx] = HostObj::JdkMap(d2);
+                self.host_objs.set(idx, HostObj::JdkMap(d2));
                 return Ok(nv);
             }
             return Ok(SVal::Unit);
@@ -1824,7 +1856,7 @@ impl Interp {
                 }
             }
             if let Some(idx) = Self::host_idx(&recv) {
-                if let Some(HostObj::JdkList(mut items)) = self.host_objs.get(idx).cloned() {
+                if let Some(HostObj::JdkList(mut items)) = self.host_objs.get(idx) {
                     let res = match form.as_str() {
                         "list-get" => { let i = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize; self.host_value(&items.get(i).cloned().unwrap_or(SVal::Unit)) }
                         "list-set" => { let i = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize; let nv = vals.get(2).map(|v| self.host_value(v)).unwrap_or(SVal::Unit); let old = items.get(i).cloned().unwrap_or(SVal::Unit); if i < items.len() { items[i] = nv; } self.host_value(&old) }
@@ -1832,7 +1864,7 @@ impl Interp {
                         "list-remove-idx" => { let i = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize; let old = if i < items.len() { items.remove(i) } else { SVal::Unit }; self.host_value(&old) }
                         _ => { let i = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize; let nv = vals.get(2).map(|v| self.host_value(v)).unwrap_or(SVal::Unit); if i <= items.len() { items.insert(i, nv); } SVal::Unit }
                     };
-                    self.host_objs[idx] = HostObj::JdkList(items);
+                    self.host_objs.set(idx, HostObj::JdkList(items));
                     return Ok(res);
                 }
             }
@@ -1934,7 +1966,7 @@ impl Interp {
             if form == "obj-method" || form == "iface-method" {
                 let recv = vals.first().cloned().unwrap_or(SVal::Unit);
                 if let Some(idx) = Self::host_idx(&recv) {
-                    match self.host_objs.get(idx).cloned() {
+                    match self.host_objs.get(idx) {
                         Some(HostObj::JdkUri(raw)) => {
                             let u = crate::jnetlib::parse_uri(&raw);
                             let res = match m.as_str() {
@@ -2003,7 +2035,7 @@ impl Interp {
                             let res = match m.as_str() {
                                 "getTime" => SVal::Int(ms + (ns as i64) / 1_000_000),
                                 "getNanos" => SVal::Int(ns as i64),
-                                "setNanos" => { let n = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0) as i32; self.host_objs[idx] = HostObj::JdkSqlTimestamp(ms, n); SVal::Unit }
+                                "setNanos" => { let n = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0) as i32; self.host_objs.set(idx, HostObj::JdkSqlTimestamp(ms, n)); SVal::Unit }
                                 _ => SVal::Str(crate::jnetlib::format_timestamp(ms, ns)),
                             };
                             return Ok(res);
@@ -2038,7 +2070,7 @@ impl Interp {
                 ("Collectors", "counting") => return Ok(self.host_new(HostObj::JdkCollector(String::from("counting"), String::new()))),
                 ("Collectors", "summingInt") | ("Collectors", "summingDouble") | ("Collectors", "averagingInt") | ("Collectors", "summarizingInt") | ("Collectors", "groupingBy") | ("Collectors", "partitioningBy") | ("Collectors", "toCollection") => {
                     let f = vals.first().cloned().unwrap_or(SVal::Unit);
-                    let f = match Self::host_idx(&f).and_then(|i| self.host_objs.get(i).cloned()) { Some(HostObj::JdkFn(c)) => c, _ => f };
+                    let f = match Self::host_idx(&f).and_then(|i| self.host_objs.get(i)) { Some(HostObj::JdkFn(c)) => c, _ => f };
                     let g = vals.get(1).cloned().unwrap_or(SVal::Unit);
                     return Ok(self.host_new(HostObj::JdkCollectorFn(m.clone(), f, g)));
                 }
@@ -2094,7 +2126,7 @@ impl Interp {
             }
             if let Some(recv) = vals.first().cloned() {
                 if let Some(idx) = Self::host_idx(&recv) {
-                    if let Some(h) = self.host_objs.get(idx).cloned() {
+                    if let Some(h) = self.host_objs.get(idx) {
                         match h {
                             HostObj::JdkServerSocket(sid) => {
                                 let res = match m.as_str() {
@@ -2184,14 +2216,14 @@ impl Interp {
                             }
                             HostObj::JdkHttpConn(st) => {
                                 let res = match m.as_str() {
-                                    "setRequestMethod" => { let v = vals.get(1).map(|x| self.val_to_string(x)).unwrap_or_default(); self.host_objs[idx] = HostObj::JdkHttpConn(HttpConnState { method: v, ..st }); SVal::Unit }
-                                    "setDoOutput" => { let b = vals.get(1).and_then(|x| x.as_int().ok()).unwrap_or(0) != 0; self.host_objs[idx] = HostObj::JdkHttpConn(HttpConnState { do_output: b, ..st }); SVal::Unit }
+                                    "setRequestMethod" => { let v = vals.get(1).map(|x| self.val_to_string(x)).unwrap_or_default(); self.host_objs.set(idx, HostObj::JdkHttpConn(HttpConnState { method: v, ..st })); SVal::Unit }
+                                    "setDoOutput" => { let b = vals.get(1).and_then(|x| x.as_int().ok()).unwrap_or(0) != 0; self.host_objs.set(idx, HostObj::JdkHttpConn(HttpConnState { do_output: b, ..st })); SVal::Unit }
                                     "setRequestProperty" => {
                                         let k = vals.get(1).map(|x| self.val_to_string(x)).unwrap_or_default();
                                         let v = vals.get(2).map(|x| self.val_to_string(x)).unwrap_or_default();
                                         let mut hs = st.req_headers.clone();
                                         hs.push((k, v));
-                                        self.host_objs[idx] = HostObj::JdkHttpConn(HttpConnState { req_headers: hs, ..st });
+                                        self.host_objs.set(idx, HostObj::JdkHttpConn(HttpConnState { req_headers: hs, ..st }));
                                         SVal::Unit
                                     }
                                     "getOutputStream" => self.host_new(HostObj::JdkHttpOut(idx)),
@@ -2215,9 +2247,9 @@ impl Interp {
                                 let res = match m.as_str() {
                                     "write" => {
                                         let data = match vals.get(1) { Some(v) => self.bytes_of_host(v), None => Vec::new() };
-                                        if let Some(HostObj::JdkHttpConn(slot)) = self.host_objs.get_mut(conn_idx) {
+                                        self.host_objs.update(conn_idx, |o| if let HostObj::JdkHttpConn(slot) = o {
                                             slot.body.extend_from_slice(&data);
-                                        }
+                                        });
                                         SVal::Unit
                                     }
                                     "flush" | "close" => SVal::Unit,
@@ -2234,7 +2266,7 @@ impl Interp {
                                             .unwrap_or_else(|| match &arr {
                                                 SVal::List(xs) => xs.len(),
                                                 other => if let Some(ai) = Self::host_idx(other) {
-                                                    match self.host_objs.get(ai) { Some(HostObj::JdkByteStr(bs, bo, bl)) => if *bl > 0 { *bl as usize } else { bs.len().saturating_sub(*bo as usize) }, _ => 0 }
+                                                    match self.host_objs.get(ai) { Some(HostObj::JdkByteStr(bs, bo, bl)) => if bl > 0 { bl as usize } else { bs.len().saturating_sub(bo as usize) }, _ => 0 }
                                                 } else { 0 },
                                             });
                                         let avail = data.len().saturating_sub(cur);
@@ -2245,11 +2277,11 @@ impl Interp {
                                                 if let SVal::List(l) = slot { for k in 0..take { if off + k < l.len() { l[off + k] = SVal::Int(chunk[k] as i64); } } }
                                             });
                                         } else if let Some(ai) = Self::host_idx(&arr) {
-                                            if let Some(HostObj::JdkByteStr(bytes, boff, _)) = self.host_objs.get_mut(ai) {
+                                            self.host_objs.update(ai, |o| if let HostObj::JdkByteStr(bytes, boff, _) = o {
                                                 for k in 0..take { let pos = *boff as usize + off + k; if pos < bytes.len() { bytes[pos] = chunk[k]; } }
-                                            }
+                                            });
                                         }
-                                        self.host_objs[idx] = HostObj::JdkMemIn(data.clone(), cur + take);
+                                        self.host_objs.set(idx, HostObj::JdkMemIn(data.clone(), cur + take));
                                         SVal::Int(take as i64)
                                     }
                                     "close" => SVal::Unit,
@@ -2280,7 +2312,7 @@ impl Interp {
                                             .unwrap_or_else(|| match &arr {
                                                 SVal::List(xs) => xs.len(),
                                                 other => if let Some(ai) = Self::host_idx(other) {
-                                                    match self.host_objs.get(ai) { Some(HostObj::JdkByteStr(bs, bo, bl)) => if *bl > 0 { *bl as usize } else { bs.len().saturating_sub(*bo as usize) }, _ => 0 }
+                                                    match self.host_objs.get(ai) { Some(HostObj::JdkByteStr(bs, bo, bl)) => if bl > 0 { bl as usize } else { bs.len().saturating_sub(bo as usize) }, _ => 0 }
                                                 } else { 0 },
                                             });
                                         let data = if cid >= 0 && (cid as usize) < self.http_streams.len() {
@@ -2292,9 +2324,9 @@ impl Interp {
                                                 if let SVal::List(l) = slot { for k in 0..take { if off + k < l.len() { l[off + k] = SVal::Int(data[k] as i64); } } }
                                             });
                                         } else if let Some(ai) = Self::host_idx(&arr) {
-                                            if let Some(HostObj::JdkByteStr(bytes, boff, _)) = self.host_objs.get_mut(ai) {
+                                            self.host_objs.update(ai, |o| if let HostObj::JdkByteStr(bytes, boff, _) = o {
                                                 for k in 0..take { let pos = *boff as usize + off + k; if pos < bytes.len() { bytes[pos] = data[k]; } }
-                                            }
+                                            });
                                         }
                                         SVal::Int(take as i64)
                                     }
@@ -2383,7 +2415,7 @@ impl Interp {
                 let items = self.host_list_items(&recv);
                 let call_fn = |this: &mut Self, fnv: &SVal, a: &[SVal]| -> Result<SVal, SsaError> {
                     if let Some(idx) = Self::host_idx(fnv) {
-                        if let Some(HostObj::JdkFn(clo)) = this.host_objs.get(idx).cloned() {
+                        if let Some(HostObj::JdkFn(clo)) = this.host_objs.get(idx) {
                             if let SVal::Clo(fi, _) = &clo {
                                 if *fi == u16::MAX {
                                     let x = a.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
@@ -2453,10 +2485,10 @@ impl Interp {
                     "collect" => {
                         let col = args.first().cloned().unwrap_or(SVal::Unit);
                         if let Some(idx) = Self::host_idx(&col) {
-                            if let Some(HostObj::JdkCollectorFn(kind, f, g)) = self.host_objs.get(idx).cloned() {
+                            if let Some(HostObj::JdkCollectorFn(kind, f, g)) = self.host_objs.get(idx) {
                                 let call = |this: &mut Self, fnv: &SVal, a: &[SVal]| -> Result<SVal, SsaError> {
                                     if let Some(fi) = Self::host_idx(fnv) {
-                                        if let Some(HostObj::JdkFn(c)) = this.host_objs.get(fi).cloned() {
+                                        if let Some(HostObj::JdkFn(c)) = this.host_objs.get(fi) {
                                             return this.jvm_call_closure(prog, &c, a);
                                         }
                                     }
@@ -2488,11 +2520,11 @@ impl Interp {
                                     "groupingBy" => {
                                         let mut map = build_grouping(self, prog, &items, &f)?;
                                         // Downstream collector: counting / toSet / joining / toList.
-                                        let down = if let Some(gi) = Self::host_idx(&g) { self.host_objs.get(gi).cloned() } else { None };
+                                        let down = if let Some(gi) = Self::host_idx(&g) { self.host_objs.get(gi) } else { None };
                                         match down {
                                             Some(HostObj::JdkCollector(k2, sep2)) => {
                                                 for (_, v) in map.iter_mut() {
-                                                    let xs = match Self::host_idx(v).and_then(|i| self.host_objs.get(i).cloned()) { Some(HostObj::JdkList(xs)) => xs, _ => Vec::new() };
+                                                    let xs = match Self::host_idx(v).and_then(|i| self.host_objs.get(i)) { Some(HostObj::JdkList(xs)) => xs, _ => Vec::new() };
                                                     *v = match k2.as_str() {
                                                         "counting" => SVal::Int(xs.len() as i64),
                                                         "joining" => { let parts: Vec<String> = xs.iter().map(|x| self.val_to_string(&self.host_value(x))).collect(); SVal::Str(parts.join(&sep2)) }
@@ -2530,7 +2562,7 @@ impl Interp {
                                     _ => {}
                                 }
                             }
-                            if let Some(HostObj::JdkCollector(kind, sep)) = self.host_objs.get(idx).cloned() {
+                            if let Some(HostObj::JdkCollector(kind, sep)) = self.host_objs.get(idx) {
                                 match kind.as_str() {
                                     "toList" => return Ok(self.host_new(HostObj::JdkList(items))),
                                     "toSet" => {
@@ -2670,7 +2702,7 @@ impl Interp {
             }
             if short_owner == "OptionalInt" || short_owner == "Optional" || short_owner == "OptionalLong" {
                 let recv = vals.first().cloned().unwrap_or(SVal::Unit);
-                match self.host_objs.get(Self::host_idx(&recv).unwrap_or(usize::MAX)).cloned() {
+                match self.host_objs.get(Self::host_idx(&recv).unwrap_or(usize::MAX)) {
                     Some(HostObj::JdkOptional(opt)) => {
                         return Ok(match m.as_str() {
                             "get" | "orElseGet" => opt.clone().unwrap_or(SVal::Unit),
@@ -2698,7 +2730,7 @@ impl Interp {
                 let recv = vals.first().cloned().unwrap_or(SVal::Unit);
                 let args = &vals[1..];
                 if let Some(idx) = Self::host_idx(&recv) {
-                    if let Some(HostObj::JdkList(mut items)) = self.host_objs.get(idx).cloned() {
+                    if let Some(HostObj::JdkList(mut items)) = self.host_objs.get(idx) {
                         let is_set = short_owner == "CopyOnWriteArraySet";
                         let is_q = matches!(short_owner.as_str(), "ConcurrentLinkedQueue" | "LinkedBlockingQueue" | "ArrayBlockingQueue" | "ConcurrentLinkedDeque");
                         let res = match m.as_str() {
@@ -2739,7 +2771,7 @@ impl Interp {
                             "toString" => { let parts: Vec<String> = items.iter().map(|x| self.val_to_string(x)).collect(); SVal::Str(alloc::format!("[{}]", parts.join(", "))) }
                             _ => SVal::Unit,
                         };
-                        self.host_objs[idx] = HostObj::JdkList(items);
+                        self.host_objs.set(idx, HostObj::JdkList(items));
                         return Ok(res);
                     }
                 }
@@ -2757,7 +2789,7 @@ impl Interp {
                         "toString" => { let parts: Vec<String> = items.iter().map(|x| self.val_to_string(&self.host_value(x))).collect(); return Ok(SVal::Str(alloc::format!("[{}]", parts.join(", ")))); }
                         "add" => {
                             if let Some(idx) = Self::host_idx(&recv) {
-                                if let Some(HostObj::JdkList(xs)) = self.host_objs.get_mut(idx) { xs.push(vals.get(1).cloned().unwrap_or(SVal::Unit)); }
+                                self.host_objs.update(idx, |o| if let HostObj::JdkList(xs) = o { xs.push(vals.get(1).cloned().unwrap_or(SVal::Unit)); });
                             }
                             return Ok(SVal::Bool(true));
                         }
@@ -2777,7 +2809,7 @@ impl Interp {
         if form == "unbox-double" {
             let v = vals.first().cloned().unwrap_or(SVal::Int(0));
             if let Some(idx) = Self::host_idx(&v) {
-                if let Some(HostObj::DoubleBox(f)) = self.host_objs.get(idx) { return Ok(SVal::Float(*f)); }
+                if let Some(HostObj::DoubleBox(f)) = self.host_objs.get(idx) { return Ok(SVal::Float(f)); }
             }
             let d = match v { SVal::Float(f) => f, SVal::Int(i) => i as f64, _ => self.val_to_string(&v).parse::<f64>().unwrap_or(0.0) };
             return Ok(SVal::Float(d));
@@ -2797,7 +2829,7 @@ impl Interp {
             let v = vals.first().cloned().unwrap_or(SVal::Int(0));
             if let Some(idx) = Self::host_idx(&v) {
                 match self.host_objs.get(idx) {
-                    Some(HostObj::IntBox(x)) => return Ok(SVal::Int(*x)),
+                    Some(HostObj::IntBox(x)) => return Ok(SVal::Int(x)),
                     Some(HostObj::StrBuilder(s)) => return Ok(SVal::Str(s.clone())),
                     Some(HostObj::JdkOptional(Some(x))) | Some(HostObj::JdkOptionalInt(Some(x))) => return Ok(x.clone()),
                     Some(HostObj::JdkOptional(None)) | Some(HostObj::JdkOptionalInt(None)) => return Ok(SVal::Unit),
@@ -2816,7 +2848,7 @@ impl Interp {
         if form == "map-from-obj" {
             if let Some(v) = vals.first() {
                 if let Some(idx) = Self::host_idx(v) {
-                    if let Some(HostObj::JdkMap(kv)) = self.host_objs.get(idx).cloned() {
+                    if let Some(HostObj::JdkMap(kv)) = self.host_objs.get(idx) {
                         let mut pairs: Vec<(SVal, SVal)> = Vec::new();
                         for (k, v) in kv.iter() {
                             let kk = self.host_value(k);
@@ -2860,6 +2892,17 @@ impl Interp {
         let _ = &short_owner;
         // ---- java.lang.Thread / java.util.concurrent.Executors / ExecutorService / Future ----
         if form == "monitor-enter" || form == "monitor-exit" || form == "monitor-enter-class" || form == "monitor-exit-class" {
+            // Real reentrant monitor across host threads, keyed by the lock handle (or class).
+            let key: i64 = if form.starts_with("monitor-enter-class") || form.starts_with("monitor-exit-class") {
+                i64::MIN + 1
+            } else {
+                match vals.first() {
+                    Some(SVal::Int(i)) => *i,
+                    Some(SVal::Str(s)) => -(s.len() as i64) - 1,
+                    _ => 0,
+                }
+            };
+            if form.starts_with("monitor-enter") { crate::arena::monitor_enter(key); } else { crate::arena::monitor_exit(key); }
             return Ok(SVal::Int(0));
         }
         if short_owner == "Executors" && form == "type-method" {
@@ -2884,34 +2927,83 @@ impl Interp {
                 let runnable = if vals.len() == 1 && matches!(vals[0], SVal::Str(_)) { SVal::Unit } else { vals.first().cloned().unwrap_or(SVal::Unit) };
                 let name = match vals.last() { Some(SVal::Str(s)) if vals.len() >= 1 && matches!(vals.last(), Some(SVal::Str(_))) => s.clone(), _ => String::from("Thread-0") };
                 let name = if vals.len() == 1 && matches!(vals[0], SVal::Str(_)) { match &vals[0] { SVal::Str(s) => s.clone(), _ => name } } else { name };
-                return Ok(self.host_new(HostObj::JdkThread(name, runnable, false)));
+                return Ok(self.host_new(HostObj::JdkThreadHandle(name, runnable, false, 0)));
             }
             if form == "obj-method" {
                 if let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) {
-                    if let Some(HostObj::JdkThread(name, runnable, started)) = self.host_objs.get(idx).cloned() {
+                    if let Some(HostObj::JdkThreadHandle(name, runnable, started, slot)) = self.host_objs.get(idx) {
                         match mname.as_str() {
                             "getName" => return Ok(SVal::Str(name)),
                             "setName" => {
                                 let n = vals.get(1).map(|v| self.val_to_string(v)).unwrap_or_default();
-                                self.host_objs[idx] = HostObj::JdkThread(n, runnable, started);
+                                self.host_objs.set(idx, HostObj::JdkThreadHandle(n, runnable, started, slot));
                                 return Ok(SVal::Unit);
                             }
-                            "start" | "run" => {
-                                // Interpreter model: run the thread body inline (deterministic).
+                            "start" => {
+                                // Real host OS thread over the shared identity heaps; the runnable
+                                // closure runs on a worker interpreter that shares `cells`/`objs`/
+                                // `host_objs` (so static fields, atomics and monitors are shared).
+                                if started { return Ok(SVal::Unit); }
                                 let clo = if let Some(i) = Self::host_idx(&runnable) {
-                                    match self.host_objs.get(i).cloned() { Some(HostObj::JdkFn(c)) => c, _ => runnable.clone() }
+                                    match self.host_objs.get(i) { Some(HostObj::JdkFn(c)) => c, _ => runnable.clone() }
+                                } else { runnable.clone() };
+                                if matches!(clo, SVal::Unit | SVal::Int(0)) {
+                                    self.host_objs.set(idx, HostObj::JdkThreadHandle(name, runnable, true, slot));
+                                    return Ok(SVal::Unit);
+                                }
+                                if let Some(prog) = self.cur_prog {
+                                    let prog_ref = unsafe { &*prog };
+                                    match self.spawn_jvm_thread(prog_ref, &clo, name.clone()) {
+                                        Some(newslot) => {
+                                            self.host_objs.set(idx, HostObj::JdkThreadHandle(name, runnable, true, newslot + 1));
+                                        }
+                                        None => {
+                                            // wasm fallback: run inline.
+                                            let r = unsafe { self.jvm_call_closure(prog_ref, &clo, &[]) };
+                                            self.host_objs.set(idx, HostObj::JdkThreadHandle(name, runnable, true, slot));
+                                            r?;
+                                        }
+                                    }
+                                }
+                                return Ok(SVal::Unit);
+                            }
+                            "run" => {
+                                // `run()` executes the body synchronously on the calling thread.
+                                let clo = if let Some(i) = Self::host_idx(&runnable) {
+                                    match self.host_objs.get(i) { Some(HostObj::JdkFn(c)) => c, _ => runnable.clone() }
                                 } else { runnable.clone() };
                                 if !matches!(clo, SVal::Unit | SVal::Int(0)) {
                                     if let Some(prog) = self.cur_prog {
                                         let r = unsafe { self.jvm_call_closure(&*prog, &clo, &[]) };
-                                        self.host_objs[idx] = HostObj::JdkThread(name, runnable, true);
+                                        self.host_objs.set(idx, HostObj::JdkThreadHandle(name, runnable, true, slot));
                                         r?;
                                     }
                                 }
                                 return Ok(SVal::Unit);
                             }
-                            "join" => return Ok(SVal::Unit),
-                            "isAlive" => return Ok(SVal::Bool(false)),
+                            "join" => {
+                                // Join the most recently spawned worker for this thread object.
+                                if slot > 0 { crate::kt_threads::join(self, slot - 1); }
+                                return Ok(SVal::Unit);
+                            }
+                            "isAlive" => {
+                                let alive = if slot > 0 { crate::kt_threads::is_alive(self, slot - 1) } else { false };
+                                return Ok(SVal::Bool(alive));
+                            }
+                            "interrupt" => return Ok(SVal::Unit),
+                            _ => {}
+                        }
+                    } else if let Some(HostObj::JdkThread(name, runnable, started)) = self.host_objs.get(idx) {
+                        // `Thread.currentThread()` (and threads built via the old path).
+                        match mname.as_str() {
+                            "getName" => return Ok(SVal::Str(name)),
+                            "setName" => {
+                                let n = vals.get(1).map(|v| self.val_to_string(v)).unwrap_or_default();
+                                self.host_objs.set(idx, HostObj::JdkThread(n, runnable, started));
+                                return Ok(SVal::Unit);
+                            }
+                            "isAlive" => return Ok(SVal::Bool(true)),
+                            "join" | "interrupt" => return Ok(SVal::Unit),
                             _ => {}
                         }
                     }
@@ -2925,32 +3017,67 @@ impl Interp {
                 "submit" | "execute" | "invokeAll" | "invokeAny" => {
                     let task = args.first().cloned().unwrap_or(SVal::Unit);
                     let task = if let Some(i) = Self::host_idx(&task) {
-                        match self.host_objs.get(i).cloned() { Some(HostObj::JdkFn(c)) => c, _ => task }
+                        match self.host_objs.get(i) { Some(HostObj::JdkFn(c)) => c, _ => task }
                     } else { task };
-                    let mut result = SVal::Unit;
-                    if !matches!(task, SVal::Unit | SVal::Int(0)) {
-                        if let Some(prog) = self.cur_prog {
-                            result = unsafe { self.jvm_call_closure(&*prog, &task, &[])? };
+                    if matches!(task, SVal::Unit | SVal::Int(0)) {
+                        return Ok(if mname == "submit" { self.host_new(HostObj::JdkFuture(SVal::Unit)) } else { SVal::Unit });
+                    }
+                    if let Some(prog) = self.cur_prog {
+                        let prog_ref = unsafe { &*prog };
+                        match self.spawn_jvm_thread(prog_ref, &task, String::from("pool-1-thread-1")) {
+                            Some(slot) => {
+                                if mname == "submit" {
+                                    // A Future carrying the worker slot; `get()` joins and reads the
+                                    // worker's return value.
+                                    let h = self.kt_threads.read(|v| v.get(slot).and_then(|s| s.as_ref()).map(|s| s.alive.clone()));
+                                    let _ = h;
+                                    return Ok(self.host_new(HostObj::JdkFutureSlot(slot)));
+                                }
+                                return Ok(SVal::Unit);
+                            }
+                            None => {
+                                let result = unsafe { self.jvm_call_closure(prog_ref, &task, &[])? };
+                                if mname == "submit" { return Ok(self.host_new(HostObj::JdkFuture(result))); }
+                                return Ok(SVal::Unit);
+                            }
                         }
                     }
-                    if mname == "submit" { return Ok(self.host_new(HostObj::JdkFuture(result))); }
-                    return Ok(SVal::Unit);
+                    return Ok(if mname == "submit" { self.host_new(HostObj::JdkFuture(SVal::Unit)) } else { SVal::Unit });
                 }
-                "shutdown" | "shutdownNow" | "close" => return Ok(if mname == "shutdownNow" { self.host_new(HostObj::JdkList(Vec::new())) } else { SVal::Unit }),
-                "awaitTermination" => return Ok(SVal::Bool(true)),
+                "shutdown" | "shutdownNow" | "close" => {
+                    // Non-daemon pool threads finish before shutdown returns.
+                    let n = self.kt_threads.len();
+                    for i in 0..n { crate::kt_threads::join(self, i); }
+                    return Ok(if mname == "shutdownNow" { self.host_new(HostObj::JdkList(Vec::new())) } else { SVal::Unit });
+                }
+                "awaitTermination" => {
+                    let n = self.kt_threads.len();
+                    for i in 0..n { crate::kt_threads::join(self, i); }
+                    return Ok(SVal::Bool(true));
+                }
                 "isShutdown" | "isTerminated" => return Ok(SVal::Bool(true)),
                 _ => { let _ = recv; }
             }
         }
         if short_owner == "Future" && (form == "obj-method" || form == "iface-method") {
             if let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) {
-                if let Some(HostObj::JdkFuture(v)) = self.host_objs.get(idx).cloned() {
-                    match mname.as_str() {
+                match self.host_objs.get(idx) {
+                    Some(HostObj::JdkFutureSlot(slot)) => match mname.as_str() {
+                        "get" => {
+                            crate::kt_threads::join(self, slot);
+                            return Ok(self.worker_results.get(slot).flatten().unwrap_or(SVal::Unit));
+                        }
+                        "isDone" => return Ok(SVal::Bool(!crate::kt_threads::is_alive(self, slot))),
+                        "isCancelled" | "cancel" => return Ok(SVal::Bool(false)),
+                        _ => {}
+                    },
+                    Some(HostObj::JdkFuture(v)) => match mname.as_str() {
                         "get" => return Ok(self.host_value(&v)),
                         "isDone" => return Ok(SVal::Bool(true)),
                         "isCancelled" | "cancel" => return Ok(SVal::Bool(false)),
                         _ => {}
-                    }
+                    },
+                    _ => {}
                 }
             }
         }
@@ -3181,7 +3308,7 @@ impl Interp {
                     return Err(SsaError::Msg(alloc::format!("interp: ext/jvm `{}` receiver is not a host object", name)));
                 };
                 let args = &vals[1..];
-                match self.host_objs.get(idx).cloned() {
+                match self.host_objs.get(idx) {
                     Some(HostObj::StrBuilder(s0)) => {
                         let mut s = s0;
                         match mname.as_str() {
@@ -3192,14 +3319,14 @@ impl Interp {
                                         SVal::Str(x) => s.push_str(x),
                                         SVal::Int(x) if (*x & HOST_OBJ_TAG) != 0 => {
                                             if let Some(j) = Self::host_idx(a) {
-                                                if let Some(HostObj::StrBuilder(t)) = self.host_objs.get(j) { s.push_str(t); }
+                                                if let Some(HostObj::StrBuilder(t)) = self.host_objs.get(j) { s.push_str(&t); }
                                                 else if let Some(HostObj::IntBox(v)) = self.host_objs.get(j) { s.push_str(&alloc::format!("{}", v)); }
                                             }
                                         }
                                         other => s.push_str(&self.val_to_string(other)),
                                     }
                                 }
-                                self.host_objs[idx] = HostObj::StrBuilder(s);
+                                self.host_objs.set(idx, HostObj::StrBuilder(s));
                                 Ok(recv.clone())
                             }
                             "toString" => Ok(SVal::Str(s)),
@@ -3207,7 +3334,7 @@ impl Interp {
                             "isEmpty" => Ok(SVal::Bool(s.is_empty())),
                             "reverse" => {
                                 let r: String = s.chars().rev().collect();
-                                self.host_objs[idx] = HostObj::StrBuilder(r);
+                                self.host_objs.set(idx, HostObj::StrBuilder(r));
                                 Ok(recv.clone())
                             }
                             "charAt" => {
@@ -3219,7 +3346,7 @@ impl Interp {
                                 let c = args.get(1).map(|v| self.val_to_string(v)).unwrap_or_default();
                                 let mut cs: Vec<char> = s.chars().collect();
                                 if i < cs.len() { if let Some(ch) = c.chars().next() { cs[i] = ch; } }
-                                self.host_objs[idx] = HostObj::StrBuilder(cs.into_iter().collect());
+                                self.host_objs.set(idx, HostObj::StrBuilder(cs.into_iter().collect()));
                                 Ok(SVal::Unit)
                             }
                             _ => Ok(SVal::Int(0)),
@@ -3233,13 +3360,13 @@ impl Interp {
                                 let old = d.iter().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal).map(|(_, vv)| vv.clone());
                                 if let Some(slot) = d.iter_mut().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal) { slot.1 = v; }
                                 else { d.push((k, v)); }
-                                self.host_objs[idx] = HostObj::HashMap(d);
+                                self.host_objs.set(idx, HostObj::HashMap(d));
                                 Ok(old.unwrap_or(SVal::Unit))
                             }
                             "get" => {
                                 let k = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
                                 let found = d.iter().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal).map(|(_, vv)| vv.clone());
-                                self.host_objs[idx] = HostObj::HashMap(d);
+                                self.host_objs.set(idx, HostObj::HashMap(d));
                                 Ok(found.unwrap_or(SVal::Unit))
                             }
                             "getOrDefault" => {
@@ -3256,12 +3383,12 @@ impl Interp {
                                 let k = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
                                 let pos = d.iter().position(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal);
                                 let old = pos.map(|p| d.remove(p).1);
-                                self.host_objs[idx] = HostObj::HashMap(d);
+                                self.host_objs.set(idx, HostObj::HashMap(d));
                                 Ok(old.unwrap_or(SVal::Unit))
                             }
                             "size" => Ok(SVal::Int(d.len() as i64)),
                             "isEmpty" => Ok(SVal::Bool(d.is_empty())),
-                            "clear" => { self.host_objs[idx] = HostObj::HashMap(Vec::new()); Ok(SVal::Unit) }
+                            "clear" => { self.host_objs.set(idx, HostObj::HashMap(Vec::new())); Ok(SVal::Unit) }
                             "keySet" => { let ks: Vec<SVal> = d.iter().map(|(k, _)| self.host_value(k)).collect(); self.cells.push(SVal::List(ks)); Ok(SVal::Cell(self.cells.len() - 1)) }
                             "values" => { let vs: Vec<SVal> = d.iter().map(|(_, v)| self.host_value(v)).collect(); self.cells.push(SVal::List(vs)); Ok(SVal::Cell(self.cells.len() - 1)) }
                             "toString" => { let parts: Vec<String> = d.iter().map(|(k, v)| alloc::format!("{}={}", self.val_to_string(&self.host_value(k)), self.val_to_string(&self.host_value(v)))).collect(); Ok(SVal::Str(alloc::format!("{{{}}}", parts.join(", ")))) }
@@ -3273,38 +3400,38 @@ impl Interp {
                         "add" => { let v = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
                             let existed = items.iter().any(|x| crate::cmp_vals(x, &v) == core::cmp::Ordering::Equal);
                             if !existed { items.push(v); }
-                            self.host_objs[idx] = HostObj::HashSet(items);
+                            self.host_objs.set(idx, HostObj::HashSet(items));
                             Ok(SVal::Bool(!existed)) }
                         "contains" => { let v = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
                             Ok(SVal::Bool(items.iter().any(|x| crate::cmp_vals(x, &v) == core::cmp::Ordering::Equal))) }
                         "remove" => { let v = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
                             let pos = items.iter().position(|x| crate::cmp_vals(x, &v) == core::cmp::Ordering::Equal);
                             let found = pos.is_some(); if let Some(p) = pos { items.remove(p); }
-                            self.host_objs[idx] = HostObj::HashSet(items);
+                            self.host_objs.set(idx, HostObj::HashSet(items));
                             Ok(SVal::Bool(found)) }
                         "size" => Ok(SVal::Int(items.len() as i64)),
                         "isEmpty" => Ok(SVal::Bool(items.is_empty())),
-                        "clear" => { self.host_objs[idx] = HostObj::HashSet(Vec::new()); Ok(SVal::Unit) }
+                        "clear" => { self.host_objs.set(idx, HostObj::HashSet(Vec::new())); Ok(SVal::Unit) }
                         "toString" => { let parts: Vec<String> = items.iter().map(|x| self.val_to_string(x)).collect(); Ok(SVal::Str(alloc::format!("[{}]", parts.join(", ")))) }
                         _ => Ok(SVal::Int(0)),
                     },
                     Some(HostObj::Deque(mut dq)) => match mname.as_str() {
-                        "addFirst" | "offerFirst" | "push" => { let v = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit); dq.push_front(v); self.host_objs[idx] = HostObj::Deque(dq); Ok(SVal::Unit) }
-                        "addLast" | "offerLast" | "add" => { let v = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit); dq.push_back(v); self.host_objs[idx] = HostObj::Deque(dq); Ok(SVal::Unit) }
-                        "peekFirst" | "getFirst" => { let r = dq.front().cloned().unwrap_or(SVal::Unit); self.host_objs[idx] = HostObj::Deque(dq); Ok(r) }
-                        "peekLast" | "getLast" => { let r = dq.back().cloned().unwrap_or(SVal::Unit); self.host_objs[idx] = HostObj::Deque(dq); Ok(r) }
-                        "pollFirst" | "removeFirst" | "pop" => { let r = dq.pop_front().unwrap_or(SVal::Unit); self.host_objs[idx] = HostObj::Deque(dq); Ok(r) }
-                        "pollLast" | "removeLast" => { let r = dq.pop_back().unwrap_or(SVal::Unit); self.host_objs[idx] = HostObj::Deque(dq); Ok(r) }
+                        "addFirst" | "offerFirst" | "push" => { let v = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit); dq.push_front(v); self.host_objs.set(idx, HostObj::Deque(dq)); Ok(SVal::Unit) }
+                        "addLast" | "offerLast" | "add" => { let v = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit); dq.push_back(v); self.host_objs.set(idx, HostObj::Deque(dq)); Ok(SVal::Unit) }
+                        "peekFirst" | "getFirst" => { let r = dq.front().cloned().unwrap_or(SVal::Unit); self.host_objs.set(idx, HostObj::Deque(dq)); Ok(r) }
+                        "peekLast" | "getLast" => { let r = dq.back().cloned().unwrap_or(SVal::Unit); self.host_objs.set(idx, HostObj::Deque(dq)); Ok(r) }
+                        "pollFirst" | "removeFirst" | "pop" => { let r = dq.pop_front().unwrap_or(SVal::Unit); self.host_objs.set(idx, HostObj::Deque(dq)); Ok(r) }
+                        "pollLast" | "removeLast" => { let r = dq.pop_back().unwrap_or(SVal::Unit); self.host_objs.set(idx, HostObj::Deque(dq)); Ok(r) }
                         "size" => Ok(SVal::Int(dq.len() as i64)),
                         "isEmpty" => Ok(SVal::Bool(dq.is_empty())),
-                        "clear" => { self.host_objs[idx] = HostObj::Deque(alloc::collections::VecDeque::new()); Ok(SVal::Unit) }
+                        "clear" => { self.host_objs.set(idx, HostObj::Deque(alloc::collections::VecDeque::new())); Ok(SVal::Unit) }
                         "toString" => { let parts: Vec<String> = dq.iter().map(|x| self.val_to_string(x)).collect(); Ok(SVal::Str(alloc::format!("[{}]", parts.join(", ")))) }
                         _ => Ok(SVal::Int(0)),
                     },
                     Some(HostObj::Optional(opt)) => {
                         let fnv = args.first().cloned().unwrap_or(SVal::Unit);
                         let clo = if let Some(fi) = Self::host_idx(&fnv) {
-                            match self.host_objs.get(fi).cloned() { Some(HostObj::JdkFn(c)) => c, _ => fnv.clone() }
+                            match self.host_objs.get(fi) { Some(HostObj::JdkFn(c)) => c, _ => fnv.clone() }
                         } else { fnv.clone() };
                         let call = |this: &mut Self, a: &[SVal]| -> Result<SVal, SsaError> {
                             if let Some(p) = this.cur_prog { this.jvm_call_closure(unsafe { &*p }, &clo, a) } else { Ok(SVal::Unit) }
@@ -3338,63 +3465,82 @@ impl Interp {
                     }),
                     Some(HostObj::Time(t)) => self.time_obj_method(idx, t, mname.as_str(), args),
                     Some(HostObj::JdkAtomic(kind, cur)) => {
-                        let ia = |i: usize| args.get(i).map(|v| self.host_value(v)).and_then(|v| v.as_int().ok()).unwrap_or(0);
-                        let to_cur = |v: SVal| Self::coerce_atomic(kind.as_str(), v);
-                        let val_word = |this: &Self, v: &SVal| -> i64 { this.host_value(v).as_int().unwrap_or(0) };
+                        // Linearizable read-modify-write: the whole operation runs inside
+                        // `host_objs.update` (under the arena lock) so concurrent Java threads
+                        // observe a consistent value (get/set/increment/add/compareAndSet/getAndSet).
+                        let arg0 = args.first().cloned().unwrap_or(SVal::Unit);
+                        let arg1 = args.get(1).cloned().unwrap_or(SVal::Unit);
+                        let old = cur.clone();
                         match mname.as_str() {
-                            "get" => Ok(self.host_value(&cur)),
+                            "get" => return Ok(self.host_value(&cur)),
                             "set" => {
-                                let v = args.first().cloned().unwrap_or(SVal::Unit);
-                                let nv = to_cur(v);
-                                self.host_objs[idx] = HostObj::JdkAtomic(kind, nv);
-                                Ok(SVal::Unit)
+                                let nv = Self::coerce_atomic(&kind, self.host_value(&arg0));
+                                self.host_objs.update(idx, |o| { if let HostObj::JdkAtomic(k2, v2) = o { *k2 = kind.clone(); *v2 = nv.clone(); } });
+                                return Ok(SVal::Unit);
                             }
                             "getAndSet" => {
-                                let v = args.first().cloned().unwrap_or(SVal::Unit);
-                                let old = cur.clone();
-                                let nv = to_cur(v);
-                                self.host_objs[idx] = HostObj::JdkAtomic(kind, nv);
-                                Ok(self.host_value(&old))
+                                let nv = Self::coerce_atomic(&kind, self.host_value(&arg0));
+                                let prev = self.host_objs.update(idx, |o| { if let HostObj::JdkAtomic(k2, v2) = o {
+                                    *k2 = kind.clone(); let p = v2.clone(); *v2 = nv.clone(); p
+                                } else { old.clone() } }).unwrap_or(old.clone());
+                                return Ok(self.host_value(&prev));
                             }
                             "incrementAndGet" | "getAndIncrement" | "decrementAndGet" | "getAndDecrement" | "addAndGet" | "getAndAdd" => {
-                                let delta = match mname.as_str() {
+                                let delta: i64 = match mname.as_str() {
                                     "incrementAndGet" | "getAndIncrement" => 1,
                                     "decrementAndGet" | "getAndDecrement" => -1,
-                                    "addAndGet" | "getAndAdd" => ia(0),
-                                    _ => 0,
+                                    _ => self.host_value(&arg0).as_int().unwrap_or(0),
                                 };
-                                let old_n = val_word(self, &cur);
-                                let new_n = old_n + delta;
-                                self.host_objs[idx] = HostObj::JdkAtomic(kind.clone(), Self::coerce_atomic(&kind, SVal::Int(new_n)));
-                                let ret = if mname.starts_with("getAnd") { old_n } else { new_n };
-                                Ok(Self::coerce_atomic(&kind, SVal::Int(ret)))
+                                let prev = self.host_objs.update(idx, |o| { if let HostObj::JdkAtomic(k2, v2) = o {
+                                    *k2 = kind.clone();
+                                    let old_n = self_host_value_static(v2).as_int().unwrap_or(0);
+                                    let new_n = old_n + delta;
+                                    *v2 = Self::coerce_atomic(&kind, SVal::Int(new_n));
+                                    old_n
+                                } else { 0 } }).unwrap_or(0);
+                                let ret = if mname.starts_with("getAnd") { prev } else { prev + delta };
+                                return Ok(Self::coerce_atomic(&kind, SVal::Int(ret)));
                             }
                             "compareAndSet" | "weakCompareAndSet" => {
-                                let exp = args.first().cloned().unwrap_or(SVal::Unit);
-                                let upd = args.get(1).cloned().unwrap_or(SVal::Unit);
-                                let eq = crate::cmp_vals(&self.host_value(&cur), &self.host_value(&exp)) == core::cmp::Ordering::Equal;
-                                if eq { self.host_objs[idx] = HostObj::JdkAtomic(kind.clone(), to_cur(upd)); }
-                                Ok(SVal::Bool(eq))
+                                let exp = self.host_value(&arg0);
+                                let upd = self.host_value(&arg1);
+                                let (ok, prev) = self.host_objs.update(idx, |o| { if let HostObj::JdkAtomic(k2, v2) = o {
+                                    let eq = crate::cmp_vals(&self_host_value_static(v2), &exp) == core::cmp::Ordering::Equal;
+                                    let p = v2.clone();
+                                    if eq { *k2 = kind.clone(); *v2 = Self::coerce_atomic(&kind, upd.clone()); }
+                                    (eq, p)
+                                } else { (false, old.clone()) } }).unwrap_or((false, old.clone()));
+                                let _ = prev;
+                                return Ok(SVal::Bool(ok));
                             }
                             "getAndUpdate" | "updateAndGet" => {
-                                let f = args.first().cloned().unwrap_or(SVal::Unit);
+                                let f = arg0.clone();
                                 let clo = if let Some(fi) = Self::host_idx(&f) {
-                                    match self.host_objs.get(fi) { Some(HostObj::JdkFn(c)) => c.clone(), _ => f.clone() }
+                                    match self.host_objs.get(fi) { Some(HostObj::JdkFn(c)) => c, _ => f.clone() }
                                 } else { f.clone() };
-                                let old = self.host_value(&cur);
-                                let nv = if let Some(prog) = self.cur_prog { unsafe { self.jvm_call_closure(&*prog, &clo, &[old.clone()])? } } else { old.clone() };
-                                self.host_objs[idx] = HostObj::JdkAtomic(kind.clone(), to_cur(nv.clone()));
-                                Ok(if mname == "getAndUpdate" { old } else { self.host_value(&nv) })
+                                let oldv = self.host_value(&cur);
+                                let nv = if let Some(prog) = self.cur_prog { unsafe { self.jvm_call_closure(&*prog, &clo, &[oldv.clone()])? } } else { oldv.clone() };
+                                self.host_objs.update(idx, |o| { if let HostObj::JdkAtomic(k2, v2) = o { *k2 = kind.clone(); *v2 = Self::coerce_atomic(&kind, self.host_value(&nv)); } });
+                                return Ok(if mname == "getAndUpdate" { oldv } else { self.host_value(&nv) });
                             }
-                            _ => Ok(self.host_value(&cur)),
+                            _ => return Ok(self.host_value(&cur)),
                         }
                     }
                     Some(HostObj::JdkLatch(n)) => match mname.as_str() {
-                        "countDown" => { if n > 0 { self.host_objs[idx] = HostObj::JdkLatch(n - 1); } Ok(SVal::Unit) }
+                        "countDown" => {
+                            self.host_objs.update(idx, |o| if let HostObj::JdkLatch(k) = o { if *k > 0 { *k -= 1; } });
+                            Ok(SVal::Unit)
+                        }
                         "getCount" => Ok(SVal::Int(n)),
                         "await" => {
-                            let timed = args.len() >= 2;
-                            Ok(SVal::Bool(if timed { n == 0 } else { true }))
+                            // Block until the latch reaches zero (bounded by the timeout when given).
+                            let is_zero = || self.host_objs.get(idx).and_then(|o| if let HostObj::JdkLatch(k) = o { Some(k) } else { None }).unwrap_or(0) == 0;
+                            if args.len() >= 2 {
+                                let ms = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as u64;
+                                return Ok(SVal::Bool(crate::arena::wait_until_timeout(is_zero, ms)));
+                            }
+                            crate::arena::wait_until(is_zero);
+                            return Ok(SVal::Bool(true));
                         }
                         _ => Ok(SVal::Int(n)),
                     },
@@ -3407,7 +3553,7 @@ impl Interp {
                                 let old = dd.iter().find(|(kk, _)| crate::cmp_vals(kk, &key) == core::cmp::Ordering::Equal).map(|(_, vv)| vv.clone());
                                 if let Some(slot) = dd.iter_mut().find(|(kk, _)| crate::cmp_vals(kk, &key) == core::cmp::Ordering::Equal) { slot.1 = v; }
                                 else { dd.push((key, v)); }
-                                self.host_objs[idx] = HostObj::JdkMap(dd);
+                                self.host_objs.set(idx, HostObj::JdkMap(dd));
                                 Ok(old.map(|x| self.host_value(&x)).unwrap_or(SVal::Unit))
                             }
                             "get" => Ok(d.iter().find(|(kk, _)| crate::cmp_vals(kk, &key) == core::cmp::Ordering::Equal).map(|(_, vv)| self.host_value(vv)).unwrap_or(SVal::Unit)),
@@ -3418,9 +3564,9 @@ impl Interp {
                             "putIfAbsent" => {
                                 let v = args.get(1).map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
                                 let mut dd = d;
-                                if let Some((_, old)) = dd.iter().find(|(kk, _)| crate::cmp_vals(kk, &key) == core::cmp::Ordering::Equal) { let r = old.clone(); self.host_objs[idx] = HostObj::JdkMap(dd); return Ok(self.host_value(&r)); }
+                                if let Some((_, old)) = dd.iter().find(|(kk, _)| crate::cmp_vals(kk, &key) == core::cmp::Ordering::Equal) { let r = old.clone(); self.host_objs.set(idx, HostObj::JdkMap(dd)); return Ok(self.host_value(&r)); }
                                 dd.push((key, v));
-                                self.host_objs[idx] = HostObj::JdkMap(dd);
+                                self.host_objs.set(idx, HostObj::JdkMap(dd));
                                 Ok(SVal::Unit)
                             }
                             "containsKey" => Ok(SVal::Bool(d.iter().any(|(kk, _)| crate::cmp_vals(kk, &key) == core::cmp::Ordering::Equal))),
@@ -3429,12 +3575,12 @@ impl Interp {
                                 let mut dd = d;
                                 let pos = dd.iter().position(|(kk, _)| crate::cmp_vals(kk, &key) == core::cmp::Ordering::Equal);
                                 let old = pos.map(|p| dd.remove(p).1);
-                                self.host_objs[idx] = HostObj::JdkMap(dd);
+                                self.host_objs.set(idx, HostObj::JdkMap(dd));
                                 Ok(old.map(|x| self.host_value(&x)).unwrap_or(SVal::Unit))
                             }
                             "size" => Ok(SVal::Int(d.len() as i64)),
                             "isEmpty" => Ok(SVal::Bool(d.is_empty())),
-                            "clear" => { self.host_objs[idx] = HostObj::JdkMap(Vec::new()); Ok(SVal::Unit) }
+                            "clear" => { self.host_objs.set(idx, HostObj::JdkMap(Vec::new())); Ok(SVal::Unit) }
                             "keySet" => { let ks: Vec<SVal> = d.iter().map(|(k, _)| self.host_value(k)).collect(); self.cells.push(SVal::List(ks)); Ok(SVal::Cell(self.cells.len() - 1)) }
                             "values" => { let vs: Vec<SVal> = d.iter().map(|(_, v)| self.host_value(v)).collect(); self.cells.push(SVal::List(vs)); Ok(SVal::Cell(self.cells.len() - 1)) }
                             "toString" => { let parts: Vec<String> = d.iter().map(|(k, v)| alloc::format!("{}={}", self.val_to_string(&self.host_value(k)), self.val_to_string(&self.host_value(v)))).collect(); Ok(SVal::Str(alloc::format!("{{{}}}", parts.join(", ")))) }
@@ -3442,9 +3588,16 @@ impl Interp {
                         }
                     }
                     Some(HostObj::JdkLock(locked, holds)) => match mname.as_str() {
-                        "lock" | "lockInterruptibly" => { self.host_objs[idx] = HostObj::JdkLock(true, holds + 1); Ok(SVal::Unit) }
-                        "unlock" => { let nh = (holds - 1).max(0); self.host_objs[idx] = HostObj::JdkLock(nh > 0, nh); Ok(SVal::Unit) }
-                        "tryLock" => { if !locked { self.host_objs[idx] = HostObj::JdkLock(true, holds + 1); Ok(SVal::Bool(true)) } else { Ok(SVal::Bool(false)) } }
+                        "lock" | "lockInterruptibly" => {
+                            crate::arena::monitor_enter(-(idx as i64) - 100);
+                            self.host_objs.set(idx, HostObj::JdkLock(true, holds + 1)); Ok(SVal::Unit)
+                        }
+                        "unlock" => {
+                            let nh = (holds - 1).max(0);
+                            crate::arena::monitor_exit(-(idx as i64) - 100);
+                            self.host_objs.set(idx, HostObj::JdkLock(nh > 0, nh)); Ok(SVal::Unit)
+                        }
+                        "tryLock" => { if !locked { self.host_objs.set(idx, HostObj::JdkLock(true, holds + 1)); Ok(SVal::Bool(true)) } else { Ok(SVal::Bool(false)) } }
                         "isLocked" => Ok(SVal::Bool(locked)),
                         "isHeldByCurrentThread" => Ok(SVal::Bool(holds > 0)),
                         "getHoldCount" => Ok(SVal::Int(holds)),
@@ -3453,16 +3606,16 @@ impl Interp {
                     Some(HostObj::JdkSemaphore(permits)) => match mname.as_str() {
                         "acquire" | "acquireUninterruptibly" => {
                             let n = args.first().and_then(|v| v.as_int().ok()).unwrap_or(1);
-                            self.host_objs[idx] = HostObj::JdkSemaphore(permits - n);
+                            self.host_objs.set(idx, HostObj::JdkSemaphore(permits - n));
                             Ok(SVal::Unit)
                         }
                         "tryAcquire" => {
                             let n = args.first().and_then(|v| v.as_int().ok()).unwrap_or(1);
-                            if permits >= n { self.host_objs[idx] = HostObj::JdkSemaphore(permits - n); Ok(SVal::Bool(true)) } else { Ok(SVal::Bool(false)) }
+                            if permits >= n { self.host_objs.set(idx, HostObj::JdkSemaphore(permits - n)); Ok(SVal::Bool(true)) } else { Ok(SVal::Bool(false)) }
                         }
                         "release" => {
                             let n = args.first().and_then(|v| v.as_int().ok()).unwrap_or(1);
-                            self.host_objs[idx] = HostObj::JdkSemaphore(permits + n);
+                            self.host_objs.set(idx, HostObj::JdkSemaphore(permits + n));
                             Ok(SVal::Unit)
                         }
                         "availablePermits" => Ok(SVal::Int(permits)),
@@ -3475,18 +3628,18 @@ impl Interp {
                             let v = if let Some(prog) = self.cur_prog {
                                 if matches!(&clo, SVal::Unit | SVal::Int(0)) { SVal::Unit } else { unsafe { self.jvm_call_closure(&*prog, &clo, &[])? } }
                             } else { SVal::Unit };
-                            self.host_objs[idx] = HostObj::JdkThreadLocal(Some(v.clone()), init);
+                            self.host_objs.set(idx, HostObj::JdkThreadLocal(Some(v.clone()), init));
                             Ok(self.host_value(&v))
                         }
                         "set" => {
                             let v = args.first().cloned().unwrap_or(SVal::Unit);
-                            self.host_objs[idx] = HostObj::JdkThreadLocal(Some(v), init);
+                            self.host_objs.set(idx, HostObj::JdkThreadLocal(Some(v), init));
                             Ok(SVal::Unit)
                         }
-                        "remove" => { self.host_objs[idx] = HostObj::JdkThreadLocal(None, init); Ok(SVal::Unit) }
+                        "remove" => { self.host_objs.set(idx, HostObj::JdkThreadLocal(None, init)); Ok(SVal::Unit) }
                         _ => Ok(self.host_value(&cur.unwrap_or(SVal::Unit))),
                     },
-                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) | Some(HostObj::JdkServerSocket(_)) | Some(HostObj::JdkSocket(_)) | Some(HostObj::JdkStreamWrap(..)) | Some(HostObj::JdkByteStr(..)) | Some(HostObj::JdkInetAddr(..)) | Some(HostObj::JdkHttpUrlConn(..)) | Some(HostObj::JdkHttpConn(..)) | Some(HostObj::JdkHttpOut(..)) | Some(HostObj::JdkMemIn(..)) | Some(HostObj::JdkLocale(_)) | Some(HostObj::JdkCurrency(_)) | Some(HostObj::DoubleBox(_)) | Some(HostObj::JdkCollectorFn(..)) | Some(HostObj::JdkThread(..)) | Some(HostObj::JdkExecutor) | Some(HostObj::JdkFuture(_)) => Ok(SVal::Unit),
+                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) | Some(HostObj::JdkServerSocket(_)) | Some(HostObj::JdkSocket(_)) | Some(HostObj::JdkStreamWrap(..)) | Some(HostObj::JdkByteStr(..)) | Some(HostObj::JdkInetAddr(..)) | Some(HostObj::JdkHttpUrlConn(..)) | Some(HostObj::JdkHttpConn(..)) | Some(HostObj::JdkHttpOut(..)) | Some(HostObj::JdkMemIn(..)) | Some(HostObj::JdkLocale(_)) | Some(HostObj::JdkCurrency(_)) | Some(HostObj::DoubleBox(_)) | Some(HostObj::JdkCollectorFn(..)) | Some(HostObj::JdkThread(..)) | Some(HostObj::JdkExecutor) | Some(HostObj::JdkFuture(_)) | Some(HostObj::JdkThreadHandle(..)) | Some(HostObj::JdkFutureSlot(_)) => Ok(SVal::Unit),
                     Some(HostObj::JdkSqlConn(_)) | Some(HostObj::JdkSqlStmt(_)) | Some(HostObj::JdkSqlRs(_)) | Some(HostObj::JdkSqlRsMeta(_)) | Some(HostObj::Other(_)) | None => Ok(SVal::Int(0)),
                 }
             }
@@ -3536,7 +3689,7 @@ impl Interp {
             let Some(recv) = vals.first() else { return Ok(SVal::Unit) };
             let args = &vals[1..];
             if let Some(idx) = Self::host_idx(recv) {
-                match self.host_objs.get(idx).cloned() {
+                match self.host_objs.get(idx) {
                     Some(HostObj::HashMap(mut d)) => {
                         match om {
                             "set" | "add" => {
@@ -3544,7 +3697,7 @@ impl Interp {
                                 let v = args.get(1).cloned().unwrap_or(SVal::Unit);
                                 if let Some(slot) = d.iter_mut().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal) { slot.1 = v; }
                                 else { d.push((k, v)); }
-                                self.host_objs[idx] = HostObj::HashMap(d);
+                                self.host_objs.set(idx, HostObj::HashMap(d));
                                 return Ok(recv.clone());
                             }
                             "get" => {
@@ -3560,10 +3713,10 @@ impl Interp {
                                 let pos = d.iter().position(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal);
                                 let found = pos.is_some();
                                 if let Some(p) = pos { d.remove(p); }
-                                self.host_objs[idx] = HostObj::HashMap(d);
+                                self.host_objs.set(idx, HostObj::HashMap(d));
                                 return Ok(SVal::Bool(found));
                             }
-                            "clear" => { self.host_objs[idx] = HostObj::HashMap(Vec::new()); return Ok(SVal::Unit); }
+                            "clear" => { self.host_objs.set(idx, HostObj::HashMap(Vec::new())); return Ok(SVal::Unit); }
                             _ => return Ok(SVal::Unit),
                         }
                     }
@@ -3658,7 +3811,7 @@ impl Interp {
             let v = vals.first().cloned().unwrap_or(SVal::Int(0));
             if let Some(idx) = Self::host_idx(&v) {
                 match self.host_objs.get(idx) {
-                    Some(HostObj::IntBox(x)) => return Ok(SVal::Int(*x)),
+                    Some(HostObj::IntBox(x)) => return Ok(SVal::Int(x)),
                     Some(HostObj::StrBuilder(t)) => return Ok(SVal::Str(t.clone())),
                     _ => {}
                 }
@@ -3720,7 +3873,7 @@ impl Interp {
                 let Some(recv) = vals.first() else { return Ok(SVal::Int(0)) };
                 let Some(idx) = Self::host_idx(recv) else { return Ok(SVal::Int(0)) };
                 let args = &vals[1..];
-                match self.host_objs.get(idx).cloned() {
+                match self.host_objs.get(idx) {
                     Some(HostObj::StrBuilder(mut t)) => {
                         match member.as_str() {
                             "Append" | "append" => {
@@ -3730,18 +3883,18 @@ impl Interp {
                                         SVal::Int(x) if (*x & HOST_OBJ_TAG) != 0 => {
                                             if let Some(j) = Self::host_idx(a) {
                                                 if let Some(HostObj::IntBox(v)) = self.host_objs.get(j) { t.push_str(&alloc::format!("{}", v)); }
-                                                else if let Some(HostObj::StrBuilder(u)) = self.host_objs.get(j) { t.push_str(u); }
+                                                else if let Some(HostObj::StrBuilder(u)) = self.host_objs.get(j) { t.push_str(&u); }
                                             }
                                         }
                                         other => t.push_str(&self.val_to_string(other)),
                                     }
                                 }
-                                self.host_objs[idx] = HostObj::StrBuilder(t);
+                                self.host_objs.set(idx, HostObj::StrBuilder(t));
                                 Ok(recv.clone())
                             }
                             "ToString" | "toString" => Ok(SVal::Str(t)),
                             "get_Length" | "length" => Ok(SVal::Int(t.chars().count() as i64)),
-                            "Clear" | "clear" => { self.host_objs[idx] = HostObj::StrBuilder(String::new()); Ok(recv.clone()) }
+                            "Clear" | "clear" => { self.host_objs.set(idx, HostObj::StrBuilder(String::new())); Ok(recv.clone()) }
                             _ => Ok(SVal::Int(0)),
                         }
                     }
@@ -3752,13 +3905,13 @@ impl Interp {
                                 let v = args.get(1).cloned().unwrap_or(SVal::Unit);
                                 if let Some(slot) = d.iter_mut().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal) { slot.1 = v; }
                                 else { d.push((k, v)); }
-                                self.host_objs[idx] = HostObj::HashMap(d);
+                                self.host_objs.set(idx, HostObj::HashMap(d));
                                 Ok(SVal::Unit)
                             }
                             "get_Item" | "get" => {
                                 let k = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
                                 let found = d.iter().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal).map(|(_, vv)| vv.clone());
-                                self.host_objs[idx] = HostObj::HashMap(d);
+                                self.host_objs.set(idx, HostObj::HashMap(d));
                                 Ok(found.unwrap_or(SVal::Int(0)))
                             }
                             "ContainsKey" | "containsKey" => {
@@ -3770,11 +3923,11 @@ impl Interp {
                                 let pos = d.iter().position(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal);
                                 let found = pos.is_some();
                                 if let Some(p) = pos { d.remove(p); }
-                                self.host_objs[idx] = HostObj::HashMap(d);
+                                self.host_objs.set(idx, HostObj::HashMap(d));
                                 Ok(SVal::Bool(found))
                             }
                             "get_Count" | "get_Size" | "size" | "count" => Ok(SVal::Int(d.len() as i64)),
-                            "Clear" | "clear" => { self.host_objs[idx] = HostObj::HashMap(Vec::new()); Ok(SVal::Unit) }
+                            "Clear" | "clear" => { self.host_objs.set(idx, HostObj::HashMap(Vec::new())); Ok(SVal::Unit) }
                             "get_Keys" | "keySet" | "keys" => { let ks: Vec<SVal> = d.iter().map(|(k, _)| k.clone()).collect(); self.cells.push(SVal::List(ks)); Ok(SVal::Cell(self.cells.len() - 1)) }
                             "get_Values" | "values" => { let vs: Vec<SVal> = d.iter().map(|(_, v)| self.host_value(v)).collect(); self.cells.push(SVal::List(vs)); Ok(SVal::Cell(self.cells.len() - 1)) }
                             _ => Ok(SVal::Int(0)),

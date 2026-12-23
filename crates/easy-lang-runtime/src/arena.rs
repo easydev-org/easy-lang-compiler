@@ -114,9 +114,10 @@ mod mon_imp {
     static TABLE: Mutex<BTreeMap<i64, Arc<Mon>>> = Mutex::new(BTreeMap::new());
 
     fn tid() -> usize {
-        // A unique per-thread identifier: address of a thread-local cell.
-        std::thread_local! { static ID: u8 = const { 0 }; }
-        ID.with(|c| c as *const u8 as usize)
+        // A unique per-thread identifier (a per-thread sequence number, not a const address).
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+        std::thread_local! { static ID: usize = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+        ID.with(|x| *x)
     }
 
     pub fn enter(key: i64) {
@@ -152,6 +153,20 @@ mod mon_imp {
         if ms > 0 { std::thread::sleep(std::time::Duration::from_millis(ms as u64)); }
     }
 
+    /// Block until `cond` is true (re-checked with a short sleep between polls).
+    pub fn wait_until(cond: impl Fn() -> bool) {
+        while !cond() { std::thread::sleep(std::time::Duration::from_micros(200)); }
+    }
+    /// Like `wait_until` but with a millisecond timeout; returns whether the condition held.
+    pub fn wait_until_timeout(cond: impl Fn() -> bool, ms: u64) -> bool {
+        let t0 = std::time::Instant::now();
+        loop {
+            if cond() { return true; }
+            if t0.elapsed().as_millis() as u64 >= ms { return false; }
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+    }
+
     pub fn thread_name_default(id: usize) -> alloc::string::String {
         alloc::format!("Thread-{}", id)
     }
@@ -162,7 +177,9 @@ mod mon_imp {
     pub fn enter(_key: i64) {}
     pub fn exit(_key: i64) {}
     pub fn sleep_ms(_ms: i64) {}
+    pub fn wait_until(cond: impl Fn() -> bool) { let _ = cond; }
+    pub fn wait_until_timeout(cond: impl Fn() -> bool, _ms: u64) -> bool { let _ = cond; true }
     pub fn thread_name_default(id: usize) -> alloc::string::String { alloc::format!("Thread-{}", id) }
 }
 
-pub use mon_imp::{enter as monitor_enter, exit as monitor_exit, sleep_ms, thread_name_default};
+pub use mon_imp::{enter as monitor_enter, exit as monitor_exit, sleep_ms, thread_name_default, wait_until, wait_until_timeout};

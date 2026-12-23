@@ -6766,3 +6766,66 @@ fn jamo_parallel_threads_shared_state_vs_javac() {
     assert_eq!(out.len(), 3, "all three threads must print: {out:?}");
     assert!(ms < 260, "threads must run concurrently (elapsed {ms}ms; sequential would be >= 270ms)");
 }
+
+
+/// komo custom `CoroutineDispatcher` / `ThreadContextElement` subclasses and Kotlin `object`
+/// singletons vs real `kotlinc` 2.2 + kotlinx-coroutines: a user class extending
+/// `CoroutineDispatcher` overrides `dispatch(context, block)` and is invoked by `withContext(d)`
+/// and `launch(d)` (the block runs the coroutine body), `coroutineContext[ContinuationInterceptor]`
+/// returns the custom dispatcher object (identity `==`), a user class implementing
+/// `ThreadContextElement<String>` with `key`, `updateThreadContext(context)` and
+/// `restoreThreadContext(context, oldState)` has its hooks called around `withContext(e)` /
+/// `launch(e)` (restoring the previous ThreadLocal value), an `object` singleton can be used as a
+/// context key and as a static-method holder, and SAM constructors (`Runnable { }`,
+/// `Callable<Int> { }`) are callable. Each case is compared line-by-line with kotlinc+kotlinx.
+#[test]
+fn komo_custom_dispatcher_and_thread_context_element_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("custom-dispatcher-withcontext",
+         "import kotlinx.coroutines.*\nimport kotlin.coroutines.CoroutineContext\nclass MyDispatcher : CoroutineDispatcher() { override fun dispatch(context: CoroutineContext, block: Runnable) { println(\"dispatch\"); block.run() } }\nfun main() = runBlocking { val d = MyDispatcher(); println(withContext(d) { \"ok\" }) }",
+         "dispatch\nok"),
+        ("custom-dispatcher-launch",
+         "import kotlinx.coroutines.*\nimport kotlin.coroutines.CoroutineContext\nclass MyDispatcher : CoroutineDispatcher() { override fun dispatch(context: CoroutineContext, block: Runnable) { println(\"dispatch\"); block.run() } }\nfun main() = runBlocking { val d = MyDispatcher(); launch(d) { println(\"in-launch\") }.join(); println(\"done\") }",
+         "dispatch\nin-launch\ndone"),
+        ("custom-dispatcher-interceptor-identity",
+         "import kotlinx.coroutines.*\nimport kotlin.coroutines.CoroutineContext\nimport kotlin.coroutines.ContinuationInterceptor\nclass MyDispatcher : CoroutineDispatcher() { override fun dispatch(context: CoroutineContext, block: Runnable) { block.run() } }\nfun main() = runBlocking { val d = MyDispatcher(); println(withContext(d) { coroutineContext[ContinuationInterceptor] == d }); println(coroutineContext[ContinuationInterceptor] == d) }",
+         "true\nfalse"),
+        ("thread-context-element-hooks",
+         "import kotlinx.coroutines.*\nimport kotlin.coroutines.CoroutineContext\nclass MyElem : ThreadContextElement<String> {\n  private val tl = ThreadLocal<String>()\n  override val key: CoroutineContext.Key<*> = MyKey\n  override fun updateThreadContext(context: CoroutineContext): String { val old = tl.get(); tl.set(\"u\"); return if (old == null) \"none\" else old }\n  override fun restoreThreadContext(context: CoroutineContext, oldState: String) { tl.set(oldState); println(\"restore:\" + oldState) }\n  fun current(): String { val v = tl.get(); return if (v == null) \"none\" else v }\n}\nobject MyKey : CoroutineContext.Key<MyElem>\nfun main() = runBlocking { val e = MyElem(); println(\"before=\" + e.current()); withContext(e) { println(\"in=\" + e.current()) }; println(\"after=\" + e.current()) }",
+         "before=none\nin=u\nrestore:none\nafter=none"),
+        ("thread-context-element-launch",
+         "import kotlinx.coroutines.*\nimport kotlin.coroutines.CoroutineContext\nclass E : ThreadContextElement<String> {\n  private val tl = ThreadLocal<String>()\n  override val key: CoroutineContext.Key<*> = MyKey\n  override fun updateThreadContext(context: CoroutineContext): String { tl.set(\"u\"); return \"old\" }\n  override fun restoreThreadContext(context: CoroutineContext, oldState: String) { println(\"restore:\" + oldState); tl.set(oldState) }\n  fun current(): String { val v = tl.get(); return if (v == null) \"none\" else v }\n}\nobject MyKey : CoroutineContext.Key<E>\nfun main() = runBlocking { val e = E(); launch(e) { println(\"in=\" + e.current()) }.join(); println(\"after=\" + e.current()) }",
+         "in=u\nrestore:old\nafter=old"),
+        ("object-singleton-methods",
+         "object Obj { fun f(): Int { return 7 } }\nfun main() { println(Obj.f()) }",
+         "7"),
+        ("sam-runnable-callable",
+         "import java.util.concurrent.Callable\nfun main() { val r = Runnable { println(\"runnable\") }; r.run(); val c = Callable<Int> { 42 }; println(c.call()) }",
+         "runnable\n42"),
+        ("custom-dispatcher-sam-block",
+         "import kotlinx.coroutines.*\nimport kotlin.coroutines.CoroutineContext\nimport kotlin.coroutines.ContinuationInterceptor\nclass D : CoroutineDispatcher() { override fun dispatch(context: CoroutineContext, block: Runnable) { println(\"d\"); block.run() } }\nfun main() = runBlocking { val d = D(); println(withContext(d) { coroutineContext[ContinuationInterceptor] == d }); launch(d) { println(\"body\") }.join() }",
+         "d\ntrue\nd\nbody"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "komo {tag}: interpreter");
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktcustom");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+kotlinx");
+        }
+    }
+}

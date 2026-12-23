@@ -7531,6 +7531,13 @@ fn eval_bin(op: BinOp, a: SVal, b: SVal) -> Result<SVal, SsaError> {
                     (SVal::List(x), SVal::List(y)) | (SVal::Tuple(x), SVal::Tuple(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| cmp_vals(p, q) == core::cmp::Ordering::Equal),
                     (SVal::Dict(x), SVal::Dict(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.iter().any(|(k2, v2)| cmp_vals(k, k2) == core::cmp::Ordering::Equal && cmp_vals(v, v2) == core::cmp::Ordering::Equal)),
                     (SVal::Bool(x), SVal::Bool(y)) => x == y,
+                    // Identity equality for class instances and cell-backed values (e.g.
+                    // `coroutineContext[ContinuationInterceptor] == dispatcher`).
+                    (SVal::Obj(x), SVal::Obj(y)) => x == y,
+                    (SVal::Cell(x), SVal::Cell(y)) => x == y,
+                    // A host-thread handle cell is a 2-slot list; a builtin context list is
+                    // compared structurally above; `cell == obj` never equal.
+                    (SVal::Cell(_), SVal::Obj(_)) | (SVal::Obj(_), SVal::Cell(_)) => false,
                     (SVal::Unit, SVal::Unit) => true,
                     // Dart nullable sentinel: runtime null (Unit) compares equal to the demo
                     // null literal (0) so `x == null` works for values from jsonDecode/mirrors.

@@ -7012,3 +7012,69 @@ fn cimo_constexpr_pointer_arith_ctor_brace_vs_gpp() {
         }
     }
 }
+
+
+/// cimo user-defined literals (`operator""_k` numeric suffix literals) and overloaded operators
+/// (free-function and class-member `operator+` / `operator*` / `operator==` / `operator<<`,
+/// including chained expressions and constexpr use) vs real `g++ -std=c++20`: each case is run
+/// through the interpreter and the g++ binary, comparing stdout line-by-line.
+#[test]
+fn cimo_user_defined_literals_and_operator_overloads_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let cases: &[(&str, &str, &str)] = &[
+        ("udl-runtime",
+         "unsigned long long operator\"\"_k(unsigned long long x) { return x * 1000; }\nint main() { print(5_k); print(12_k); return 0; }",
+         "5000\n12000"),
+        ("udl-constexpr",
+         "constexpr unsigned long long operator\"\"_k(unsigned long long x) { return x * 1000; }\nstatic_assert(5_k == 5000, \"bad\");\nint main() { print(5_k); return 0; }",
+         "5000"),
+        ("udl-constexpr-template-arg",
+         "constexpr unsigned long long operator\"\"_k(unsigned long long x) { return x * 1000; }\ntemplate<int N> struct A { static const int v = N; };\nint main() { print(A<5_k>::v); return 0; }",
+         "5000"),
+        ("udl-multiple-suffixes",
+         "unsigned long long operator\"\"_twice(unsigned long long x) { return x * 2; }\nunsigned long long operator\"\"_plus1(unsigned long long x) { return x + 1; }\nint main() { print(21_twice); print(4_plus1); return 0; }",
+         "42\n5"),
+        ("op-free-add",
+         "struct V { int x; };\nV operator+(V a, V b) { V r; r.x = a.x + b.x; return r; }\nint main() { V a; a.x = 2; V b; b.x = 3; V c = a + b; print(c.x); return 0; }",
+         "5"),
+        ("op-free-chain",
+         "struct V { int x; };\nV operator+(V a, V b) { V r; r.x = a.x + b.x; return r; }\nV operator*(V a, int k) { V r; r.x = a.x * k; return r; }\nint main() { V a; a.x = 2; V b; b.x = 3; V c = (a + b) * 4; print(c.x); return 0; }",
+         "20"),
+        ("op-member",
+         "struct V { int x; V operator+(const V& o) const { V r; r.x = x + o.x; return r; } };\nint main() { V a; a.x = 2; V b; b.x = 3; V c = a + b; print(c.x); return 0; }",
+         "5"),
+        ("op-member-chain",
+         "struct V { int x; V operator+(const V& o) const { V r; r.x = x + o.x; return r; } V operator*(int k) const { V r; r.x = x * k; return r; } };\nint main() { V a; a.x = 2; V b; b.x = 3; V c = (a + b) * 4; print(c.x); return 0; }",
+         "20"),
+        ("op-free-equality",
+         "struct V { int x; };\nbool operator==(const V& a, const V& b) { return a.x == b.x; }\nint main() { V a; a.x = 2; V b; b.x = 2; V c; c.x = 3; print(a == b ? 1 : 0); print(a == c ? 1 : 0); return 0; }",
+         "1\n0"),
+        ("op-member-equality",
+         "struct V { int x; bool operator==(const V& o) const { return x == o.x; } };\nint main() { V a; a.x = 2; V b; b.x = 2; print(a == b ? 1 : 0); return 0; }",
+         "1"),
+        ("op-shift-overload",
+         "struct V { int x; };\nV operator<<(V a, int k) { V r; r.x = a.x + k; return r; }\nint main() { V a; a.x = 5; V b = a << 2; print(b.x); return 0; }",
+         "7"),
+        ("op-direct-call",
+         "struct V { int x; };\nV operator+(V a, V b) { V r; r.x = a.x + b.x; return r; }\nint main() { V a; a.x = 2; V b; b.x = 3; V c = operator+(a, b); print(c.x); return 0; }",
+         "5"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("cppop");
+            let cf = format!("{dir}/a.cpp");
+            let binf = format!("{dir}/a.out");
+            let real = format!("#include <cstdio>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", ours);
+            std::fs::write(&cf, &real).unwrap();
+            let c = std::process::Command::new("g++").arg("-std=c++20").arg(&cf).arg("-o").arg(&binf).output().unwrap();
+            if !c.status.success() { panic!("g++ failed for {tag}: {}", String::from_utf8_lossy(&c.stderr)); }
+            let o = std::process::Command::new(&binf).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+}

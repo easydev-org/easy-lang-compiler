@@ -2765,6 +2765,25 @@ pub enum B {
     /// 1 native, b=callback closure or native code pointer), op 1 attaches (a=value, b=token,
     /// c=has_detach, d=detach key), op 2 detaches attachments matching key `a`.
     DartFinalizer,
+    /// Kotlin `kotlin.concurrent.thread { }` real host OS threads (reference interpreter):
+    /// `(closure, start_flag, name) -> handle` spawns a worker OS thread running `closure`
+    /// over the shared identity heaps; `start_flag == 0` defers until `KtThreadStart`/join.
+    KtThreadSpawn,
+    /// `(handle) -> 0` — block until the OS thread finishes (also starts a lazy thread).
+    KtThreadJoin,
+    /// `(handle) -> bool` — whether the thread is still running.
+    KtThreadIsAlive,
+    /// `(handle) -> 0` — start a thread created with `start = false`.
+    KtThreadStart,
+    /// `(lock) -> 0` / `(lock) -> 0` — reentrant monitor enter/exit for `synchronized`.
+    KtMonitorEnter,
+    KtMonitorExit,
+    /// `() -> string` — name of the host OS thread executing this interpreter.
+    KtThreadName,
+    /// `(cell, op, a, b) -> value` — atomic read-modify-write on a cell-backed value (Kotlin
+    /// `AtomicInteger`/`AtomicLong`/`AtomicBoolean`/`AtomicReference`): op 0 get, 1 set(a)->old,
+    /// 2 add(a)->new, 3 getAndAdd(a)->old, 4 cas(a,b)->bool, 5 getAndSet(a)->old.
+    KtAtomicOp,
 }
 
 pub const CORE_STDLIB: &str = r#"

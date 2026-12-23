@@ -6587,3 +6587,81 @@ fn cimo_precompiled_module_bmi_reuse_vs_gpp() {
         }
     }
 }
+
+
+/// komo real OS-thread parallelism vs real kotlinc/kotlinx-coroutines: `kotlin.concurrent.thread
+/// { }` spawns a host OS thread that shares the identity heaps (captured mutable locals,
+/// `AtomicInteger`/`AtomicBoolean`/`AtomicReference`, `synchronized` monitors, lists) with the
+/// caller, `join()` blocks on the OS thread, `isAlive` reflects liveness, `start = false` defers
+/// execution until `start()`/`join()`, `Thread.currentThread().name` reports the real thread
+/// name, and two threads run concurrently (a worker sleeping longer than main prints after
+/// main). Verified against `kotlinc`+`java` (kotlinx-coroutines on the classpath) for shared
+/// atomics/CAS/synchronized/join/lazy-start/isAlive and for the concurrent output ordering.
+#[test]
+fn komo_real_os_thread_parallelism_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("shared-atomic-counter",
+         "fun main() { val n = AtomicInteger(0); val ts = (1..4).map { thread { repeat(1000) { n.incrementAndGet() } } }; ts.forEach { it.join() }; println(n.get()) }",
+         "4000"),
+        ("shared-atomic-cas",
+         "fun main() { val n = AtomicInteger(0); val ts = (1..4).map { thread { repeat(500) { var done = false; while (!done) { val c = n.get(); done = n.compareAndSet(c, c + 1) } } } }; ts.forEach { it.join() }; println(n.get()) }",
+         "2000"),
+        ("synchronized-mutual-exclusion",
+         "fun main() { val lock = Object(); val n = AtomicInteger(0); val ts = (1..4).map { thread { repeat(500) { synchronized(lock) { n.incrementAndGet() } } } }; ts.forEach { it.join() }; println(n.get()) }",
+         "2000"),
+        ("captured-local-mutation",
+         "fun main() { var x = 0; val t = thread { x = 7 }; t.join(); println(x) }",
+         "7"),
+        ("thread-lazy-start",
+         "fun main() { val t = thread(start = false) { println(\"go\") }; println(\"before\"); t.start(); t.join(); println(\"after\") }",
+         "before\ngo\nafter"),
+        ("thread-is-alive",
+         "fun main() { val t = thread { Thread.sleep(80) }; println(t.isAlive); t.join(); println(t.isAlive) }",
+         "true\nfalse"),
+        ("thread-name-named",
+         "fun main() { val t = thread(name = \"w1\") { println(Thread.currentThread().name) }; t.join() }",
+         "w1"),
+        ("atomic-reference-bool-shared",
+         "fun main() { val r = AtomicReference(\"a\"); val b = AtomicBoolean(false); val t = thread { r.set(\"b\"); b.set(true) }; t.join(); println(r.get()); println(b.get()) }",
+         "b\ntrue"),
+        ("shared-list-across-threads",
+         "fun main() { val xs = ArrayList<Int>(); val ts = (1..4).map { thread { repeat(250) { xs.add(it) } } }; ts.forEach { it.join() }; println(xs.size) }",
+         "1000"),
+        ("concurrent-worker-prints-after-main",
+         "fun main() { val t = thread { Thread.sleep(150); println(\"worker\") }; Thread.sleep(50); println(\"main\"); t.join() }",
+         "main\nworker"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "komo {tag}: interpreter");
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktthr");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\nimport kotlin.concurrent.thread\nimport java.util.concurrent.atomic.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+kotlinx");
+        }
+    }
+    // Real concurrency proof (no reference needed): N workers each sleep 60ms while main sleeps
+    // 20ms, so main must print before all workers; a sequential model would print the workers
+    // first. Also checks the elapsed wall-clock stays well below the sequential 4*60+20ms.
+    let src = "fun main() { val ts = (1..4).map { thread { Thread.sleep(60); println(\"w\") } }; Thread.sleep(20); println(\"main\"); ts.forEach { it.join() } }";
+    let p = l.lower_ssa(src).expect("komo concurrency: lower");
+    let t0 = std::time::Instant::now();
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).expect("komo concurrency: interp");
+    let ms = t0.elapsed().as_millis();
+    assert_eq!(mine.first().map(|s| s.as_str()), Some("main"), "main must print before the sleeping workers: {mine:?}");
+    assert_eq!(mine.iter().filter(|s| *s == "w").count(), 4, "all four workers must print: {mine:?}");
+    assert!(ms < 260, "workers must run concurrently (elapsed {ms}ms; sequential would be >= 260ms)");
+}

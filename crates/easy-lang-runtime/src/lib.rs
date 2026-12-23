@@ -34,6 +34,8 @@ pub mod httplib;
 pub mod sqllib;
 pub mod ffilib;
 pub mod erlang_par;
+pub mod arena;
+pub mod kt_threads;
 pub mod bigint;
 pub mod host;
 pub mod managed;
@@ -54,6 +56,10 @@ pub use easy_lang_ir::*;
 // =====================================================================================
 // Interpreter (the reference semantics for the SSA IR)
 // =====================================================================================
+
+// The interpreter is moved wholesale into a host worker thread (Kotlin `thread { }`); a worker
+// exclusively owns its registers/frames while the shared arenas are internally synchronized.
+unsafe impl Send for Interp {}
 
 /// A runtime value. Dynamic to serve the whole family; typed frontends just use one variant.
 #[derive(Clone, Debug, PartialEq)]
@@ -281,18 +287,20 @@ fn join_strings_in(it: &Interp, v: &SVal) -> String {
 /// Maximum instructions executed (deterministic termination).
 pub struct Interp {
     pub output: Vec<String>,
+    /// Shared output queue when real OS threads print concurrently; drained into `output`.
+    shared_out: Option<crate::arena::SharedOut>,
     /// Partial line buffer for byte-wise writes (Faleth str_print writes a byte at a time).
     pending_line: String,
     budget: u64,
-    cells: Vec<SVal>,
-    objs: Vec<alloc::vec::Vec<(String, SVal)>>,
-    obj_live: Vec<bool>,
+    cells: crate::arena::SharedVec<SVal>,
+    objs: crate::arena::SharedVec<alloc::vec::Vec<(String, SVal)>>,
+    obj_live: crate::arena::SharedVec<bool>,
     /// ARC strong reference counts, parallel to `objs`. An object is live iff its count > 0.
-    obj_rc: Vec<i64>,
+    obj_rc: crate::arena::SharedVec<i64>,
     /// Object generation: false = young, true = old (promoted). For generational GC.
-    obj_old: Vec<bool>,
+    obj_old: crate::arena::SharedVec<bool>,
     /// Objects reachable from live envs (roots) — survive a minor collection.
-    obj_roots: Vec<bool>,
+    obj_roots: crate::arena::SharedVec<bool>,
     /// Pending microtasks (scheduled closure bodies), as (func, captured env).
     microtasks: alloc::vec::Vec<SVal>,
     /// Actor mailbox: messages as (tag, value).
@@ -347,6 +355,14 @@ pub struct Interp {
     /// kind (0 core Finalizer, 1 NativeFinalizer), callback (closure / native code address),
     /// and attachment list `(token, detach_key)`.
     dart_finalizers: BTreeMap<usize, DartFinalizerState>,
+    /// Kotlin `kotlin.concurrent.thread { }` OS threads (shared with worker interpreters).
+    kt_threads: crate::arena::SharedVec<Option<crate::kt_threads::KtThreadSlot>>,
+    /// Name of the host OS thread this interpreter runs on ("main" for the entry thread).
+    thread_name: String,
+    /// Set when this Interp is a worker thread: the shared program for calling closures.
+    worker_prog: Option<alloc::sync::Arc<Program>>,
+    /// Kotlin threads created with `start = false`: body stored until `start()`/`join()`.
+    pending_threads: core::cell::RefCell<BTreeMap<usize, (u16, Vec<SVal>)>>,
 }
 
 #[derive(Clone, Debug)]
@@ -557,7 +573,29 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), pending_line: String::new(), budget, cells: Vec::new(), objs: Vec::new(), obj_live: Vec::new(), obj_rc: Vec::new(), obj_old: Vec::new(), obj_roots: Vec::new(), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new(), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new() }
+        Interp { output: Vec::new(), shared_out: None, pending_line: String::new(), budget, cells: crate::arena::SharedVec::new(Vec::new()), objs: crate::arena::SharedVec::new(Vec::new()), obj_live: crate::arena::SharedVec::new(Vec::new()), obj_rc: crate::arena::SharedVec::new(Vec::new()), obj_old: crate::arena::SharedVec::new(Vec::new()), obj_roots: crate::arena::SharedVec::new(Vec::new()), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: Vec::new(), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new(), kt_threads: crate::arena::SharedVec::new(Vec::new()), thread_name: String::from("main"), worker_prog: None, pending_threads: core::cell::RefCell::new(BTreeMap::new()) }
+    }
+
+    /// Public entry used by host worker threads: call function `fi` with `args`.
+    pub fn call_entry(&mut self, prog: &Program, fi: u16, args: &[SVal]) -> Result<SVal, SsaError> {
+        self.call(prog, fi, args)
+    }
+
+    /// A worker interpreter on its own host OS thread: shares the identity heaps and the
+    /// output queue with the parent, but has its own registers/frames.
+    pub fn new_worker(parent: &Interp, prog: alloc::sync::Arc<Program>, name: String, budget: u64) -> Self {
+        let mut it = Interp::new(budget);
+        it.cells = parent.cells.clone();
+        it.objs = parent.objs.clone();
+        it.obj_live = parent.obj_live.clone();
+        it.obj_rc = parent.obj_rc.clone();
+        it.obj_old = parent.obj_old.clone();
+        it.obj_roots = parent.obj_roots.clone();
+        it.shared_out = parent.shared_out.clone();
+        it.kt_threads = parent.kt_threads.clone();
+        it.thread_name = name;
+        it.worker_prog = Some(prog);
+        it
     }
     /// Recursively replace cell references with their backing values (so prints/builtins see
     /// real nested lists/dicts rather than `Cell` handles).
@@ -1781,7 +1819,7 @@ impl Interp {
                 }
                 if form == "list-set" {
                     let nv = vals.get(2).cloned().unwrap_or(SVal::Unit);
-                    if let Some(SVal::List(l)) = self.cells.get_mut(ci) { if i < l.len() { l[i] = nv.clone(); } else { l.push(nv.clone()); } }
+                    self.cells.update(ci, |slot| { if let SVal::List(l) = slot { if i < l.len() { l[i] = nv.clone(); } else { l.push(nv.clone()); } } });
                     return Ok(SVal::Unit);
                 }
             }
@@ -2203,9 +2241,9 @@ impl Interp {
                                         let take = avail.min(maxn);
                                         let chunk = &data[cur..cur + take];
                                         if let SVal::Cell(ci) = arr {
-                                            if let Some(SVal::List(slot)) = self.cells.get_mut(ci) {
-                                                for k in 0..take { if off + k < slot.len() { slot[off + k] = SVal::Int(chunk[k] as i64); } }
-                                            }
+                                            self.cells.update(ci, |slot| {
+                                                if let SVal::List(l) = slot { for k in 0..take { if off + k < l.len() { l[off + k] = SVal::Int(chunk[k] as i64); } } }
+                                            });
                                         } else if let Some(ai) = Self::host_idx(&arr) {
                                             if let Some(HostObj::JdkByteStr(bytes, boff, _)) = self.host_objs.get_mut(ai) {
                                                 for k in 0..take { let pos = *boff as usize + off + k; if pos < bytes.len() { bytes[pos] = chunk[k]; } }
@@ -2250,9 +2288,9 @@ impl Interp {
                                         } else { Vec::new() };
                                         let take = data.len().min(maxn);
                                         if let SVal::Cell(ci) = arr {
-                                            if let Some(SVal::List(slot)) = self.cells.get_mut(ci) {
-                                                for k in 0..take { if off + k < slot.len() { slot[off + k] = SVal::Int(data[k] as i64); } }
-                                            }
+                                            self.cells.update(ci, |slot| {
+                                                if let SVal::List(l) = slot { for k in 0..take { if off + k < l.len() { l[off + k] = SVal::Int(data[k] as i64); } } }
+                                            });
                                         } else if let Some(ai) = Self::host_idx(&arr) {
                                             if let Some(HostObj::JdkByteStr(bytes, boff, _)) = self.host_objs.get_mut(ai) {
                                                 for k in 0..take { let pos = *boff as usize + off + k; if pos < bytes.len() { bytes[pos] = data[k]; } }
@@ -2462,8 +2500,7 @@ impl Interp {
                                                         _ => {
                                                             let mut out = Vec::new();
                                                             for x in xs { out.push(self.to_plain_value(&x)); }
-                                                            self.cells.push(SVal::List(out));
-                                                            SVal::Cell(self.cells.len() - 1)
+                                                            SVal::Cell(self.cells.push(SVal::List(out)))
                                                         }
                                                     };
                                                 }
@@ -2786,8 +2823,7 @@ impl Interp {
                             let vv = self.to_plain_value(v);
                             pairs.push((kk, vv));
                         }
-                        self.cells.push(SVal::Dict(pairs));
-                        return Ok(SVal::Cell(self.cells.len() - 1));
+                        return Ok(SVal::Cell(self.cells.push(SVal::Dict(pairs))));
                     }
                 }
             }
@@ -2798,8 +2834,7 @@ impl Interp {
                 if let Some(idx) = Self::host_idx(v) {
                     match self.host_objs.get(idx) {
                         Some(HostObj::JdkList(xs)) | Some(HostObj::JdkStream(xs)) => {
-                            self.cells.push(SVal::List(xs.clone()));
-                            return Ok(SVal::Cell(self.cells.len() - 1));
+                            return Ok(SVal::Cell(self.cells.push(SVal::List(xs.clone()))));
                         }
                         _ => {}
                     }
@@ -2835,8 +2870,12 @@ impl Interp {
         }
         if short_owner == "Thread" && form == "type-method" {
             match mname.as_str() {
-                "currentThread" => return Ok(self.host_new(HostObj::JdkThread(String::from("main"), SVal::Unit, true))),
-                "sleep" => return Ok(SVal::Unit),
+                "currentThread" => return Ok(self.host_new(HostObj::JdkThread(self.thread_name.clone(), SVal::Unit, true))),
+                "sleep" => {
+                    let ms = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                    crate::arena::sleep_ms(ms);
+                    return Ok(SVal::Unit);
+                }
                 _ => {}
             }
         }
@@ -2927,8 +2966,7 @@ impl Interp {
                     "ArrayDeque" | "Deque" => Ok(self.host_new(HostObj::Deque(alloc::collections::VecDeque::new()))),
                     "ArrayList" | "LinkedList" => {
                         // internal list cell (engine-native list)
-                        self.cells.push(SVal::List(Vec::new()));
-                        Ok(SVal::Cell(self.cells.len() - 1))
+                        Ok(SVal::Cell(self.cells.push(SVal::List(Vec::new()))))
                     }
                     "Integer" => {
                         let v = match vals.first() { Some(v) => v.as_int().unwrap_or(0), None => 0 };
@@ -3001,9 +3039,7 @@ impl Interp {
                     ("Arrays", "sort") => {
                         if let Some(v) = vals.first() {
                             if let SVal::Cell(i) = v {
-                                if let Some(SVal::List(l)) = self.cells.get_mut(*i) {
-                                    l.sort_by(|a, b| crate::cmp_vals(a, b));
-                                }
+                                self.cells.update(*i, |slot| { if let SVal::List(l) = slot { l.sort_by(|a, b| crate::cmp_vals(a, b)); } });
                                 return Ok(SVal::Unit);
                             }
                         }
@@ -3118,7 +3154,7 @@ impl Interp {
                     }
                     ("Arrays", "sort") => {
                         if let Some(SVal::Cell(i)) = vals.first() {
-                            if let Some(SVal::List(l)) = self.cells.get_mut(*i) { l.sort_by(|a, b| crate::cmp_vals(a, b)); }
+                            self.cells.update(*i, |slot| { if let SVal::List(l) = slot { l.sort_by(|a, b| crate::cmp_vals(a, b)); } });
                         }
                         Ok(SVal::Unit)
                     }
@@ -3539,18 +3575,19 @@ impl Interp {
             if let Some(i) = cell {
                 match om {
                     "sort" => {
-                        let list = match self.cells.get_mut(i) { Some(SVal::List(l)) => l, _ => return Ok(SVal::Unit) };
-                        list.sort_by(|a, b| {
-                            crate::cmp_vals(a, b)
-                        });
+                        let mut ok = false;
+                        self.cells.update(i, |slot| { if let SVal::List(l) = slot { l.sort_by(|a, b| crate::cmp_vals(a, b)); ok = true; } });
+                        if !ok { return Ok(SVal::Unit); }
                         return Ok(recv.clone());
                     }
                     "reverse" => {
-                        if let Some(SVal::List(l)) = self.cells.get_mut(i) { l.reverse(); }
+                        self.cells.update(i, |slot| { if let SVal::List(l) = slot { l.reverse(); } });
                         return Ok(recv.clone());
                     }
                     "push" => {
-                        if let Some(SVal::List(l)) = self.cells.get_mut(i) { for a in args { l.push(a.clone()); } return Ok(SVal::Int(l.len() as i64)); }
+                        let mut n = None;
+                        self.cells.update(i, |slot| { if let SVal::List(l) = slot { for a in args { l.push(a.clone()); } n = Some(l.len() as i64); } });
+                        if let Some(n) = n { return Ok(SVal::Int(n)); }
                     }
                     "join" => {
                         let sep = args.first().map(|v| val_to_string(self, v)).unwrap_or_else(|| String::from(","));
@@ -3583,8 +3620,7 @@ impl Interp {
                         let a = args.first().and_then(|v| v.as_int().ok()).map(norm).unwrap_or(0);
                         let b = args.get(1).and_then(|v| v.as_int().ok()).map(norm).unwrap_or(n as usize);
                         let out = if a <= b { list[a..b.min(list.len())].to_vec() } else { Vec::new() };
-                        self.cells.push(SVal::List(out));
-                        return Ok(SVal::Cell(self.cells.len() - 1));
+                        SVal::Cell(self.cells.push(SVal::List(out)));
                     }
                     "toString" => {
                         let parts: Vec<String> = match self.cells.get(i) {
@@ -3657,7 +3693,7 @@ impl Interp {
                 match short {
                     "StringBuilder" => Ok(self.host_new(HostObj::StrBuilder(String::new()))),
                     "Dictionary" | "HashMap" => Ok(self.host_new(HostObj::HashMap(Vec::new()))),
-                    "ArrayList" | "List" => { self.cells.push(SVal::List(Vec::new())); Ok(SVal::Cell(self.cells.len() - 1)) }
+                    "ArrayList" | "List" => { Ok(SVal::Cell(self.cells.push(SVal::List(Vec::new())))) }
                     _ => Ok(self.host_new(HostObj::Other(owner.clone()))),
                 }
             }
@@ -3672,7 +3708,7 @@ impl Interp {
                     ("Array", "Sort") => {
                         if let Some(v) = vals.first() {
                             if let SVal::Cell(i) = v {
-                                if let Some(SVal::List(l)) = self.cells.get_mut(*i) { l.sort_by(|a, b| crate::cmp_vals(a, b)); }
+                                self.cells.update(*i, |slot| { if let SVal::List(l) = slot { l.sort_by(|a, b| crate::cmp_vals(a, b)); } });
                             }
                         }
                         Ok(SVal::Unit)
@@ -3753,7 +3789,7 @@ impl Interp {
 
     fn deep_resolve(&self, v: &SVal) -> SVal {
         match v {
-            SVal::Cell(i) => self.cells.get(*i).map(|x| self.deep_resolve(x)).unwrap_or(SVal::Unit),
+            SVal::Cell(i) => self.cells.get(*i).map(|x| self.deep_resolve(&x)).unwrap_or(SVal::Unit),
             SVal::List(vs) => SVal::List(vs.iter().map(|x| self.deep_resolve(x)).collect()),
             // A numeric vec (Gorn `vec(n)` arrays are cell-backed SVal::Vec) presents to collection
             // builtins (Sum/Contains/MinList/Join/...) as a list of Ints, so the same builtins work
@@ -3767,7 +3803,7 @@ impl Interp {
 
     /// Number of live identity objects (for ARC-style observability).
     pub fn live_objects(&self) -> usize {
-        self.obj_live.iter().filter(|b| **b).count()
+        self.obj_live.read(|v| v.iter().filter(|b| **b).count())
     }
     /// Names/indices of live identity objects that are only kept alive by a reference CYCLE.
     /// With reference counting, an object that survives to the end of a program while holding a
@@ -3779,13 +3815,14 @@ impl Interp {
         // live object j. A live object that reached the end of the program is suspicious iff it has
         // an out-edge into a live object (it participates in a cycle-ish retention).
         let n = self.obj_live.len();
+        let lives = self.obj_live.snapshot();
         let mut edges: alloc::vec::Vec<alloc::vec::Vec<usize>> = alloc::vec![alloc::vec::Vec::new(); n];
         for i in 0..n {
-            if !self.obj_live[i] { continue; }
+            if !lives[i] { continue; }
             if let Some(fields) = self.objs.get(i) {
                 for (_, v) in fields {
                     if let SVal::Obj(j) = v {
-                        if *j < n && self.obj_live[*j] { edges[i].push(*j); }
+                        if j < n && lives[j] { edges[i].push(j); }
                     }
                 }
             }
@@ -3793,7 +3830,7 @@ impl Interp {
         // Nodes on a cycle: i is on a cycle iff it can reach itself in >=1 step. (Small heaps; O(n^2).)
         let mut on_cycle = alloc::vec![false; n];
         for start in 0..n {
-            if !self.obj_live[start] { continue; }
+            if !lives[start] { continue; }
             let mut stack: alloc::vec::Vec<usize> = edges[start].clone();
             let mut seen = alloc::vec![false; n];
             while let Some(x) = stack.pop() {
@@ -3803,23 +3840,30 @@ impl Interp {
                 for &y in &edges[x] { stack.push(y); }
             }
         }
-        (0..n).filter(|&i| self.obj_live[i] && on_cycle[i]).collect()
+        (0..n).filter(|&i| lives[i] && on_cycle[i]).collect()
     }
     /// Live young / old object counts (generational GC observability).
     pub fn young_live(&self) -> usize {
-        (0..self.obj_live.len()).filter(|&i| self.obj_live[i] && !self.obj_old[i]).count()
+        let live = self.obj_live.snapshot();
+        let old = self.obj_old.snapshot();
+        (0..live.len()).filter(|&i| live[i] && !old.get(i).copied().unwrap_or(false)).count()
     }
     pub fn old_live(&self) -> usize {
-        (0..self.obj_live.len()).filter(|&i| self.obj_live[i] && self.obj_old[i]).count()
+        let live = self.obj_live.snapshot();
+        let old = self.obj_old.snapshot();
+        (0..live.len()).filter(|&i| live[i] && old.get(i).copied().unwrap_or(false)).count()
     }
     /// Minor collection: promote rooted young objects to old, reclaim unrooted young.
     pub fn collect_minor(&mut self) {
-        for i in 0..self.obj_live.len() {
-            if self.obj_live[i] && !self.obj_old[i] {
-                if self.obj_roots.get(i).copied().unwrap_or(false) {
-                    self.obj_old[i] = true; // promote survivor
+        let live = self.obj_live.snapshot();
+        let old = self.obj_old.snapshot();
+        let roots = self.obj_roots.snapshot();
+        for i in 0..live.len() {
+            if live[i] && !old.get(i).copied().unwrap_or(false) {
+                if roots.get(i).copied().unwrap_or(false) {
+                    self.obj_old.set(i, true); // promote survivor
                 } else {
-                    self.obj_live[i] = false; // reclaim garbage
+                    self.obj_live.set(i, false); // reclaim garbage
                 }
             }
         }
@@ -3846,25 +3890,26 @@ impl Interp {
     /// ARC retain of an identity-object value (no-op for non-objects).
     fn retain_val(&mut self, v: &SVal) {
         if let SVal::Obj(i) = v {
-            if *i < self.obj_rc.len() && self.obj_live.get(*i).copied().unwrap_or(false) {
-                self.obj_rc[*i] += 1;
+            let i = *i;
+            if self.obj_live.get(i).unwrap_or(false) {
+                self.obj_rc.update(i, |rc| *rc += 1);
             }
         }
     }
     /// ARC release of an identity-object value (no-op for non-objects / already-dead).
     fn release_val(&mut self, v: &SVal) {
         if let SVal::Obj(i) = v {
-            if *i < self.obj_rc.len() && self.obj_live.get(*i).copied().unwrap_or(false) {
-                self.obj_rc[*i] -= 1;
-                if self.obj_rc[*i] <= 0 {
-                    // Dealloc: cascade-release the object references held through fields, so a
-                    // multi-level acyclic graph (R -> Q -> P) tears down fully. A cycle keeps rc > 0
-                    // (each member is held by a partner) and so never reaches this branch — the leak.
-                    self.obj_live[*i] = false;
-                    let held: alloc::vec::Vec<SVal> = self.objs.get(*i)
-                        .map(|m| m.iter().map(|(_, v)| v.clone()).collect()).unwrap_or_default();
-                    for fv in held { self.release_val(&fv); }
-                }
+            let i = *i;
+            if !self.obj_live.get(i).unwrap_or(false) { return; }
+            let zero = self.obj_rc.update(i, |rc| { *rc -= 1; *rc <= 0 }).unwrap_or(false);
+            if zero {
+                // Dealloc: cascade-release the object references held through fields, so a
+                // multi-level acyclic graph (R -> Q -> P) tears down fully. A cycle keeps rc > 0
+                // (each member is held by a partner) and so never reaches this branch — the leak.
+                self.obj_live.set(i, false);
+                let held: alloc::vec::Vec<SVal> = self.objs.get(i)
+                    .map(|m| m.iter().map(|(_, v)| v.clone()).collect()).unwrap_or_default();
+                for fv in held { self.release_val(&fv); }
             }
         }
     }
@@ -3872,10 +3917,18 @@ impl Interp {
     /// Run a whole program (entry = func 0, called with no args). Returns printed output.
     pub fn run_program(prog: &Program) -> Result<Vec<String>, SsaError> {
         let mut it = Interp::new(50_000_000);
+        let q = crate::arena::SharedOut::new(Vec::new());
+        it.shared_out = Some(q.clone());
+        it.worker_prog = Some(alloc::sync::Arc::new(prog.clone()));
         it.run_entry(prog)?;
         // Event loop: drain queued microtasks (FIFO) after the synchronous main body completes.
         // Microtask scheduling is a no-op for programs that never emit `Schedule`.
         it.drain_microtasks(prog)?;
+        // Kotlin non-daemon `thread { }` workers keep the process alive until they finish.
+        let n = it.kt_threads.len();
+        for i in 0..n { crate::kt_threads::join(&it, i); }
+        let lines = q.snapshot();
+        it.output.extend(lines);
         it.run_shutdown_finalizers(prog);
         Ok(it.output)
     }
@@ -4639,8 +4692,8 @@ impl Interp {
                 if matches!(op, BinOp::Add) {
                     if let (SVal::List(x), SVal::List(y)) = (&av, &bv) {
                         let mut v = x.clone(); v.extend(y.iter().cloned());
-                        self.cells.push(SVal::List(v));
-                        return self.set(regs, *r, SVal::Cell(self.cells.len() - 1));
+                        let ci = self.cells.push(SVal::List(v));
+                        return self.set(regs, *r, SVal::Cell(ci));
                     }
                 }
                 // Float arithmetic: if the destination register is a float, operate on f64
@@ -4674,7 +4727,10 @@ impl Interp {
                     | easy_lang_ir::B::IoServerSocketBind | easy_lang_ir::B::IoServerSocketListen | easy_lang_ir::B::IoServerSocketClose
                     | easy_lang_ir::B::IoSocketConnect | easy_lang_ir::B::IoSocketListen | easy_lang_ir::B::IoSocketWrite | easy_lang_ir::B::IoSocketClose
                     | easy_lang_ir::B::IoProcSpawn | easy_lang_ir::B::IoProcStdin | easy_lang_ir::B::IoProcCloseStdin | easy_lang_ir::B::IoProcWait | easy_lang_ir::B::IoProcKill
-                    | easy_lang_ir::B::IoFfiCallGeneric | easy_lang_ir::B::IoFfiClosure | easy_lang_ir::B::IoFfiClosureClose | easy_lang_ir::B::DartFinalizer) {
+                    | easy_lang_ir::B::IoFfiCallGeneric | easy_lang_ir::B::IoFfiClosure | easy_lang_ir::B::IoFfiClosureClose | easy_lang_ir::B::DartFinalizer
+                    | easy_lang_ir::B::KtThreadSpawn | easy_lang_ir::B::KtThreadJoin | easy_lang_ir::B::KtThreadIsAlive | easy_lang_ir::B::KtThreadStart
+                    | easy_lang_ir::B::KtMonitorEnter | easy_lang_ir::B::KtMonitorExit | easy_lang_ir::B::KtThreadName
+                    | easy_lang_ir::B::KtAtomicOp) {
                     let mut vals = Vec::with_capacity(args.len());
                     for a in args { vals.push(self.get(regs, *a)?.clone()); }
                     let out = self.exec_http_builtin(prog, b, &vals)?;
@@ -4882,7 +4938,7 @@ impl Interp {
                     SVal::Obj(i) => alloc::format!("obj#{}", i),
                     _ => s,
                 };
-                self.output.push(s);
+                if let Some(q) = &self.shared_out { q.push(s); } else { self.output.push(s); }
                 Ok(())
             }
             Inst::NewAgg(r, vals) => {
@@ -4995,14 +5051,13 @@ impl Interp {
             }
             Inst::RefNew(r, v) => {
                 let val = self.get(regs, *v)?.clone();
-                self.cells.push(val);
-                let idx = self.cells.len() - 1;
+                let idx = self.cells.push(val);
                 self.set(regs, *r, SVal::Cell(idx))
             }
             Inst::RefGet(r, c) => {
                 let cv = self.get(regs, *c)?.clone();
                 let out = match cv {
-                    SVal::Cell(i) => self.cells.get(i).cloned().unwrap_or(SVal::Unit),
+                    SVal::Cell(i) => self.cells.get(i).unwrap_or(SVal::Unit),
                     other => other,
                 };
                 self.set(regs, *r, out)
@@ -5011,24 +5066,24 @@ impl Interp {
                 let cv = self.get(regs, *c)?.clone();
                 let val = self.get(regs, *v)?.clone();
                 if let SVal::Cell(i) = cv {
-                    if let Some(slot) = self.cells.get_mut(i) { *slot = val; }
+                    self.cells.set(i, val);
                 }
                 Ok(())
             }
             Inst::ArrOp(r, op, args) => self.exec_arrop(regs, *r, op, args),
             Inst::NewObj(r, fields) => {
                 let init: alloc::vec::Vec<(String, SVal)> = fields.iter().map(|f| (f.clone(), SVal::Int(0))).collect();
-                self.objs.push(init);
+                let oi = self.objs.push(init);
                 self.obj_live.push(true);
                 self.obj_rc.push(1);
                 self.obj_old.push(false);
                 self.obj_roots.push(true); // allocated objects are live roots by default
-                self.set(regs, *r, SVal::Obj(self.objs.len() - 1))
+                self.set(regs, *r, SVal::Obj(oi))
             }
             Inst::ObjRoot(obj) => {
                 let ov = self.get(regs, *obj)?.clone();
                 if let SVal::Obj(i) = ov {
-                    if i < self.obj_roots.len() { self.obj_roots[i] = true; }
+                    if i < self.obj_roots.len() { self.obj_roots.set(i, true); }
                 }
                 Ok(())
             }
@@ -5142,7 +5197,7 @@ impl Interp {
                 let out = match ov {
                     // Reading a field of a DEAD object (e.g. a weak ref whose target was
                     // deallocated) yields Unit (nil) rather than a stale value.
-                    SVal::Obj(i) if !self.obj_live.get(i).copied().unwrap_or(false) => SVal::Unit,
+                    SVal::Obj(i) if !self.obj_live.get(i).unwrap_or(false) => SVal::Unit,
                     SVal::Obj(i) => self.objs.get(i).and_then(|m| m.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())).unwrap_or(SVal::Int(0)),
                     _ => SVal::Int(0),
                 };
@@ -5156,9 +5211,9 @@ impl Interp {
                 let ov = self.get(regs, *obj)?.clone();
                 let v = self.get(regs, *val)?.clone();
                 if let SVal::Obj(i) = ov {
-                    if let Some(m) = self.objs.get_mut(i) {
+                    self.objs.update(i, |m| {
                         match m.iter_mut().find(|(k, _)| k == name) { Some(slot) => slot.1 = v, None => m.push((name.clone(), v)) }
-                    }
+                    });
                 }
                 Ok(())
             }
@@ -5170,8 +5225,8 @@ impl Interp {
             Inst::ObjRetain(obj) => {
                 let ov = self.get(regs, *obj)?.clone();
                 if let SVal::Obj(i) = ov {
-                    if i < self.obj_rc.len() && self.obj_live.get(i).copied().unwrap_or(false) {
-                        self.obj_rc[i] += 1;
+                    if self.obj_live.get(i).unwrap_or(false) {
+                        self.obj_rc.update(i, |rc| *rc += 1);
                     }
                 }
                 Ok(())
@@ -5289,14 +5344,14 @@ impl Interp {
             Inst::LocalGet(r, base, idx) => {
                 let b = self.get(regs, *base)?.as_int()? as usize;
                 let i = self.get(regs, *idx)?.as_int()? as usize;
-                let v = self.cells.get(b + i).cloned().unwrap_or(SVal::Unit);
+                let v = self.cells.get(b + i).unwrap_or(SVal::Unit);
                 self.set(regs, *r, v)
             }
             Inst::LocalSet(base, idx, val) => {
                 let b = self.get(regs, *base)?.as_int()? as usize;
                 let i = self.get(regs, *idx)?.as_int()? as usize;
                 let v = self.get(regs, *val)?.clone();
-                if b + i < self.cells.len() { self.cells[b + i] = v; }
+                if b + i < self.cells.len() { self.cells.set(b + i, v); }
                 Ok(())
             }
             Inst::Select(r, c, a, b) => {
@@ -5312,12 +5367,13 @@ impl Interp {
                 let rbase = self.get(regs, *roots_reg)?.as_int()? as usize;
                 const HANDLE_BASE: usize = 1 << 24;
                 // Read roots from the cell arena at [count, root0, root1, ...].
-                let count = match self.cells.get(rbase) { Some(SVal::Int(n)) => (*n).max(0) as usize, _ => 0 };
-                let mut mark = alloc::vec![false; self.objs.len()];
+                let count = match self.cells.get(rbase) { Some(SVal::Int(n)) => n.max(0) as usize, _ => 0 };
+                let on = self.objs.len();
+                let mut mark = alloc::vec![false; on];
                 let mut work: alloc::vec::Vec<usize> = alloc::vec::Vec::new();
                 for k in 0..count {
                     if let Some(SVal::Obj(o)) = self.cells.get(rbase + 1 + k) {
-                        work.push(*o);
+                        work.push(o);
                     }
                 }
                 while let Some(o) = work.pop() {
@@ -5325,12 +5381,12 @@ impl Interp {
                     mark[o] = true;
                     if let Some(fields) = self.objs.get(o) {
                         for (_, v) in fields {
-                            if let SVal::Obj(j) = v { work.push(*j); }
+                            if let SVal::Obj(j) = v { work.push(j); }
                         }
                     }
                 }
                 // Build the compaction map: old index -> new index (dense, in original order).
-                let mut remap = alloc::vec![usize::MAX; self.objs.len()];
+                let mut remap = alloc::vec![usize::MAX; on];
                 let mut next = 0usize;
                 for (i, m) in mark.iter().enumerate() {
                     if *m { remap[i] = next; next += 1; }
@@ -5343,30 +5399,35 @@ impl Interp {
                 };
                 // Move surviving objects into a compacted arena.
                 let mut new_objs: alloc::vec::Vec<alloc::vec::Vec<(String, SVal)>> = alloc::vec::Vec::with_capacity(next);
-                let mut new_live = alloc::vec![true; next];
                 let mut new_rc: alloc::vec::Vec<i64> = alloc::vec::Vec::with_capacity(next);
                 for (i, m) in mark.iter().enumerate() {
                     if !*m { continue; }
-                    let mut fields = self.objs.get(i).cloned().unwrap_or_default();
+                    let mut fields = self.objs.get(i).unwrap_or_default();
                     for (_, v) in fields.iter_mut() { rw(&remap, v); }
                     new_objs.push(fields);
-                    new_rc.push(self.obj_rc.get(i).copied().unwrap_or(1));
+                    new_rc.push(self.obj_rc.get(i).unwrap_or(1));
                 }
                 // Rewrite every root cell and handle slot.
                 for k in 0..count {
-                    if let Some(slot) = self.cells.get_mut(rbase + 1 + k) { rw(&remap, slot); }
+                    self.cells.update(rbase + 1 + k, |slot| rw(&remap, slot));
                 }
                 let hbase = HANDLE_BASE;
+                let clen = self.cells.len();
                 let mut h = hbase;
-                while h < self.cells.len() {
-                    rw(&remap, &mut self.cells[h]);
+                while h < clen {
+                    self.cells.update(h, |slot| rw(&remap, slot));
                     h += 1;
                 }
-                self.objs = new_objs;
-                self.obj_live = new_live;
-                self.obj_rc = new_rc;
-                self.obj_old = alloc::vec![false; next];
-                self.obj_roots = alloc::vec![true; next];
+                self.objs.clear();
+                self.objs.extend_from(new_objs);
+                self.obj_live.clear();
+                for _ in 0..next { self.obj_live.push(true); }
+                self.obj_rc.clear();
+                self.obj_rc.extend_from(new_rc);
+                self.obj_old.clear();
+                for _ in 0..next { self.obj_old.push(false); }
+                self.obj_roots.clear();
+                for _ in 0..next { self.obj_roots.push(true); }
                 let n = next as i64;
                 self.set(regs, *r, SVal::Int(n))
             }
@@ -5377,12 +5438,12 @@ impl Interp {
                 let p = self.get(regs, *ptr)?.clone();
                 let idx = HANDLE_BASE + *slot as usize;
                 while self.cells.len() <= idx { self.cells.push(SVal::Unit); }
-                self.cells[idx] = p;
+                self.cells.set(idx, p);
                 self.set(regs, *r, SVal::Int(idx as i64))
             }
             Inst::HandleGet(r, h) => {
                 let hv = self.get(regs, *h)?.as_int()? as usize;
-                let v = self.cells.get(hv).cloned().unwrap_or(SVal::Unit);
+                let v = self.cells.get(hv).unwrap_or(SVal::Unit);
                 self.set(regs, *r, v)
             }
             Inst::StrLenBytes(r, a) => {
@@ -5392,7 +5453,7 @@ impl Interp {
             }
             Inst::TyOf(r, a) => {
                 let v = self.get(regs, *a)?.clone();
-                let v = match v { SVal::Cell(i) => self.cells.get(i).cloned().unwrap_or(SVal::Unit), o => o };
+                let v = match v { SVal::Cell(i) => self.cells.get(i).unwrap_or(SVal::Unit), o => o };
                 let tag = match v { SVal::Int(_) => 0, SVal::Bool(_) => 1, SVal::Arr { .. } | SVal::List(_) | SVal::Tuple(_) | SVal::Vec(_) => 2, _ => 3 };
                 self.set(regs, *r, SVal::Int(tag))
             }
@@ -5405,12 +5466,12 @@ impl Interp {
                 use crate::VecOp::*;
                 // vectors live in the cell arena as SVal::Vec (mutable, by identity)
                 let out = match op {
-                    New => { self.cells.push(SVal::Vec(alloc::vec::Vec::new())); SVal::Cell(self.cells.len() - 1) }
+                    New => { SVal::Cell(self.cells.push(SVal::Vec(alloc::vec::Vec::new()))) }
                     Push => {
                         let h = self.get(regs, args[0])?.clone();
                         let v = self.get(regs, args[1])?.as_int()?;
                         if let SVal::Cell(i) = h {
-                            if let Some(SVal::Vec(vs)) = self.cells.get_mut(i) { vs.push(v); }
+                            self.cells.update(i, |slot| { if let SVal::Vec(vs) = slot { vs.push(v); } });
                         }
                         h
                     }
@@ -5442,7 +5503,7 @@ impl Interp {
                         let i = self.get(regs, args[1])?.as_int()?;
                         let v = self.get(regs, args[2])?.as_int()?;
                         if let SVal::Cell(c) = h {
-                            if let Some(SVal::Vec(vs)) = self.cells.get_mut(c) { if (i as usize) < vs.len() { vs[i as usize] = v; } }
+                            self.cells.update(c, |slot| { if let SVal::Vec(vs) = slot { if (i as usize) < vs.len() { vs[i as usize] = v; } } });
                         }
                         SVal::Unit
                     }
@@ -5483,18 +5544,16 @@ impl Interp {
                     NewList => {
                         let mut v = alloc::vec::Vec::with_capacity(args.len());
                         for a in args { v.push(self.get(regs, *a)?.clone()); }
-                        self.cells.push(SVal::List(v));
-                        SVal::Cell(self.cells.len() - 1)
+                        SVal::Cell(self.cells.push(SVal::List(v)))
                     }
                     Concat => {
-                        let resolve = |this: &Self, v: &SVal| -> SVal { match v { SVal::Cell(i) => this.cells.get(*i).cloned().unwrap_or(SVal::Unit), o => o.clone() } };
+                        let resolve = |this: &Self, v: &SVal| -> SVal { match v { SVal::Cell(i) => this.cells.get(*i).unwrap_or(SVal::Unit), o => o.clone() } };
                         let av = self.get(regs, args[0])?.clone();
                         let bv = self.get(regs, args[1])?.clone();
                         let a = resolve(self, &av); let b = resolve(self, &bv);
                         let mut v: alloc::vec::Vec<SVal> = match a { SVal::List(l) | SVal::Tuple(l) => l, _ => alloc::vec::Vec::new() };
                         match b { SVal::List(l) | SVal::Tuple(l) => v.extend(l), SVal::Unit => {}, other => v.push(other) }
-                        self.cells.push(SVal::List(v));
-                        SVal::Cell(self.cells.len() - 1)
+                        SVal::Cell(self.cells.push(SVal::List(v)))
                     }
                     NewDict => {
                         let mut d: alloc::vec::Vec<(SVal, SVal)> = alloc::vec::Vec::new();
@@ -5505,13 +5564,12 @@ impl Interp {
                             match d.iter_mut().find(|(kk, _)| *kk == k) { Some(slot) => slot.1 = v, None => d.push((k, v)) }
                             i += 2;
                         }
-                        self.cells.push(SVal::Dict(d));
-                        SVal::Cell(self.cells.len() - 1)
+                        SVal::Cell(self.cells.push(SVal::Dict(d)))
                     }
                     ListGet => {
                         let cv = self.get(regs, args[0])?.clone();
                         let kv = self.get(regs, args[1])?.clone();
-                        let coll = match cv { SVal::Cell(i) => self.cells.get(i).cloned().unwrap_or(SVal::Unit), o => o };
+                        let coll = match cv { SVal::Cell(i) => self.cells.get(i).unwrap_or(SVal::Unit), o => o };
                         match coll {
                             SVal::List(v) | SVal::Tuple(v) => {
                                 let idx = match kv { SVal::Int(i) => i, _ => -1 };
@@ -5528,7 +5586,7 @@ impl Interp {
                     DictGet => {
                         let cv = self.get(regs, args[0])?.clone();
                         let k = self.get(regs, args[1])?.clone();
-                        let coll = match cv { SVal::Cell(i) => self.cells.get(i).cloned().unwrap_or(SVal::Unit), o => o };
+                        let coll = match cv { SVal::Cell(i) => self.cells.get(i).unwrap_or(SVal::Unit), o => o };
                         match coll {
                             SVal::Dict(d) => d.iter().find(|(kk, _)| *kk == k).map(|(_, v)| v.clone()).unwrap_or(SVal::Unit),
                             SVal::List(l) => match k { SVal::Int(i) => { let i = i as usize; l.get(i).cloned().unwrap_or(SVal::Unit) } _ => SVal::Unit },
@@ -5541,14 +5599,14 @@ impl Interp {
                         let k = self.get(regs, args[1])?.clone();
                         let v = self.get(regs, args[2])?.clone();
                         if let SVal::Cell(i) = cv {
-                            if let Some(slot) = self.cells.get_mut(i) {
+                            self.cells.update(i, |slot| {
                                 match slot {
                                     SVal::Dict(d) => match d.iter_mut().find(|(kk, _)| *kk == k) { Some(s) => s.1 = v, None => d.push((k, v)) },
                                     SVal::List(l) => { if let SVal::Int(idx) = k { let idx = idx as usize; if idx < l.len() { l[idx] = v; } else { l.push(v); } } }
                                     SVal::Arr { data, .. } => { if let (SVal::Int(idx), SVal::Int(x)) = (k, v) { let idx = idx as usize; if idx < data.len() { data[idx] = x; } else { data.resize(idx + 1, 0); data[idx] = x; } } }
                                     _ => {}
                                 }
-                            }
+                            });
                         }
                         cv
                     }
@@ -5556,9 +5614,9 @@ impl Interp {
                         let cv = self.get(regs, args[0])?.clone();
                         let k = self.get(regs, args[1])?.clone();
                         if let SVal::Cell(i) = &cv {
-                            if let Some(SVal::Dict(d)) = self.cells.get_mut(*i) {
+                            self.cells.update(*i, |slot| { if let SVal::Dict(d) = slot {
                                 if let Some(pos) = d.iter().position(|(kk, _)| cmp_vals(kk, &k) == core::cmp::Ordering::Equal) { d.remove(pos); }
-                            }
+                            } });
                         }
                         cv
                     }
@@ -5570,7 +5628,7 @@ impl Interp {
                                 return self.set(regs, r, SVal::Int(d.len() as i64));
                             }
                         }
-                        let coll = match cv { SVal::Cell(i) => self.cells.get(i).cloned().unwrap_or(SVal::Unit), o => o };
+                        let coll = match cv { SVal::Cell(i) => self.cells.get(i).unwrap_or(SVal::Unit), o => o };
                         let n = match coll { SVal::List(v) | SVal::Tuple(v) => v.len(), SVal::Dict(d) => d.len(), SVal::Str(s) => s.chars().count(), SVal::Vec(v) => v.len(), _ => 0 };
                         SVal::Int(n as i64)
                     }
@@ -5578,7 +5636,7 @@ impl Interp {
                         let cv = self.get(regs, args[0])?.clone();
                         let start = self.get(regs, args[1])?.as_int()?;
                         let end = self.get(regs, args[2])?.as_int()?;
-                        let coll = match cv { SVal::Cell(i) => self.cells.get(i).cloned().unwrap_or(SVal::Unit), o => o };
+                        let coll = match cv { SVal::Cell(i) => self.cells.get(i).unwrap_or(SVal::Unit), o => o };
                         match coll {
                             SVal::List(v) => {
                                 let n = v.len() as i64;
@@ -5587,8 +5645,7 @@ impl Interp {
                                 let s0 = s0.max(0) as usize;
                                 let e0 = e0.clamp(0, n) as usize;
                                 let sub = if s0 <= e0 { v[s0.min(v.len())..e0.min(v.len())].to_vec() } else { alloc::vec::Vec::new() };
-                                self.cells.push(SVal::List(sub));
-                                SVal::Cell(self.cells.len() - 1)
+                                SVal::Cell(self.cells.push(SVal::List(sub)))
                             }
                             SVal::Str(st) => {
                                 let chars: alloc::vec::Vec<char> = st.chars().collect();
@@ -5607,7 +5664,7 @@ impl Interp {
                         let cv = self.get(regs, args[0])?.clone();
                         let k = self.get(regs, args[1])?.clone();
                         let dflt = self.get(regs, args[2])?.clone();
-                        let coll = match cv { SVal::Cell(i) => self.cells.get(i).cloned().unwrap_or(SVal::Unit), o => o };
+                        let coll = match cv { SVal::Cell(i) => self.cells.get(i).unwrap_or(SVal::Unit), o => o };
                         match coll {
                             SVal::Dict(d) => d.iter().find(|(kk, _)| *kk == k).map(|(_, v)| v.clone()).unwrap_or(dflt),
                             SVal::List(v) => match k { SVal::Int(i) if i >= 0 => v.get(i as usize).cloned().unwrap_or(dflt), _ => dflt },
@@ -5631,19 +5688,19 @@ impl Interp {
     }
     fn ival_obj_set(&mut self, o: &SVal, name: &str, val: SVal) {
         if let SVal::Obj(i) = o {
-            if let Some(m) = self.objs.get_mut(*i) {
+            self.objs.update(*i, |m| {
                 match m.iter_mut().find(|(k, _)| k == name) { Some(s) => s.1 = val, None => m.push((String::from(name), val)) }
-            }
+            });
         }
     }
     fn ival_new_obj(&mut self, fields: alloc::vec::Vec<(&str, SVal)>) -> SVal {
         let init: alloc::vec::Vec<(String, SVal)> = fields.into_iter().map(|(k, v)| (String::from(k), v)).collect();
-        self.objs.push(init);
+        let oi = self.objs.push(init);
         self.obj_live.push(true);
         self.obj_rc.push(1);
         self.obj_old.push(false);
         self.obj_roots.push(true);
-        SVal::Obj(self.objs.len() - 1)
+        SVal::Obj(oi)
     }
     fn ival_obj_has(&self, o: &SVal, name: &str) -> bool {
         if let SVal::Obj(i) = o {
@@ -5862,6 +5919,75 @@ impl Interp {
                     if pos < self.ffi_closures.len() { self.ffi_closures[pos] = None; }
                 }
                 Ok(SVal::Int(0))
+            }
+            KtThreadSpawn => {
+                // `(closure, start_flag, name) -> handle` (handle = slot index + 1).
+                let clo = vals.first().cloned().unwrap_or(SVal::Unit);
+                let start = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(1) != 0;
+                let name = match vals.get(2) { Some(SVal::Str(s)) if !s.is_empty() => s.clone(), _ => String::new() };
+                let (fi, caps) = match clo {
+                    SVal::Clo(fi, caps) => (fi, caps),
+                    SVal::Thunk(fi, caps) => (fi, caps),
+                    _ => return Ok(SVal::Int(0)),
+                };
+                if self.worker_prog.is_none() { self.worker_prog = Some(alloc::sync::Arc::new(prog.clone())); }
+                let pr = self.worker_prog.clone().unwrap();
+                let idx = crate::kt_threads::spawn(self, pr, fi, caps, name, start);
+                Ok(SVal::Int(idx as i64 + 1))
+            }
+            KtThreadJoin => {
+                let h = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                if h > 0 { crate::kt_threads::join(self, (h - 1) as usize); }
+                Ok(SVal::Int(0))
+            }
+            KtThreadIsAlive => {
+                let h = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                if h <= 0 { return Ok(SVal::Bool(false)); }
+                Ok(SVal::Bool(crate::kt_threads::is_alive(self, (h - 1) as usize)))
+            }
+            KtThreadStart => {
+                let h = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                if h > 0 {
+                    if let Some(pr) = self.worker_prog.clone() {
+                        crate::kt_threads::start_pending(self, pr, (h - 1) as usize);
+                    }
+                }
+                Ok(SVal::Int(0))
+            }
+            KtMonitorEnter | KtMonitorExit => {
+                let lv = vals.first().cloned().unwrap_or(SVal::Unit);
+                let key: i64 = match lv {
+                    SVal::Cell(i) => (i as i64) + 1,
+                    SVal::Int(i) => i,
+                    SVal::Obj(i) => -((i as i64) + 1),
+                    _ => 0,
+                };
+                if matches!(b, KtMonitorEnter) { crate::arena::monitor_enter(key); } else { crate::arena::monitor_exit(key); }
+                Ok(SVal::Int(0))
+            }
+            KtThreadName => Ok(SVal::Str(self.thread_name.clone())),
+            KtAtomicOp => {
+                // `(cell, op, a, b) -> value`: linearizable read-modify-write under the cell lock.
+                let cv = vals.first().cloned().unwrap_or(SVal::Unit);
+                let op = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                let a = vals.get(2).cloned().unwrap_or(SVal::Unit);
+                let bb = vals.get(3).cloned().unwrap_or(SVal::Unit);
+                let ci = match cv { SVal::Cell(i) => i, _ => return Ok(SVal::Int(0)) };
+                let out = self.cells.update(ci, |slot| {
+                    let cur = match slot { SVal::List(l) => l.first().cloned().unwrap_or(SVal::Int(0)), _ => SVal::Int(0) };
+                    let int_of = |v: &SVal| -> i64 { match v { SVal::Int(i) => *i, SVal::Bool(b) => if *b { 1 } else { 0 }, SVal::Float(f) => *f as i64, _ => 0 } };
+                    let set_slot = |slot: &mut SVal, v: SVal| { if let SVal::List(l) = slot { if l.is_empty() { l.push(v); } else { l[0] = v; } } };
+                    match op {
+                        0 => cur,
+                        1 => { set_slot(slot, a.clone()); cur }
+                        2 => { let nv = SVal::Int(int_of(&cur) + int_of(&a)); set_slot(slot, nv.clone()); nv }
+                        3 => { let nv = SVal::Int(int_of(&cur) + int_of(&a)); set_slot(slot, nv); cur }
+                        4 => { let eq = crate::cmp_vals(&cur, &a) == core::cmp::Ordering::Equal; if eq { set_slot(slot, bb.clone()); } SVal::Bool(eq) }
+                        5 => { set_slot(slot, a.clone()); cur }
+                        _ => cur,
+                    }
+                }).unwrap_or(SVal::Int(0));
+                Ok(out)
             }
             DartFinalizer => {
                 let op = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
@@ -6294,14 +6420,16 @@ impl Interp {
                         let cv = self.get(regs, args[0])?.clone();
                         let item = self.get(regs, args[1])?.clone();
                         if let SVal::Cell(i) = &cv {
-                            if let Some(SVal::List(v)) = self.cells.get_mut(*i) { v.push(item); }
+                            self.cells.update(*i, |slot| { if let SVal::List(v) = slot { v.push(item); } });
                         }
                         return self.set(regs, r, cv);
                     }
                     easy_lang_ir::B::Pop => {
                         let cv = self.get(regs, args[0])?.clone();
                         if let SVal::Cell(i) = &cv {
-                            if let Some(SVal::List(v)) = self.cells.get_mut(*i) { let x = v.pop().unwrap_or(SVal::Unit); return self.set(regs, r, x); }
+                            let mut popped: Option<SVal> = None;
+                            self.cells.update(*i, |slot| { if let SVal::List(v) = slot { popped = Some(v.pop().unwrap_or(SVal::Unit)); } });
+                            if let Some(x) = popped { return self.set(regs, r, x); }
                         }
                         return self.set(regs, r, SVal::Unit);
                     }
@@ -6312,9 +6440,9 @@ impl Interp {
                         let dflt = if args.len() > 2 { Some(self.get(regs, args[2])?.clone()) } else { None };
                         let mut found: Option<SVal> = None;
                         if let SVal::Cell(i) = &cv {
-                            if let Some(SVal::Dict(d)) = self.cells.get_mut(*i) {
+                            self.cells.update(*i, |slot| { if let SVal::Dict(d) = slot {
                                 if let Some(pos) = d.iter().position(|(k, _)| cmp_vals(k, &key) == core::cmp::Ordering::Equal) { found = Some(d.remove(pos).1); }
-                            }
+                            } });
                         }
                         if found.is_none() && dflt.is_none() { return Err(SsaError::Msg("pop key missing".into())); }
                         return self.set(regs, r, found.or(dflt).unwrap_or(SVal::Unit));
@@ -6324,9 +6452,9 @@ impl Interp {
                         let cv = self.get(regs, args[0])?.clone();
                         let item = self.get(regs, args[1])?.clone();
                         if let SVal::Cell(i) = &cv {
-                            if let Some(SVal::List(v)) = self.cells.get_mut(*i) {
+                            self.cells.update(*i, |slot| { if let SVal::List(v) = slot {
                                 if !v.iter().any(|x| cmp_vals(x, &item) == core::cmp::Ordering::Equal) { v.push(item.clone()); }
-                            }
+                            } });
                         }
                         return self.set(regs, r, cv);
                     }
@@ -6334,8 +6462,8 @@ impl Interp {
                     easy_lang_ir::B::SetNew => {
                         let cv = self.deep_resolve(self.get(regs, args[0])?);
                         let items = match cv { SVal::List(l) | SVal::Tuple(l) => dedup(l), SVal::Dict(d) => d.into_iter().map(|(k, _)| k).collect(), other => alloc::vec![other] };
-                        self.cells.push(SVal::List(items));
-                        return self.set(regs, r, SVal::Cell(self.cells.len() - 1));
+                        let ci = self.cells.push(SVal::List(items));
+                        return self.set(regs, r, SVal::Cell(ci));
                     }
                     // Network builtins route to the host (Opal net_*).
                     easy_lang_ir::B::NetConnect => {
@@ -6371,9 +6499,9 @@ impl Interp {
                         let dflt = self.get(regs, args[2])?.clone();
                         let mut outv = dflt.clone();
                         if let SVal::Cell(i) = &cv {
-                            if let Some(SVal::Dict(d)) = self.cells.get_mut(*i) {
+                            self.cells.update(*i, |slot| { if let SVal::Dict(d) = slot {
                                 match d.iter().find(|(k, _)| cmp_vals(k, &key) == core::cmp::Ordering::Equal) { Some((_, v)) => outv = v.clone(), None => d.push((key, dflt)) }
-                            }
+                            } });
                         }
                         return self.set(regs, r, outv);
                     }
@@ -6382,11 +6510,11 @@ impl Interp {
                         let cv = self.get(regs, args[0])?.clone();
                         let other = self.deep_resolve(self.get(regs, args[1])?);
                         if let SVal::Cell(i) = &cv {
-                            if let Some(SVal::Dict(d)) = self.cells.get_mut(*i) {
+                            self.cells.update(*i, |slot| { if let SVal::Dict(d) = slot {
                                 if let SVal::Dict(o) = &other {
-                                    for (k, v) in o { if let Some(slot) = d.iter_mut().find(|(kk, _)| cmp_vals(kk, k) == core::cmp::Ordering::Equal) { slot.1 = v.clone(); } else { d.push((k.clone(), v.clone())); } }
+                                    for (k, v) in o { if let Some(s) = d.iter_mut().find(|(kk, _)| cmp_vals(kk, k) == core::cmp::Ordering::Equal) { s.1 = v.clone(); } else { d.push((k.clone(), v.clone())); } }
                                 }
-                            }
+                            } });
                         }
                         return self.set(regs, r, cv);
                     }
@@ -6395,8 +6523,8 @@ impl Interp {
                         let cv = self.get(regs, args[0])?.clone();
                         let resolved = self.deep_resolve(&cv);
                         let newd = match resolved { SVal::Dict(d) => SVal::Dict(d), SVal::Tuple(t) => SVal::List(t), SVal::List(l) => SVal::List(l), other => other };
-                        self.cells.push(newd);
-                        return self.set(regs, r, SVal::Cell(self.cells.len() - 1));
+                        let ci = self.cells.push(newd);
+                        return self.set(regs, r, SVal::Cell(ci));
                     }
                     _ => {}
                 }
@@ -6420,15 +6548,14 @@ impl Interp {
                             shape.push(if d < 0 { 0 } else { d as usize });
                         }
                         let n: usize = shape.iter().product();
-                        self.cells.push(SVal::Arr { shape, data: alloc::vec![0; n] });
-                        SVal::Cell(self.cells.len() - 1)
+                        SVal::Cell(self.cells.push(SVal::Arr { shape, data: alloc::vec![0; n] }))
                     }
                     Index => {
                         // args[0] = array value, args[1..] = indices (1-based)
                         let arr = self.get(regs, args[0])?.clone();
                         let (shape, data) = match arr {
                             SVal::Arr { shape, data } => (shape, data),
-                            SVal::Cell(i) => match self.cells.get(i).cloned() {
+                            SVal::Cell(i) => match self.cells.get(i) {
                                 Some(SVal::Arr { shape, data }) => (shape, data),
                                 _ => return Err(SsaError::Type("index on non-array".into())),
                             },
@@ -6450,7 +6577,7 @@ impl Interp {
                         let arr = self.get(regs, args[0])?.clone();
                         let (shape, data) = match arr {
                             SVal::Arr { shape, data } => (shape, data),
-                            SVal::Cell(i) => match self.cells.get(i).cloned() {
+                            SVal::Cell(i) => match self.cells.get(i) {
                                 Some(SVal::Arr { shape, data }) => (shape, data),
                                 _ => return Err(SsaError::Type("index on non-array".into())),
                             },
@@ -6472,9 +6599,9 @@ impl Interp {
                         let val = self.get(regs, args[3])?.as_int()?;
                         let shape0 = match self.cells.get(ci) { Some(SVal::Arr { shape, .. }) => shape.first().copied().unwrap_or(0), _ => return Err(SsaError::Type("store on non-array".into())) };
                         if k < 1 || k > len || k as usize > shape0 { return Err(SsaError::Msg("index out of bounds".into())); }
-                        if let Some(SVal::Arr { data, .. }) = self.cells.get_mut(ci) {
-                            if let Some(slot) = data.get_mut((k - 1) as usize) { *slot = val; }
-                        }
+                        self.cells.update(ci, |slot| { if let SVal::Arr { data, .. } = slot {
+                            if let Some(s) = data.get_mut((k - 1) as usize) { *s = val; }
+                        } });
                         return Ok(()); // in-place store: no result register
                     }
                     Set => {
@@ -6492,16 +6619,16 @@ impl Interp {
                             if k < 1 || k > shape[d] { return Err(SsaError::Msg("index out of bounds".into())); }
                             flat = flat * shape[d] + (k - 1);
                         }
-                        if let Some(SVal::Arr { data, .. }) = self.cells.get_mut(ci) {
-                            if let Some(slot) = data.get_mut(flat) { *slot = value; }
-                        }
+                        self.cells.update(ci, |slot| { if let SVal::Arr { data, .. } = slot {
+                            if let Some(s) = data.get_mut(flat) { *s = value; }
+                        } });
                         return Ok(()); // in-place store: no result register
                     }
                     Sum => {
                         let arr = self.get(regs, args[0])?.clone();
                         match arr {
                             SVal::Arr { data, .. } => SVal::Int(data.iter().sum()),
-                            SVal::Cell(i) => match self.cells.get(i).cloned() {
+                            SVal::Cell(i) => match self.cells.get(i) {
                                 Some(SVal::Arr { data, .. }) => SVal::Int(data.iter().sum()),
                                 _ => return Err(SsaError::Type("sum on non-array".into())),
                             },
@@ -6510,8 +6637,8 @@ impl Interp {
                         }
                     }
                     Bcast(bop) => {
-                        let deref = |v: SVal, cells: &Vec<SVal>| -> SVal {
-                            match v { SVal::Cell(i) => cells.get(i).cloned().unwrap_or(SVal::Unit), other => other }
+                        let deref = |v: SVal, cells: &crate::arena::SharedVec<SVal>| -> SVal {
+                            match v { SVal::Cell(i) => cells.get(i).unwrap_or(SVal::Unit), other => other }
                         };
                         let a0 = deref(self.get(regs, args[0])?.clone(), &self.cells);
                         let b0 = deref(self.get(regs, args[1])?.clone(), &self.cells);

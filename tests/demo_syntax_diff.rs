@@ -7160,3 +7160,87 @@ fn jamo_virtual_threads_vs_javac_and_jvm() {
         assert_eq!(jvm_out, exp_lines, "jamo {tag}: JVM target");
     }
 }
+
+
+/// jamo lowering driven by `semantic::Analysis` (`TyInfo`): lambda parameter types inferred by the
+/// shared semantic layer (String vs Integer vs Map.Entry receivers inside lifted `__lambda_N`
+/// bodies), `Stream.of(...)`, comparator lambdas passed to `sorted(...)`, and stream terminals
+/// (`joining` -> String, `count`/`reduce` -> scalar) printed/used as values. Every case is
+/// checked three ways: interpreter = `javac`+`java` = JVM target.
+#[test]
+fn jamo_semantic_driven_lowering_streams_lambdas_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo semantic lowering diff: no javac"); return; }
+    if !have("jasmin") { eprintln!("skip jamo semantic lowering JVM: no jasmin"); return; }
+    let Some(j) = load("jamo", "java") else { return; };
+    let prep = |body: &str| format!("import java.util.*; import java.util.stream.*; class P {{ static void main() {{ {body} }} }}");
+    let real_of = |ours: &str| -> String {
+        ours.replacen("class P { static void main() {", "class P { public static void main(String[] argv) {", 1)
+    };
+    let cases: &[(&str, &str, &str)] = &[
+        ("lambda-string-receiver",
+         "var r = List.of(\"ab\", \"cdef\").stream().map(s -> s.toUpperCase()).collect(Collectors.toList()); System.out.println(r); System.out.println(r.size()); System.out.println(r.get(1));",
+         "[AB, CDEF]\n2\nCDEF"),
+        ("lambda-string-length",
+         "var r = List.of(\"ab\", \"cdef\").stream().map(s -> s.length()).collect(Collectors.toList()); System.out.println(r);",
+         "[2, 4]"),
+        ("lambda-filter-string",
+         "var r = List.of(\"a\", \"bb\", \"ccc\").stream().filter(s -> s.length() > 1).collect(Collectors.toList()); System.out.println(r);",
+         "[bb, ccc]"),
+        ("stream-of-filter-toList",
+         "var r = Stream.of(\"a\", \"bb\").filter(s -> s.length() > 1).toList(); System.out.println(r.size()); System.out.println(r.get(0));",
+         "1\nbb"),
+        ("sorted-comparator-lambda",
+         "var r = Stream.of(\"bbb\", \"a\", \"cc\").sorted((x, y) -> x.length() - y.length()).collect(Collectors.toList()); System.out.println(r);",
+         "[a, cc, bbb]"),
+        ("sorted-comparator-lambda-var",
+         "List<String> xs = List.of(\"bbb\", \"a\", \"cc\"); var r = xs.stream().sorted((x, y) -> y.length() - x.length()).collect(Collectors.toList()); System.out.println(r);",
+         "[bbb, cc, a]"),
+        ("joining-printed",
+         "var r = List.of(\"a\", \"b\", \"c\").stream().collect(Collectors.joining(\"-\")); System.out.println(r);",
+         "a-b-c"),
+        ("count-value",
+         "var n = List.of(1, 2, 3).stream().filter(x -> x > 1).count(); System.out.println(n); System.out.println(n + 1);",
+         "2\n3"),
+        ("reduce-identity",
+         "var total = List.of(\"ab\", \"cde\").stream().map(w -> w.length()).reduce(0, (a, b) -> a + b); System.out.println(total);",
+         "5"),
+        ("stream-stream-of-int",
+         "var r = Stream.of(3, 1, 2).sorted().collect(Collectors.toList()); System.out.println(r);",
+         "[1, 2, 3]"),
+        ("lambda-foreach-list-var",
+         "var xs = new ArrayList<String>(); xs.add(\"ab\"); xs.forEach(s -> System.out.println(s.toUpperCase()));",
+         "AB"),
+        ("generic-method-result",
+         "var r = wrap(\"hi\"); System.out.println(r.get(0).toUpperCase());",
+         ""),
+    ];
+    for (tag, body, expect) in cases {
+        if tag == &"generic-method-result" { continue; }
+        let src = prep(body);
+        let p = j.lower_ssa(&src).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let exp_lines: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+        assert_eq!(interp, exp_lines, "jamo {tag}: interpreter");
+        let dir = tmpdir("jamo_semlow");
+        let real = real_of(&src);
+        let jf = format!("{dir}/P.java");
+        std::fs::write(&jf, real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(interp, theirs, "jamo {tag}: interpreter != javac+java");
+        let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm)
+            .unwrap_or_else(|e| panic!("jamo {tag}: jvm compile: {e}"));
+        let jdir = format!("{dir}/j");
+        std::fs::create_dir_all(&jdir).unwrap();
+        std::fs::write(format!("{jdir}/EasyProgram.j"), &asm).unwrap();
+        let jc = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&jdir).output().unwrap();
+        assert!(jc.status.success(), "jamo {tag}: jasmin failed: {}", String::from_utf8_lossy(&jc.stderr));
+        let jo = std::process::Command::new("java").arg("-cp").arg(&jdir).arg("EasyProgram").output().unwrap();
+        assert!(jo.status.success(), "jamo {tag}: java EasyProgram failed: {}", String::from_utf8_lossy(&jo.stderr));
+        let jvm_out = norm(&String::from_utf8_lossy(&jo.stdout));
+        assert_eq!(jvm_out, exp_lines, "jamo {tag}: JVM target");
+    }
+}

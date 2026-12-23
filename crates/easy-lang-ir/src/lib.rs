@@ -2784,6 +2784,11 @@ pub enum B {
     /// `AtomicInteger`/`AtomicLong`/`AtomicBoolean`/`AtomicReference`): op 0 get, 1 set(a)->old,
     /// 2 add(a)->new, 3 getAndAdd(a)->old, 4 cas(a,b)->bool, 5 getAndSet(a)->old.
     KtAtomicOp,
+    /// `(lock, timeout_ms) -> 0` — `Object.wait()` / `wait(ms)` on a reentrant monitor.
+    /// `timeout_ms < 0` waits indefinitely (until `notify`/`notifyAll`).
+    KtMonitorWait,
+    /// `(lock, notify_all) -> 0` — `Object.notify()` (all == 0) / `notifyAll()` (all != 0).
+    KtMonitorNotify,
 }
 
 pub const CORE_STDLIB: &str = r#"

@@ -106,10 +106,13 @@ mod mon_imp {
     struct MonState {
         owner: usize, // OS thread id of the current owner (0 = free)
         depth: usize,
+        waiters: usize,  // threads currently blocked in Object.wait
+        notified: usize, // pending wakeups delivered by notify/notifyAll
     }
     struct Mon {
         state: Mutex<MonState>,
         cv: Condvar,
+        wcv: Condvar, // wait-set condvar for Object.wait / notify / notifyAll
     }
     static TABLE: Mutex<BTreeMap<i64, Arc<Mon>>> = Mutex::new(BTreeMap::new());
 
@@ -121,10 +124,10 @@ mod mon_imp {
     }
 
     pub fn enter(key: i64) {
-        let m = {
-            let mut t = TABLE.lock().unwrap();
-            t.entry(key).or_insert_with(|| Arc::new(Mon { state: Mutex::new(MonState { owner: 0, depth: 0 }), cv: Condvar::new() })).clone()
-        };
+        let m = TABLE.lock().unwrap().entry(key).or_insert_with(|| Arc::new(Mon {
+            state: Mutex::new(MonState { owner: 0, depth: 0, waiters: 0, notified: 0 }),
+            cv: Condvar::new(), wcv: Condvar::new(),
+        })).clone();
         let me = tid();
         let mut st = m.state.lock().unwrap();
         while st.owner != 0 && st.owner != me {
@@ -135,16 +138,90 @@ mod mon_imp {
     }
 
     pub fn exit(key: i64) {
-        let m = {
-            let t = TABLE.lock().unwrap();
-            t.get(&key).cloned()
-        };
+        let m = TABLE.lock().unwrap().get(&key).cloned();
         if let Some(m) = m {
             let mut st = m.state.lock().unwrap();
             if st.depth > 0 { st.depth -= 1; }
             if st.depth == 0 {
                 st.owner = 0;
                 m.cv.notify_all();
+            }
+        }
+    }
+
+    fn mon_of(key: i64) -> Option<Arc<Mon>> {
+        TABLE.lock().unwrap().get(&key).cloned()
+    }
+
+    /// `Object.wait()`: release the monitor completely, block in the wait set until notified,
+    /// then re-acquire the monitor with the original recursion depth.
+    pub fn wait(key: i64) {
+        let Some(m) = mon_of(key) else { return };
+        let me = tid();
+        let mut st = m.state.lock().unwrap();
+        if st.owner != me { return; }
+        let saved_depth = st.depth;
+        st.depth = 0;
+        st.owner = 0;
+        st.waiters += 1;
+        m.cv.notify_all(); // let another thread enter the monitor
+        while st.notified == 0 {
+            st = m.wcv.wait(st).unwrap();
+        }
+        st.notified -= 1;
+        st.waiters -= 1;
+        while st.owner != 0 && st.owner != me {
+            st = m.cv.wait(st).unwrap();
+        }
+        st.owner = me;
+        st.depth = saved_depth;
+    }
+
+    /// `Object.wait(timeout_ms)`: like `wait` but returns after the timeout.
+    pub fn wait_timeout(key: i64, ms: u64) {
+        let Some(m) = mon_of(key) else { return };
+        let me = tid();
+        let mut st = m.state.lock().unwrap();
+        if st.owner != me { return; }
+        let saved_depth = st.depth;
+        st.depth = 0;
+        st.owner = 0;
+        st.waiters += 1;
+        m.cv.notify_all();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        while st.notified == 0 {
+            let now = std::time::Instant::now();
+            if now >= deadline { break; }
+            let (g, _) = m.wcv.wait_timeout(st, deadline - now).unwrap();
+            st = g;
+        }
+        if st.notified > 0 { st.notified -= 1; }
+        st.waiters -= 1;
+        while st.owner != 0 && st.owner != me {
+            st = m.cv.wait(st).unwrap();
+        }
+        st.owner = me;
+        st.depth = saved_depth;
+    }
+
+    /// `Object.notify()`: wake one waiter (if any).
+    pub fn notify(key: i64) {
+        if let Some(m) = mon_of(key) {
+            let mut st = m.state.lock().unwrap();
+            if st.waiters > st.notified {
+                st.notified += 1;
+                m.wcv.notify_one();
+            }
+        }
+    }
+
+    /// `Object.notifyAll()`: wake every waiter.
+    pub fn notify_all(key: i64) {
+        if let Some(m) = mon_of(key) {
+            let mut st = m.state.lock().unwrap();
+            if st.waiters > st.notified {
+                st.notified = st.waiters;
+                m.wcv.notify_all();
             }
         }
     }
@@ -177,9 +254,13 @@ mod mon_imp {
     pub fn enter(_key: i64) {}
     pub fn exit(_key: i64) {}
     pub fn sleep_ms(_ms: i64) {}
+    pub fn wait(_key: i64) {}
+    pub fn wait_timeout(_key: i64, _ms: u64) {}
+    pub fn notify(_key: i64) {}
+    pub fn notify_all(_key: i64) {}
     pub fn wait_until(cond: impl Fn() -> bool) { let _ = cond; }
     pub fn wait_until_timeout(cond: impl Fn() -> bool, _ms: u64) -> bool { let _ = cond; true }
     pub fn thread_name_default(id: usize) -> alloc::string::String { alloc::format!("Thread-{}", id) }
 }
 
-pub use mon_imp::{enter as monitor_enter, exit as monitor_exit, sleep_ms, thread_name_default, wait_until, wait_until_timeout};
+pub use mon_imp::{enter as monitor_enter, exit as monitor_exit, sleep_ms, thread_name_default, wait_until, wait_until_timeout, wait as monitor_wait, wait_timeout as monitor_wait_timeout, notify as monitor_notify, notify_all as monitor_notify_all};

@@ -709,7 +709,8 @@ impl Interp {
                 | "list-new" | "int-array-of" | "field-get" | "field-set" | "map-put" | "map-compute"
                 | "list-get" | "list-set" | "list-remove-obj" | "list-remove-idx" | "list-add-idx" | "map-from-obj"
                 | "str-bytes" | "str-from-bytes" | "new-bytes" | "bytes-len" | "byte-get" | "byte-set" | "box-double" | "unbox-double"
-                | "monitor-enter" | "monitor-exit" | "monitor-enter-class" | "monitor-exit-class") {
+                | "monitor-enter" | "monitor-exit" | "monitor-enter-class" | "monitor-exit-class"
+                | "monitor-wait" | "monitor-notify") {
                 return (f.to_string(), String::new(), rest.to_string());
             }
         }
@@ -2896,13 +2897,44 @@ impl Interp {
             let key: i64 = if form.starts_with("monitor-enter-class") || form.starts_with("monitor-exit-class") {
                 i64::MIN + 1
             } else {
+                // Same key derivation as `KtMonitorEnter/Exit/Wait/Notify`: cells (Kotlin `Object()`,
+                // boxed monitors) map to index+1, object handles to -(index+1), ints are literal
+                // host handles, strings to a string-derived key.
                 match vals.first() {
+                    Some(SVal::Cell(i)) => (*i as i64) + 1,
                     Some(SVal::Int(i)) => *i,
-                    Some(SVal::Str(s)) => -(s.len() as i64) - 1,
+                    Some(SVal::Obj(i)) => -((*i as i64) + 1),
+                    Some(SVal::Str(s)) => -(s.len() as i64) - 1000,
                     _ => 0,
                 }
             };
             if form.starts_with("monitor-enter") { crate::arena::monitor_enter(key); } else { crate::arena::monitor_exit(key); }
+            return Ok(SVal::Int(0));
+        }
+        if form == "monitor-wait" {
+            // `(lock, timeout_ms) -> 0`: timeout < 0 waits indefinitely until notify/notifyAll.
+            let key: i64 = match vals.first() {
+                Some(SVal::Cell(i)) => (*i as i64) + 1,
+                Some(SVal::Int(i)) => *i,
+                Some(SVal::Obj(i)) => -((*i as i64) + 1),
+                Some(SVal::Str(s)) => -(s.len() as i64) - 1000,
+                _ => 0,
+            };
+            let t = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(-1);
+            if t < 0 { crate::arena::monitor_wait(key); } else { crate::arena::monitor_wait_timeout(key, t as u64); }
+            return Ok(SVal::Int(0));
+        }
+        if form == "monitor-notify" {
+            // `(lock, all) -> 0`: all != 0 wakes every waiter (notifyAll).
+            let key: i64 = match vals.first() {
+                Some(SVal::Cell(i)) => (*i as i64) + 1,
+                Some(SVal::Int(i)) => *i,
+                Some(SVal::Obj(i)) => -((*i as i64) + 1),
+                Some(SVal::Str(s)) => -(s.len() as i64) - 1000,
+                _ => 0,
+            };
+            let all = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0) != 0;
+            if all { crate::arena::monitor_notify_all(key); } else { crate::arena::monitor_notify(key); }
             return Ok(SVal::Int(0));
         }
         if short_owner == "Executors" && form == "type-method" {
@@ -3084,6 +3116,9 @@ impl Interp {
         match form.as_str() {
             "new" => {
                 match short_owner {
+                    // A fresh `java.lang.Object` gets its own identity handle, so two `Object()`
+                    // locks have distinct monitors (wait/notify/synchronized are per-object).
+                    "Object" => Ok(self.host_new(HostObj::Other(String::from("java/lang/Object")))),
                     "StringBuilder" | "StringBuffer" => {
                         let init = vals.first().map(|v| self.val_to_string(v)).unwrap_or_default();
                         Ok(self.host_new(HostObj::StrBuilder(init)))
@@ -4883,7 +4918,7 @@ impl Interp {
                     | easy_lang_ir::B::IoFfiCallGeneric | easy_lang_ir::B::IoFfiClosure | easy_lang_ir::B::IoFfiClosureClose | easy_lang_ir::B::DartFinalizer
                     | easy_lang_ir::B::KtThreadSpawn | easy_lang_ir::B::KtThreadJoin | easy_lang_ir::B::KtThreadIsAlive | easy_lang_ir::B::KtThreadStart
                     | easy_lang_ir::B::KtMonitorEnter | easy_lang_ir::B::KtMonitorExit | easy_lang_ir::B::KtThreadName
-                    | easy_lang_ir::B::KtAtomicOp) {
+                    | easy_lang_ir::B::KtAtomicOp | easy_lang_ir::B::KtMonitorWait | easy_lang_ir::B::KtMonitorNotify) {
                     let mut vals = Vec::with_capacity(args.len());
                     for a in args { vals.push(self.get(regs, *a)?.clone()); }
                     let out = self.exec_http_builtin(prog, b, &vals)?;
@@ -6119,6 +6154,31 @@ impl Interp {
                 Ok(SVal::Int(0))
             }
             KtThreadName => Ok(SVal::Str(self.thread_name.clone())),
+            KtMonitorWait => {
+                // `(lock, timeout_ms)`; timeout_ms < 0 waits indefinitely until notified.
+                let lv = vals.first().cloned().unwrap_or(SVal::Unit);
+                let key: i64 = match lv {
+                    SVal::Cell(i) => (i as i64) + 1,
+                    SVal::Int(i) => i,
+                    SVal::Obj(i) => -((i as i64) + 1),
+                    _ => 0,
+                };
+                let t = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(-1);
+                if t < 0 { crate::arena::monitor_wait(key); } else { crate::arena::monitor_wait_timeout(key, t as u64); }
+                Ok(SVal::Int(0))
+            }
+            KtMonitorNotify => {
+                let lv = vals.first().cloned().unwrap_or(SVal::Unit);
+                let key: i64 = match lv {
+                    SVal::Cell(i) => (i as i64) + 1,
+                    SVal::Int(i) => i,
+                    SVal::Obj(i) => -((i as i64) + 1),
+                    _ => 0,
+                };
+                let all = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0) != 0;
+                if all { crate::arena::monitor_notify_all(key); } else { crate::arena::monitor_notify(key); }
+                Ok(SVal::Int(0))
+            }
             KtAtomicOp => {
                 // `(cell, op, a, b) -> value`: linearizable read-modify-write under the cell lock.
                 let cv = vals.first().cloned().unwrap_or(SVal::Unit);

@@ -6626,7 +6626,9 @@ fn komo_real_os_thread_parallelism_vs_kotlinx() {
          "fun main() { val r = AtomicReference(\"a\"); val b = AtomicBoolean(false); val t = thread { r.set(\"b\"); b.set(true) }; t.join(); println(r.get()); println(b.get()) }",
          "b\ntrue"),
         ("shared-list-across-threads",
-         "fun main() { val xs = ArrayList<Int>(); val ts = (1..4).map { thread { repeat(250) { xs.add(it) } } }; ts.forEach { it.join() }; println(xs.size) }",
+         // `ArrayList.add` is not thread-safe in the JDK either, so each add is guarded by a
+         // `synchronized (xs)` block in both the reference and our implementation.
+         "fun main() { val xs = ArrayList<Int>(); val ts = (1..4).map { thread { repeat(250) { synchronized (xs) { xs.add(it) } } } }; ts.forEach { it.join() }; println(xs.size) }",
          "1000"),
         ("concurrent-worker-prints-after-main",
          "fun main() { val t = thread { Thread.sleep(150); println(\"worker\") }; Thread.sleep(50); println(\"main\"); t.join() }",
@@ -6826,6 +6828,114 @@ fn komo_custom_dispatcher_and_thread_context_element_vs_kotlinx() {
             let o = std::process::Command::new("java").args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"]).output().unwrap();
             let theirs = norm(&String::from_utf8_lossy(&o.stdout));
             assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+kotlinx");
+        }
+    }
+}
+
+
+/// Object monitor condition variables (`Object.wait` / `wait(ms)` / `notify` / `notifyAll`) in
+/// both jamo (interpreter + JVM target vs `javac`+`java`) and komo (interpreter vs `kotlinc` 2.2 +
+/// kotlinx-coroutines): a thread blocked in `wait()` releases the monitor so another thread can
+/// enter, is woken by `notify`/`notifyAll` and re-acquires the monitor with its original
+/// recursion depth; `wait(ms)` returns after the timeout when never notified. All cases are
+/// deterministic (sleeps only order the wake-up); the timed cases also have a wall-clock bound.
+#[test]
+fn jamo_komo_object_wait_notify_vs_javac_kotlinx() {
+    if !have("javac") || !have("java") { eprintln!("skip wait/notify diff: no javac"); return; }
+    if !have("jasmin") { eprintln!("skip wait/notify JVM: no jasmin"); return; }
+    let Some(j) = load("jamo", "java") else { return; };
+    let jcases: &[(&str, &str, &str, &str)] = &[
+        ("timed-wait",
+         "class P { static void main() throws Exception { Object o = new Object(); synchronized (o) { o.wait(120); System.out.println(\"timed\"); } } }",
+         "class P { public static void main(String[] x) throws Exception { Object o = new Object(); synchronized (o) { try { o.wait(120); } catch (InterruptedException e) {} System.out.println(\"timed\"); } } }",
+         "timed"),
+        ("wait-releases-monitor",
+         "class P { static void main() throws Exception { Object o = new Object(); Thread r = new Thread(() -> { synchronized (o) { System.out.println(\"a-wait\"); o.wait(); System.out.println(\"a-woke\"); } }); r.start(); Thread.sleep(80); synchronized (o) { System.out.println(\"main-entered\"); o.notify(); } r.join(); System.out.println(\"done\"); } }",
+         "class P { public static void main(String[] x) throws Exception { Object o = new Object(); Thread r = new Thread(() -> { synchronized (o) { System.out.println(\"a-wait\"); try { o.wait(); } catch (InterruptedException e) {} System.out.println(\"a-woke\"); } }); r.start(); Thread.sleep(80); synchronized (o) { System.out.println(\"main-entered\"); o.notify(); } r.join(); System.out.println(\"done\"); } }",
+         "a-wait\nmain-entered\na-woke\ndone"),
+        ("producer-consumer",
+         "class P { static void main() throws Exception { Object o = new Object(); int[] box = new int[1]; Thread c = new Thread(() -> { synchronized (o) { while (box[0] == 0) { o.wait(); } System.out.println(\"consumed=\" + box[0]); } }); c.start(); Thread.sleep(80); Thread p = new Thread(() -> { synchronized (o) { box[0] = 42; o.notify(); } }); p.start(); c.join(); p.join(); System.out.println(\"done\"); } }",
+         "class P { public static void main(String[] x) throws Exception { Object o = new Object(); int[] box = new int[1]; Thread c = new Thread(() -> { synchronized (o) { while (box[0] == 0) { try { o.wait(); } catch (InterruptedException e) {} } System.out.println(\"consumed=\" + box[0]); } }); c.start(); Thread.sleep(80); Thread p = new Thread(() -> { synchronized (o) { box[0] = 42; o.notify(); } }); p.start(); c.join(); p.join(); System.out.println(\"done\"); } }",
+         "consumed=42\ndone"),
+        ("notify-all-two-waiters",
+         "class P { static void main() throws Exception { Object o = new Object(); int[] n = new int[1]; Thread a = new Thread(() -> { synchronized (o) { o.wait(); synchronized (o) { n[0] = n[0] + 1; } } }); Thread b = new Thread(() -> { synchronized (o) { o.wait(); synchronized (o) { n[0] = n[0] + 1; } } }); a.start(); b.start(); Thread.sleep(80); synchronized (o) { o.notifyAll(); } a.join(); b.join(); System.out.println(n[0]); } }",
+         "class P { public static void main(String[] x) throws Exception { Object o = new Object(); int[] n = new int[1]; Thread a = new Thread(() -> { synchronized (o) { try { o.wait(); } catch (InterruptedException e) {} synchronized (o) { n[0] = n[0] + 1; } } }); Thread b = new Thread(() -> { synchronized (o) { try { o.wait(); } catch (InterruptedException e) {} synchronized (o) { n[0] = n[0] + 1; } } }); a.start(); b.start(); Thread.sleep(80); synchronized (o) { o.notifyAll(); } a.join(); b.join(); System.out.println(n[0]); } }",
+         "2"),
+        ("distinct-object-monitors",
+         "class P { static void main() throws Exception { Object a = new Object(); Object b = new Object(); synchronized (a) { a.wait(40); a.notify(); } synchronized (b) { b.notifyAll(); } System.out.println(\"ok\"); } }",
+         "class P { public static void main(String[] x) throws Exception { Object a = new Object(); Object b = new Object(); synchronized (a) { try { a.wait(40); } catch (InterruptedException e) {} a.notify(); } synchronized (b) { b.notifyAll(); } System.out.println(\"ok\"); } }",
+         "ok"),
+    ];
+    for (tag, ours, real, expect) in jcases {
+        let p = j.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let t0 = std::time::Instant::now();
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let ms = t0.elapsed().as_millis();
+        let exp_lines: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+        assert_eq!(interp, exp_lines, "jamo {tag}: interpreter");
+        if *tag == "timed-wait" { assert!(ms >= 100, "jamo {tag}: wait(120) must really sleep (took {ms}ms)"); }
+        let dir = tmpdir("jamo_wn");
+        let jf = format!("{dir}/P.java");
+        std::fs::write(&jf, real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(interp, theirs, "jamo {tag}: interpreter != javac+java");
+        let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm)
+            .unwrap_or_else(|e| panic!("jamo {tag}: jvm compile: {e}"));
+        let jdir = format!("{dir}/j");
+        std::fs::create_dir_all(&jdir).unwrap();
+        std::fs::write(format!("{jdir}/EasyProgram.j"), &asm).unwrap();
+        let jc = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&jdir).output().unwrap();
+        assert!(jc.status.success(), "jamo {tag}: jasmin failed: {}", String::from_utf8_lossy(&jc.stderr));
+        let jo = std::process::Command::new("java").arg("-cp").arg(&jdir).arg("EasyProgram").output().unwrap();
+        assert!(jo.status.success(), "jamo {tag}: java EasyProgram failed: {}", String::from_utf8_lossy(&jo.stderr));
+        let jvm_out = norm(&String::from_utf8_lossy(&jo.stdout));
+        assert_eq!(jvm_out, exp_lines, "jamo {tag}: JVM target");
+    }
+
+    let Some(k) = load("komo", "kt") else { return; };
+    let kcases: &[(&str, &str, &str)] = &[
+        ("timed-wait",
+         "import kotlinx.coroutines.*\nimport kotlin.concurrent.thread\nfun main() { val o = Object(); synchronized(o) { o.wait(120); println(\"timed\") } }",
+         "timed"),
+        ("wait-releases-monitor",
+         "import kotlinx.coroutines.*\nimport kotlin.concurrent.thread\nfun main() { val o = Object(); val r = thread { synchronized(o) { println(\"a-wait\"); o.wait(); println(\"a-woke\") } }; Thread.sleep(80); synchronized(o) { println(\"main-entered\"); o.notify() }; r.join(); println(\"done\") }",
+         "a-wait\nmain-entered\na-woke\ndone"),
+        ("producer-consumer",
+         "import kotlinx.coroutines.*\nimport kotlin.concurrent.thread\nimport java.util.concurrent.atomic.AtomicInteger\nfun main() { val o = Object(); val box = AtomicInteger(0); val c = thread { synchronized(o) { while (box.get() == 0) { o.wait() }; println(\"consumed=\" + box.get()) } }; Thread.sleep(80); val p = thread { synchronized(o) { box.set(42); o.notify() } }; c.join(); p.join(); println(\"done\") }",
+         "consumed=42\ndone"),
+        ("notify-all-two-waiters",
+         "import kotlinx.coroutines.*\nimport kotlin.concurrent.thread\nimport java.util.concurrent.atomic.AtomicInteger\nfun main() { val o = Object(); val n = AtomicInteger(0); val a = thread { synchronized(o) { o.wait(); n.incrementAndGet() } }; val b = thread { synchronized(o) { o.wait(); n.incrementAndGet() } }; Thread.sleep(80); synchronized(o) { o.notifyAll() }; a.join(); b.join(); println(n.get()) }",
+         "2"),
+        ("distinct-object-monitors",
+         "import kotlinx.coroutines.*\nimport kotlin.concurrent.thread\nfun main() { val a = Object(); val b = Object(); synchronized(a) { a.wait(40); a.notify() }; synchronized(b) { b.notifyAll() }; println(\"ok\") }",
+         "ok"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in kcases {
+        let p = k.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let t0 = std::time::Instant::now();
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let ms = t0.elapsed().as_millis();
+        let exp_lines: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+        assert_eq!(interp, exp_lines, "komo {tag}: interpreter");
+        if *tag == "timed-wait" { assert!(ms >= 100, "komo {tag}: wait(120) must really sleep (took {ms}ms)"); }
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("komo_wn");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(interp, theirs, "komo {tag}: our output != kotlinc+kotlinx");
         }
     }
 }

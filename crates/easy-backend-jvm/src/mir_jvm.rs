@@ -313,7 +313,8 @@ fn parse_jvm_symbol(name: &str) -> Option<(String, String, String, String)> {
             || rest[..lp] == *"map-compute" || rest[..lp] == *"unbox-double" || rest[..lp] == *"str-bytes" || rest[..lp] == *"str-from-bytes" || rest[..lp] == *"new-bytes" || rest[..lp] == *"bytes-len" || rest[..lp] == *"byte-get" || rest[..lp] == *"byte-set"
             || rest[..lp] == *"box-double" || rest[..lp] == *"char-str"
             || rest[..lp] == *"monitor-enter" || rest[..lp] == *"monitor-exit"
-            || rest[..lp] == *"monitor-enter-class" || rest[..lp] == *"monitor-exit-class" {
+            || rest[..lp] == *"monitor-enter-class" || rest[..lp] == *"monitor-exit-class"
+            || rest[..lp] == *"monitor-wait" || rest[..lp] == *"monitor-notify" {
             return Some((rest[..lp].to_string(), String::new(), String::new(), rest[lp..].to_string()));
         }
     }
@@ -1987,6 +1988,43 @@ fn lower_jvm_ext(
         load_as_long(code, args[0], rty, sl);
         code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__lock_for"), String::from("(J)Ljava/lang/Object;")));
         code.push(if form == "monitor-enter" { JOp::MonitorEnter } else { JOp::MonitorExit });
+        if let Some(d) = dst { let dt = rty[*d as usize]; store_default(code, dt, sl(*d)); }
+        return Ok(());
+    }
+    if form == "monitor-wait" {
+        // `(handle, timeout_ms) -> 0`: real Object.wait / wait(ms) on the canonical monitor.
+        use JOp::*;
+        let li = fresh(); let ld = fresh();
+        load_as_long(code, args[0], rty, sl);
+        code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__lock_for"), String::from("(J)Ljava/lang/Object;")));
+        load_as_long(code, args[1], rty, sl);
+        code.push(JOp::Const(0));
+        code.push(JOp::LCmp);
+        code.push(JOp::IfLt(li.clone()));
+        load_as_long(code, args[1], rty, sl);
+        code.push(JOp::InvokeVirtual(String::from("java/lang/Object"), String::from("wait"), String::from("(J)V")));
+        code.push(JOp::Goto(ld.clone()));
+        code.push(JOp::Label(li));
+        code.push(JOp::InvokeVirtual(String::from("java/lang/Object"), String::from("wait"), String::from("()V")));
+        code.push(JOp::Label(ld));
+        if let Some(d) = dst { let dt = rty[*d as usize]; store_default(code, dt, sl(*d)); }
+        return Ok(());
+    }
+    if form == "monitor-notify" {
+        // `(handle, all) -> 0`: Object.notify (all == 0) / notifyAll (all != 0).
+        use JOp::*;
+        let la = fresh(); let ld = fresh();
+        load_as_long(code, args[0], rty, sl);
+        code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__lock_for"), String::from("(J)Ljava/lang/Object;")));
+        load_as_long(code, args[1], rty, sl);
+        code.push(JOp::Const(0));
+        code.push(JOp::LCmp);
+        code.push(JOp::IfNe(la.clone()));
+        code.push(JOp::InvokeVirtual(String::from("java/lang/Object"), String::from("notify"), String::from("()V")));
+        code.push(JOp::Goto(ld.clone()));
+        code.push(JOp::Label(la));
+        code.push(JOp::InvokeVirtual(String::from("java/lang/Object"), String::from("notifyAll"), String::from("()V")));
+        code.push(JOp::Label(ld));
         if let Some(d) = dst { let dt = rty[*d as usize]; store_default(code, dt, sl(*d)); }
         return Ok(());
     }

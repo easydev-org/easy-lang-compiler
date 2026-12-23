@@ -2435,6 +2435,24 @@ fn lower_builtin(
             let _ = d;
             store_into(func, out, r, t, MTy::I64);
         }
+        B::KtMonitorWait | B::KtMonitorNotify => {
+            // Lower to `ext/jvm/monitor-wait(J...)/(J...)` / `monitor-notify` so the JVM backend
+            // emits real Object.wait/notify calls; other backends map the same foreign symbol
+            // through their own `ext/...` bindings (the interpreter dispatches in jvm_extern).
+            let av: Vec<VReg> = args.iter().map(|&a| a64(func, out, a)).collect();
+            let (sym, ret) = if b == B::KtMonitorWait {
+                (String::from("ext/jvm/monitor-wait(JJ)J"), MTy::I64)
+            } else {
+                (String::from("ext/jvm/monitor-notify(JJ)J"), MTy::I64)
+            };
+            if ret == MTy::Unit {
+                out.push(MInst::Call { dst: None, callee: Callee::Foreign(sym), args: av });
+            } else {
+                let tmp = func.new_reg(ret);
+                out.push(MInst::Call { dst: Some(tmp), callee: Callee::Foreign(sym), args: av });
+                store_into(func, out, r, tmp, ret);
+            }
+        }
         B::JsonEncode | B::JsonDecode | B::Utf8Encode | B::Utf8Decode | B::Base64Encode | B::Base64Decode
         | B::RegexHasMatch | B::RegexFirstMatch | B::RegexAllMatches | B::DateIso8601 | B::UriParse
         | B::IoFileExists | B::IoFileRead | B::IoFileWrite | B::IoFileDelete | B::IoFileCopy | B::IoFileLength

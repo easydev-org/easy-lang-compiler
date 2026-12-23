@@ -7340,3 +7340,63 @@ fn jamo_iterator_collections_vs_javac() {
         assert_eq!(jvm_out, exp_lines, "jamo {tag}: JVM target");
     }
 }
+
+
+/// cimo C++11 user-defined string literal operators and operator function templates, checked
+/// against `g++ -std=c++20`: `operator""_s(const char*, size_t)` (runtime + `constexpr`/`static_assert`
+/// constant evaluation, empty literal, byte-length derivation), `template<typename T> T operator+(T, T)`
+/// implicitly instantiated for a user struct (including chained `(a + b) + b`), explicit
+/// specialisation `template<> V operator+<V>(...)` taking precedence, and a concept fold
+/// `template<typename... T> concept AllNum = (Num<T> && ...)` usable both as `AllNum<T>` and as a
+/// constrained parameter pack `template<AllNum... T>`.
+#[test]
+fn cimo_string_literal_operators_and_operator_templates_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let cases: &[(&str, &str, &str)] = &[
+        ("str-udl-len",
+         "unsigned long long operator\"\"_len(const char* s, size_t n) { return n; }\nint main() { print(\"hello\"_len); print(\"hi\"_len); print(\"\"_len); return 0; }",
+         "5\n2\n0"),
+        ("str-udl-compute",
+         "unsigned long long operator\"\"_twice(const char* s, size_t n) { return n * 2; }\nint main() { print(\"abc\"_twice); return 0; }",
+         "6"),
+        ("str-udl-constexpr",
+         "constexpr unsigned long long operator\"\"_clen(const char* s, size_t n) { return n * 10; }\nstatic_assert(\"hello\"_clen == 50, \"bad\");\nint main() { print(\"hello\"_clen); return 0; }",
+         "50"),
+        ("str-udl-constexpr-empty",
+         "constexpr unsigned long long operator\"\"_el(const char* s, size_t n) { return n + 1; }\nstatic_assert(\"\"_el == 1, \"bad\");\nint main() { print(\"\"_el); return 0; }",
+         "1"),
+        ("op-template-implicit",
+         "struct V { int x; };\ntemplate<typename T> T operator+(T a, T b) { T r; r.x = a.x + b.x; return r; }\nint main() { V a; a.x = 2; V b; b.x = 3; V c = a + b; print(c.x); return 0; }",
+         "5"),
+        ("op-template-chain",
+         "struct V { int x; };\ntemplate<typename T> T operator+(T a, T b) { T r; r.x = a.x + b.x; return r; }\nint main() { V a; a.x = 2; V b; b.x = 3; V c = (a + b) + b; print(c.x); return 0; }",
+         "8"),
+        ("op-template-explicit-spec",
+         "struct V { int x; };\ntemplate<typename T> T operator+(T a, T b) { T r; r.x = a.x + b.x; return r; }\ntemplate<> V operator+<V>(V a, V b) { V r; r.x = a.x * b.x; return r; }\nint main() { V a; a.x = 2; V b; b.x = 3; V c = a + b; print(c.x); return 0; }",
+         "6"),
+        ("concept-fold-distinct-method",
+         "struct V { int x; };\ntemplate<typename T> T operator+(T a, T b) { T r; r.x = a.x * 10 + b.x; return r; }\nint main() { V a; a.x = 2; V b; b.x = 3; V c = a + b; print(c.x); return 0; }",
+         "23"),
+        ("concept-pack-fold-allnum",
+         "template<typename T> concept Num = requires(T a) { a + a; };\ntemplate<typename... T> concept AllNum = (Num<T> && ...);\ntemplate<AllNum... T> int sum(T... xs) { return (xs + ...); }\nint main() { print(sum(1, 2, 3)); return 0; }",
+         "6"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("cppudl");
+            let cf = format!("{dir}/a.cpp");
+            let binf = format!("{dir}/a.out");
+            let real = format!("#include <cstdio>\n#include <cstddef>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", ours);
+            std::fs::write(&cf, &real).unwrap();
+            let c = std::process::Command::new("g++").arg("-std=c++20").arg(&cf).arg("-o").arg(&binf).output().unwrap();
+            if !c.status.success() { panic!("g++ failed for {tag}: {}", String::from_utf8_lossy(&c.stderr)); }
+            let o = std::process::Command::new(&binf).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+}

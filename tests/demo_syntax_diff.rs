@@ -17,7 +17,9 @@ fn tmpdir(tag: &str) -> String {
     let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap(); d
 }
 fn norm(s: &str) -> Vec<String> {
-    s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && !l.starts_with("Erlang") && !l.starts_with("Eshell")).collect()
+    // `mono` occasionally prints a shutdown warning ("abort_threads: Failed aborting id: ...")
+    // that can land on stdout when the runtime races its thread abort at exit; ignore it.
+    s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && !l.starts_with("Erlang") && !l.starts_with("Eshell") && !l.starts_with("abort_threads:")).collect()
 }
 
 #[test]
@@ -6936,6 +6938,77 @@ fn jamo_komo_object_wait_notify_vs_javac_kotlinx() {
             let o = std::process::Command::new("java").args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"]).output().unwrap();
             let theirs = norm(&String::from_utf8_lossy(&o.stdout));
             assert_eq!(interp, theirs, "komo {tag}: our output != kotlinc+kotlinx");
+        }
+    }
+}
+
+
+/// cimo constexpr dynamic memory beyond the earlier subset vs real `g++ -std=c++20`:
+/// pointer reassignment arithmetic (`int* q = p; q = q + k;` and `q++` / `q = q + 1` loops in
+/// constexpr), effective-address pointer comparison (`q > p`, `p < q`, `nullptr` checks), pointer
+/// returns from constexpr functions (`constexpr int* mk(int n)`), `p = new int(5)` reassignment,
+/// and constexpr constructors (`constexpr P(int, int) : x(a), y(b) {}` / body form) combined with
+/// brace initialization (`new P{3, 4}`). Each case is checked against the interpreter and `g++`.
+#[test]
+fn cimo_constexpr_pointer_arith_ctor_brace_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let cases: &[(&str, &str, &str)] = &[
+        ("constexpr-ptr-reassign",
+         "constexpr int f() { int* p = new int[3]; p[0]=1; p[1]=2; p[2]=3; int* q = p; q = q + 1; int s = *q; delete[] p; return s; }\nstatic_assert(f() == 2, \"bad\");\nint main() { print(f()); return 0; }",
+         "2"),
+        ("constexpr-ptr-reassign-loop",
+         "constexpr int f() { int* p = new int[3]; p[0]=1; p[1]=2; p[2]=3; int* q = p; int s = 0; for (int i = 0; i < 3; i++) { s += *q; q++; } delete[] p; return s; }\nstatic_assert(f() == 6, \"bad\");\nint main() { print(f()); return 0; }",
+         "6"),
+        ("constexpr-array-ptr-reassign-loop",
+         "constexpr int f() { int a[3] = {1,2,3}; int* q = a; int s = 0; for (int i = 0; i < 3; i++) { s += *q; q = q + 1; } return s; }\nstatic_assert(f() == 6, \"bad\");\nint main() { print(f()); return 0; }",
+         "6"),
+        ("constexpr-ptr-compare",
+         "constexpr int f() { int* p = new int[3]; int* q = p + 2; int s = 0; if (q > p) s = 1; if (p < q) s += 2; if (p == p) s += 4; delete[] p; return s; }\nstatic_assert(f() == 7, \"bad\");\nint main() { print(f()); return 0; }",
+         "7"),
+        ("constexpr-null-reassign",
+         "constexpr int f() { int* p = nullptr; int n = 0; if (!p) n = 1; p = new int(5); if (p) n += *p; delete p; return n; }\nstatic_assert(f() == 6, \"bad\");\nint main() { print(f()); return 0; }",
+         "6"),
+        ("constexpr-ptr-return",
+         "constexpr int* mk(int n) { int* p = new int[n]; for (int i = 0; i < n; i++) p[i] = i; return p; }\nconstexpr int f() { int* p = mk(3); int s = p[2]; delete[] p; return s; }\nstatic_assert(f() == 2, \"bad\");\nint main() { print(f()); return 0; }",
+         "2"),
+        ("constexpr-ctor-colon",
+         "struct P { int x; int y; constexpr P(int a, int b) : x(a), y(b) {} };\nconstexpr int f() { P* q = new P(3, 4); int s = q->x + q->y; delete q; return s; }\nstatic_assert(f() == 7, \"bad\");\nint main() { print(f()); return 0; }",
+         "7"),
+        ("constexpr-ctor-body",
+         "struct P { int x; int y; constexpr P(int a, int b) { x = a; y = b; } };\nconstexpr int f() { P* q = new P(3, 4); int s = q->x + q->y; delete q; return s; }\nstatic_assert(f() == 7, \"bad\");\nint main() { print(f()); return 0; }",
+         "7"),
+        ("constexpr-brace-new",
+         "struct P { int x; int y; };\nconstexpr int f() { P* q = new P{3, 4}; int s = q->x + q->y; delete q; return s; }\nstatic_assert(f() == 7, \"bad\");\nint main() { print(f()); return 0; }",
+         "7"),
+        ("runtime-brace-init",
+         "struct P { int x; int y; };\nint main() { P p{3, 4}; P* q = new P{5, 6}; print(p.x + p.y + q->x + q->y); return 0; }",
+         "18"),
+        ("runtime-ptr-reassign-loop",
+         "int main() { int* p = new int[3]; p[0]=1; p[1]=2; p[2]=3; int* q = p; int s = 0; for (int i = 0; i < 3; i++) { s += *q; q++; } print(s); return 0; }",
+         "6"),
+        ("runtime-ptr-compare",
+         "int main() { int a[4] = {1,2,3,4}; int* p = &a[0]; int* q = p + 2; print(q > p ? 1 : 0); return 0; }",
+         "1"),
+        ("runtime-ctor-colon",
+         "struct P { int x; int y; constexpr P(int a, int b) : x(a), y(b) {} };\nint main() { P p(3, 4); P* q = new P(5, 6); print(p.x + p.y + q->x + q->y); return 0; }",
+         "18"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("cppbrace");
+            let cf = format!("{dir}/a.cpp");
+            let binf = format!("{dir}/a.out");
+            let real = format!("#include <cstdio>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", ours);
+            std::fs::write(&cf, &real).unwrap();
+            let c = std::process::Command::new("g++").arg("-std=c++20").arg(&cf).arg("-o").arg(&binf).output().unwrap();
+            if !c.status.success() { panic!("g++ failed for {tag}: {}", String::from_utf8_lossy(&c.stderr)); }
+            let o = std::process::Command::new(&binf).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
         }
     }
 }

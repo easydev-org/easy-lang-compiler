@@ -1771,6 +1771,20 @@ impl Interp {
         }
         if form == "list-get" || form == "list-set" || form == "list-remove-obj" || form == "list-remove-idx" || form == "list-add-idx" {
             let recv = vals.first().cloned().unwrap_or(SVal::Unit);
+            // Internal list cell (e.g. a `Map.Entry` pair `[key, value]` built by entrySet):
+            // index-based read/write directly on the cell.
+            if let SVal::Cell(ci) = recv {
+                let i = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                if form == "list-get" {
+                    let v = match self.cells.get(ci) { Some(SVal::List(l)) | Some(SVal::Tuple(l)) => l.get(i).cloned().unwrap_or(SVal::Unit), _ => SVal::Unit };
+                    return Ok(self.deep_resolve(&v));
+                }
+                if form == "list-set" {
+                    let nv = vals.get(2).cloned().unwrap_or(SVal::Unit);
+                    if let Some(SVal::List(l)) = self.cells.get_mut(ci) { if i < l.len() { l[i] = nv.clone(); } else { l.push(nv.clone()); } }
+                    return Ok(SVal::Unit);
+                }
+            }
             if let Some(idx) = Self::host_idx(&recv) {
                 if let Some(HostObj::JdkList(mut items)) = self.host_objs.get(idx).cloned() {
                     let res = match form.as_str() {
@@ -3251,13 +3265,35 @@ impl Interp {
                         "toString" => { let parts: Vec<String> = dq.iter().map(|x| self.val_to_string(x)).collect(); Ok(SVal::Str(alloc::format!("[{}]", parts.join(", ")))) }
                         _ => Ok(SVal::Int(0)),
                     },
-                    Some(HostObj::Optional(opt)) => match mname.as_str() {
-                        "isPresent" => Ok(SVal::Bool(opt.is_some())),
-                        "isEmpty" => Ok(SVal::Bool(opt.is_none())),
-                        "get" => Ok(opt.unwrap_or(SVal::Unit)),
-                        "orElse" => { let d = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit); Ok(opt.unwrap_or(d)) }
-                        "toString" => Ok(SVal::Str(match &opt { Some(v) => alloc::format!("Optional[{}]", self.val_to_string(v)), None => String::from("Optional.empty") })),
-                        _ => Ok(SVal::Int(0)),
+                    Some(HostObj::Optional(opt)) => {
+                        let fnv = args.first().cloned().unwrap_or(SVal::Unit);
+                        let clo = if let Some(fi) = Self::host_idx(&fnv) {
+                            match self.host_objs.get(fi).cloned() { Some(HostObj::JdkFn(c)) => c, _ => fnv.clone() }
+                        } else { fnv.clone() };
+                        let call = |this: &mut Self, a: &[SVal]| -> Result<SVal, SsaError> {
+                            if let Some(p) = this.cur_prog { this.jvm_call_closure(unsafe { &*p }, &clo, a) } else { Ok(SVal::Unit) }
+                        };
+                        match mname.as_str() {
+                            "isPresent" => Ok(SVal::Bool(opt.is_some())),
+                            "isEmpty" => Ok(SVal::Bool(opt.is_none())),
+                            "get" => Ok(opt.unwrap_or(SVal::Unit)),
+                            "orElse" => { let d = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit); Ok(opt.unwrap_or(d)) }
+                            "map" => match &opt {
+                                Some(v) => { let r = call(self, &[v.clone()])?; Ok(self.host_new(HostObj::Optional(Some(self.host_value(&r))))) }
+                                None => Ok(self.host_new(HostObj::Optional(None))),
+                            },
+                            "filter" => match &opt {
+                                Some(v) => {
+                                    let r = call(self, &[v.clone()])?;
+                                    let keep = !matches!(r, SVal::Int(0) | SVal::Unit | SVal::Bool(false));
+                                    Ok(self.host_new(HostObj::Optional(if keep { Some(v.clone()) } else { None })))
+                                }
+                                None => Ok(self.host_new(HostObj::Optional(None))),
+                            },
+                            "ifPresent" => { if let Some(v) = &opt { let _ = call(self, &[v.clone()])?; } Ok(SVal::Unit) }
+                            "toString" => Ok(SVal::Str(match &opt { Some(v) => alloc::format!("Optional[{}]", self.val_to_string(v)), None => String::from("Optional.empty") })),
+                            _ => Ok(SVal::Int(0)),
+                        }
                     },
                     Some(HostObj::IntBox(i)) => Ok(match mname.as_str() {
                         "intValue" | "longValue" => SVal::Int(i),

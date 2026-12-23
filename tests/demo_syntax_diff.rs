@@ -6388,3 +6388,108 @@ fn damo_handle_finalizer_vs_dart() {
     // the deterministic detach path above is compared; attach + NativeFinalizer callback
     // identity/order are covered by the marker-file cases.
 }
+
+
+/// jamo Java-language surface completed in this round vs real `javac` + `java` (and the JVM
+/// target `jasmin` + `java`): `if (c) <unbraced statement>` chains, `try { } catch (E e) { } finally`
+/// with `new RuntimeException("msg")` / `e.getMessage()`, Java enums (`name()`, `ordinal()`,
+/// `switch (c) { case RED: ... }` on enum constants, `Color.GREEN`), `abstract` class method
+/// dispatch through a base-class method (`A a = new B(); a.g()`), generic static methods
+/// (`static <T> T first(List<T> xs)`), unbound method references (`String::length` in streams),
+/// `List.of`/`Map.of` factories, `Map.Entry` for-each iteration (`e.getKey()`/`e.getValue()`),
+/// chained `Optional` operations (`filter`/`map`/`ifPresent`/`get`), and class-qualified
+/// `String[]` array variables. Each case is checked three ways: interpreter, `javac`+`java`,
+/// and the JVM target, line by line.
+#[test]
+fn jamo_javac_surface_parity_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo surface diff: no javac"); return; }
+    if !have("jasmin") { eprintln!("skip jamo surface JVM: no jasmin"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let cases: &[(&str, &str, &str, &str)] = &[
+        ("nested-unbraced-if",
+         "class P { static void main() { int x = 5; if (x > 3) if (x < 10) System.out.println(\"mid\"); } }",
+         "class P { public static void main(String[] a) { int x = 5; if (x > 3) if (x < 10) System.out.println(\"mid\"); } }",
+         "mid"),
+        ("try-catch-finally-message",
+         "class P { static void main() { try { throw new RuntimeException(\"boom\"); } catch (RuntimeException e) { System.out.println(\"caught:\" + e.getMessage()); } finally { System.out.println(\"fin\"); } } }",
+         "class P { public static void main(String[] a) { try { throw new RuntimeException(\"boom\"); } catch (RuntimeException e) { System.out.println(\"caught:\" + e.getMessage()); } finally { System.out.println(\"fin\"); } } }",
+         "caught:boom\nfin"),
+        ("enum-name-ordinal-switch",
+         "enum Color { RED, GREEN, BLUE } class P { static void main() { Color c = Color.BLUE; System.out.println(c.name()); System.out.println(c.ordinal()); switch (c) { case RED: System.out.println(1); break; case GREEN: System.out.println(2); break; default: System.out.println(3); } } }",
+         "enum Color { RED, GREEN, BLUE } class P { public static void main(String[] a) { Color c = Color.BLUE; System.out.println(c.name()); System.out.println(c.ordinal()); switch (c) { case RED: System.out.println(1); break; case GREEN: System.out.println(2); break; default: System.out.println(3); } } }",
+         "BLUE\n2\n3"),
+        ("abstract-dispatch-through-base-method",
+         "abstract class A { abstract int f(); int g() { return f() + 1; } } class B extends A { int f() { return 41; } } class C extends A { int f() { return 10; } } class P { static void main() { A a = new B(); A c = new C(); System.out.println(a.g()); System.out.println(c.g()); } }",
+         "abstract class A { abstract int f(); int g() { return f() + 1; } } class B extends A { int f() { return 41; } } class C extends A { int f() { return 10; } } class P { public static void main(String[] a) { A x = new B(); A y = new C(); System.out.println(x.g()); System.out.println(y.g()); } }",
+         "42\n11"),
+        ("generic-static-method",
+         "import java.util.*; class P { static <T> T first(List<T> xs) { return xs.get(0); } static void main() { List<String> xs = new ArrayList<>(); xs.add(\"abc\"); System.out.println(first(xs).length()); } }",
+         "import java.util.*; class P { static <T> T first(List<T> xs) { return xs.get(0); } public static void main(String[] a) { List<String> xs = new ArrayList<>(); xs.add(\"abc\"); System.out.println(first(xs).length()); } }",
+         "3"),
+        ("method-reference-string-length",
+         "import java.util.*; import java.util.stream.*; class P { static void main() { List<String> xs = new ArrayList<>(); xs.add(\"a\"); xs.add(\"bb\"); System.out.println(xs.stream().map(String::length).collect(Collectors.toList())); } }",
+         "import java.util.*; import java.util.stream.*; class P { public static void main(String[] a) { List<String> xs = new ArrayList<>(); xs.add(\"a\"); xs.add(\"bb\"); System.out.println(xs.stream().map(String::length).collect(Collectors.toList())); } }",
+         "[1, 2]"),
+        ("list-of-map-of",
+         "import java.util.*; class P { static void main() { var xs = List.of(1, 2, 3); System.out.println(xs.size()); System.out.println(xs.get(1)); var m = Map.of(\"a\", 1, \"b\", 2); System.out.println(m.get(\"b\")); System.out.println(m.size()); } }",
+         "import java.util.*; class P { public static void main(String[] a) { var xs = List.of(1, 2, 3); System.out.println(xs.size()); System.out.println(xs.get(1)); var m = Map.of(\"a\", 1, \"b\", 2); System.out.println(m.get(\"b\")); System.out.println(m.size()); } }",
+         "3\n2\n2\n2"),
+        ("map-entry-foreach",
+         "import java.util.*; class P { static void main() { Map<String,Integer> m = new HashMap<>(); m.put(\"a\", 1); m.put(\"b\", 2); for (Map.Entry<String,Integer> e : m.entrySet()) { System.out.println(e.getKey() + \"=\" + e.getValue()); } } }",
+         "import java.util.*; class P { public static void main(String[] a) { Map<String,Integer> m = new HashMap<>(); m.put(\"a\", 1); m.put(\"b\", 2); for (Map.Entry<String,Integer> e : m.entrySet()) { System.out.println(e.getKey() + \"=\" + e.getValue()); } } }",
+         "a=1\nb=2"),
+        ("map-entry-foreach-var",
+         "import java.util.*; class P { static void main() { var m = new HashMap<String,Integer>(); m.put(\"a\", 7); for (var e : m.entrySet()) { System.out.println(e.getKey() + \"->\" + e.getValue()); } } }",
+         "import java.util.*; class P { public static void main(String[] a) { var m = new HashMap<String,Integer>(); m.put(\"a\", 7); for (var e : m.entrySet()) { System.out.println(e.getKey() + \"->\" + e.getValue()); } } }",
+         "a->7"),
+        ("optional-chain",
+         "import java.util.*; class P { static void main() { Optional<String> o = Optional.of(\"abcd\"); System.out.println(o.filter(s -> s.length() > 2).isPresent()); System.out.println(o.filter(s -> s.length() > 9).isPresent()); System.out.println(o.map(s -> s.length()).get()); o.ifPresent(s -> System.out.println(s.length())); } }",
+         "import java.util.*; class P { public static void main(String[] a) { Optional<String> o = Optional.of(\"abcd\"); System.out.println(o.filter(s -> s.length() > 2).isPresent()); System.out.println(o.filter(s -> s.length() > 9).isPresent()); System.out.println(o.map(s -> s.length()).get()); o.ifPresent(s -> System.out.println(s.length())); } }",
+         "true\nfalse\n4\n4"),
+        ("string-array-variable",
+         "class P { static void main() { String[] a = new String[2]; a[0] = \"abc\"; String s = a[0]; System.out.println(s.length()); } }",
+         "class P { public static void main(String[] a) { String[] b = new String[2]; b[0] = \"abc\"; String s = b[0]; System.out.println(s.length()); } }",
+         "3"),
+        ("var-generic-class",
+         "class Box<T> { T value; Box(T v) { value = v; } T get() { return value; } } class P { static void main() { var b = new Box<String>(\"hi\"); System.out.println(b.get().length()); } }",
+         "class Box<T> { T value; Box(T v) { value = v; } T get() { return value; } } class P { public static void main(String[] a) { var b = new Box<String>(\"hi\"); System.out.println(b.get().length()); } }",
+         "2"),
+        ("lambda-block-return",
+         "import java.util.*; import java.util.stream.*; class P { static void main() { List<Integer> xs = new ArrayList<>(); xs.add(1); xs.add(2); int s = xs.stream().mapToInt(x -> { int y = x * 2; return y; }).sum(); System.out.println(s); } }",
+         "import java.util.*; import java.util.stream.*; class P { public static void main(String[] a) { List<Integer> xs = new ArrayList<>(); xs.add(1); xs.add(2); int s = xs.stream().mapToInt(x -> { int y = x * 2; return y; }).sum(); System.out.println(s); } }",
+         "6"),
+        ("interface-default-method",
+         "interface I { default int f() { return 7; } } class C implements I {} class P { static void main() { C c = new C(); System.out.println(c.f()); } }",
+         "interface I { default int f() { return 7; } } class C implements I {} class P { public static void main(String[] a) { C c = new C(); System.out.println(c.f()); } }",
+         "7"),
+        ("string-charat-loop",
+         "class P { static void main() { String s = \"abc\"; for (int i = 0; i < s.length(); i++) System.out.println(s.charAt(i)); } }",
+         "class P { public static void main(String[] a) { String s = \"abc\"; for (int i = 0; i < s.length(); i++) System.out.println(s.charAt(i)); } }",
+         "a\nb\nc"),
+    ];
+    for (tag, ours, real, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        assert_eq!(interp.join("\n"), *expect, "jamo {tag}: interpreter");
+        let dir = tmpdir("jamo_surf");
+        let jf = format!("{dir}/P.java");
+        std::fs::write(&jf, real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(interp, theirs, "jamo {tag}: interpreter != javac+java\nours: {ours}");
+        let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm)
+            .unwrap_or_else(|e| panic!("jamo {tag}: jvm compile: {e}"));
+        let jdir = format!("{dir}/j");
+        std::fs::create_dir_all(&jdir).unwrap();
+        std::fs::write(format!("{jdir}/EasyProgram.j"), &asm).unwrap();
+        let jc = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&jdir).output().unwrap();
+        assert!(jc.status.success(), "jamo {tag}: jasmin failed: {}", String::from_utf8_lossy(&jc.stderr));
+        let jo = std::process::Command::new("java").arg("-cp").arg(&jdir).arg("EasyProgram").output().unwrap();
+        assert!(jo.status.success(), "jamo {tag}: java EasyProgram failed: {}", String::from_utf8_lossy(&jo.stderr));
+        let jvm_out = norm(&String::from_utf8_lossy(&jo.stdout));
+        assert_eq!(jvm_out, theirs, "jamo {tag}: JVM output != javac+java\nours: {ours}");
+    }
+}

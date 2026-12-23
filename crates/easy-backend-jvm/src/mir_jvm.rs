@@ -195,7 +195,7 @@ fn lower_program(p: &MProgram) -> Result<JvmClass, String> {
         });
     }
     let uses_stream = p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(
-        i, MInst::Call { callee: Callee::Foreign(n), .. } if n.starts_with("ext/jvm/stream-") || n.starts_with("ext/jvm/map-compute") || n.contains("java/util/stream/")
+        i, MInst::Call { callee: Callee::Foreign(n), .. } if n.starts_with("ext/jvm/stream-") || n.starts_with("ext/jvm/map-compute") || n.starts_with("ext/jvm/map-merge") || n.contains("java/util/stream/")
             || n.contains("java/lang/Thread") || n.contains("java/lang/Runnable") || n.contains("java/util/concurrent/")
             || n.contains("java/lang/Object()V")))));
     let uses_clo = uses_stream || p.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, MInst::CallClosure { .. }))));
@@ -310,7 +310,7 @@ fn parse_jvm_symbol(name: &str) -> Option<(String, String, String, String)> {
             || rest[..lp] == *"list-new" || rest[..lp] == *"int-array-of"
             || rest[..lp] == *"field-get" || rest[..lp] == *"field-set" || rest[..lp] == *"map-put"
             || rest[..lp] == *"list-get" || rest[..lp] == *"list-set" || rest[..lp] == *"list-remove-obj" || rest[..lp] == *"list-remove-idx" || rest[..lp] == *"list-add-idx"
-            || rest[..lp] == *"map-compute" || rest[..lp] == *"unbox-double" || rest[..lp] == *"str-bytes" || rest[..lp] == *"str-from-bytes" || rest[..lp] == *"new-bytes" || rest[..lp] == *"bytes-len" || rest[..lp] == *"byte-get" || rest[..lp] == *"byte-set"
+            || rest[..lp] == *"map-compute" || rest[..lp] == *"map-compute2" || rest[..lp] == *"map-merge" || rest[..lp] == *"unbox-double" || rest[..lp] == *"str-bytes" || rest[..lp] == *"str-from-bytes" || rest[..lp] == *"new-bytes" || rest[..lp] == *"bytes-len" || rest[..lp] == *"byte-get" || rest[..lp] == *"byte-set"
             || rest[..lp] == *"box-double" || rest[..lp] == *"char-str"
             || rest[..lp] == *"monitor-enter" || rest[..lp] == *"monitor-exit"
             || rest[..lp] == *"monitor-enter-class" || rest[..lp] == *"monitor-exit-class"
@@ -2189,6 +2189,61 @@ fn lower_jvm_ext(
         if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
         return Ok(());
     }
+    if form == "map-compute2" {
+        // (map, key, bifunction-closure, mode) -> Map.compute / computeIfPresent (BiFunction adapter)
+        use JOp::*;
+        load_as_long(code, args[0], rty, sl);
+        code.push(JOp::Store(tmp_long));
+        push_boxed_ref(code, tmp_long, tmp_long, tmp_ref, fresh, true);
+        code.push(JOp::Checkcast(String::from("java/util/Map")));
+        load_as_long(code, args[1], rty, sl);
+        code.push(JOp::Store(tmp_long));
+        push_boxed_ref(code, tmp_long, tmp_long, tmp_ref, fresh, true);
+        // BiFunction adapter wrapping the closure handle
+        code.push(JOp::New(String::from(CLASS)));
+        code.push(JOp::DupRef);
+        code.push(JOp::InvokeSpecial(String::from(CLASS), String::from("<init>"), String::from("()V")));
+        code.push(JOp::DupRef);
+        load_as_long(code, args[2], rty, sl);
+        code.push(JOp::PutField(String::from(CLASS), String::from("c_clo"), String::from("J")));
+        // choose method by mode: 3 => compute, 4 => computeIfPresent
+        let l_else = fresh();
+        let l_end = fresh();
+        load_as_long(code, args[3], rty, sl);
+        code.push(JOp::Const(3)); code.push(JOp::LCmp); code.push(JOp::IfNe(l_else.clone()));
+        code.push(JOp::InvokeInterface(String::from("java/util/Map"), String::from("compute"), String::from("(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;")));
+        code.push(JOp::Goto(l_end.clone()));
+        code.push(JOp::Label(l_else));
+        code.push(JOp::InvokeInterface(String::from("java/util/Map"), String::from("computeIfPresent"), String::from("(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;")));
+        code.push(JOp::Label(l_end));
+        code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__unbox_obj"), String::from("(Ljava/lang/Object;)J")));
+        if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+        return Ok(());
+    }
+    if form == "map-merge" {
+        // (map, key, value, bifunction-closure) -> Map.merge(key, value, BiFunction adapter)
+        use JOp::*;
+        load_as_long(code, args[0], rty, sl);
+        code.push(JOp::Store(tmp_long));
+        push_boxed_ref(code, tmp_long, tmp_long, tmp_ref, fresh, true);
+        code.push(JOp::Checkcast(String::from("java/util/Map")));
+        load_as_long(code, args[1], rty, sl);
+        code.push(JOp::Store(tmp_long));
+        push_boxed_ref(code, tmp_long, tmp_long, tmp_ref, fresh, true);
+        load_as_long(code, args[2], rty, sl);
+        code.push(JOp::Store(tmp_long));
+        push_boxed_ref(code, tmp_long, tmp_long, tmp_ref, fresh, true);
+        code.push(JOp::New(String::from(CLASS)));
+        code.push(JOp::DupRef);
+        code.push(JOp::InvokeSpecial(String::from(CLASS), String::from("<init>"), String::from("()V")));
+        code.push(JOp::DupRef);
+        load_as_long(code, args[3], rty, sl);
+        code.push(JOp::PutField(String::from(CLASS), String::from("c_clo"), String::from("J")));
+        code.push(JOp::InvokeInterface(String::from("java/util/Map"), String::from("merge"), String::from("(Ljava/lang/Object;Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;")));
+        code.push(JOp::InvokeStatic(String::from(CLASS), String::from("__unbox_obj"), String::from("(Ljava/lang/Object;)J")));
+        if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
+        return Ok(());
+    }
     if form == "map-put" {
         // (handle, key, value) -> ConcurrentHashMap.put via the map interface (boxed refs)
         use JOp::*;
@@ -2288,7 +2343,7 @@ fn lower_jvm_ext(
         if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }
         return Ok(());
     }
-    if matches!(form.as_str(), "box-str" | "box-int" | "unbox" | "unbox-str" | "list-from-obj" | "map-from-obj" | "null-obj" | "list-to-str" | "map-to-str" | "stream-adapter" | "stream-list" | "obj-to-str" | "stream-intof" | "stream-range" | "list-new" | "int-array-of" | "field-get" | "field-set" | "map-put" | "list-get" | "list-set" | "list-remove-obj" | "list-remove-idx" | "list-add-idx" | "map-compute") {
+    if matches!(form.as_str(), "box-str" | "box-int" | "unbox" | "unbox-str" | "list-from-obj" | "map-from-obj" | "null-obj" | "list-to-str" | "map-to-str" | "stream-adapter" | "stream-list" | "obj-to-str" | "stream-intof" | "stream-range" | "list-new" | "int-array-of" | "field-get" | "field-set" | "map-put" | "list-get" | "list-set" | "list-remove-obj" | "list-remove-idx" | "list-add-idx" | "map-compute" | "map-compute2" | "map-merge") {
         if form == "null-obj" {
             code.push(JOp::Const(0));
             if let Some(d) = dst { store_long_result(code, *d, rty, sl); } else { code.push(JOp::Pop); }

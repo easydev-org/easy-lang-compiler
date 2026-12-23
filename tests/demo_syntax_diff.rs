@@ -7400,3 +7400,92 @@ fn cimo_string_literal_operators_and_operator_templates_vs_gpp() {
         }
     }
 }
+
+
+/// jamo ListIterator / Map default methods / iterator on hosted collections vs `javac`+`java`
+/// (three ways: interpreter = `javac`+`java` = JVM target): `ListIterator` (`listIterator()` /
+/// `listIterator(index)`, `hasNext`/`next`/`hasPrevious`/`previous`, `nextIndex`/`previousIndex`,
+/// `set`, `add`, `remove`), `Map.computeIfAbsent` / `compute` / `computeIfPresent` / `merge` /
+/// `putIfAbsent` (on `HashMap`/`LinkedHashMap`), string merge, and iteration helpers.
+#[test]
+fn jamo_listiterator_and_map_default_methods_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo listiterator diff: no javac"); return; }
+    if !have("jasmin") { eprintln!("skip jamo listiterator JVM: no jasmin"); return; }
+    let Some(j) = load("jamo", "java") else { return; };
+    let prep = |body: &str| format!("import java.util.*; class P {{ static void main() {{ {body} }} }}");
+    let real_of = |ours: &str| -> String {
+        ours.replacen("class P { static void main() {", "class P { public static void main(String[] argv) {", 1)
+    };
+    let cases: &[(&str, &str, &str)] = &[
+        ("listiterator-next-prev",
+         "List<String> xs = new ArrayList<>(List.of(\"a\",\"b\",\"c\")); ListIterator<String> it = xs.listIterator(); while (it.hasNext()) { String v = it.next(); } System.out.println(it.hasPrevious()); System.out.println(it.previous()); System.out.println(it.nextIndex()); System.out.println(it.previousIndex());",
+         "true\nc\n2\n1"),
+        ("listiterator-reverse",
+         "List<Integer> xs = new ArrayList<>(List.of(1,2,3)); ListIterator<Integer> it = xs.listIterator(xs.size()); while (it.hasPrevious()) { System.out.println(it.previous()); }",
+         "3\n2\n1"),
+        ("listiterator-full-walk",
+         "List<String> xs = new ArrayList<>(List.of(\"a\",\"b\",\"c\")); ListIterator<String> it = xs.listIterator(); List<String> out = new ArrayList<>(); while (it.hasNext()) { out.add(it.next()); } while (it.hasPrevious()) { out.add(it.previous()); } System.out.println(out);",
+         "[a, b, c, c, b, a]"),
+        ("listiterator-set",
+         "List<String> xs = new ArrayList<>(List.of(\"a\",\"b\")); ListIterator<String> it = xs.listIterator(); it.next(); it.set(\"z\"); System.out.println(xs);",
+         "[z, b]"),
+        ("listiterator-add-middle",
+         "List<String> xs = new ArrayList<>(List.of(\"a\",\"c\")); ListIterator<String> it = xs.listIterator(); it.next(); it.add(\"b\"); System.out.println(xs);",
+         "[a, b, c]"),
+        ("listiterator-remove",
+         "List<Integer> xs = new ArrayList<>(List.of(1,2,3,4)); ListIterator<Integer> it = xs.listIterator(); while (it.hasNext()) { int v = it.next(); if (v % 2 == 0) { it.remove(); } } System.out.println(xs);",
+         "[1, 3]"),
+        ("listiterator-index",
+         "List<String> xs = new ArrayList<>(List.of(\"a\",\"b\",\"c\")); ListIterator<String> it = xs.listIterator(1); System.out.println(it.next()); System.out.println(it.nextIndex()); System.out.println(it.previousIndex());",
+         "b\n2\n1"),
+        ("map-computeifabsent",
+         "Map<String,Integer> m = new HashMap<>(); m.put(\"a\", 1); m.computeIfAbsent(\"b\", k -> 2); m.computeIfAbsent(\"a\", k -> 100); System.out.println(m.get(\"b\")); System.out.println(m.get(\"a\"));",
+         "2\n1"),
+        ("map-computeifabsent-var",
+         "var m = new LinkedHashMap<String,Integer>(); m.computeIfAbsent(\"x\", k -> 7); m.computeIfAbsent(\"x\", k -> 8); System.out.println(m.get(\"x\"));",
+         "7"),
+        ("map-compute",
+         "Map<String,Integer> m = new HashMap<>(); m.put(\"a\", 1); m.compute(\"a\", (k, v) -> v + 10); m.compute(\"b\", (k, v) -> 5); System.out.println(m.get(\"a\")); System.out.println(m.get(\"b\"));",
+         "11\n5"),
+        ("map-computeifpresent",
+         "Map<String,Integer> m = new HashMap<>(); m.put(\"a\", 2); m.computeIfPresent(\"a\", (k, v) -> v * 5); m.computeIfPresent(\"z\", (k, v) -> 99); System.out.println(m.get(\"a\")); System.out.println(m.containsKey(\"z\"));",
+         "10\nfalse"),
+        ("map-merge",
+         "Map<String,Integer> m = new HashMap<>(); m.put(\"a\", 1); m.merge(\"a\", 10, (x, y) -> x + y); m.merge(\"b\", 5, (x, y) -> x + y); System.out.println(m.get(\"a\")); System.out.println(m.get(\"b\"));",
+         "11\n5"),
+        ("map-merge-strings",
+         "Map<String,String> m = new HashMap<>(); m.merge(\"a\", \"x\", (p, q) -> p + q); m.merge(\"a\", \"y\", (p, q) -> p + q); System.out.println(m.get(\"a\"));",
+         "xy"),
+        ("map-putifabsent",
+         "Map<String,Integer> m = new HashMap<>(); m.put(\"a\", 1); m.putIfAbsent(\"a\", 2); m.putIfAbsent(\"b\", 3); System.out.println(m.get(\"a\")); System.out.println(m.get(\"b\"));",
+         "1\n3"),
+    ];
+    for (tag, body, expect) in cases {
+        let src = prep(body);
+        let p = j.lower_ssa(&src).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let exp_lines: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+        assert_eq!(interp, exp_lines, "jamo {tag}: interpreter");
+        let dir = tmpdir("jamo_li");
+        let real = real_of(&src);
+        let jf = format!("{dir}/P.java");
+        std::fs::write(&jf, real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&jf).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(interp, theirs, "jamo {tag}: interpreter != javac+java");
+        let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm)
+            .unwrap_or_else(|e| panic!("jamo {tag}: jvm compile: {e}"));
+        let jdir = format!("{dir}/j");
+        std::fs::create_dir_all(&jdir).unwrap();
+        std::fs::write(format!("{jdir}/EasyProgram.j"), &asm).unwrap();
+        let jc = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&jdir).output().unwrap();
+        assert!(jc.status.success(), "jamo {tag}: jasmin failed: {}", String::from_utf8_lossy(&jc.stderr));
+        let jo = std::process::Command::new("java").arg("-cp").arg(&jdir).arg("EasyProgram").output().unwrap();
+        assert!(jo.status.success(), "jamo {tag}: java EasyProgram failed: {}", String::from_utf8_lossy(&jo.stderr));
+        let jvm_out = norm(&String::from_utf8_lossy(&jo.stdout));
+        assert_eq!(jvm_out, exp_lines, "jamo {tag}: JVM target");
+    }
+}

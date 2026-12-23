@@ -714,7 +714,7 @@ impl Interp {
         if let Some(lp) = rest.find('(') {
             let f = &rest[..lp];
             if matches!(f, "unbox" | "unbox-double" | "box-str" | "box-int" | "unbox-str" | "list-from-obj" | "map-from-obj" | "box" | "null-obj" | "list-to-str" | "map-to-str" | "char-str" | "stream-list" | "stream-adapter" | "obj-to-str" | "stream-intof" | "stream-range"
-                | "list-new" | "int-array-of" | "field-get" | "field-set" | "map-put" | "map-compute"
+                | "list-new" | "int-array-of" | "field-get" | "field-set" | "map-put" | "map-compute" | "map-compute2" | "map-merge"
                 | "list-get" | "list-set" | "list-remove-obj" | "list-remove-idx" | "list-add-idx" | "map-from-obj"
                 | "str-bytes" | "str-from-bytes" | "new-bytes" | "bytes-len" | "byte-get" | "byte-set" | "box-double" | "unbox-double"
                 | "monitor-enter" | "monitor-exit" | "monitor-enter-class" | "monitor-exit-class"
@@ -1857,10 +1857,11 @@ impl Interp {
             let k = vals.get(1).map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
             let fnv = vals.get(2).cloned().unwrap_or(SVal::Unit);
             if let Some(idx) = Self::host_idx(&map) {
-                let d = match self.host_objs.get(idx) { Some(HostObj::JdkMap(d)) => d.clone(), _ => Vec::new() };
+                let is_plain = matches!(self.host_objs.get(idx), Some(HostObj::HashMap(_)));
+                let d = match self.host_objs.get(idx) { Some(HostObj::JdkMap(d)) | Some(HostObj::HashMap(d)) => d.clone(), _ => Vec::new() };
                 let existing = d.iter().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal).map(|(_, v)| v.clone());
                 if let Some(v) = existing {
-                    self.host_objs.set(idx, HostObj::JdkMap(d));
+                    self.host_objs.set(idx, if is_plain { HostObj::HashMap(d) } else { HostObj::JdkMap(d) });
                     return Ok(self.host_value(&v));
                 }
                 let clo = if let Some(fi) = Self::host_idx(&fnv) {
@@ -1870,8 +1871,79 @@ impl Interp {
                 let nv = self.host_value(&rv);
                 let mut d2 = d;
                 d2.push((k, nv.clone()));
-                self.host_objs.set(idx, HostObj::JdkMap(d2));
+                self.host_objs.set(idx, if is_plain { HostObj::HashMap(d2) } else { HostObj::JdkMap(d2) });
                 return Ok(nv);
+            }
+            return Ok(SVal::Unit);
+        }
+        if form == "map-compute2" || form == "map-merge" {
+            // map-compute2(map, key, BiFunction, mode) : mode 3 = compute, 4 = computeIfPresent
+            // map-merge(map, key, value, BiFunction)
+            let map = vals.first().cloned().unwrap_or(SVal::Unit);
+            let k = vals.get(1).map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+            let query = vals.get(2).cloned().unwrap_or(SVal::Unit);
+            let fnv = if form == "map-compute2" { vals.get(2).cloned().unwrap_or(SVal::Unit) } else { vals.get(3).cloned().unwrap_or(SVal::Unit) };
+            let mode = if form == "map-compute2" { vals.get(3).and_then(|v| v.as_int().ok()).unwrap_or(3) } else { 0 };
+            let value_arg = if form == "map-compute2" { SVal::Unit } else { self.host_value(&query) };
+            if let Some(idx) = Self::host_idx(&map) {
+                let is_plain = matches!(self.host_objs.get(idx), Some(HostObj::HashMap(_)));
+                let d = match self.host_objs.get(idx) { Some(HostObj::JdkMap(d)) | Some(HostObj::HashMap(d)) => d.clone(), _ => Vec::new() };
+                let store = |this: &mut Self, dd: Vec<(SVal, SVal)>| { this.host_objs.set(idx, if is_plain { HostObj::HashMap(dd) } else { HostObj::JdkMap(dd) }); };
+                let pos = d.iter().position(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal);
+                let oldv = pos.map(|p| d[p].1.clone());
+                let clo = if let Some(fi) = Self::host_idx(&fnv) {
+                    match self.host_objs.get(fi) { Some(HostObj::JdkFn(c)) => c.clone(), _ => fnv.clone() }
+                } else { fnv.clone() };
+                let mut d2 = d;
+                if form == "map-compute2" && mode == 4 && oldv.is_none() {
+                    // computeIfPresent on an absent key leaves the map unchanged.
+                    store(self, d2);
+                    return Ok(SVal::Unit);
+                }
+                if form == "map-compute2" && mode == 3 {
+                    let arg2 = oldv.clone().map(|v| self.host_value(&v)).unwrap_or(SVal::Unit);
+                    let rv = self.jvm_call_closure(prog, &clo, &[k.clone(), arg2])?;
+                    if matches!(rv, SVal::Unit) {
+                        if let Some(p) = pos { d2.remove(p); }
+                        store(self, d2);
+                        return Ok(SVal::Unit);
+                    }
+                    let nv = self.host_value(&rv);
+                    if let Some(p) = pos { d2[p].1 = nv.clone(); } else { d2.push((k, nv.clone())); }
+                    store(self, d2);
+                    return Ok(nv);
+                }
+                if form == "map-compute2" && mode == 4 {
+                    let oldv = oldv.unwrap();
+                    let arg2 = self.host_value(&oldv);
+                    let rv = self.jvm_call_closure(prog, &clo, &[k.clone(), arg2])?;
+                    if matches!(rv, SVal::Unit) {
+                        if let Some(p) = pos { d2.remove(p); }
+                        store(self, d2);
+                        return Ok(SVal::Unit);
+                    }
+                    let nv = self.host_value(&rv);
+                    if let Some(p) = pos { d2[p].1 = nv.clone(); }
+                    store(self, d2);
+                    return Ok(nv);
+                }
+                // map-merge: absent -> store value; present -> call function(old, value)
+                if let Some(p) = pos {
+                    let oldv = d2[p].1.clone();
+                    let rv = self.jvm_call_closure(prog, &clo, &[self.host_value(&oldv), value_arg.clone()])?;
+                    if matches!(rv, SVal::Unit) {
+                        d2.remove(p);
+                        store(self, d2);
+                        return Ok(SVal::Unit);
+                    }
+                    let nv = self.host_value(&rv);
+                    d2[p].1 = nv.clone();
+                    store(self, d2);
+                    return Ok(nv);
+                }
+                d2.push((k, value_arg.clone()));
+                store(self, d2);
+                return Ok(value_arg);
             }
             return Ok(SVal::Unit);
         }
@@ -3577,6 +3649,86 @@ impl Interp {
                             "values" => { let vs: Vec<SVal> = d.iter().map(|(_, v)| self.host_value(v)).collect(); self.cells.push(SVal::List(vs)); Ok(SVal::Cell(self.cells.len() - 1)) }
                             "toString" => { let parts: Vec<String> = d.iter().map(|(k, v)| alloc::format!("{}={}", self.val_to_string(&self.host_value(k)), self.val_to_string(&self.host_value(v)))).collect(); Ok(SVal::Str(alloc::format!("{{{}}}", parts.join(", ")))) }
                             "entrySet" => { let parts: Vec<SVal> = d.iter().map(|(k, v)| { let a = self.host_value(k); let bb = self.host_value(v); SVal::List(alloc::vec![a, bb]) }).collect(); self.cells.push(SVal::List(parts)); Ok(SVal::Cell(self.cells.len() - 1)) }
+                            "putIfAbsent" => {
+                                let k = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                                let v = args.get(1).map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                                if let Some((_, old)) = d.iter().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal) {
+                                    let r = old.clone(); self.host_objs.set(idx, HostObj::HashMap(d)); return Ok(self.host_value(&r));
+                                }
+                                d.push((k, v));
+                                self.host_objs.set(idx, HostObj::HashMap(d));
+                                Ok(SVal::Unit)
+                            }
+                            "computeIfAbsent" => {
+                                let k = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                                let fnv = args.get(1).cloned().unwrap_or(SVal::Unit);
+                                if let Some((_, old)) = d.iter().find(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal) {
+                                    let r = old.clone(); self.host_objs.set(idx, HostObj::HashMap(d)); return Ok(self.host_value(&r));
+                                }
+                                let clo = if let Some(fi) = Self::host_idx(&fnv) {
+                                    match self.host_objs.get(fi) { Some(HostObj::JdkFn(c)) => c.clone(), _ => fnv.clone() }
+                                } else { fnv.clone() };
+                                let nv = if let Some(prog) = self.cur_prog {
+                                    let rv = self.jvm_call_closure(unsafe { &*prog }, &clo, &[k.clone()])?;
+                                    self.host_value(&rv)
+                                } else { SVal::Unit };
+                                d.push((k, nv.clone()));
+                                self.host_objs.set(idx, HostObj::HashMap(d));
+                                Ok(nv)
+                            }
+                            "compute" | "computeIfPresent" => {
+                                let is_present_only = mname == "computeIfPresent";
+                                let k = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                                let fnv = args.get(1).cloned().unwrap_or(SVal::Unit);
+                                let pos = d.iter().position(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal);
+                                if is_present_only && pos.is_none() { self.host_objs.set(idx, HostObj::HashMap(d)); return Ok(SVal::Unit); }
+                                let oldv = pos.map(|p| d[p].1.clone());
+                                let clo = if let Some(fi) = Self::host_idx(&fnv) {
+                                    match self.host_objs.get(fi) { Some(HostObj::JdkFn(c)) => c.clone(), _ => fnv.clone() }
+                                } else { fnv.clone() };
+                                let arg2 = oldv.clone().map(|v| self.host_value(&v)).unwrap_or(SVal::Unit);
+                                let chk = self.cur_prog;
+                                let rv = if let Some(prog) = chk {
+                                    let r = self.jvm_call_closure(unsafe { &*prog }, &clo, &[k.clone(), arg2])?;
+                                    Some(r)
+                                } else { None };
+                                let Some(rv) = rv else { self.host_objs.set(idx, HostObj::HashMap(d)); return Ok(SVal::Unit); };
+                                if matches!(rv, SVal::Unit) && mname == "compute" {
+                                    // Returning null from compute removes the entry.
+                                    if let Some(p) = pos { d.remove(p); }
+                                    self.host_objs.set(idx, HostObj::HashMap(d));
+                                    return Ok(SVal::Unit);
+                                }
+                                let nv = self.host_value(&rv);
+                                if let Some(p) = pos { d[p].1 = nv.clone(); } else { d.push((k, nv.clone())); }
+                                self.host_objs.set(idx, HostObj::HashMap(d));
+                                Ok(nv)
+                            }
+                            "merge" => {
+                                let k = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                                let v = args.get(1).map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                                let fnv = args.get(2).cloned().unwrap_or(SVal::Unit);
+                                let pos = d.iter().position(|(kk, _)| crate::cmp_vals(kk, &k) == core::cmp::Ordering::Equal);
+                                if let Some(p) = pos {
+                                    let oldv = d[p].1.clone();
+                                    let clo = if let Some(fi) = Self::host_idx(&fnv) {
+                                        match self.host_objs.get(fi) { Some(HostObj::JdkFn(c)) => c.clone(), _ => fnv.clone() }
+                                    } else { fnv.clone() };
+                                    let chk = self.cur_prog;
+                                    let rv = if let Some(prog) = chk {
+                                        Some(self.jvm_call_closure(unsafe { &*prog }, &clo, &[self.host_value(&oldv), v.clone()])?)
+                                    } else { None };
+                                    let Some(rv) = rv else { self.host_objs.set(idx, HostObj::HashMap(d)); return Ok(SVal::Unit); };
+                                    if matches!(rv, SVal::Unit) { d.remove(p); self.host_objs.set(idx, HostObj::HashMap(d)); return Ok(SVal::Unit); }
+                                    let nv = self.host_value(&rv);
+                                    d[p].1 = nv.clone();
+                                    self.host_objs.set(idx, HostObj::HashMap(d));
+                                    return Ok(nv);
+                                }
+                                d.push((k, v.clone()));
+                                self.host_objs.set(idx, HostObj::HashMap(d));
+                                Ok(v)
+                            }
                             _ => Ok(SVal::Int(0)),
                         }
                     }

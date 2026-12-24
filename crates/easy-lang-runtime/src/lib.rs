@@ -3347,7 +3347,7 @@ impl Interp {
                     }
                     "HashMap" | "LinkedHashMap" | "TreeMap" => Ok(self.host_new(HostObj::HashMap(Vec::new()))),
                     "HashSet" | "LinkedHashSet" | "TreeSet" => Ok(self.host_new(HostObj::HashSet(Vec::new()))),
-                    "ArrayDeque" | "Deque" => Ok(self.host_new(HostObj::Deque(alloc::collections::VecDeque::new()))),
+                    "ArrayDeque" | "Deque" | "Stack" => Ok(self.host_new(HostObj::Deque(alloc::collections::VecDeque::new()))),
                     "ArrayList" | "LinkedList" => {
                         // internal list cell (engine-native list)
                         Ok(SVal::Cell(self.cells.push(SVal::List(Vec::new()))))
@@ -3753,11 +3753,14 @@ impl Interp {
                         _ => Ok(SVal::Int(0)),
                     },
                     Some(HostObj::Deque(mut dq)) => match mname.as_str() {
-                        "addFirst" | "offerFirst" | "push" => { let v = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit); dq.push_front(v); self.host_objs.set(idx, HostObj::Deque(dq)); Ok(SVal::Unit) }
+                        "addFirst" | "offerFirst" | "push" => { let v = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit); dq.push_front(v.clone()); self.host_objs.set(idx, HostObj::Deque(dq)); Ok(if short_owner == "Stack" || short_owner == "ArrayDeque" && mname == "push" { v } else { SVal::Unit }) }
+                        "peek" => { let r = dq.front().cloned().unwrap_or(SVal::Unit); self.host_objs.set(idx, HostObj::Deque(dq)); Ok(r) }
+                        "poll" => { let r = dq.pop_front().unwrap_or(SVal::Unit); self.host_objs.set(idx, HostObj::Deque(dq)); Ok(r) }
                         "addLast" | "offerLast" | "add" => { let v = args.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit); dq.push_back(v); self.host_objs.set(idx, HostObj::Deque(dq)); Ok(SVal::Unit) }
                         "peekFirst" | "getFirst" => { let r = dq.front().cloned().unwrap_or(SVal::Unit); self.host_objs.set(idx, HostObj::Deque(dq)); Ok(r) }
                         "peekLast" | "getLast" => { let r = dq.back().cloned().unwrap_or(SVal::Unit); self.host_objs.set(idx, HostObj::Deque(dq)); Ok(r) }
                         "pollFirst" | "removeFirst" | "pop" => { let r = dq.pop_front().unwrap_or(SVal::Unit); self.host_objs.set(idx, HostObj::Deque(dq)); Ok(r) }
+                        "remove" => { let r = dq.pop_front().unwrap_or(SVal::Unit); self.host_objs.set(idx, HostObj::Deque(dq)); Ok(r) }
                         "pollLast" | "removeLast" => { let r = dq.pop_back().unwrap_or(SVal::Unit); self.host_objs.set(idx, HostObj::Deque(dq)); Ok(r) }
                         "size" => Ok(SVal::Int(dq.len() as i64)),
                         "isEmpty" => Ok(SVal::Bool(dq.is_empty())),

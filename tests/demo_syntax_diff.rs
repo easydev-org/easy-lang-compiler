@@ -8623,3 +8623,57 @@ fn jsomo_js_stdlib_expansion_vs_node() {
         assert_eq!(interp, theirs, "jsomo {tag}: interpreter output != node");
     }
 }
+
+
+/// jamo semantic-driven lowering gaps vs real `javac`/`java`: `Map.Entry<K,V>` declared types
+/// (semantic hint `java/util/Map$Entry` normalized to the emitter's `MapEntry` class, so
+/// `it.next().getValue()` dispatches in `Iterator<Map.Entry<...>>` loops), `java.util.Stack`
+/// (`push`/`pop`/`peek`/`isEmpty`), `Queue` (`new LinkedList<>()`: `add`/`peek`/`poll`/`size`),
+/// `Deque` (`push`/`pop`/`peek` with `ArrayDeque`) and `ConcurrentHashMap` entry values — each
+/// case is executed through the interpreter and compared line-by-line with javac+java.
+#[test]
+fn jamo_semantic_entry_stack_queue_deque_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo semantic entry/queue diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("map-entry-iterator",
+         "import java.util.*; class P { static void main() { Map<String,Integer> m = new HashMap<>(); m.put(\"a\", 1); m.put(\"b\", 2); Iterator<Map.Entry<String,Integer>> it = m.entrySet().iterator(); int s = 0; while (it.hasNext()) { Map.Entry<String,Integer> e = it.next(); s += e.getValue(); } System.out.println(s); } }",
+         "3"),
+        ("map-entry-typed-foreach",
+         "import java.util.*; class P { static void main() { Map<String,Integer> m = new LinkedHashMap<>(); m.put(\"a\", 1); m.put(\"b\", 2); int s = 0; for (Map.Entry<String,Integer> e : m.entrySet()) { s += e.getValue(); } System.out.println(s); } }",
+         "3"),
+        ("stack-push-pop-peek",
+         "import java.util.*; class P { static void main() { Stack<Integer> s = new Stack<>(); s.push(1); s.push(2); System.out.println(s.peek()); System.out.println(s.pop()); System.out.println(s.pop()); System.out.println(s.isEmpty()); } }",
+         "2\n2\n1\ntrue"),
+        ("queue-add-peek-poll",
+         "import java.util.*; class P { static void main() { Queue<Integer> q = new LinkedList<>(); q.add(1); q.add(2); System.out.println(q.peek()); System.out.println(q.poll()); System.out.println(q.peek()); System.out.println(q.size()); } }",
+         "1\n1\n2\n1"),
+        ("deque-push-pop-peek",
+         "import java.util.*; class P { static void main() { Deque<Integer> d = new ArrayDeque<>(); d.push(1); d.push(2); System.out.println(d.pop()); System.out.println(d.peek()); System.out.println(d.size()); } }",
+         "2\n1\n1"),
+        ("concurrent-hashmap-entries",
+         "import java.util.*; import java.util.concurrent.*; class P { static void main() { ConcurrentHashMap<String,Integer> m = new ConcurrentHashMap<>(); m.put(\"a\", 1); m.put(\"b\", 2); System.out.println(m.get(\"a\")); System.out.println(m.get(\"b\")); } }",
+         "1\n2"),
+        ("semantic-hint-concurrent-fields",
+         "import java.util.*; import java.util.concurrent.*; import java.util.concurrent.atomic.*; class P { static void main() { AtomicInteger n = new AtomicInteger(0); n.addAndGet(5); System.out.println(n.get()); } }",
+         "5"),
+        ("linkedlist-as-queue",
+         "import java.util.*; class P { static void main() { LinkedList<Integer> l = new LinkedList<>(); l.add(1); l.add(2); l.push(0); System.out.println(l.pop()); System.out.println(l.peek()); } }",
+         "0\n1"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "jamo {tag}: interpreter");
+        let dir = tmpdir("jamosemq");
+        let pf = format!("{dir}/P.java");
+        let real = ours.replace("class P { static void main() {", "class P { public static void main(String[] a) throws Exception {");
+        std::fs::write(&pf, &real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&pf).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}", String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "jamo {tag}: our output != javac+java");
+    }
+}

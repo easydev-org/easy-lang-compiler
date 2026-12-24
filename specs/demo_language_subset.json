@@ -481,6 +481,7 @@
         "C++20 module partitions are resolved by their `module name:part;` declaration, not only by filename convention: a partition interface in `sum.cppm` (`export module m:sum;`) with its implementation unit `sum.cpp` works alongside the conventional `m-sum.cppm`/`m-sum.cpp` naming, re-exported via `export import :sum;` and directly imported with `import m:sum;` — verified against clang++ and g++ builds",
         "C++20 module linkage for internal helpers: names not exported from a module interface have module linkage, so independent modules may each define the same internal helper name without conflicting, and implementation units may call non-exported interface helpers and vice versa — the flattener qualifies internal helper call sites/definitions per module (`__mod_<module>_<name>`) while keeping exported names external, verified line-by-line against clang++ and g++ builds",
         "partial specialization on `const T` (`template<typename T> struct X<const T>`): a `const`-qualified template type argument is tracked distinctly from the plain type through parsing (`A<const int>::v`, `constexpr int x = A<const int>::v`, `static_assert(A<const int>::v == 2, ...)`), template-argument evaluation and partial-specialization matching/ordering (const specialization is more specific than the primary), with `static_assert(cond)` evaluating template static members used directly as boolean conditions (comparison splitter skips template-id angle brackets); verified against `g++ -std=c++20` and `clang++ -std=c++20`",
+        "C++11 trailing return types (`template<typename T> auto f(T x) -> T`, `auto f(T x) -> decltype(x + x)`): the `-> R` return type after the parameter list is parsed and resolved per template instantiation against parameter types (trailing `decltype` uses the shared expression type deduction, including arithmetic conversions), with trailing `requires` clauses still recognized; non-template `auto f(params) -> decltype(expr)` resolves against the parameter types too; verified against `g++ -std=c++20` and `clang++ -std=c++20`",
         "C++11 trailing return types (`template<typename T> auto f(T x) -> T`, `auto f(T x) -> decltype(x + x)`): the `-> R` return type after the parameter list is parsed and resolved per template instantiation against parameter types (trailing `decltype` uses the shared expression type deduction, including arithmetic conversions), with trailing `requires` clauses still recognized; non-template `auto f(params) -> decltype(expr)` resolves against the parameter types too; verified against `g++ -std=c++20` and `clang++ -std=c++20`"
       ],
       "unsupported": [],
@@ -513,6 +514,7 @@
         "tests/demo_syntax_diff.rs::cimo_module_partition_arbitrary_filenames_vs_clangpp",
         "tests/demo_syntax_diff.rs::cimo_module_internal_linkage_helpers_vs_clangpp",
         "tests/demo_syntax_diff.rs::cimo_partial_specialization_const_vs_gpp",
+        "tests/demo_syntax_diff.rs::cimo_trailing_return_type_decltype_vs_gpp",
         "tests/demo_syntax_diff.rs::cimo_trailing_return_type_decltype_vs_gpp"
       ],
       "out_of_scope": [

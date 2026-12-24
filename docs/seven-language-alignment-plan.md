@@ -159,6 +159,8 @@
 - **jamo JDBC MariaDB/MySQL 后端（libmariadb）**：`sqllib::open_url` 支持 `jdbc:mariadb://`/`jdbc:mysql://`（`dlopen libmariadb.so.3`，`mysql_init`/`mysql_real_connect`/`mysql_real_query`（`?` 参数内联为转义 SQL 字面量）/`mysql_store_result`/`mysql_fetch_row`/`mysql_fetch_lengths`/`mysql_affected_rows`/`mysql_error`/`mysql_close`），列名经 `mysql_fetch_field_direct`；`DatabaseMetaData` 返回 `MariaDB`、`select version()` 真实版本、`MariaDB Connector/J` 3.5.1 与解析出的主/次版本。新增差分测试 `jamo_jdbc_mariadb_vs_javac`（DDL/DML/PreparedStatement/ResultSet/MariaDB 元数据，对照 `javac`+`java` + MariaDB Connector/J；服务器不可达时跳过）。
 - **jamo `AsynchronousFileChannel` 回调线程**：`CompletionHandler` 形式现在通过 `kt_threads::spawn_closure_job` 在独立 worker OS 线程（`easy-async-cb`）上执行 `completed(result, attachment)`，而非调用线程；修复 `CountDownLatch.getCount()` 读取实时计数。新增差分测试 `jamo_async_file_channel_callback_thread_vs_javac`（回调内断言 `Thread.currentThread().getName().equals("main") == false`，latch 计数 1→0，读回写入内容，对照 `javac`+`java`）。
 
+- **LLVM 嵌套聚合字段访问（链式 GEP）**：自动字段推导为每个寄存器记录 `(root 聚合寄存器, root 类型, 嵌套字段路径)`；从内联嵌套聚合字段 Load 得到的句柄沿用同一 root 并把字段追加到路径，后续字段读写经 `emit_typed_access` 的链式 GEP（`%struct.Outer` field 1 → `%struct.Inner` field 0）从根聚合槽直接降级。新增单测 `llvm_nested_field_access_chained_gep`（`Outer.inner.v` → `%sfp7_0 = gep %struct.Outer ... field 1` + `%sfp7 = gep %struct.Inner, ptr %sfp7_0 ... field 0`，clang 汇编通过），llvm 后端 21 个单测全部通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

@@ -345,6 +345,10 @@ pub struct Interp {
     socket_timeouts: BTreeMap<usize, i64>,
     /// Per-host-object unread bytes for `InputStream.read()` (single byte) after a bulk read.
     socket_readbuf: BTreeMap<usize, alloc::vec::Vec<u8>>,
+    /// UDP sockets for `java.net.DatagramSocket`.
+    udp_socks: Vec<Option<UdpSock>>,
+    /// Datagram packets for `java.net.DatagramPacket`.
+    udp_packets: Vec<UdpPacketState>,
     sql_stmts: Vec<SqlStmtState>,
     sql_rs: Vec<SqlRsState>,
     /// Live child processes spawned via `Process.start` (interactive stdin / kill / wait).
@@ -507,6 +511,30 @@ pub enum HostObj {
     JdkVirtualBuilder(String, i64, i64),
     /// A `Thread.Builder`-produced thread: name, runnable, started, worker slot index, virtual flag.
     JdkThreadSlotEx(String, SVal, bool, usize, bool),
+    /// `java.net.DatagramSocket` (index into `udp_socks`).
+    JdkDatagramSocket(usize),
+    /// `java.net.DatagramPacket` (index into `udp_packets`).
+    JdkDatagramPacket(usize),
+    /// `java.nio.ByteBuffer`: backing bytes, position, limit.
+    JdkByteBuffer(Vec<u8>, usize, usize),
+}
+
+/// A bound UDP socket (`DatagramSocket`): OS socket + local port (inert on wasm).
+#[derive(Clone, Debug)]
+pub struct UdpSock {
+    sock: crate::httplib::UdpSocket,
+    local_port: i64,
+    timeout: i64,
+}
+
+/// A `DatagramPacket`: payload bytes, offset/length window, destination address/port.
+#[derive(Clone)]
+pub struct UdpPacketState {
+    data: Vec<u8>,
+    offset: usize,
+    length: usize,
+    addr: String,
+    port: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -600,7 +628,7 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), shared_out: None, pending_line: String::new(), budget, cells: crate::arena::SharedVec::new(Vec::new()), objs: crate::arena::SharedVec::new(Vec::new()), obj_live: crate::arena::SharedVec::new(Vec::new()), obj_rc: crate::arena::SharedVec::new(Vec::new()), obj_old: crate::arena::SharedVec::new(Vec::new()), obj_roots: crate::arena::SharedVec::new(Vec::new()), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: crate::arena::SharedVec::new(Vec::new()), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), socket_timeouts: BTreeMap::new(), socket_readbuf: BTreeMap::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new(), kt_threads: crate::arena::SharedVec::new(Vec::new()), thread_name: String::from("main"), thread_is_virtual: false, worker_prog: None, pending_threads: core::cell::RefCell::new(BTreeMap::new()), worker_results: crate::arena::SharedVec::new(Vec::new()) }
+        Interp { output: Vec::new(), shared_out: None, pending_line: String::new(), budget, cells: crate::arena::SharedVec::new(Vec::new()), objs: crate::arena::SharedVec::new(Vec::new()), obj_live: crate::arena::SharedVec::new(Vec::new()), obj_rc: crate::arena::SharedVec::new(Vec::new()), obj_old: crate::arena::SharedVec::new(Vec::new()), obj_roots: crate::arena::SharedVec::new(Vec::new()), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: crate::arena::SharedVec::new(Vec::new()), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), socket_timeouts: BTreeMap::new(), socket_readbuf: BTreeMap::new(), udp_socks: Vec::new(), udp_packets: Vec::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new(), kt_threads: crate::arena::SharedVec::new(Vec::new()), thread_name: String::from("main"), thread_is_virtual: false, worker_prog: None, pending_threads: core::cell::RefCell::new(BTreeMap::new()), worker_results: crate::arena::SharedVec::new(Vec::new()) }
     }
 
     /// Public entry used by host worker threads: call function `fi` with `args`.
@@ -667,6 +695,9 @@ impl Interp {
             Some(HostObj::JdkSqlTime(ms)) => Some(crate::jnetlib::format_time_millis(ms)),
             Some(HostObj::JdkSqlTimestamp(ms, ns)) => Some(crate::jnetlib::format_timestamp(ms, ns)),
             Some(HostObj::JdkInetAddr(h, p)) => Some(alloc::format!("{}:{}", h, p)),
+            Some(HostObj::JdkByteBuffer(_, _, _)) => Some(String::from("ByteBuffer")),
+            Some(HostObj::JdkDatagramPacket(_)) => Some(String::from("DatagramPacket")),
+            Some(HostObj::JdkDatagramSocket(_)) => Some(String::from("DatagramSocket")),
             Some(HostObj::JdkByteStr(bytes, off, len)) => {
                 let s0 = (off).max(0) as usize;
                 let l0 = (len).max(0) as usize;
@@ -1849,6 +1880,37 @@ impl Interp {
                 let port = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
                 return Ok(self.host_new(HostObj::JdkInetAddr(host, port)));
             }
+            if short_owner == "DatagramSocket" {
+                let port = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                let sock = crate::httplib::UdpSocket::bind(port).ok_or_else(|| SsaError::Msg(String::from("SocketException: udp bind failed")))?;
+                let lp = sock.local_port();
+                self.udp_socks.push(Some(UdpSock { sock, local_port: lp, timeout: 0 }));
+                let idx = self.udp_socks.len() - 1;
+                return Ok(self.host_new(HostObj::JdkDatagramSocket(idx)));
+            }
+            if short_owner == "DatagramPacket" {
+                let data = vals.first().map(|v| self.host_bytes_arg(v)).unwrap_or_default();
+                let len = vals.get(1).and_then(|v| v.as_int().ok()).map(|n| n.max(0) as usize).unwrap_or(data.len());
+                let mut addr = String::from("127.0.0.1");
+                let mut port = 0i64;
+                if vals.len() >= 4 {
+                    if let Some(a) = vals.get(2) {
+                        if let Some(i) = Self::host_idx(a) {
+                            if let Some(HostObj::JdkInetAddr(h, _)) = self.host_objs.get(i) { addr = h; }
+                        }
+                    }
+                    port = vals.get(3).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                } else if vals.len() == 3 {
+                    if let Some(a) = vals.get(2) {
+                        if let Some(i) = Self::host_idx(a) {
+                            if let Some(HostObj::JdkInetAddr(h, p)) = self.host_objs.get(i) { addr = h; port = p; }
+                        }
+                    }
+                }
+                self.udp_packets.push(UdpPacketState { data, offset: 0, length: len, addr, port });
+                let idx = self.udp_packets.len() - 1;
+                return Ok(self.host_new(HostObj::JdkDatagramPacket(idx)));
+            }
         }
         if form == "field-get" || form == "field-set" {
             let recv = vals.first().cloned().unwrap_or(SVal::Unit);
@@ -2198,6 +2260,22 @@ impl Interp {
         }
         if form == "type-method" {
             let m = match member.find('(') { Some(p) => member[..p].to_string(), None => member.clone() };
+            if short_owner == "ByteBuffer" && (m == "allocate" || m == "allocateDirect") {
+                let n = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                return Ok(self.host_new(HostObj::JdkByteBuffer(alloc::vec![0u8; n], 0, n)));
+            }
+            if short_owner == "ByteBuffer" && m == "wrap" {
+                let bytes = vals.first().map(|v| self.host_bytes_arg(v)).unwrap_or_default();
+                let n = bytes.len();
+                return Ok(self.host_new(HostObj::JdkByteBuffer(bytes, 0, n)));
+            }
+            if short_owner == "InetAddress" && m == "getByName" {
+                let host = match vals.first() { Some(SVal::Str(s)) => s.clone(), Some(v) => self.val_to_string(v), None => String::from("127.0.0.1") };
+                return Ok(self.host_new(HostObj::JdkInetAddr(host, 0)));
+            }
+            if short_owner == "InetAddress" && m == "getLocalHost" {
+                return Ok(self.host_new(HostObj::JdkInetAddr(String::from("127.0.0.1"), 0)));
+            }
             match (short_owner.as_str(), m.as_str()) {
                 ("Locale", "getDefault") => return Ok(self.host_new(HostObj::JdkLocale(String::from("en_US")))),
                 ("Locale", "forLanguageTag") => {
@@ -2332,6 +2410,163 @@ impl Interp {
                                     "getPort" | "getLocalPort" | "setTcpNoDelay" | "shutdownOutput" => SVal::Int(0),
                                     _ => SVal::Unit,
                                 };
+                                return Ok(res);
+                            }
+                            HostObj::JdkDatagramSocket(sidx) => {
+                                let res = match m.as_str() {
+                                    "getLocalPort" => {
+                                        let p = self.udp_socks.get(sidx).and_then(|s| s.as_ref()).map(|s| s.local_port).unwrap_or(0);
+                                        SVal::Int(p)
+                                    }
+                                    "getPort" => SVal::Int(self.udp_socks.get(sidx).and_then(|s| s.as_ref()).map(|s| s.local_port).unwrap_or(0)),
+                                    "setSoTimeout" => { let t = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0); if let Some(Some(s)) = self.udp_socks.get_mut(sidx) { s.timeout = t; } SVal::Unit }
+                                    "getSoTimeout" => SVal::Int(self.udp_socks.get(sidx).and_then(|s| s.as_ref()).map(|s| s.timeout).unwrap_or(0)),
+                                    "close" => { if let Some(slot) = self.udp_socks.get_mut(sidx) { *slot = None; } SVal::Unit }
+                                    "isClosed" => SVal::Bool(self.udp_socks.get(sidx).map(|s| s.is_none()).unwrap_or(true)),
+                                    "send" => {
+                                        let pidx = vals.get(1).and_then(Self::host_idx).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkDatagramPacket(p)) => Some(p), _ => None });
+                                        let Some(pidx) = pidx else { return Err(SsaError::Msg(String::from("SocketException: bad packet"))); };
+                                        let Some(pkt) = self.udp_packets.get(pidx).cloned() else { return Err(SsaError::Msg(String::from("SocketException: bad packet"))); };
+                                        let bytes = pkt.data.get(pkt.offset..(pkt.offset + pkt.length).min(pkt.data.len())).unwrap_or(&[]).to_vec();
+                                        if let Some(Some(s)) = self.udp_socks.get(sidx) {
+                                            s.sock.send_to(&bytes, &pkt.addr, pkt.port).map_err(|e| SsaError::Msg(alloc::format!("SocketException: {}", e)))?;
+                                        }
+                                        SVal::Unit
+                                    }
+                                    "receive" => {
+                                        let pidx = vals.get(1).and_then(Self::host_idx).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkDatagramPacket(p)) => Some(p), _ => None });
+                                        let Some(pi) = pidx else { return Err(SsaError::Msg(String::from("SocketException: bad packet"))); };
+                                        let (buf, h, p) = {
+                                            let sock = match self.udp_socks.get(sidx).and_then(|s| s.as_ref()) {
+                                                Some(s) => s,
+                                                None => return Err(SsaError::Msg(String::from("SocketException: closed"))),
+                                            };
+                                            sock.sock.recv_from(sock.timeout).map_err(|e| SsaError::Msg(alloc::format!("SocketException: {}", e)))?
+                                        };
+                                        if let Some(pk) = self.udp_packets.get_mut(pi) {
+                                            let cap = pk.length.max(pk.offset).min(pk.data.len());
+                                            let off = pk.offset.min(cap);
+                                            let take = buf.len().min(cap.saturating_sub(off));
+                                            if pk.data.len() < off + take { pk.data.resize(off + take, 0); }
+                                            pk.data[off..off + take].copy_from_slice(&buf[..take]);
+                                            pk.length = take;
+                                            pk.addr = h;
+                                            pk.port = p;
+                                        }
+                                        SVal::Unit
+                                    }
+                                    _ => SVal::Unit,
+                                };
+                                return Ok(res);
+                            }
+                            HostObj::JdkDatagramPacket(pidx) => {
+                                let pk = self.udp_packets.get(pidx).cloned();
+                                let res = match m.as_str() {
+                                    "getData" => pk.as_ref().map(|p| self.host_new(HostObj::JdkByteStr(p.data.clone(), 0, p.data.len() as i64))).unwrap_or(SVal::Unit),
+                                    "getLength" => SVal::Int(pk.as_ref().map(|p| p.length as i64).unwrap_or(0)),
+                                    "getOffset" => SVal::Int(pk.as_ref().map(|p| p.offset as i64).unwrap_or(0)),
+                                    "setData" => {
+                                        let bytes = vals.get(1).map(|v| self.host_bytes_arg(v)).unwrap_or_default();
+                                        if let Some(p) = self.udp_packets.get_mut(pidx) { p.data = bytes; p.offset = 0; }
+                                        SVal::Unit
+                                    }
+                                    "setLength" => { let n = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize; if let Some(p) = self.udp_packets.get_mut(pidx) { p.length = n; } SVal::Unit }
+                                    "getAddress" => pk.as_ref().map(|p| self.host_new(HostObj::JdkInetAddr(p.addr.clone(), 0))).unwrap_or(SVal::Unit),
+                                    "getPort" => SVal::Int(pk.as_ref().map(|p| p.port).unwrap_or(0)),
+                                    "setPort" => { let n = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0); if let Some(p) = self.udp_packets.get_mut(pidx) { p.port = n; } SVal::Unit }
+                                    "setAddress" => {
+                                        if let Some(a) = vals.get(1).and_then(Self::host_idx) {
+                                            if let Some(HostObj::JdkInetAddr(h, _)) = self.host_objs.get(a) {
+                                                if let Some(p) = self.udp_packets.get_mut(pidx) { p.addr = h.clone(); }
+                                            }
+                                        }
+                                        SVal::Unit
+                                    }
+                                    _ => SVal::Unit,
+                                };
+                                return Ok(res);
+                            }
+                            HostObj::JdkByteBuffer(buf, pos, lim) => {
+                                let mut buf = buf.clone(); let mut pos = pos; let mut lim = lim;
+                                let res = match m.as_str() {
+                                    "putInt" => {
+                                        let v = vals.get(1).and_then(|x| x.as_int().ok()).unwrap_or(0) as i32;
+                                        if pos + 4 <= buf.len() { buf[pos..pos + 4].copy_from_slice(&v.to_be_bytes()); pos += 4; }
+                                        SVal::Unit
+                                    }
+                                    "getInt" => {
+                                        let v = if pos + 4 <= buf.len() { i32::from_be_bytes([buf[pos], buf[pos+1], buf[pos+2], buf[pos+3]]) as i64 } else { 0 };
+                                        pos = (pos + 4).min(buf.len());
+                                        SVal::Int(v)
+                                    }
+                                    "putLong" => {
+                                        let v = vals.get(1).and_then(|x| x.as_int().ok()).unwrap_or(0);
+                                        if pos + 8 <= buf.len() { buf[pos..pos + 8].copy_from_slice(&v.to_be_bytes()); pos += 8; }
+                                        SVal::Unit
+                                    }
+                                    "getLong" => {
+                                        let v = if pos + 8 <= buf.len() { i64::from_be_bytes(buf[pos..pos+8].try_into().unwrap()) } else { 0 };
+                                        pos = (pos + 8).min(buf.len());
+                                        SVal::Int(v)
+                                    }
+                                    "putShort" => { let v = vals.get(1).and_then(|x| x.as_int().ok()).unwrap_or(0) as i16; if pos + 2 <= buf.len() { buf[pos..pos+2].copy_from_slice(&v.to_be_bytes()); pos += 2; } SVal::Unit }
+                                    "getShort" => { let v = if pos + 2 <= buf.len() { i16::from_be_bytes([buf[pos], buf[pos+1]]) as i64 } else { 0 }; pos = (pos + 2).min(buf.len()); SVal::Int(v) }
+                                    "put" if vals.len() >= 2 => {
+                                        // put(byte) or put(byte[])
+                                        let arg = &vals[1];
+                                        if let Some(h) = Self::host_idx(arg) {
+                                            let bytes = self.host_bytes_arg(arg);
+                                            let _ = h;
+                                            let take = bytes.len().min(buf.len().saturating_sub(pos));
+                                            buf[pos..pos + take].copy_from_slice(&bytes[..take]);
+                                            pos += take;
+                                        } else if matches!(arg, SVal::List(_) | SVal::Cell(_)) {
+                                            let bytes = self.host_bytes_arg(arg);
+                                            let take = bytes.len().min(buf.len().saturating_sub(pos));
+                                            buf[pos..pos + take].copy_from_slice(&bytes[..take]);
+                                            pos += take;
+                                        } else {
+                                            let b = arg.as_int().unwrap_or(0) as u8;
+                                            if pos < buf.len() { buf[pos] = b; pos += 1; }
+                                        }
+                                        SVal::Unit
+                                    }
+                                    "put" => SVal::Unit,
+                                    "get" if vals.len() == 1 => {
+                                        let b = if pos < buf.len() { buf[pos] as i64 } else { 0 };
+                                        pos = (pos + 1).min(buf.len());
+                                        SVal::Int(b)
+                                    }
+                                    "get" if vals.len() >= 2 => {
+                                        // get(byte[]) or get(byte[], off, len)
+                                        let arr = vals[1].clone();
+                                        let off = vals.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                                        let len = vals.get(3).and_then(|v| v.as_int().ok()).map(|n| n.max(0) as usize).unwrap_or_else(|| lim.saturating_sub(pos));
+                                        let take = len.min(lim.saturating_sub(pos)).min(buf.len().saturating_sub(pos));
+                                        let chunk = buf[pos..pos + take].to_vec();
+                                        if let Some(ai) = Self::host_idx(&arr) {
+                                            self.host_objs.update(ai, |o| if let HostObj::JdkByteStr(bytes, _, _) = o { for (k, b) in chunk.iter().enumerate() { if off + k < bytes.len() { bytes[off + k] = *b; } } });
+                                        } else if let SVal::Cell(ci) = arr {
+                                            self.cells.update(ci, |slot| if let SVal::List(xs) = slot { for (k, b) in chunk.iter().enumerate() { if off + k < xs.len() { xs[off + k] = SVal::Int(*b as i64); } } });
+                                        }
+                                        pos += take;
+                                        SVal::Int(take as i64)
+                                    }
+                                    "flip" => { lim = pos; pos = 0; SVal::Unit }
+                                    "clear" => { pos = 0; lim = buf.len(); SVal::Unit }
+                                    "rewind" => { pos = 0; SVal::Unit }
+                                    "remaining" => SVal::Int(lim.saturating_sub(pos) as i64),
+                                    "position" if vals.len() <= 1 => SVal::Int(pos as i64),
+                                    "position" => { let n = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize; pos = n.min(buf.len()); SVal::Unit }
+                                    "limit" if vals.len() <= 1 => SVal::Int(lim as i64),
+                                    "limit" => { let n = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize; lim = n.min(buf.len()); SVal::Unit }
+                                    "capacity" => SVal::Int(buf.len() as i64),
+                                    "hasRemaining" => SVal::Bool(pos < lim),
+                                    "array" => self.host_new(HostObj::JdkByteStr(buf.clone(), 0, buf.len() as i64)),
+                                    "getBytes" => self.host_new(HostObj::JdkByteStr(buf.clone(), 0, buf.len() as i64)),
+                                    _ => SVal::Unit,
+                                };
+                                self.host_objs.set(idx, HostObj::JdkByteBuffer(buf, pos, lim));
                                 return Ok(res);
                             }
                             HostObj::JdkInetAddr(host, port) => {
@@ -4089,7 +4324,7 @@ impl Interp {
                         "remove" => { self.host_objs.set(idx, HostObj::JdkThreadLocal(None, init)); Ok(SVal::Unit) }
                         _ => Ok(self.host_value(&cur.unwrap_or(SVal::Unit))),
                     },
-                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) | Some(HostObj::JdkServerSocket(_)) | Some(HostObj::JdkSocket(_)) | Some(HostObj::JdkStreamWrap(..)) | Some(HostObj::JdkByteStr(..)) | Some(HostObj::JdkInetAddr(..)) | Some(HostObj::JdkHttpUrlConn(..)) | Some(HostObj::JdkHttpConn(..)) | Some(HostObj::JdkHttpOut(..)) | Some(HostObj::JdkMemIn(..)) | Some(HostObj::JdkLocale(_)) | Some(HostObj::JdkCurrency(_)) | Some(HostObj::DoubleBox(_)) | Some(HostObj::JdkCollectorFn(..)) | Some(HostObj::JdkThread(..)) | Some(HostObj::JdkExecutor) | Some(HostObj::JdkFuture(_)) | Some(HostObj::JdkThreadHandle(..)) | Some(HostObj::JdkFutureSlot(_)) | Some(HostObj::JdkVirtualBuilder(..)) | Some(HostObj::JdkThreadSlotEx(..)) => Ok(SVal::Unit),
+                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) | Some(HostObj::JdkServerSocket(_)) | Some(HostObj::JdkSocket(_)) | Some(HostObj::JdkStreamWrap(..)) | Some(HostObj::JdkByteStr(..)) | Some(HostObj::JdkInetAddr(..)) | Some(HostObj::JdkHttpUrlConn(..)) | Some(HostObj::JdkHttpConn(..)) | Some(HostObj::JdkHttpOut(..)) | Some(HostObj::JdkMemIn(..)) | Some(HostObj::JdkLocale(_)) | Some(HostObj::JdkCurrency(_)) | Some(HostObj::DoubleBox(_)) | Some(HostObj::JdkCollectorFn(..)) | Some(HostObj::JdkThread(..)) | Some(HostObj::JdkExecutor) | Some(HostObj::JdkFuture(_)) | Some(HostObj::JdkThreadHandle(..)) | Some(HostObj::JdkFutureSlot(_)) | Some(HostObj::JdkVirtualBuilder(..)) | Some(HostObj::JdkThreadSlotEx(..)) | Some(HostObj::JdkDatagramSocket(_)) | Some(HostObj::JdkDatagramPacket(_)) | Some(HostObj::JdkByteBuffer(..)) => Ok(SVal::Unit),
                     Some(HostObj::JdkSqlConn(_)) | Some(HostObj::JdkSqlStmt(_)) | Some(HostObj::JdkSqlRs(_)) | Some(HostObj::JdkSqlRsMeta(_)) | Some(HostObj::JdkSqlDbMeta(_)) | Some(HostObj::Other(_)) | None => Ok(SVal::Int(0)),
                 }
             }
@@ -5426,7 +5661,7 @@ impl Interp {
                     // need the active program to invoke interpreter closures.
                     let prev_prog = self.cur_prog;
                     self.cur_prog = Some(prog as *const Program);
-                    let is_stream = name.starts_with("ext/jvm/stream-") || name.starts_with("ext/jvm/char-str") || name.starts_with("ext/jvm/obj-to-str") || name.starts_with("ext/jvm/str-bytes") || name.starts_with("ext/jvm/str-from-bytes") || name.starts_with("ext/jvm/new-bytes") || name.starts_with("ext/jvm/bytes-len") || name.starts_with("ext/jvm/byte-get") || name.starts_with("ext/jvm/byte-set") || name.starts_with("ext/jvm/unbox-double") || name.contains("/String/") || name.contains("java/io/") || name.contains("ServerSocket/") || name.contains("/Socket/") || name.contains("InetSocketAddress/") || name.contains("HttpURLConnection/") || name.contains("HttpsURLConnection/") || name.contains("javax/net/ssl/HttpsURLConnection/") || name.contains("java/net/URL/") || name.contains("java/net/URL/openConnection") || name.contains("java/util/Locale/") || name.contains("java/util/Currency/")
+                    let is_stream = name.starts_with("ext/jvm/stream-") || name.starts_with("ext/jvm/char-str") || name.starts_with("ext/jvm/obj-to-str") || name.starts_with("ext/jvm/str-bytes") || name.starts_with("ext/jvm/str-from-bytes") || name.starts_with("ext/jvm/new-bytes") || name.starts_with("ext/jvm/bytes-len") || name.starts_with("ext/jvm/byte-get") || name.starts_with("ext/jvm/byte-set") || name.starts_with("ext/jvm/unbox-double") || name.contains("/String/") || name.contains("java/io/") || name.contains("ServerSocket/") || name.contains("/Socket/") || name.contains("InetSocketAddress/") || name.contains("HttpURLConnection/") || name.contains("HttpsURLConnection/") || name.contains("javax/net/ssl/HttpsURLConnection/") || name.contains("java/net/URL/") || name.contains("java/net/URL/openConnection") || name.contains("java/util/Locale/") || name.contains("java/util/Currency/") || name.contains("java/nio/ByteBuffer/") || name.contains("java/net/DatagramSocket/") || name.contains("java/net/DatagramPacket/") || name.contains("java/net/InetAddress/")
                         || name.starts_with("ext/jvm/map-") || name.starts_with("ext/jvm/list-") || name.starts_with("ext/jvm/map-from-obj") || name.starts_with("ext/jvm/field-")
                         || name.starts_with("ext/jvm/static-field/") || name.starts_with("ext/jvm/int-array-of")
                         || name.contains("/ThreadLocal/") || name.contains("/CopyOnWrite") || name.contains("/ConcurrentLinked")

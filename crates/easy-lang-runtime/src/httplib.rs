@@ -14,6 +14,25 @@ mod imp {
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
 
+    #[derive(Clone, Debug)]
+    pub struct UdpSocket(pub std::sync::Arc<std::net::UdpSocket>);
+    impl UdpSocket {
+        pub fn bind(port: i64) -> Option<UdpSocket> {
+            let b = if port <= 0 { String::from("127.0.0.1:0") } else { alloc::format!("127.0.0.1:{}", port) };
+            std::net::UdpSocket::bind(&b).ok().map(|s| UdpSocket(std::sync::Arc::new(s)))
+        }
+        pub fn local_port(&self) -> i64 { self.0.local_addr().map(|a| a.port() as i64).unwrap_or(0) }
+        pub fn send_to(&self, data: &[u8], host: &str, port: i64) -> Result<(), String> {
+            self.0.send_to(data, (host, port as u16)).map(|_| ()).map_err(|e| alloc::format!("{}", e))
+        }
+        pub fn recv_from(&self, timeout_ms: i64) -> Result<(Vec<u8>, String, i64), String> {
+            if timeout_ms > 0 { let _ = self.0.set_read_timeout(Some(std::time::Duration::from_millis(timeout_ms as u64))); }
+            let mut buf = [0u8; 65536];
+            let (n, src) = self.0.recv_from(&mut buf).map_err(|e| alloc::format!("{}", e))?;
+            Ok((buf[..n].to_vec(), src.ip().to_string(), src.port() as i64))
+        }
+    }
+
     pub struct Listener(pub std::sync::Arc<TcpListener>);
     pub struct Stream {
         pub sock: Option<TcpStream>,
@@ -185,6 +204,15 @@ mod imp {
 mod imp {
     use alloc::string::String;
     use alloc::vec::Vec;
+    #[derive(Clone, Debug)]
+    pub struct UdpSocket;
+    impl UdpSocket {
+        pub fn bind(_port: i64) -> Option<UdpSocket> { None }
+        pub fn local_port(&self) -> i64 { 0 }
+        pub fn send_to(&self, _data: &[u8], _host: &str, _port: i64) -> Result<(), String> { Err(String::from("udp unavailable on wasm")) }
+        pub fn recv_from(&self, _timeout_ms: i64) -> Result<(Vec<u8>, String, i64), String> { Err(String::from("udp unavailable on wasm")) }
+    }
+
     pub struct Listener;
     pub struct Stream;
     pub fn bind(_port: i64) -> Option<(i64, Listener)> { None }

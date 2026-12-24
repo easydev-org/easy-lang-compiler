@@ -9242,3 +9242,49 @@ fn jamo_jdbc_statement_get_resultset_and_net_io_vs_javac() {
         assert_eq!(mine, theirs, "jamo {tag}: our output != javac+java");
     }
 }
+
+
+/// jamo `java.nio.ByteBuffer` and `java.net.DatagramSocket`/`DatagramPacket` vs real `javac` +
+/// `java`: heap `ByteBuffer.allocate`/`wrap` with big-endian `putInt`/`putLong`/`put(byte)`/
+/// `put(byte[])` and `flip`/`getInt`/`getLong`/`get()`/`get(byte[])`/`position`/`limit`/
+/// `remaining`/`capacity`; a real loopback UDP round-trip between two `DatagramSocket`s with
+/// `DatagramPacket` payload and source address/port inspection. Compared line-by-line with
+/// `javac` + `java`.
+#[test]
+fn jamo_nio_bytebuffer_and_datagram_socket_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo nio/udp diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("bytebuffer-int-long-byte",
+         "import java.nio.*; class P { static void main() throws Exception { ByteBuffer b = ByteBuffer.allocate(32); b.putInt(42); b.putLong(123456789L); b.put((byte)7); b.flip(); System.out.println(b.getInt()); System.out.println(b.getLong()); System.out.println(b.get()); System.out.println(b.remaining()); } }",
+         "42\n123456789\n7\n0"),
+        ("bytebuffer-bytes-position-limit",
+         "import java.nio.*; class P { static void main() throws Exception { ByteBuffer b = ByteBuffer.allocate(16); System.out.println(b.position()); System.out.println(b.limit()); b.put(\"abc\".getBytes()); b.flip(); byte[] out = new byte[3]; b.get(out); System.out.println(new String(out)); System.out.println(b.position()); System.out.println(b.remaining()); } }",
+         "0\n16\nabc\n3\n0"),
+        ("bytebuffer-wrap-getbytes",
+         "import java.nio.*; class P { static void main() throws Exception { ByteBuffer c = ByteBuffer.wrap(\"hey\".getBytes()); System.out.println(c.remaining()); byte[] out = new byte[3]; c.get(out); System.out.println(new String(out)); System.out.println(c.position()); } }",
+         "3\nhey\n3"),
+        ("datagram-socket-loopback",
+         "import java.net.*; class P { static void main() throws Exception { DatagramSocket s1 = new DatagramSocket(0); DatagramSocket s2 = new DatagramSocket(0); byte[] b = \"ping\".getBytes(); DatagramPacket p = new DatagramPacket(b, b.length, InetAddress.getByName(\"127.0.0.1\"), s2.getLocalPort()); s1.send(p); DatagramPacket r = new DatagramPacket(new byte[16], 16); s2.receive(r); System.out.println(new String(r.getData(), 0, r.getLength())); System.out.println(r.getPort() == s1.getLocalPort()); System.out.println(r.getAddress().getHostAddress()); s1.close(); s2.close(); } }",
+         "ping\ntrue\n127.0.0.1"),
+        ("inet-address-getbyname",
+         "import java.net.*; class P { static void main() throws Exception { InetAddress a = InetAddress.getByName(\"127.0.0.1\"); System.out.println(a.getHostAddress()); System.out.println(a.isLoopbackAddress()); } }",
+         "127.0.0.1\ntrue"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "jamo {tag}: interpreter");
+        let dir = tmpdir("jamo_nioudp");
+        let pf = format!("{dir}/P.java");
+        let real = ours.replacen("class P { static void main() {", "class P { public static void main(String[] a) throws Exception {", 1);
+        std::fs::write(&pf, &real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&pf).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").args(["-cp", &dir, "P"]).output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "jamo {tag}: our output != javac+java");
+    }
+}

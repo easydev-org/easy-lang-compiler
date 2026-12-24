@@ -70,14 +70,14 @@
   `__dart_typed` 类启发式（逐步迁移，先 jamo stream/集合/变量）。
 - 保持 IR 契约与差分测试不回归。
 
-## 2. 剩余语言缺口（按优先级）
+## 2. 剩余语言缺口（按优先级，已按现状刷新）
 
-1. jamo `java.lang.reflect.Proxy` 动态代理（`Proxy.newProxyInstance` + `InvocationHandler`）。
-2. jamo 真实多线程语义（JVM 目标真实 `Thread`/`synchronized`/`volatile`/`ExecutorService`）。
-3. damo `dart:ffi` 指针/结构体内存；BigInt JSON；异步 `Process.start`/stdin 流；HTTPS/TLS。
-4. komo `java.*` 互操作路线（JVM 目标启用 `ext/jvm` 真实 JDK 调用，或明确 out_of_scope）；
-   真 OS 线程并行、跨 dispatcher StateFlow 原子更新、自定义 `ContinuationInterceptor`。
-5. eramo 真正 OS 线程并行；cimo 完整 SFINAE/concept 包容、constexpr 堆/指针（modules/header units 的标准语义已覆盖）。
+1. jamo JDBC：H2 目前经 H2 的 PostgreSQL 线协议服务接入（`select version()` 识别为 H2），尚未直接加载 H2 原生 JDBC 驱动；PostgreSQL/MySQL 的二进制 prepared statement 已覆盖，H2 侧参数仍走 PG 文本协议。
+2. LLVM 后端：前端 `ObjGet` 对嵌套对象使用指针字对象模型，后端嵌套聚合按值内联为 `%struct.T`，两者尚未统一；`agg:T` 注记仍由 MIR lowering 生成。
+3. 小语言差分覆盖深度：eramo（6 个自有差分）、jsomo（5）、chamo（8）明显少于 jamo（43）/cimo（29）/damo（25）/komo（19），可继续补充 stdlib 与语义边界用例。
+4. 全量回归成本高（149 个差分测试串行约 70 分钟），改动前端/运行时后需完整跑一次确认 7 语言不回归。
+
+> 已关闭（记录见 2.x / 2.z，不再列为缺口）：komo 真 OS 线程并行与协程调度、damo `dart:ffi`/`dart:io`/`dart:isolate`/`dart:mirrors`、eramo OS 线程并行与 OTP behaviours、cimo modules/header units 与 constexpr 指针/new、jamo 真线程/监视器、集合与 stream 语义驱动降级、NIO channels 与 JDBC 四后端。
 
 ### 2.x 本轮已关闭的缺口（记录）
 - cimo C++20 modules/header units：只对齐 **C++ 标准 module 语义**，不兼容/不实现任何编译器私有 BMI ABI（`.gcm`/`.pcm`）。`cppmod::link_cpp_modules(_cached)` 宿主链接器实现：`import name;`（`name.cppm` 接口单元 + `name.cpp` 实现单元）、`import "hdr.hpp";` 头文件单元、模块分区 `:part`（`name-part.cppm`/`name-part.cpp`，artifact key `module:name:part`，`export import` 随接口单元缓存）、全局模块片段 `module;`、私有模块片段 `module :private;`、`export { }`/`export namespace`/`export import`、未导出内部 helper 的使用；缓存产物是自有扁平文本，可在删除接口/头文件源码后复用（等价“复用已编译模块接口”的标准语义）。与真实 `g++ -std=c++20 -fmodules-ts` 以及 `clang++ --precompile`/`-fmodule-header`/`-fmodule-file=` 两步构建逐行差分（含 clang 支持的私有模块片段）。

@@ -1511,7 +1511,7 @@ impl Interp {
             let params = st.params.clone();
             let db = this.sql_conns.get_mut(conn).and_then(|c| c.as_mut());
             match db {
-                Some(db) => db.exec(&sql, &params).map_err(|e| SsaError::Msg(alloc::format!("SQLException: {}", e))),
+                Some(db) => db.exec_mut(&sql, &params).map_err(|e| SsaError::Msg(alloc::format!("SQLException: {}", e))),
                 None => Err(SsaError::Msg(String::from("SQLException: connection closed"))),
             }
         }

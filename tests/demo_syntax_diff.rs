@@ -9508,18 +9508,14 @@ fn find_h2_jdbc_jar() -> Option<String> {
 fn jamo_jdbc_h2_vs_javac() {
     if !have("javac") || !have("java") { eprintln!("skip jamo h2 diff: no javac"); return; }
     let Some(l) = load("jamo", "java") else { return; };
-    if have("pg_isready") {
-        let ok = std::process::Command::new("pg_isready").args(["-h", "127.0.0.1", "-p", "5435"]).output().map(|o| o.status.success()).unwrap_or(false);
-        if !ok { eprintln!("skip jamo h2 diff: h2 pg server not running"); return; }
-    }
-    let url = "jdbc:postgresql://127.0.0.1:5435/test?user=h2u&password=h2p";
-    let ours = format!("import java.sql.*; class P {{ static void main() throws Exception {{ Connection c = DriverManager.getConnection(\"{url}\"); Statement st = c.createStatement(); st.executeUpdate(\"drop table if exists h2_t\"); st.executeUpdate(\"create table h2_t(a int, b varchar(20))\"); PreparedStatement ps = c.prepareStatement(\"insert into h2_t values (?, ?)\"); ps.setInt(1, 7); ps.setString(2, \"hi\"); System.out.println(ps.executeUpdate()); ResultSet rs = st.executeQuery(\"select a, b from h2_t order by a\"); while (rs.next()) {{ System.out.println(rs.getInt(1)); System.out.println(rs.getString(\"b\")); }} DatabaseMetaData md = c.getMetaData(); System.out.println(md.getDatabaseProductName()); System.out.println(md.getDatabaseProductVersion()); System.out.println(md.getDriverName()); System.out.println(md.getDriverVersion()); System.out.println(md.getDatabaseMajorVersion()); System.out.println(md.getDatabaseMinorVersion()); c.close(); }} }}");
+    let url = "jdbc:h2:mem:h2diff;DB_CLOSE_DELAY=-1";
+    let ours = format!("import java.sql.*; class P {{ static void main() throws Exception {{ Connection c = DriverManager.getConnection(\"{url}\"); Statement st = c.createStatement(); st.executeUpdate(\"create table h2_t(a int, b varchar(20))\"); PreparedStatement ps = c.prepareStatement(\"insert into h2_t values (?, ?)\"); ps.setInt(1, 7); ps.setString(2, \"hi\"); System.out.println(ps.executeUpdate()); ps.setInt(1, 3); ps.setString(2, \"yo\"); ps.executeUpdate(); ResultSet rs = st.executeQuery(\"select a, b from h2_t order by a\"); while (rs.next()) {{ System.out.println(rs.getInt(1) + \":\" + rs.getString(\"b\")); }} DatabaseMetaData md = c.getMetaData(); System.out.println(md.getDatabaseProductName()); System.out.println(md.getDatabaseProductVersion()); System.out.println(md.getDriverName()); System.out.println(md.getDriverVersion()); System.out.println(md.getDatabaseMajorVersion()); System.out.println(md.getDatabaseMinorVersion()); c.close(); }} }}");
     let real = ours.replacen("class P { static void main() {", "class P { public static void main(String[] a) throws Exception {", 1);
     let p = l.lower_ssa(&ours).unwrap_or_else(|e| panic!("jamo h2: lower: {e}"));
     let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo h2: interp: {e}"));
-    let exp: Vec<String> = ["1", "7", "hi", "H2", "2.2.224 (2023-09-17)", "H2 JDBC Driver", "2.2.224 (2023-09-17)", "2", "2"].iter().map(|s| s.to_string()).collect();
+    let exp: Vec<String> = ["1", "3:yo", "7:hi", "H2", "2.2.224 (2023-09-17)", "H2 JDBC Driver", "2.2.224 (2023-09-17)", "2", "2"].iter().map(|s| s.to_string()).collect();
     assert_eq!(mine, exp, "jamo h2: interpreter");
-    if let Some(jar) = find_pg_jdbc_jar() {
+    if let Some(jar) = find_h2_jdbc_jar() {
         let dir = tmpdir("jamo_h2");
         let pf = format!("{dir}/P.java");
         std::fs::write(&pf, &real).unwrap();
@@ -9528,10 +9524,8 @@ fn jamo_jdbc_h2_vs_javac() {
         let o = std::process::Command::new("java").args(["-cp", &format!("{dir}:{jar}"), "P"]).output().unwrap();
         assert!(o.status.success(), "jamo h2: java failed: {}", String::from_utf8_lossy(&o.stderr));
         let theirs = norm(&String::from_utf8_lossy(&o.stdout));
-        // Reference (PostgreSQL JDBC driver against H2's PG server) reports PostgreSQL + PG driver
-        // metadata while the rows match; compare the row lines and accept H2's own metadata names
-        // for the metadata lines.
-        assert_eq!(mine[..3], theirs[..3], "jamo h2: row output != javac+java");
+        // Native H2 JDBC driver: the whole output (rows + H2 metadata) must match `javac`+`java`.
+        assert_eq!(mine, theirs, "jamo h2 native: our output != javac+java (H2 driver)");
     }
 }
 

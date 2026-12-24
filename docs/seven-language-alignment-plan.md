@@ -165,6 +165,9 @@
 
 - **jamo MariaDB/MySQL 服务端预处理语句**：带参数的 SQL 不再内联为字面量，改为 `mysql_stmt_init`/`mysql_stmt_prepare`/`mysql_stmt_bind_param`（`#[repr(C)] MYSQL_BIND`，typed binary 参数：`MYSQL_TYPE_LONGLONG`/`DOUBLE`/`VAR_STRING`/`NULL`）/`mysql_stmt_execute`；结果集经 `mysql_stmt_bind_result`/`mysql_stmt_fetch` 读取，超长值用 `mysql_stmt_fetch_column` 按实际长度重取，列名取自 `mysql_stmt_result_metadata`。runtime 记录 `ResultSet` 最近一次列读取的 NULL 状态供 `wasNull()` 返回（此前恒为 `false`）。新增差分测试 `jamo_jdbc_mariadb_prepared_statement_vs_javac`（`Int`/`Double`/含引号与 `%` 的 `String`/`NULL` 绑定 + `WHERE c LIKE ?` 查询 + `wasNull()`，对照 `javac`+`java`）。
 
+- **jamo H2 原生 JDBC 驱动**：`jdbc:h2:...` 不再借道 PostgreSQL 线协议，而是直接加载 H2 JDBC 驱动（`org.h2.Driver`，缓存于 `~/.cache/easy-jdbc/h2-*.jar`）。runtime 首次使用时编译一个 `H2Mini` Java 助手到 `~/.cache/easy-jdbc/h2mini/`，由它 `DriverManager.getConnection(url,user,pass)` 打开真实 H2 连接，逐条执行 SQL（`?` 参数按 long/double/string/null 绑定），结果集/更新计数按 `\u0001` 分隔的文本协议经 stdin/stdout 回传；`H2Db` 用 `RefCell` 内部可变性使 `Db::exec(&self, ..)` 在元数据路径也能复用同一进程。`jamo_jdbc_h2_vs_javac` 改为对照 `javac`+`java` + H2 驱动并比较完整输出（行 + H2 元数据），通过。
+- **LLVM 嵌套聚合字段按值写入**：`TypedAccess` 新增 `store_from_root`，当把另一个聚合写入内联嵌套聚合字段（`o.inner = inner`）时，取源聚合的 `%agg` 槽按值 `load %struct.Inner` 后 `store`，而非写 i64 句柄字。新增单测 `llvm_nested_aggregate_store_by_value`（`o.inner = i` 生成 `load %struct.Inner, ptr %agg1` + `store %struct.Inner`，clang 汇编通过），llvm 后端 22 个单测全部通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

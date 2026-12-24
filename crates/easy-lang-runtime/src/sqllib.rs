@@ -633,13 +633,186 @@ mod imp {
         }
     }
 
-    pub enum Db { Sqlite(SqliteDb), Pg(PgDb), Mysql(MysqlDb) }
+    // ---- H2 **native JDBC driver** bridge: `jdbc:h2:...` ----
+    // A small Java helper (`H2Mini`) is compiled once into `~/.cache/easy-jdbc/h2mini/` and runs
+    // each statement through the real H2 JDBC driver (`org.h2.Driver`); rows travel back over
+    // stdin/stdout with a plain text protocol, so the execution engine is H2 itself (not a
+    // PostgreSQL wire-protocol emulation and not SQLite).
+    pub struct H2Db {
+        // Interior mutability so `Db::exec(&self, ..)` (used by metadata code and the shared
+        // statement path) can write to the helper process while keeping `&Db` callers simple.
+        inner: std::cell::RefCell<H2Inner>,
+    }
+    struct H2Inner {
+        child: std::process::Child,
+        stdin: std::process::ChildStdin,
+        stdout: std::io::BufReader<std::process::ChildStdout>,
+    }
+    unsafe impl Send for H2Db {}
+    fn h2_cache_dir() -> String { String::from("/root/.cache/easy-jdbc/h2mini") }
+    fn ensure_h2_mini() -> Result<(String, String), String> {
+        let dir = h2_cache_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let class = alloc::format!("{}/H2Mini.class", dir);
+        let java_bin = std::env::var("EASY_JAVA").unwrap_or_else(|_| String::from("java"));
+        if std::path::Path::new(&class).exists() { return Ok((dir, java_bin)); }
+        let src = alloc::format!("{}/H2Mini.java", dir);
+        const SRC: &str = r#"
+import java.sql.*;
+import java.util.*;
+public class H2Mini {
+  public static void main(String[] args) throws Exception {
+    String url = args[0], user = args[1], pass = args[2];
+    Connection c = DriverManager.getConnection(url, user, pass);
+    Scanner in = new Scanner(System.in);
+    while (in.hasNextLine()) {
+      String line = in.nextLine();
+      if (line.equals("QUIT")) break;
+      String[] parts = line.split("\u0001", -1);
+      String sql = parts[0];
+      try {
+        PreparedStatement ps = c.prepareStatement(sql);
+        for (int i = 1; i < parts.length; i++) {
+          if (parts[i].equals("\u0002NULL")) ps.setObject(i, null);
+          else if (parts[i].startsWith("\u0002I")) ps.setLong(i, Long.parseLong(parts[i].substring(2)));
+          else if (parts[i].startsWith("\u0002D")) ps.setDouble(i, Double.parseDouble(parts[i].substring(2)));
+          else ps.setString(i, parts[i].substring(1));
+        }
+        boolean has = ps.execute();
+        if (has) {
+          ResultSet rs = ps.getResultSet();
+          ResultSetMetaData md = rs.getMetaData();
+          int nc = md.getColumnCount();
+          StringBuilder cols = new StringBuilder();
+          for (int i = 1; i <= nc; i++) { if (i > 1) cols.append("\u0001"); cols.append(md.getColumnLabel(i)); }
+          List<String[]> rows = new ArrayList<>();
+          while (rs.next()) {
+            String[] row = new String[nc];
+            for (int i = 1; i <= nc; i++) { Object o = rs.getObject(i); row[i-1] = (o == null) ? "\u0002NULL" : o.toString(); }
+            rows.add(row);
+          }
+          System.out.println("ROWS\u0001" + cols);
+          for (String[] r : rows) System.out.println("ROW\u0001" + String.join("\u0001", r));
+          System.out.println("END");
+        } else {
+          System.out.println("UPD\u0001" + ps.getUpdateCount());
+        }
+      } catch (Exception e) {
+        String m = e.getMessage();
+        if (m == null) m = e.getClass().getName();
+        System.out.println("ERR\u0001" + m.replace("\n", " "));
+      }
+      System.out.flush();
+    }
+    c.close();
+  }
+}
+"#;
+        std::fs::write(&src, SRC.as_bytes()).map_err(|e| alloc::format!("write H2Mini.java: {}", e))?;
+        let h2jar = h2_jar_path().ok_or_else(|| String::from("H2 JDBC driver jar not found"))?;
+        let out = std::process::Command::new("javac").args(["-cp", &h2jar, "-d", &dir, &src]).output().map_err(|e| alloc::format!("javac: {}", e))?;
+        if !out.status.success() {
+            return Err(alloc::format!("H2Mini compile failed: {}", String::from_utf8_lossy(&out.stderr)));
+        }
+        Ok((dir, java_bin))
+    }
+    fn h2_jar_path() -> Option<String> {
+        if let Ok(p) = std::env::var("EASY_H2_JDBC_JAR") { if std::path::Path::new(&p).exists() { return Some(p); } }
+        for d in ["/root/.cache/easy-jdbc", "/tmp"] {
+            if let Ok(rd) = std::fs::read_dir(d) {
+                for e in rd.flatten() {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    if name.starts_with("h2-") && name.ends_with(".jar") && !name.contains("sources") {
+                        return Some(e.path().to_string_lossy().to_string());
+                    }
+                }
+            }
+        }
+        None
+    }
+    impl H2Db {
+        pub fn open(url: &str, user: &str, pass: &str) -> Result<H2Db, String> {
+            let (dir, java_bin) = ensure_h2_mini()?;
+            let h2jar = h2_jar_path().ok_or_else(|| String::from("H2 JDBC driver jar not found"))?;
+            let cp = alloc::format!("{}:{}", h2jar, dir);
+            let mut child = std::process::Command::new(&java_bin)
+                .args(["-cp", &cp, "H2Mini", url, user, pass])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(|e| alloc::format!("spawn H2Mini: {}", e))?;
+            let stdin = child.stdin.take().ok_or_else(|| String::from("H2Mini stdin"))?;
+            let stdout = std::io::BufReader::new(child.stdout.take().ok_or_else(|| String::from("H2Mini stdout"))?);
+            Ok(H2Db { inner: std::cell::RefCell::new(H2Inner { child, stdin, stdout }) })
+        }
+        fn send(&self, sql: &str, params: &[SqlVal]) -> Result<SqlResult, String> {
+            use std::io::{BufRead, Write};
+            let mut h2 = self.inner.borrow_mut();
+            let mut line = String::from(sql);
+            for p in params {
+                line.push('\u{1}');
+                match p {
+                    SqlVal::Null => line.push_str("\u{2}NULL"),
+                    SqlVal::Int(v) => { line.push_str("\u{2}I"); line.push_str(&alloc::format!("{}", v)); }
+                    SqlVal::Float(v) => { line.push_str("\u{2}D"); line.push_str(&alloc::format!("{}", v)); }
+                    SqlVal::Text(t) => { line.push('s'); line.push_str(t); }
+                }
+            }
+            writeln!(h2.stdin, "{}", line).map_err(|e| alloc::format!("H2 send: {}", e))?;
+            h2.stdin.flush().ok();
+            let mut resp = String::new();
+            h2.stdout.read_line(&mut resp).map_err(|e| alloc::format!("H2 recv: {}", e))?;
+            let resp = resp.trim_end_matches(['\r', '\n']);
+            if resp.is_empty() { return Err(String::from("H2 connection closed")); }
+            let parts: Vec<&str> = resp.split('\u{1}').collect();
+            match parts.first().copied().unwrap_or("") {
+                "ERR" => Err(parts.get(1).copied().unwrap_or("H2 error").to_string()),
+                "UPD" => { let n = parts.get(1).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0); Ok(SqlResult { cols: Vec::new(), rows: Vec::new(), changes: n }) }
+                "ROWS" => {
+                    let mut out = SqlResult::default();
+                    // `ROWS<US>col1<US>col2...`: the column labels are all fields after `ROWS`.
+                    for c in parts.iter().skip(1) { if !c.is_empty() { out.cols.push(String::from(*c)); } }
+                    loop {
+                        let mut rl = String::new();
+                        let n = h2.stdout.read_line(&mut rl).map_err(|e| alloc::format!("H2 recv: {}", e))?;
+                        if n == 0 { return Err(String::from("H2 connection closed mid-rows")); }
+                        let rl = rl.trim_end_matches(['\r', '\n']);
+                        if rl == "END" { break; }
+                        let p: Vec<&str> = rl.split('\u{1}').collect();
+                        if p.first().copied() == Some("ROW") {
+                            let mut row: Vec<SqlVal> = Vec::new();
+                            for cell in p.iter().skip(1) {
+                                if *cell == "\u{2}NULL" { row.push(SqlVal::Null); continue; }
+                                let v = if let Ok(iv) = cell.parse::<i64>() { SqlVal::Int(iv) }
+                                        else if let Ok(fv) = cell.parse::<f64>() { SqlVal::Float(fv) }
+                                        else { SqlVal::Text(cell.to_string()) };
+                                row.push(v);
+                            }
+                            out.rows.push(row);
+                        }
+                    }
+                    Ok(out)
+                }
+                other => Err(alloc::format!("H2 protocol error: {}", other)),
+            }
+        }
+        pub fn close(&mut self) {
+            use std::io::Write;
+            let mut h2 = self.inner.borrow_mut();
+            let _ = writeln!(h2.stdin, "QUIT");
+            let _ = h2.stdin.flush();
+            let _ = h2.child.wait();
+        }
+    }
+    pub enum Db { Sqlite(SqliteDb), Pg(PgDb), Mysql(MysqlDb), H2(H2Db) }
     unsafe impl Send for Db {}
     impl Db {
         pub fn open(path: &str) -> Result<Db, String> { Ok(Db::Sqlite(SqliteDb::open(path)?)) }
-        pub fn close(&mut self) { match self { Db::Sqlite(d) => d.close(), Db::Pg(d) => d.close(), Db::Mysql(d) => d.close() } }
-        pub fn exec(&self, sql: &str, params: &[SqlVal]) -> Result<SqlResult, String> { match self { Db::Sqlite(d) => d.exec(sql, params), Db::Pg(d) => d.exec(sql, params), Db::Mysql(d) => d.exec(sql, params) } }
-        pub fn product_name(&self) -> &'static str { match self { Db::Sqlite(_) => "SQLite", Db::Pg(d) => d.kind, Db::Mysql(_) => "MariaDB" } }
+        pub fn close(&mut self) { match self { Db::Sqlite(d) => d.close(), Db::Pg(d) => d.close(), Db::Mysql(d) => d.close(), Db::H2(d) => d.close() } }
+        pub fn exec(&self, sql: &str, params: &[SqlVal]) -> Result<SqlResult, String> { match self { Db::Sqlite(d) => d.exec(sql, params), Db::Pg(d) => d.exec(sql, params), Db::Mysql(d) => d.exec(sql, params), Db::H2(d) => d.send(sql, params) } }
+        pub fn exec_mut(&mut self, sql: &str, params: &[SqlVal]) -> Result<SqlResult, String> { self.exec(sql, params) }
+        pub fn product_name(&self) -> &'static str { match self { Db::Sqlite(_) => "SQLite", Db::Pg(d) => d.kind, Db::Mysql(_) => "MariaDB", Db::H2(_) => "H2" } }
     }
 }
 
@@ -661,6 +834,19 @@ pub use imp::Db;
 
 /// Open a `jdbc:sqlite:` URL (`:memory:`, a filesystem path, or `file:...`).
 pub fn open_url(url: &str) -> Result<Db, String> {
+    if url.starts_with("jdbc:h2:") {
+        // `jdbc:h2:<target>` with optional `;USER=x;PASSWORD=y` overrides; defaults sa/"".
+        let mut u = String::from("sa");
+        let mut p = String::new();
+        for seg in url.split(';') {
+            if let Some(v) = seg.strip_prefix("USER=") { u = String::from(v); }
+            if let Some(v) = seg.strip_prefix("PASSWORD=") { p = String::from(v); }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        { return Ok(Db::H2(imp::H2Db::open(url, &u, &p)?)); }
+        #[cfg(target_arch = "wasm32")]
+        { let _ = (url, u, p); return Err(String::from("H2 unavailable on wasm")); }
+    }
     if let Some(rest) = url.strip_prefix("jdbc:mariadb:").or_else(|| url.strip_prefix("jdbc:mysql:")) {
         // `jdbc:mariadb://host:port/db?user=U&password=P`
         let (hostpath, query) = rest.split_once('?').unwrap_or((rest, ""));

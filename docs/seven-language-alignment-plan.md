@@ -131,6 +131,8 @@
 
 - **komo `delay` 挂起释放 worker 线程**：`__coro_suspend` 在 worker 调度器遇到 delay 标记时不再阻塞 `__kt_sleep`，而是通过 `__kt_delay_cont`（`B::KtScheduleDelayed`，IR 末尾追加变体）把续体交给 runtime 定时器线程；定时器等待 `ms` 后把恢复任务提交回 work-stealing 线程池，由 `__kt_worker_cont_run` 在协程上下文中恢复续体。`withContext(Dispatchers.Default/IO)` 的 worker 路径改用独立 body box（完成时由 reaction 把结果传播到 scope box），使 scope 在异步挂起期间保持 pending，修复 `nested-withcontext-suspend-fun` 回归（输出 42）。新增差分测试 `komo_delay_suspension_worker_reuse_vs_kotlinx`（5 例 vs kotlinc+kotlinx：8 个 50ms 延迟、12 个两阶段 30ms 延迟=24 次增量、延迟顺序、20 协程共享捕获状态、IO 调度器 8 延迟，含并行时序断言）；回归 `komo_condition_variable`/`komo_dispatcher_context`/`komo_coroutine_suspension`/`komo_parallel_coroutine_dispatchers`/`komo_bounded_dispatcher_worker_pool` 全部通过。
 
+- **easy-lang-backend-llvm 跨函数按值聚合**：`TypedPlan` 新增参数/返回聚合类型识别（块 0 参数与 `Direct` 调用结果种子为聚合根，记录 `reg_root`/`param_types`/`ret_type`）；识别出的聚合参数以 `%struct.T %p<k>` 按值传入（被调函数入口把它溢出到自己的 `%agg` SROA 槽并把槽地址存入 i64 字，字段访问/通用代码统一），返回聚合以 `%struct.T` 按值返回（`ret` 前从 `%agg` 装载），调用点以 `%struct.T` 传实参、把返回值存回调用方的 `%agg` 槽并写回句柄。新增单测 `llvm_cross_function_by_value_aggregate`（`sum(P) -> i64` 按值收参、`make() -> P` 按值返回，clang 执行得 `15` 与 `7`），llvm 后端 15 个单测全部通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

@@ -1158,6 +1158,16 @@ impl Interp {
                     "getDays" => SVal::Int(d as i64),
                     "plus" => match other(self, 0) { Some(TimeObj::Period(y2, m2, d2)) => self.time_period(y + y2, mo + m2, d + d2), _ => self.time_period(y, mo, d) },
                     "minus" => match other(self, 0) { Some(TimeObj::Period(y2, m2, d2)) => self.time_period(y - y2, mo - m2, d - d2), _ => self.time_period(y, mo, d) },
+                    "plusDays" => self.time_period(y, mo, d + ia(0) as i32),
+                    "minusDays" => self.time_period(y, mo, d - ia(0) as i32),
+                    "plusMonths" => self.time_period(y, mo + ia(0) as i32, d),
+                    "minusMonths" => self.time_period(y, mo - ia(0) as i32, d),
+                    "plusYears" => self.time_period(y + ia(0) as i32, mo, d),
+                    "minusYears" => self.time_period(y - ia(0) as i32, mo, d),
+                    "withYears" => self.time_period(ia(0) as i32, mo, d),
+                    "withMonths" => self.time_period(y, ia(0) as i32, d),
+                    "withDays" => self.time_period(y, mo, ia(0) as i32),
+                    "normalized" => { let total = y * 12 + mo; self.time_period(total / 12, total % 12, d) }
                     "negated" => self.time_period(-y, -mo, -d),
                     "multipliedBy" => { let k = ia(0) as i32; self.time_period(y * k, mo * k, d * k) }
                     "isNegative" => SVal::Bool(y < 0 || mo < 0 || d < 0),

@@ -14,6 +14,18 @@ fn main() {
         "java/util/function/Consumer", "java/util/function/Supplier",
         "java/util/function/UnaryOperator", "java/util/function/BinaryOperator",
         "java/util/function/ToIntFunction", "java/util/function/BiConsumer",
+        // java.time / java.nio.file / java.net / java.sql: the semantic layer resolves
+        // factory results and chained instance methods for the jamo lowering hints.
+        "java/time/LocalDate", "java/time/LocalTime", "java/time/LocalDateTime",
+        "java/time/Instant", "java/time/Duration", "java/time/Period",
+        "java/time/ZoneId", "java/time/ZoneOffset", "java/time/DayOfWeek", "java/time/Month",
+        "java/time/format/DateTimeFormatter",
+        "java/nio/file/Path", "java/nio/file/Paths", "java/nio/file/Files",
+        "java/net/URI", "java/net/URL", "java/net/InetSocketAddress",
+        "java/net/ServerSocket", "java/net/Socket", "java/net/HttpURLConnection",
+        "java/net/URLConnection", "java/io/OutputStream", "java/io/InputStream",
+        "java/sql/Date", "java/sql/Time", "java/sql/Timestamp", "java/sql/DriverManager",
+        "java/sql/Connection", "java/sql/Statement", "java/sql/PreparedStatement", "java/sql/ResultSet",
     ];
     let mut files = Vec::new();
     for c in classes {

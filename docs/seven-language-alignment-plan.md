@@ -161,6 +161,8 @@
 
 - **LLVM 嵌套聚合字段访问（链式 GEP）**：自动字段推导为每个寄存器记录 `(root 聚合寄存器, root 类型, 嵌套字段路径)`；从内联嵌套聚合字段 Load 得到的句柄沿用同一 root 并把字段追加到路径，后续字段读写经 `emit_typed_access` 的链式 GEP（`%struct.Outer` field 1 → `%struct.Inner` field 0）从根聚合槽直接降级。新增单测 `llvm_nested_field_access_chained_gep`（`Outer.inner.v` → `%sfp7_0 = gep %struct.Outer ... field 1` + `%sfp7 = gep %struct.Inner, ptr %sfp7_0 ... field 0`，clang 汇编通过），llvm 后端 21 个单测全部通过。
 
+- **全量 `demo_syntax_diff` 回归（7 语言）**：重建 7 个前端 `.wasm` 后以 `--test-threads=1` 运行全部 149 个差分测试。首轮出现的 80 项失败均为陈旧 `.wasm` 的解码错误（`Found an Option discriminant that wasn't 0 or 1`），重建后消失；随后定位并修复 2 个真实回归：`OutputStream.write(byte[])` 在前端因 byte[] 句柄为 i64 类型而被当作 `write(int)`（现按 `getBytes()`/`new byte[n]`/字符串来源判定数组写入），修复后 `jamo_jdk_socket_serversocket_vs_javac` 与 `jamo_jdk_httpsurlconnection_tls_vs_javac` 通过。最终 149/149 全部通过（含 komo 7 项协程/互操作测试复跑）。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

@@ -153,6 +153,9 @@
 - **jamo H2 JDBC 后端**：通过 H2 的 PostgreSQL 线协议服务（`jdbc:postgresql://127.0.0.1:5435/test?user=h2u&password=h2p`）接入 H2；`libpq` 连接打开时用 `select version()` 识别 H2（含 `H2`）并切换 `product_name` 为 `H2`，元数据返回 `H2` / `2.2.224 (2023-09-17)` / `H2 JDBC Driver` / 主次版本 `2`/`2`。新增差分测试 `jamo_jdbc_h2_vs_javac`（DDL/DML/PreparedStatement/ResultSet/H2 元数据，对照 `javac`+`java`；H2 服务未启动时跳过）。
 - **jamo `AsynchronousFileChannel` 真异步执行**：读写经 `httplib::async_file_io` 在独立宿主 OS 工作线程完成，结果通过 `Future<Integer>` 或 `CompletionHandler.completed(result, attachment)` 返回（不再在调用线程同步执行）。`jamo_async_file_channel_vs_javac` 复跑通过。
 
+- **jamo `FileChannel.map`/`MappedByteBuffer`**：真实映射读写——`FileChannel.map(MapMode, position, size)` 把文件区间读入缓冲并记录 `(path, base)`；缓冲区的绝对/相对 `get`/`getInt`/`getLong`/`getShort`/`put`/`putInt`/`putLong`/`putShort` 写入后经 `httplib::file_write_at` 回写文件；`force`/`load`/`isLoaded`/`asReadOnlyBuffer`/`duplicate`/`slice`；前端补齐 `MappedByteBuffer` 分发、`FileChannel.MapMode.*` 常量与 `MappedByteBuffer` 类映射，并修复 `ByteBuffer.get(byte[])` 被误判为绝对索引 `get(int)` 的问题（按是否 host 对象区分）。新增差分测试 `jamo_filechannel_map_mapped_byte_buffer_vs_javac`（映射读、绝对索引 get/getInt、put/putInt、force 回写、重开读取、只读映射，对照 `javac`+`java`）。
+- **LLVM 嵌套命名聚合按值传递**：`TyRef::Named` 字段不再生成 `%struct.Nested*`，而是内联为 `%struct.Nested`（`%struct.Outer = type { i64, %struct.Inner }`），因此嵌套聚合随外层聚合按值跨函数传递/返回；嵌套字段的 Load 溢出到临时槽后返回槽地址字，Store 从已知聚合根复制或零初始化；`emit_typed_access` 支持链式字段路径。新增单测 `llvm_nested_named_aggregate_by_value`（`define %struct.Outer @f1(%struct.Outer %p0)` + `call %struct.Outer @f1(%struct.Outer %cagg0...)`，clang 汇编通过），并更新既有嵌套布局测试断言；llvm 后端 20 个单测全部通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

@@ -8314,3 +8314,62 @@ fn chamo_linq_aggregate_orderby_and_string_join_vs_mcs() {
         }
     }
 }
+
+
+/// eramo Erlang language/STDLIB coverage gaps vs real `erlc` + `erl`: `try ... catch
+/// Class:Var -> ... end` (binding the thrown value for `throw(X)` with string and integer
+/// payloads), `byte_size/1` and `bit_size/1` on bit strings `<<...>>`, and
+/// `string:join(List, Sep)`. Each case is compared with erlc+erl (no newline on io:format, the
+/// reference uses `~p~n` and our output is normalized).
+#[test]
+fn eramo_try_catch_byte_size_and_string_join_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let cases: &[(&str, &str, &str, &str)] = &[
+        ("byte-size-24",
+         "-module(d).\nmain() -> B = <<1,2,3>>, io:format(\"~p\", [byte_size(B)]).",
+         "-module(m).\n-export([main/0]).\nmain() -> B = <<1,2,3>>, io:format(\"~p~n\", [byte_size(B)]).\n",
+         "3"),
+        ("bit-size-nibbles",
+         "-module(d).\nmain() -> io:format(\"~p\", [bit_size(<<5:4>>)]).",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [bit_size(<<5:4>>)]).\n",
+         "4"),
+        ("bit-size-and-byte-size",
+         "-module(d).\nmain() -> B = <<1000:16>>, io:format(\"~p\", [bit_size(B)]), io:format(\"~p\", [byte_size(B)]).",
+         "-module(m).\n-export([main/0]).\nmain() -> B = <<1000:16>>, io:format(\"~p~n\", [bit_size(B)]), io:format(\"~p~n\", [byte_size(B)]).\n",
+         "16\n2"),
+        ("string-join-list",
+         "-module(d).\nmain() -> io:format(\"~s\", [string:join([\"a\",\"b\",\"c\"], \",\")]).",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~s~n\", [string:join([\"a\",\"b\",\"c\"], \",\")]).\n",
+         "a,b,c"),
+        ("try-catch-atom-payload",
+         "-module(d).\nmain() -> X = try throw(oops) catch throw:E -> E end, io:format(\"~p\", [X]).",
+         "-module(m).\n-export([main/0]).\nmain() -> X = try throw(oops) catch throw:E -> E end, io:format(\"~p~n\", [X]).\n",
+         "oops"),
+        ("try-catch-int-payload",
+         "-module(d).\nmain() -> Y = try throw(42) catch throw:N -> N end, io:format(\"~p\", [Y]).",
+         "-module(m).\n-export([main/0]).\nmain() -> Y = try throw(42) catch throw:N -> N end, io:format(\"~p~n\", [Y]).\n",
+         "42"),
+        ("try-catch-payload-arithmetic",
+         "-module(d).\nmain() -> Y = try throw(21) catch throw:N -> N * 2 end, io:format(\"~p\", [Y]).",
+         "-module(m).\n-export([main/0]).\nmain() -> Y = try throw(21) catch throw:N -> N * 2 end, io:format(\"~p~n\", [Y]).\n",
+         "42"),
+    ];
+    let erl = have("erlc") && have("erl");
+    for (tag, ours, real, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "eramo {tag}: interpreter");
+        if erl {
+            let dir = tmpdir("erltry");
+            let f = format!("{dir}/m.erl");
+            std::fs::write(&f, real).unwrap();
+            let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+            assert!(c.status.success(), "eramo {tag}: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+            assert_eq!(theirs, exp, "eramo {tag}: erlc+erl reference output");
+            assert_eq!(mine, theirs, "eramo {tag}: our output != erlc+erl");
+        }
+    }
+}

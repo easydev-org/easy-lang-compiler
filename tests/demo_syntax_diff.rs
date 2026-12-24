@@ -9534,3 +9534,30 @@ fn jamo_jdbc_h2_vs_javac() {
         assert_eq!(mine[..3], theirs[..3], "jamo h2: row output != javac+java");
     }
 }
+
+
+/// jamo `FileChannel.map` / `MappedByteBuffer` vs real `javac` + `java`: map a file region
+/// with `FileChannel.MapMode.READ_WRITE`, absolute-index `get(int)`, `getInt(int)`,
+/// `put(int, byte)`, `putInt(int, int)`, `isLoaded`, `force`, `load`; writes are flushed back
+/// to the file and observed by a freshly opened `FileChannel`. Compared line-by-line with
+/// `javac` + `java`.
+#[test]
+fn jamo_filechannel_map_mapped_byte_buffer_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo map diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let ours = "import java.nio.channels.*; import java.nio.*; import java.nio.file.*; class P { static void main() throws Exception { Path p = Paths.get(\"/tmp/jamo_map_diff.txt\"); FileChannel ch = FileChannel.open(p, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING); ch.write(ByteBuffer.wrap(\"hello world\".getBytes())); ch.close(); FileChannel mch = FileChannel.open(p, StandardOpenOption.READ, StandardOpenOption.WRITE); MappedByteBuffer m = mch.map(FileChannel.MapMode.READ_WRITE, 0, 11); System.out.println(m.get(0)); System.out.println(m.getInt(0)); System.out.println(m.getInt(6)); m.put(0, (byte)72); m.putInt(6, 42); System.out.println(m.isLoaded()); m.force(); m.load(); mch.close(); FileChannel rd = FileChannel.open(p); System.out.println(rd.size()); ByteBuffer b = ByteBuffer.allocate(16); int n = rd.read(b); b.flip(); byte[] out = new byte[n]; b.get(out); System.out.println(new String(out)); System.out.println(b.remaining()); rd.close(); FileChannel mro = FileChannel.open(p); MappedByteBuffer ro = mro.map(FileChannel.MapMode.READ_ONLY, 0, 5); System.out.println(ro.getInt(0)); mro.close(); } }";
+    let real = ours.replacen("class P { static void main() {", "class P { public static void main(String[] a) throws Exception {", 1);
+    let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo filechannel map: lower: {e}"));
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo filechannel map: interp: {e}"));
+    let exp: Vec<String> = ["104", "1751477356", "2003792492", "true", "11", "Hello \u{0}\u{0}\u{0}*d", "0", "1214606444"].iter().map(|s| s.to_string()).collect();
+    assert_eq!(mine, exp, "jamo filechannel map: interpreter");
+    let dir = tmpdir("jamo_fcmap");
+    let pf = format!("{dir}/P.java");
+    std::fs::write(&pf, &real).unwrap();
+    let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&pf).output().unwrap();
+    assert!(c.status.success(), "jamo filechannel map: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+    let o = std::process::Command::new("java").args(["-cp", &dir, "P"]).output().unwrap();
+    assert!(o.status.success(), "jamo filechannel map: java failed: {}", String::from_utf8_lossy(&o.stderr));
+    let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+    assert_eq!(mine, theirs, "jamo filechannel map: our output != javac+java");
+}

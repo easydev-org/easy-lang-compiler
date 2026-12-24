@@ -353,6 +353,8 @@ pub struct Interp {
     udp_packets: Vec<UdpPacketState>,
     /// `java.nio.channels.FileChannel` open files.
     file_chans: Vec<Option<crate::httplib::FileChan>>,
+    /// `FileChannel.map` backing: host-object index -> (file path, base position).
+    mapped_paths: BTreeMap<usize, (String, i64)>,
     sql_stmts: Vec<SqlStmtState>,
     sql_rs: Vec<SqlRsState>,
     /// Live child processes spawned via `Process.start` (interactive stdin / kill / wait).
@@ -644,7 +646,7 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), shared_out: None, pending_line: String::new(), budget, cells: crate::arena::SharedVec::new(Vec::new()), objs: crate::arena::SharedVec::new(Vec::new()), obj_live: crate::arena::SharedVec::new(Vec::new()), obj_rc: crate::arena::SharedVec::new(Vec::new()), obj_old: crate::arena::SharedVec::new(Vec::new()), obj_roots: crate::arena::SharedVec::new(Vec::new()), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: crate::arena::SharedVec::new(Vec::new()), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), sql_urls: Vec::new(), socket_timeouts: BTreeMap::new(), socket_readbuf: BTreeMap::new(), udp_socks: Vec::new(), udp_packets: Vec::new(), file_chans: Vec::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new(), kt_threads: crate::arena::SharedVec::new(Vec::new()), thread_name: String::from("main"), thread_is_virtual: false, worker_prog: None, pending_threads: core::cell::RefCell::new(BTreeMap::new()), worker_results: crate::arena::SharedVec::new(Vec::new()) }
+        Interp { output: Vec::new(), shared_out: None, pending_line: String::new(), budget, cells: crate::arena::SharedVec::new(Vec::new()), objs: crate::arena::SharedVec::new(Vec::new()), obj_live: crate::arena::SharedVec::new(Vec::new()), obj_rc: crate::arena::SharedVec::new(Vec::new()), obj_old: crate::arena::SharedVec::new(Vec::new()), obj_roots: crate::arena::SharedVec::new(Vec::new()), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: crate::arena::SharedVec::new(Vec::new()), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), sql_urls: Vec::new(), socket_timeouts: BTreeMap::new(), socket_readbuf: BTreeMap::new(), udp_socks: Vec::new(), udp_packets: Vec::new(), file_chans: Vec::new(), mapped_paths: BTreeMap::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new(), kt_threads: crate::arena::SharedVec::new(Vec::new()), thread_name: String::from("main"), thread_is_virtual: false, worker_prog: None, pending_threads: core::cell::RefCell::new(BTreeMap::new()), worker_results: crate::arena::SharedVec::new(Vec::new()) }
     }
 
     /// Public entry used by host worker threads: call function `fi` with `args`.
@@ -2908,29 +2910,80 @@ impl Interp {
                             }
                             HostObj::JdkByteBuffer(buf, pos, lim) => {
                                 let mut buf = buf.clone(); let mut pos = pos; let mut lim = lim;
+                                let mut skip_set = false;
                                 let res = match m.as_str() {
                                     "putInt" => {
-                                        let v = vals.get(1).and_then(|x| x.as_int().ok()).unwrap_or(0) as i32;
-                                        if pos + 4 <= buf.len() { buf[pos..pos + 4].copy_from_slice(&v.to_be_bytes()); pos += 4; }
+                                        if vals.len() >= 3 {
+                                            let i = vals[1].as_int().unwrap_or(0).max(0) as usize;
+                                            let v = vals[2].as_int().unwrap_or(0) as i32;
+                                            if i + 4 <= buf.len() { buf[i..i + 4].copy_from_slice(&v.to_be_bytes()); }
+                                        } else {
+                                            let v = vals.get(1).and_then(|x| x.as_int().ok()).unwrap_or(0) as i32;
+                                            if pos + 4 <= buf.len() { buf[pos..pos + 4].copy_from_slice(&v.to_be_bytes()); pos += 4; }
+                                        }
                                         SVal::Unit
                                     }
                                     "getInt" => {
-                                        let v = if pos + 4 <= buf.len() { i32::from_be_bytes([buf[pos], buf[pos+1], buf[pos+2], buf[pos+3]]) as i64 } else { 0 };
-                                        pos = (pos + 4).min(buf.len());
-                                        SVal::Int(v)
+                                        if let Some(iv) = vals.get(1).and_then(|x| x.as_int().ok()).filter(|_| vals.get(1).and_then(Self::host_idx).is_none()) {
+                                            let i = iv.max(0) as usize;
+                                            let v = if i + 4 <= buf.len() { i32::from_be_bytes([buf[i], buf[i+1], buf[i+2], buf[i+3]]) as i64 } else { 0 };
+                                            skip_set = true; SVal::Int(v)
+                                        } else {
+                                            let v = if pos + 4 <= buf.len() { i32::from_be_bytes([buf[pos], buf[pos+1], buf[pos+2], buf[pos+3]]) as i64 } else { 0 };
+                                            pos = (pos + 4).min(buf.len());
+                                            SVal::Int(v)
+                                        }
                                     }
                                     "putLong" => {
-                                        let v = vals.get(1).and_then(|x| x.as_int().ok()).unwrap_or(0);
-                                        if pos + 8 <= buf.len() { buf[pos..pos + 8].copy_from_slice(&v.to_be_bytes()); pos += 8; }
+                                        if vals.len() >= 3 {
+                                            let i = vals[1].as_int().unwrap_or(0).max(0) as usize;
+                                            let v = vals[2].as_int().unwrap_or(0);
+                                            if i + 8 <= buf.len() { buf[i..i + 8].copy_from_slice(&v.to_be_bytes()); }
+                                        } else {
+                                            let v = vals.get(1).and_then(|x| x.as_int().ok()).unwrap_or(0);
+                                            if pos + 8 <= buf.len() { buf[pos..pos + 8].copy_from_slice(&v.to_be_bytes()); pos += 8; }
+                                        }
                                         SVal::Unit
                                     }
                                     "getLong" => {
-                                        let v = if pos + 8 <= buf.len() { i64::from_be_bytes(buf[pos..pos+8].try_into().unwrap()) } else { 0 };
-                                        pos = (pos + 8).min(buf.len());
-                                        SVal::Int(v)
+                                        if let Some(iv) = vals.get(1).and_then(|x| x.as_int().ok()).filter(|_| vals.get(1).and_then(Self::host_idx).is_none()) {
+                                            let i = iv.max(0) as usize;
+                                            let v = if i + 8 <= buf.len() { i64::from_be_bytes(buf[i..i+8].try_into().unwrap()) } else { 0 };
+                                            skip_set = true; SVal::Int(v)
+                                        } else {
+                                            let v = if pos + 8 <= buf.len() { i64::from_be_bytes(buf[pos..pos+8].try_into().unwrap()) } else { 0 };
+                                            pos = (pos + 8).min(buf.len());
+                                            SVal::Int(v)
+                                        }
                                     }
-                                    "putShort" => { let v = vals.get(1).and_then(|x| x.as_int().ok()).unwrap_or(0) as i16; if pos + 2 <= buf.len() { buf[pos..pos+2].copy_from_slice(&v.to_be_bytes()); pos += 2; } SVal::Unit }
-                                    "getShort" => { let v = if pos + 2 <= buf.len() { i16::from_be_bytes([buf[pos], buf[pos+1]]) as i64 } else { 0 }; pos = (pos + 2).min(buf.len()); SVal::Int(v) }
+                                    "putShort" => {
+                                        if vals.len() >= 3 {
+                                            let i = vals[1].as_int().unwrap_or(0).max(0) as usize;
+                                            let v = vals[2].as_int().unwrap_or(0) as i16;
+                                            if i + 2 <= buf.len() { buf[i..i + 2].copy_from_slice(&v.to_be_bytes()); }
+                                        } else {
+                                            let v = vals.get(1).and_then(|x| x.as_int().ok()).unwrap_or(0) as i16;
+                                            if pos + 2 <= buf.len() { buf[pos..pos+2].copy_from_slice(&v.to_be_bytes()); pos += 2; }
+                                        }
+                                        SVal::Unit
+                                    }
+                                    "getShort" => {
+                                        if let Some(iv) = vals.get(1).and_then(|x| x.as_int().ok()).filter(|_| vals.get(1).and_then(Self::host_idx).is_none()) {
+                                            let i = iv.max(0) as usize;
+                                            let v = if i + 2 <= buf.len() { i16::from_be_bytes([buf[i], buf[i+1]]) as i64 } else { 0 };
+                                            skip_set = true; SVal::Int(v)
+                                        } else {
+                                            let v = if pos + 2 <= buf.len() { i16::from_be_bytes([buf[pos], buf[pos+1]]) as i64 } else { 0 };
+                                            pos = (pos + 2).min(buf.len());
+                                            SVal::Int(v)
+                                        }
+                                    }
+                                    "put" if vals.len() == 3 && matches!(vals[1], SVal::Int(_)) && matches!(vals[2], SVal::Int(_)) => {
+                                        let i = vals[1].as_int().unwrap_or(0).max(0) as usize;
+                                        let b = vals[2].as_int().unwrap_or(0) as u8;
+                                        if i < buf.len() { buf[i] = b; }
+                                        SVal::Unit
+                                    }
                                     "put" if vals.len() >= 2 => {
                                         // put(byte) or put(byte[])
                                         let arg = &vals[1];
@@ -2952,6 +3005,10 @@ impl Interp {
                                         SVal::Unit
                                     }
                                     "put" => SVal::Unit,
+                                    "get" if vals.len() == 2 && matches!(&vals[1], SVal::Int(i) if (i & HOST_OBJ_TAG) == 0) => {
+                                        let i = vals[1].as_int().unwrap_or(0).max(0) as usize;
+                                        skip_set = true; SVal::Int(*buf.get(i).unwrap_or(&0) as i64)
+                                    }
                                     "get" if vals.len() == 1 => {
                                         let b = if pos < buf.len() { buf[pos] as i64 } else { 0 };
                                         pos = (pos + 1).min(buf.len());
@@ -2984,9 +3041,23 @@ impl Interp {
                                     "hasRemaining" => SVal::Bool(pos < lim),
                                     "array" => self.host_new(HostObj::JdkByteStr(buf.clone(), 0, buf.len() as i64)),
                                     "getBytes" => self.host_new(HostObj::JdkByteStr(buf.clone(), 0, buf.len() as i64)),
+                                    "force" | "load" => {
+                                        if let Some((path, base)) = self.mapped_paths.get(&idx).cloned() {
+                                            let _ = crate::httplib::file_write_at(&path, base, &buf);
+                                        }
+                                        SVal::Unit
+                                    }
+                                    "isLoaded" => SVal::Bool(true),
+                                    "asReadOnlyBuffer" | "duplicate" | "slice" => self.host_new(HostObj::JdkByteBuffer(buf.clone(), pos, lim)),
                                     _ => SVal::Unit,
                                 };
-                                self.host_objs.set(idx, HostObj::JdkByteBuffer(buf, pos, lim));
+                                // Mapped buffer: persist writes back to the underlying file at the base position.
+                                if let Some((path, base)) = self.mapped_paths.get(&idx).cloned() {
+                                    if !matches!(m.as_str(), "get" | "getInt" | "getLong" | "getShort" | "remaining" | "position" | "limit" | "capacity" | "hasRemaining" | "array" | "getBytes" | "force" | "load" | "isLoaded" | "asReadOnlyBuffer" | "duplicate" | "slice") {
+                                        let _ = crate::httplib::file_write_at(&path, base, &buf);
+                                    }
+                                }
+                                if !skip_set { self.host_objs.set(idx, HostObj::JdkByteBuffer(buf, pos, lim)); }
                                 return Ok(res);
                             }
                             HostObj::JdkInetAddr(host, port) => {
@@ -3908,6 +3979,17 @@ impl Interp {
                         self.host_objs.set(si, HostObj::JdkSelector(chans, ready));
                     }
                     self.host_new(HostObj::JdkSelectionKey(fidx as i64, ops, 0))
+                }
+                "map" if args.len() >= 3 => {
+                    let pos = args.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0);
+                    let size = args.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                    let path = self.file_chans.get(fidx).and_then(|c| c.as_ref()).map(|fc| fc.path.clone()).unwrap_or_default();
+                    // Read the mapped region into a buffer; writes are flushed back to the file.
+                    let bytes = self.file_chans.get_mut(fidx).and_then(|c| c.as_mut()).map(|fc| { let saved = fc.pos as i64; fc.set_pos(pos); let d = fc.read(size); fc.set_pos(saved); d }).unwrap_or_default();
+                    let n = bytes.len();
+                    let bi = self.host_new(HostObj::JdkByteBuffer(bytes, 0, n));
+                    if let Some(i) = Self::host_idx(&bi) { self.mapped_paths.insert(i, (path, pos)); }
+                    bi
                 }
                 "transferTo" if args.len() == 3 => {
                     let pos = args[0].as_int().unwrap_or(0).max(0);
@@ -6463,8 +6545,8 @@ impl Interp {
                         || name.starts_with("ext/jvm/static-field/") || name.starts_with("ext/jvm/int-array-of")
                         || name.contains("/ThreadLocal/") || name.contains("/CopyOnWrite") || name.contains("/ConcurrentLinked")
                         || name.contains("/LinkedBlockingQueue/") || name.contains("/ArrayBlockingQueue/")
-                        || name.contains("java/net/") || name.contains("java/sql/") || name.contains("URLEncoder/") || name.contains("URLDecoder/") || name.contains("URI/") || name.contains("URL/") || name.contains("java/nio/channels/")
-                        || name.contains("java/net/") || name.contains("java/sql/") || name.contains("URLEncoder/") || name.contains("URLDecoder/") || name.contains("URI/") || name.contains("URL/") || name.contains("java/nio/channels/")
+                        || name.contains("java/net/") || name.contains("java/sql/") || name.contains("URLEncoder/") || name.contains("URLDecoder/") || name.contains("URI/") || name.contains("URL/") || name.contains("java/nio/channels/") || name.contains("java/nio/MappedByteBuffer/") || name.contains("java/nio/ByteBuffer/")
+                        || name.contains("java/net/") || name.contains("java/sql/") || name.contains("URLEncoder/") || name.contains("URLDecoder/") || name.contains("URI/") || name.contains("URL/") || name.contains("java/nio/channels/") || name.contains("java/nio/MappedByteBuffer/") || name.contains("java/nio/ByteBuffer/")
                         || name.contains("/stream/") || name.contains("/Stream/") || name.contains("/IntStream/")
                         || name.contains("/Collectors/") || name.contains("/Comparator/") || name.contains("/Collections/")
                         || name.contains("/Object/toString") || name.contains("/Object/equals") || name.contains("/Class/forName")

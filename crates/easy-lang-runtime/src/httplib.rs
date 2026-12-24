@@ -99,6 +99,15 @@ mod imp {
 
     pub fn close(s: &mut Stream) { s.sock = None; }
 
+    /// Write `data` into a file at `pos` (used to flush a mapped `MappedByteBuffer` back to disk).
+    pub fn file_write_at(path: &str, pos: i64, data: &[u8]) -> bool {
+        use std::io::{Seek, SeekFrom, Write};
+        if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create(true).open(path) {
+            if f.seek(SeekFrom::Start(pos as u64)).is_ok() { return f.write_all(data).is_ok(); }
+        }
+        false
+    }
+
     /// Asynchronous file I/O: perform the read/write on a dedicated host OS thread and return
     /// `(bytes_transferred, data_read)` once the worker completes. Used by
     /// `AsynchronousFileChannel` (Future / CompletionHandler).
@@ -292,6 +301,7 @@ mod imp {
     pub fn close(_s: &mut Stream) {}
     pub fn stream_readable(_s: &Stream) -> bool { false }
     pub fn async_file_io(_path: &str, _is_write: bool, _pos: i64, _data: &[u8], _cap: usize) -> (i64, Vec<u8>) { (0, Vec::new()) }
+    pub fn file_write_at(_path: &str, _pos: i64, _data: &[u8]) -> bool { false }
     pub fn read_available(_s: &mut Stream, _timeout_ms: u64) -> Vec<u8> { Vec::new() }
     pub fn read_exact(_s: &mut Stream, _n: usize) -> Vec<u8> { Vec::new() }
     pub fn read_request(_s: &mut Stream) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> { None }

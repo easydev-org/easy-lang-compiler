@@ -168,7 +168,25 @@ fn lower_program_inner(p: &hir::Program, link: bool) -> Result<MProgram, String>
         types: p.types.clone(),
         extern_sigs: p.extern_sigs.clone(),
         memory: p.memory,
-        reg_notes: alloc::collections::BTreeMap::new(),
+        reg_notes: {
+            // Propagate semantic parameter types (IR `Func::param_types`) into per-function
+            // register notes (`agg:<Type>`) so backends can lower by-value aggregate params
+            // even when the callee never field-accesses them.
+            let mut rn: alloc::collections::BTreeMap<u16, alloc::collections::BTreeMap<u32, String>> = alloc::collections::BTreeMap::new();
+            for (fi, f) in p.funcs.iter().enumerate() {
+                if f.param_types.is_empty() { continue; }
+                let mut m: alloc::collections::BTreeMap<u32, String> = alloc::collections::BTreeMap::new();
+                if let Some(b0) = f.blocks.first() {
+                    for (k, &pr) in b0.params.iter().enumerate() {
+                        if let Some(t) = f.param_types.get(k) {
+                            if !t.is_empty() { m.insert(pr as u32, alloc::format!("agg:{}", t)); }
+                        }
+                    }
+                }
+                if !m.is_empty() { rn.insert(fi as u16, m); }
+            }
+            rn
+        },
         mem_info,
         // Propagate literal source defaults (HIR `Func::defaults`) so backends can expand
         // omitted trailing arguments at call sites.

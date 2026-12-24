@@ -617,6 +617,12 @@ pub struct Func {
     /// call-site arguments.
     #[serde(default)]
     pub defaults: Vec<Option<i64>>,
+    /// Semantic type names of the function's parameters (`""` = unknown/scalar): a frontend
+    /// fills this from declared parameter types (e.g. `struct P p` -> `"P"`) so backends can
+    /// lower by-value aggregate parameters even when the callee never accesses a field.
+    /// MIR lowering propagates it into `MProgram::reg_notes` (`agg:<Type>` notes).
+    #[serde(default)]
+    pub param_types: Vec<String>,
 }
 
 impl Func {
@@ -2408,7 +2414,7 @@ impl FnBuilder {
             // fell through: return unit (`Halt`)
             self.blocks[self.cur as usize].term = Term::Halt;
         }
-        Func { name: self.name, blocks: self.blocks, types: self.types, is_export: self.is_export, defaults: Vec::new() }
+        Func { name: self.name, blocks: self.blocks, types: self.types, is_export: self.is_export, defaults: Vec::new(), param_types: Vec::new() }
     }
 }
 

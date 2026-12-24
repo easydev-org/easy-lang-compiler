@@ -349,6 +349,8 @@ pub struct Interp {
     udp_socks: Vec<Option<UdpSock>>,
     /// Datagram packets for `java.net.DatagramPacket`.
     udp_packets: Vec<UdpPacketState>,
+    /// `java.nio.channels.FileChannel` open files.
+    file_chans: Vec<Option<crate::httplib::FileChan>>,
     sql_stmts: Vec<SqlStmtState>,
     sql_rs: Vec<SqlRsState>,
     /// Live child processes spawned via `Process.start` (interactive stdin / kill / wait).
@@ -517,6 +519,16 @@ pub enum HostObj {
     JdkDatagramPacket(usize),
     /// `java.nio.ByteBuffer`: backing bytes, position, limit.
     JdkByteBuffer(Vec<u8>, usize, usize),
+    /// `java.nio.channels.SocketChannel` (index into `http_streams`).
+    JdkSocketChannel(i64),
+    /// `java.nio.channels.ServerSocketChannel` (index into `http_listeners`).
+    JdkServerSocketChannel(i64),
+    /// `java.nio.channels.FileChannel` (index into `file_chans`).
+    JdkFileChannel(usize),
+    /// `java.nio.channels.Selector`: selected channel indices + ready ops.
+    JdkSelector(Vec<i64>, Vec<i64>),
+    /// `java.nio.channels.SelectionKey`: channel index + interest/ready ops.
+    JdkSelectionKey(i64, i64, i64),
 }
 
 /// A bound UDP socket (`DatagramSocket`): OS socket + local port (inert on wasm).
@@ -628,7 +640,7 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), shared_out: None, pending_line: String::new(), budget, cells: crate::arena::SharedVec::new(Vec::new()), objs: crate::arena::SharedVec::new(Vec::new()), obj_live: crate::arena::SharedVec::new(Vec::new()), obj_rc: crate::arena::SharedVec::new(Vec::new()), obj_old: crate::arena::SharedVec::new(Vec::new()), obj_roots: crate::arena::SharedVec::new(Vec::new()), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: crate::arena::SharedVec::new(Vec::new()), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), socket_timeouts: BTreeMap::new(), socket_readbuf: BTreeMap::new(), udp_socks: Vec::new(), udp_packets: Vec::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new(), kt_threads: crate::arena::SharedVec::new(Vec::new()), thread_name: String::from("main"), thread_is_virtual: false, worker_prog: None, pending_threads: core::cell::RefCell::new(BTreeMap::new()), worker_results: crate::arena::SharedVec::new(Vec::new()) }
+        Interp { output: Vec::new(), shared_out: None, pending_line: String::new(), budget, cells: crate::arena::SharedVec::new(Vec::new()), objs: crate::arena::SharedVec::new(Vec::new()), obj_live: crate::arena::SharedVec::new(Vec::new()), obj_rc: crate::arena::SharedVec::new(Vec::new()), obj_old: crate::arena::SharedVec::new(Vec::new()), obj_roots: crate::arena::SharedVec::new(Vec::new()), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: crate::arena::SharedVec::new(Vec::new()), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), socket_timeouts: BTreeMap::new(), socket_readbuf: BTreeMap::new(), udp_socks: Vec::new(), udp_packets: Vec::new(), file_chans: Vec::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new(), kt_threads: crate::arena::SharedVec::new(Vec::new()), thread_name: String::from("main"), thread_is_virtual: false, worker_prog: None, pending_threads: core::cell::RefCell::new(BTreeMap::new()), worker_results: crate::arena::SharedVec::new(Vec::new()) }
     }
 
     /// Public entry used by host worker threads: call function `fi` with `args`.
@@ -696,6 +708,11 @@ impl Interp {
             Some(HostObj::JdkSqlTimestamp(ms, ns)) => Some(crate::jnetlib::format_timestamp(ms, ns)),
             Some(HostObj::JdkInetAddr(h, p)) => Some(alloc::format!("{}:{}", h, p)),
             Some(HostObj::JdkByteBuffer(_, _, _)) => Some(String::from("ByteBuffer")),
+            Some(HostObj::JdkSocketChannel(_)) => Some(String::from("SocketChannel")),
+            Some(HostObj::JdkServerSocketChannel(_)) => Some(String::from("ServerSocketChannel")),
+            Some(HostObj::JdkFileChannel(_)) => Some(String::from("FileChannel")),
+            Some(HostObj::JdkSelector(_, _)) => Some(String::from("Selector")),
+            Some(HostObj::JdkSelectionKey(..)) => Some(String::from("SelectionKey")),
             Some(HostObj::JdkDatagramPacket(_)) => Some(String::from("DatagramPacket")),
             Some(HostObj::JdkDatagramSocket(_)) => Some(String::from("DatagramSocket")),
             Some(HostObj::JdkByteStr(bytes, off, len)) => {
@@ -945,6 +962,40 @@ impl Interp {
             ("Paths", "get") | ("Path", "of") => {
                 let parts: Vec<String> = (0..vals.len()).map(|i| str_arg(i)).filter(|x| !x.is_empty()).collect();
                 Some(self.host_new(HostObj::Time(TimeObj::Path(parts.join("/")))))
+            }
+            ("Selector", "open") => Some(self.host_new(HostObj::JdkSelector(Vec::new(), Vec::new()))),
+            ("ServerSocketChannel", "open") => {
+                match crate::httplib::bind(0) {
+                    Some((_p, l)) => { self.http_listeners.push(Some(l)); Some(self.host_new(HostObj::JdkServerSocketChannel((self.http_listeners.len() - 1) as i64))) }
+                    None => Some(self.host_new(HostObj::JdkServerSocketChannel(-1))),
+                }
+            }
+            ("SocketChannel", "open") => {
+                if let Some(a) = vals.first().and_then(Self::host_idx) {
+                    if let Some(HostObj::JdkInetAddr(h, p)) = self.host_objs.get(a) {
+                        let (h, p) = (h.clone(), p);
+                        if let Some(st) = crate::httplib::connect(&h, p) {
+                            self.http_streams.push(Some(st));
+                            return Ok(Some(self.host_new(HostObj::JdkSocketChannel((self.http_streams.len() - 1) as i64))));
+                        }
+                    }
+                }
+                self.http_streams.push(None);
+                Some(self.host_new(HostObj::JdkSocketChannel((self.http_streams.len() - 1) as i64)))
+            }
+            ("FileChannel", "open") => {
+                let path = self.time_arg(vals, 0).and_then(|t| match t { TimeObj::Path(p) => Some(p), _ => None }).unwrap_or_else(|| str_arg(0));
+                // Option mask encoded by the frontend: CREATE=1, WRITE=2, READ=4, TRUNCATE_EXISTING=8, APPEND=16.
+                let mask = Self::int_arg(vals, 1);
+                let (read, write, create, truncate, append) = if mask == 0 {
+                    (true, false, false, false, false)
+                } else {
+                    ((mask & 4) != 0 || ((mask & 2) == 0), (mask & 2) != 0, (mask & 1) != 0, (mask & 8) != 0, (mask & 16) != 0)
+                };
+                match crate::httplib::file_open(&path, read, write, create, truncate, append) {
+                    Some(fc) => { self.file_chans.push(Some(fc)); Some(self.host_new(HostObj::JdkFileChannel(self.file_chans.len() - 1))) }
+                    None => return Err(SsaError::Msg(alloc::format!("NoSuchFileException: {}", path))),
+                }
             }
             ("Files", "exists") => {
                 let p = match self.time_arg(vals, 0) { Some(TimeObj::Path(p)) => p, _ => str_arg(0) };
@@ -1773,6 +1824,9 @@ impl Interp {
             || (short_owner == "Class" && member.starts_with("forName(")) {
             return self.jdbc_extern(&form, &short_owner, &member, vals);
         }
+        if matches!(short_owner.as_str(), "Selector" | "SocketChannel" | "ServerSocketChannel" | "FileChannel" | "SelectionKey") {
+            return self.jvm_stream_channel_extern(&form, &short_owner, &member, vals);
+        }
         if form == "char-str" {
             // `char-str(code)`: one-character string for a Unicode code point.
             let n = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0) as u32;
@@ -2276,6 +2330,49 @@ impl Interp {
             if short_owner == "InetAddress" && m == "getLocalHost" {
                 return Ok(self.host_new(HostObj::JdkInetAddr(String::from("127.0.0.1"), 0)));
             }
+            if short_owner == "Selector" && m == "open" {
+                return Ok(self.host_new(HostObj::JdkSelector(Vec::new(), Vec::new())));
+            }
+            if short_owner == "ServerSocketChannel" && m == "open" {
+                match crate::httplib::bind(0) {
+                    Some((_p, l)) => {
+                        self.http_listeners.push(Some(l));
+                        let idx = (self.http_listeners.len() - 1) as i64;
+                        return Ok(self.host_new(HostObj::JdkServerSocketChannel(idx)));
+                    }
+                    None => return Ok(self.host_new(HostObj::JdkServerSocketChannel(-1))),
+                }
+            }
+            if short_owner == "SocketChannel" && m == "open" {
+                // unconnected channel; `connect` attaches a stream.
+                self.http_streams.push(None);
+                let idx = (self.http_streams.len() - 1) as i64;
+                return Ok(self.host_new(HostObj::JdkSocketChannel(idx)));
+            }
+            if short_owner == "FileChannel" && m == "open" {
+                let path = match vals.first() { Some(SVal::Str(s)) => s.clone(), Some(v) => self.val_to_string(v), None => String::new() };
+                let (read, write, create, truncate, append) = match vals.len() {
+                    1 => (true, false, false, false, false),
+                    _ => {
+                        // OpenOption values come as strings (`"CREATE"`, `"WRITE"`, `"TRUNCATE_EXISTING"`, ...).
+                        let mut r = false; let mut w = false; let mut c = false; let mut t = false; let mut a = false;
+                        for v in &vals[1..] {
+                            let opt = match v { SVal::Str(s) => s.clone(), other => self.val_to_string(other) };
+                            if opt.contains("READ") { r = true; }
+                            if opt.contains("WRITE") { w = true; }
+                            if opt.contains("CREATE") && !opt.contains("TRUNCATE") { c = true; }
+                            if opt.contains("TRUNCATE") { t = true; }
+                            if opt.contains("APPEND") { a = true; }
+                        }
+                        if !r && !w { r = true; }
+                        (r, w, c || (w && !t), t, a)
+                    }
+                };
+                match crate::httplib::file_open(&path, read, write, create, truncate, append) {
+                    Some(fc) => { self.file_chans.push(Some(fc)); let idx = self.file_chans.len() - 1; return Ok(self.host_new(HostObj::JdkFileChannel(idx))); }
+                    None => return Err(SsaError::Msg(alloc::format!("NoSuchFileException: {}", path))),
+                }
+            }
             match (short_owner.as_str(), m.as_str()) {
                 ("Locale", "getDefault") => return Ok(self.host_new(HostObj::JdkLocale(String::from("en_US")))),
                 ("Locale", "forLanguageTag") => {
@@ -2408,6 +2505,237 @@ impl Interp {
                                     "getSoTimeout" => SVal::Int(*self.socket_timeouts.get(&idx).unwrap_or(&0)),
                                     "getInetAddress" => self.host_new(HostObj::JdkInetAddr(String::from("127.0.0.1"), 0)),
                                     "getPort" | "getLocalPort" | "setTcpNoDelay" | "shutdownOutput" => SVal::Int(0),
+                                    _ => SVal::Unit,
+                                };
+                                return Ok(res);
+                            }
+                            HostObj::JdkServerSocketChannel(lidx) => {
+                                let res = match m.as_str() {
+                                    "bind" => {
+                                        // bind(SocketAddress): already bound at open() on port 0; rebind if address has a port.
+                                        let mut new_l = None;
+                                        if let Some(a) = vals.get(1).and_then(Self::host_idx) {
+                                            if let Some(HostObj::JdkInetAddr(_, p)) = self.host_objs.get(a) {
+                                                if let Some((_p2, l)) = crate::httplib::bind(p) { new_l = Some(l); }
+                                            }
+                                        }
+                                        if let Some(l) = new_l {
+                                            self.http_listeners.push(Some(l));
+                                            self.host_objs.set(idx, HostObj::JdkServerSocketChannel((self.http_listeners.len() - 1) as i64));
+                                        }
+                                        SVal::Unit
+                                    }
+                                    "getLocalAddress" => self.host_new(HostObj::JdkInetAddr(String::from("127.0.0.1"), self.http_listeners.get(lidx.max(0) as usize).and_then(|l| l.as_ref()).map(|l| self.listener_port(l)).unwrap_or(0))),
+                                    "accept" => {
+                                        let mut accepted = None;
+                                        if lidx >= 0 && (lidx as usize) < self.http_listeners.len() {
+                                            if let Some(l) = self.http_listeners[lidx as usize].as_ref() {
+                                                if let Some(st) = crate::httplib::accept(l) { accepted = Some(st); }
+                                            }
+                                        }
+                                        match accepted {
+                                            Some(st) => { self.http_streams.push(Some(st)); let cid = (self.http_streams.len() - 1) as i64; self.host_new(HostObj::JdkSocketChannel(cid)) }
+                                            None => SVal::Unit,
+                                        }
+                                    }
+                                    "configureBlocking" => SVal::Unit,
+                                    "isBlocking" => SVal::Bool(true),
+                                    "close" => { if let Some(slot) = self.http_listeners.get_mut(lidx.max(0) as usize) { *slot = None; } SVal::Unit }
+                                    "isOpen" => SVal::Bool(self.http_listeners.get(lidx.max(0) as usize).map(|l| l.is_some()).unwrap_or(false)),
+                                    "keyFor" => SVal::Unit,
+                                    "register" => {
+                                        let sel = vals.get(1).and_then(Self::host_idx).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSelector(c, r)) => Some((i, c, r)), _ => None });
+                                        let ops = vals.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                                        let cid = -(lidx + 1);
+                                        if let Some((si, mut chans, mut ready)) = sel {
+                                            chans.push(cid); ready.push(0);
+                                            self.host_objs.set(si, HostObj::JdkSelector(chans, ready));
+                                        }
+                                        self.host_new(HostObj::JdkSelectionKey(cid, ops, 0))
+                                    }
+                                    "socket" => self.host_new(HostObj::JdkServerSocket(lidx)),
+                                    _ => SVal::Unit,
+                                };
+                                return Ok(res);
+                            }
+                            HostObj::JdkSocketChannel(cid) => {
+                                let res = match m.as_str() {
+                                    "connect" => {
+                                        let mut host = String::from("127.0.0.1"); let mut port = 0i64;
+                                        if let Some(a) = vals.get(1).and_then(Self::host_idx) {
+                                            if let Some(HostObj::JdkInetAddr(h, p)) = self.host_objs.get(a) { host = h.clone(); port = p; }
+                                        }
+                                        match crate::httplib::connect(&host, port) {
+                                            Some(st) => {
+                                                if cid >= 0 && (cid as usize) < self.http_streams.len() { self.http_streams[cid as usize] = Some(st); }
+                                                else { self.http_streams.push(Some(st)); }
+                                                SVal::Bool(true)
+                                            }
+                                            None => SVal::Bool(false),
+                                        }
+                                    }
+                                    "write" => {
+                                        // write(ByteBuffer): read its bytes and send; advance position.
+                                        let mut data = Vec::new();
+                                        let bbuf = vals.get(1).and_then(Self::host_idx).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkByteBuffer(b, p, l)) => Some((b, p, l)), _ => None });
+                                        if let Some((b, p, l)) = bbuf {
+                                            let end = l.min(b.len());
+                                            let start = p.min(end);
+                                            data = b[start..end].to_vec();
+                                            if let Some(bi) = vals.get(1).and_then(Self::host_idx) {
+                                                self.host_objs.set(bi, HostObj::JdkByteBuffer(b, end, l));
+                                            }
+                                        } else if let Some(v) = vals.get(1) { data = self.host_bytes_arg(v); }
+                                        let n = data.len() as i64;
+                                        if cid >= 0 && (cid as usize) < self.http_streams.len() {
+                                            if let Some(st) = self.http_streams[cid as usize].as_mut() { crate::httplib::send_all(st, &data); }
+                                        }
+                                        SVal::Int(n)
+                                    }
+                                    "read" => {
+                                        // read(ByteBuffer): read available bytes into the buffer at its position; advance position.
+                                        let bbuf = vals.get(1).and_then(Self::host_idx).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkByteBuffer(b, p, l)) => Some((i, b, p, l)), _ => None });
+                                        if let Some((bi, mut b, p, l)) = bbuf {
+                                            let data = if cid >= 0 && (cid as usize) < self.http_streams.len() {
+                                                self.http_streams[cid as usize].as_mut().map(|st| crate::httplib::read_available(st, 500)).unwrap_or_default()
+                                            } else { Vec::new() };
+                                            let cap = l.min(b.len());
+                                            let take = data.len().min(cap.saturating_sub(p));
+                                            for k in 0..take { b[p + k] = data[k]; }
+                                            self.host_objs.set(bi, HostObj::JdkByteBuffer(b, p + take, l));
+                                            SVal::Int(take as i64)
+                                        } else { SVal::Int(0) }
+                                    }
+                                    "writeInt" => {
+                                        let v = vals.get(1).and_then(|x| x.as_int().ok()).unwrap_or(0) as i32;
+                                        if cid >= 0 && (cid as usize) < self.http_streams.len() {
+                                            if let Some(st) = self.http_streams[cid as usize].as_mut() { crate::httplib::send_all(st, &v.to_be_bytes()); }
+                                        }
+                                        SVal::Int(4)
+                                    }
+                                    "configureBlocking" => SVal::Unit,
+                                    "isBlocking" => SVal::Bool(true),
+                                    "isConnected" => SVal::Bool(cid >= 0 && (cid as usize) < self.http_streams.len() && self.http_streams[cid as usize].is_some()),
+                                    "isOpen" => SVal::Bool(cid >= 0 && (cid as usize) < self.http_streams.len() && self.http_streams[cid as usize].is_some()),
+                                    "close" => { if cid >= 0 && (cid as usize) < self.http_streams.len() { self.http_streams[cid as usize] = None; } SVal::Unit }
+                                    "shutdownOutput" | "shutdownInput" => SVal::Unit,
+                                    "socket" => self.host_new(HostObj::JdkSocket(cid)),
+                                    "getRemoteAddress" | "getLocalAddress" => self.host_new(HostObj::JdkInetAddr(String::from("127.0.0.1"), 0)),
+                                    "register" => {
+                                        // register(Selector, ops, [attachment]) -> SelectionKey
+                                        let sel = vals.get(1).and_then(Self::host_idx).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSelector(c, r)) => Some((i, c, r)), _ => None });
+                                        let ops = vals.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                                        if let Some((si, mut chans, mut ready)) = sel {
+                                            chans.push(cid);
+                                            ready.push(0);
+                                            self.host_objs.set(si, HostObj::JdkSelector(chans, ready));
+                                        }
+                                        self.host_new(HostObj::JdkSelectionKey(cid, ops, 0))
+                                    }
+                                    _ => SVal::Unit,
+                                };
+                                return Ok(res);
+                            }
+                            HostObj::JdkFileChannel(fidx) => {
+                                let res = match m.as_str() {
+                                    "write" => {
+                                        let mut data = Vec::new();
+                                        let bbuf = vals.get(1).and_then(Self::host_idx).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkByteBuffer(b, p, l)) => Some((b, p, l)), _ => None });
+                                        if let Some((b, p, l)) = bbuf {
+                                            let end = l.min(b.len()); let start = p.min(end);
+                                            data = b[start..end].to_vec();
+                                            if let Some(bi) = vals.get(1).and_then(Self::host_idx) { self.host_objs.set(bi, HostObj::JdkByteBuffer(b, end, l)); }
+                                        } else if let Some(v) = vals.get(1) { data = self.host_bytes_arg(v); }
+                                        let n = self.file_chans.get_mut(fidx).and_then(|c| c.as_mut()).map(|fc| fc.write(&data)).unwrap_or(0);
+                                        SVal::Int(n as i64)
+                                    }
+                                    "read" => {
+                                        let bbuf = vals.get(1).and_then(Self::host_idx).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkByteBuffer(b, p, l)) => Some((i, b, p, l)), _ => None });
+                                        if let Some((bi, mut b, p, l)) = bbuf {
+                                            let cap = l.min(b.len()).saturating_sub(p);
+                                            let data = self.file_chans.get_mut(fidx).and_then(|c| c.as_mut()).map(|fc| fc.read(cap)).unwrap_or_default();
+                                            for (k, byte) in data.iter().enumerate() { b[p + k] = *byte; }
+                                            self.host_objs.set(bi, HostObj::JdkByteBuffer(b, p + data.len(), l));
+                                            SVal::Int(data.len() as i64)
+                                        } else { SVal::Int(0) }
+                                    }
+                                    "position" if vals.is_empty() => SVal::Int(self.file_chans.get(fidx).and_then(|c| c.as_ref()).map(|fc| fc.pos as i64).unwrap_or(0)),
+                                    "position" => { let n = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0); SVal::Int(self.file_chans.get_mut(fidx).and_then(|c| c.as_mut()).map(|fc| fc.set_pos(n)).unwrap_or(0)) }
+                                    "size" => SVal::Int(self.file_chans.get_mut(fidx).and_then(|c| c.as_mut()).map(|fc| fc.size()).unwrap_or(0)),
+                                    "truncate" => { let n = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0); let ok = self.file_chans.get_mut(fidx).and_then(|c| c.as_mut()).map(|fc| fc.truncate(n)).unwrap_or(false); SVal::Bool(ok) }
+                                    "force" => { let ok = self.file_chans.get_mut(fidx).and_then(|c| c.as_mut()).map(|fc| fc.sync()).unwrap_or(false); SVal::Bool(ok) }
+                                    "close" => { if let Some(slot) = self.file_chans.get_mut(fidx) { *slot = None; } SVal::Unit }
+                                    "isOpen" => SVal::Bool(self.file_chans.get(fidx).map(|c| c.is_some()).unwrap_or(false)),
+                                    "register" => {
+                                        let sel = vals.get(1).and_then(Self::host_idx).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSelector(c, r)) => Some((i, c, r)), _ => None });
+                                        let ops = vals.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                                        if let Some((si, mut chans, mut ready)) = sel {
+                                            chans.push(fidx as i64); ready.push(0);
+                                            self.host_objs.set(si, HostObj::JdkSelector(chans, ready));
+                                        }
+                                        self.host_new(HostObj::JdkSelectionKey(fidx as i64, ops, 0))
+                                    }
+                                    _ => SVal::Unit,
+                                };
+                                return Ok(res);
+                            }
+                            HostObj::JdkSelector(_chans, _ready) => {
+                                let res = match m.as_str() {
+                                    "select" | "selectNow" => {
+                                        // Blocking poll: wait until a registered channel is ready (a
+                                        // readable socket or an accept-ready server channel), up to
+                                        // the timeout (bounded iteration count).
+                                        let timeout = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                                        let max_iters = if m == "selectNow" { 1 } else if timeout > 0 { (timeout / 2).clamp(1, 2500) } else { 2500 };
+                                        let mut n = 0i64;
+                                        for _ in 0..max_iters {
+                                            let chans = match self.host_objs.get(idx) { Some(HostObj::JdkSelector(c, _)) => c.clone(), _ => Vec::new() };
+                                            let mut ready = Vec::new();
+                                            for &cid in &chans {
+                                                let is_ready = if cid < 0 && (-cid - 1) < self.http_listeners.len() as i64 {
+                                                    // server channel: treat as ready so the following accept can block/poll
+                                                    self.http_listeners[(-cid - 1) as usize].is_some()
+                                                } else if cid >= 0 && (cid as usize) < self.http_streams.len() {
+                                                    self.http_streams[cid as usize].as_ref().map(crate::httplib::stream_readable).unwrap_or(false)
+                                                } else if cid >= 0 && (cid as usize) < self.file_chans.len() {
+                                                    self.file_chans[cid as usize].is_some()
+                                                } else { false };
+                                                if is_ready { ready.push(cid); }
+                                            }
+                                            if !ready.is_empty() { n = ready.len() as i64; break; }
+                                            crate::arena::sleep_ms(2);
+                                        }
+                                        SVal::Int(n)
+                                    }
+                                    "selectedKeys" => {
+                                        let chans = match self.host_objs.get(idx) { Some(HostObj::JdkSelector(c, _)) => c.clone(), _ => Vec::new() };
+                                        let keys: Vec<SVal> = chans.iter().map(|c| self.host_new(HostObj::JdkSelectionKey(*c, 0, 1))).collect();
+                                        SVal::List(keys)
+                                    }
+                                    "keys" => {
+                                        let chans = match self.host_objs.get(idx) { Some(HostObj::JdkSelector(c, _)) => c.clone(), _ => Vec::new() };
+                                        let keys: Vec<SVal> = chans.iter().map(|c| self.host_new(HostObj::JdkSelectionKey(*c, 0, 0))).collect();
+                                        SVal::List(keys)
+                                    }
+                                    "wakeup" => SVal::Unit,
+                                    "close" => { self.host_objs.set(idx, HostObj::JdkSelector(Vec::new(), Vec::new())); SVal::Unit }
+                                    "isOpen" => SVal::Bool(true),
+                                    _ => SVal::Unit,
+                                };
+                                return Ok(res);
+                            }
+                            HostObj::JdkSelectionKey(cid, _ops, _ready) => {
+                                let res = match m.as_str() {
+                                    "channel" => {
+                                        if cid < 0 && (-cid - 1) < self.http_listeners.len() as i64 { self.host_new(HostObj::JdkServerSocketChannel(-cid - 1)) }
+                                        else if cid >= 0 && (cid as usize) < self.file_chans.len() { self.host_new(HostObj::JdkFileChannel(cid as usize)) }
+                                        else { self.host_new(HostObj::JdkSocketChannel(cid)) }
+                                    }
+                                    "isAcceptable" => SVal::Bool(cid < 0),
+                                    "isReadable" | "isWritable" | "isConnectable" => SVal::Bool(true),
+                                    "readyOps" | "interestOps" => SVal::Int(1),
+                                    "cancel" => SVal::Unit,
+                                    "attachment" => SVal::Unit,
                                     _ => SVal::Unit,
                                 };
                                 return Ok(res);
@@ -3258,6 +3586,246 @@ impl Interp {
     /// Execute a hosted `ext/jvm/...` call in the reference interpreter (mirrors the JVM backend's
     /// semantics for the JDK classes used by jamo: String.format/valueOf, StringBuilder, HashMap,
     /// Arrays.sort/toString, Integer boxing).
+    /// Hosted `java.nio.channels` (Selector/SocketChannel/ServerSocketChannel/FileChannel/
+    /// SelectionKey) calls from the stream/channel dispatch path.
+    fn jvm_stream_channel_extern(&mut self, form: &str, short_owner: &str, member: &str, vals: &[SVal]) -> Result<SVal, SsaError> {
+        let m = match member.find('(') { Some(p) => member[..p].to_string(), None => member.to_string() };
+        if form == "type-method" {
+            if short_owner == "Selector" && m == "open" { return Ok(self.host_new(HostObj::JdkSelector(Vec::new(), Vec::new()))); }
+            if short_owner == "ServerSocketChannel" && m == "open" {
+                match crate::httplib::bind(0) {
+                    Some((_p, l)) => { self.http_listeners.push(Some(l)); return Ok(self.host_new(HostObj::JdkServerSocketChannel((self.http_listeners.len() - 1) as i64))); }
+                    None => return Ok(self.host_new(HostObj::JdkServerSocketChannel(-1))),
+                }
+            }
+            if short_owner == "SocketChannel" && m == "open" {
+                if let Some(a) = vals.first().and_then(Self::host_idx) {
+                    if let Some(HostObj::JdkInetAddr(h, p)) = self.host_objs.get(a) {
+                        let (h, p) = (h.clone(), p);
+                        if let Some(st) = crate::httplib::connect(&h, p) {
+                            self.http_streams.push(Some(st));
+                            return Ok(self.host_new(HostObj::JdkSocketChannel((self.http_streams.len() - 1) as i64)));
+                        }
+                    }
+                }
+                self.http_streams.push(None);
+                return Ok(self.host_new(HostObj::JdkSocketChannel((self.http_streams.len() - 1) as i64)));
+            }
+            if short_owner == "FileChannel" && m == "open" {
+                let path = self.time_arg(vals, 0).and_then(|t| match t { TimeObj::Path(p) => Some(p), _ => None }).unwrap_or_default();
+                let mask = Self::int_arg(vals, 1);
+                let (read, write, create, truncate, append) = if mask == 0 { (true, false, false, false, false) } else {
+                    ((mask & 4) != 0 || ((mask & 2) == 0), (mask & 2) != 0, (mask & 1) != 0, (mask & 8) != 0, (mask & 16) != 0)
+                };
+                match crate::httplib::file_open(&path, read, write, create, truncate, append) {
+                    Some(fc) => { self.file_chans.push(Some(fc)); return Ok(self.host_new(HostObj::JdkFileChannel(self.file_chans.len() - 1))); }
+                    None => return Err(SsaError::Msg(alloc::format!("NoSuchFileException: {}", path))),
+                }
+            }
+        }
+        let recv = vals.first().cloned().unwrap_or(SVal::Unit);
+        let Some(idx) = Self::host_idx(&recv) else {
+            return Err(SsaError::Msg(alloc::format!("interp: ext/jvm `{}` receiver is not a host object", short_owner)));
+        };
+        let args = &vals[1..];
+        let res: SVal = match self.host_objs.get(idx) {
+            Some(HostObj::JdkSelector(_c, _r)) => match m.as_str() {
+                "isOpen" => SVal::Bool(true),
+                "select" | "selectNow" => {
+                    let timeout = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                    let max_iters = if m == "selectNow" { 1 } else if timeout > 0 { (timeout / 2).clamp(1, 2500) } else { 2500 };
+                    let mut n = 0i64;
+                    for _ in 0..max_iters {
+                        let chans = match self.host_objs.get(idx) { Some(HostObj::JdkSelector(c, _)) => c.clone(), _ => Vec::new() };
+                        let mut ready = 0i64;
+                        for &cid in &chans {
+                            let is_ready = if cid < 0 && (-cid - 1) < self.http_listeners.len() as i64 {
+                                self.http_listeners[(-cid - 1) as usize].is_some()
+                            } else if cid >= 0 && (cid as usize) < self.http_streams.len() {
+                                self.http_streams[cid as usize].as_ref().map(crate::httplib::stream_readable).unwrap_or(false)
+                            } else if cid >= 0 && (cid as usize) < self.file_chans.len() {
+                                self.file_chans[cid as usize].is_some()
+                            } else { false };
+                            if is_ready { ready += 1; }
+                        }
+                        if ready > 0 { n = ready; break; }
+                        crate::arena::sleep_ms(2);
+                    }
+                    SVal::Int(n)
+                }
+                "selectedKeys" | "keys" => {
+                    let chans = match self.host_objs.get(idx) { Some(HostObj::JdkSelector(c, _)) => c.clone(), _ => Vec::new() };
+                    let keys: Vec<SVal> = chans.iter().map(|c| self.host_new(HostObj::JdkSelectionKey(*c, 0, 1))).collect();
+                    SVal::List(keys)
+                }
+                "wakeup" | "close" => { self.host_objs.set(idx, HostObj::JdkSelector(Vec::new(), Vec::new())); SVal::Unit }
+                _ => SVal::Unit,
+            },
+            Some(HostObj::JdkServerSocketChannel(lidx)) => match m.as_str() {
+                "bind" => {
+                    let mut new_l = None;
+                    if let Some(a) = args.first().and_then(Self::host_idx) {
+                        if let Some(HostObj::JdkInetAddr(_, p)) = self.host_objs.get(a) {
+                            if let Some((_p2, l)) = crate::httplib::bind(p) { new_l = Some(l); }
+                        }
+                    }
+                    if let Some(l) = new_l {
+                        self.http_listeners.push(Some(l));
+                        self.host_objs.set(idx, HostObj::JdkServerSocketChannel((self.http_listeners.len() - 1) as i64));
+                    }
+                    SVal::Unit
+                }
+                "getLocalAddress" => {
+                    let port = self.http_listeners.get(lidx.max(0) as usize).and_then(|l| l.as_ref()).map(|l| self.listener_port(l)).unwrap_or(0);
+                    self.host_new(HostObj::JdkInetAddr(String::from("127.0.0.1"), port))
+                }
+                "accept" => {
+                    let mut accepted = None;
+                    if lidx >= 0 && (lidx as usize) < self.http_listeners.len() {
+                        if let Some(l) = self.http_listeners[lidx as usize].as_ref() {
+                            accepted = crate::httplib::accept(l);
+                        }
+                    }
+                    match accepted {
+                        Some(st) => { self.http_streams.push(Some(st)); self.host_new(HostObj::JdkSocketChannel((self.http_streams.len() - 1) as i64)) }
+                        None => SVal::Unit,
+                    }
+                }
+                "configureBlocking" => SVal::Unit,
+                "isBlocking" => SVal::Bool(true),
+                "isOpen" => SVal::Bool(self.http_listeners.get(lidx.max(0) as usize).map(|l| l.is_some()).unwrap_or(false)),
+                "close" => { if let Some(slot) = self.http_listeners.get_mut(lidx.max(0) as usize) { *slot = None; } SVal::Unit }
+                "socket" => self.host_new(HostObj::JdkServerSocket(lidx)),
+                "register" => {
+                    let sel = args.first().and_then(Self::host_idx).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSelector(c, r)) => Some((i, c, r)), _ => None });
+                    let ops = args.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                    let cid = -(lidx + 1);
+                    if let Some((si, mut chans, mut ready)) = sel {
+                        chans.push(cid); ready.push(0);
+                        self.host_objs.set(si, HostObj::JdkSelector(chans, ready));
+                    }
+                    self.host_new(HostObj::JdkSelectionKey(cid, ops, 0))
+                }
+                _ => SVal::Unit,
+            },
+            Some(HostObj::JdkSocketChannel(cid)) => match m.as_str() {
+                "connect" => {
+                    let mut host = String::from("127.0.0.1"); let mut port = 0i64;
+                    if let Some(a) = args.first().and_then(Self::host_idx) {
+                        if let Some(HostObj::JdkInetAddr(h, p)) = self.host_objs.get(a) { host = h.clone(); port = p; }
+                    }
+                    match crate::httplib::connect(&host, port) {
+                        Some(st) => {
+                            if cid >= 0 && (cid as usize) < self.http_streams.len() { self.http_streams[cid as usize] = Some(st); }
+                            else { self.http_streams.push(Some(st)); }
+                            SVal::Bool(true)
+                        }
+                        None => SVal::Bool(false),
+                    }
+                }
+                "write" => {
+                    let mut data = Vec::new();
+                    let bbuf = args.first().and_then(Self::host_idx).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkByteBuffer(b, p, l)) => Some((i, b, p, l)), _ => None });
+                    if let Some((bi, b, p, l)) = bbuf {
+                        let end = l.min(b.len()); let start = p.min(end);
+                        data = b[start..end].to_vec();
+                        self.host_objs.set(bi, HostObj::JdkByteBuffer(b, end, l));
+                    } else if let Some(v) = args.first() { data = self.host_bytes_arg(v); }
+                    let n = data.len() as i64;
+                    if cid >= 0 && (cid as usize) < self.http_streams.len() {
+                        if let Some(st) = self.http_streams[cid as usize].as_mut() { crate::httplib::send_all(st, &data); }
+                    }
+                    SVal::Int(n)
+                }
+                "read" => {
+                    let bbuf = args.first().and_then(Self::host_idx).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkByteBuffer(b, p, l)) => Some((i, b, p, l)), _ => None });
+                    if let Some((bi, mut b, p, l)) = bbuf {
+                        let data = if cid >= 0 && (cid as usize) < self.http_streams.len() {
+                            self.http_streams[cid as usize].as_mut().map(|st| crate::httplib::read_available(st, 500)).unwrap_or_default()
+                        } else { Vec::new() };
+                        let cap = l.min(b.len());
+                        let take = data.len().min(cap.saturating_sub(p));
+                        for k in 0..take { b[p + k] = data[k]; }
+                        self.host_objs.set(bi, HostObj::JdkByteBuffer(b, p + take, l));
+                        SVal::Int(take as i64)
+                    } else { SVal::Int(0) }
+                }
+                "configureBlocking" => SVal::Unit,
+                "isBlocking" => SVal::Bool(true),
+                "isConnected" | "isOpen" => SVal::Bool(cid >= 0 && (cid as usize) < self.http_streams.len() && self.http_streams[cid as usize].is_some()),
+                "close" => { if cid >= 0 && (cid as usize) < self.http_streams.len() { self.http_streams[cid as usize] = None; } SVal::Unit }
+                "shutdownOutput" | "shutdownInput" => SVal::Unit,
+                "socket" => self.host_new(HostObj::JdkSocket(cid)),
+                "getRemoteAddress" | "getLocalAddress" => self.host_new(HostObj::JdkInetAddr(String::from("127.0.0.1"), 0)),
+                "register" => {
+                    let sel = args.first().and_then(Self::host_idx).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSelector(c, r)) => Some((i, c, r)), _ => None });
+                    let ops = args.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                    if let Some((si, mut chans, mut ready)) = sel {
+                        chans.push(cid); ready.push(0);
+                        self.host_objs.set(si, HostObj::JdkSelector(chans, ready));
+                    }
+                    self.host_new(HostObj::JdkSelectionKey(cid, ops, 0))
+                }
+                _ => SVal::Unit,
+            },
+            Some(HostObj::JdkFileChannel(fidx)) => match m.as_str() {
+                "write" => {
+                    let mut data = Vec::new();
+                    let bbuf = args.first().and_then(Self::host_idx).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkByteBuffer(b, p, l)) => Some((i, b, p, l)), _ => None });
+                    if let Some((bi, b, p, l)) = bbuf {
+                        let end = l.min(b.len()); let start = p.min(end);
+                        data = b[start..end].to_vec();
+                        self.host_objs.set(bi, HostObj::JdkByteBuffer(b, end, l));
+                    } else if let Some(v) = args.first() { data = self.host_bytes_arg(v); }
+                    let n = self.file_chans.get_mut(fidx).and_then(|c| c.as_mut()).map(|fc| fc.write(&data)).unwrap_or(0);
+                    SVal::Int(n as i64)
+                }
+                "read" => {
+                    let bbuf = args.first().and_then(Self::host_idx).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkByteBuffer(b, p, l)) => Some((i, b, p, l)), _ => None });
+                    if let Some((bi, mut b, p, l)) = bbuf {
+                        let cap = l.min(b.len()).saturating_sub(p);
+                        let data = self.file_chans.get_mut(fidx).and_then(|c| c.as_mut()).map(|fc| fc.read(cap)).unwrap_or_default();
+                        for (k, byte) in data.iter().enumerate() { b[p + k] = *byte; }
+                        self.host_objs.set(bi, HostObj::JdkByteBuffer(b, p + data.len(), l));
+                        SVal::Int(data.len() as i64)
+                    } else { SVal::Int(0) }
+                }
+                "position" if args.is_empty() => SVal::Int(self.file_chans.get(fidx).and_then(|c| c.as_ref()).map(|fc| fc.pos as i64).unwrap_or(0)),
+                "position" => { let n = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0); SVal::Int(self.file_chans.get_mut(fidx).and_then(|c| c.as_mut()).map(|fc| fc.set_pos(n)).unwrap_or(0)) }
+                "size" => SVal::Int(self.file_chans.get_mut(fidx).and_then(|c| c.as_mut()).map(|fc| fc.size()).unwrap_or(0)),
+                "truncate" => { let n = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0); SVal::Bool(self.file_chans.get_mut(fidx).and_then(|c| c.as_mut()).map(|fc| fc.truncate(n)).unwrap_or(false)) }
+                "force" => SVal::Bool(self.file_chans.get_mut(fidx).and_then(|c| c.as_mut()).map(|fc| fc.sync()).unwrap_or(false)),
+                "close" => { if let Some(slot) = self.file_chans.get_mut(fidx) { *slot = None; } SVal::Unit }
+                "isOpen" => SVal::Bool(self.file_chans.get(fidx).map(|c| c.is_some()).unwrap_or(false)),
+                "register" => {
+                    let sel = args.first().and_then(Self::host_idx).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSelector(c, r)) => Some((i, c, r)), _ => None });
+                    let ops = args.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0);
+                    if let Some((si, mut chans, mut ready)) = sel {
+                        chans.push(fidx as i64); ready.push(0);
+                        self.host_objs.set(si, HostObj::JdkSelector(chans, ready));
+                    }
+                    self.host_new(HostObj::JdkSelectionKey(fidx as i64, ops, 0))
+                }
+                _ => SVal::Unit,
+            },
+            Some(HostObj::JdkSelectionKey(cid, _ops, _ready)) => match m.as_str() {
+                "channel" => {
+                    if cid < 0 && (-cid - 1) < self.http_listeners.len() as i64 { self.host_new(HostObj::JdkServerSocketChannel(-cid - 1)) }
+                    else if cid >= 0 && (cid as usize) < self.file_chans.len() { self.host_new(HostObj::JdkFileChannel(cid as usize)) }
+                    else { self.host_new(HostObj::JdkSocketChannel(cid)) }
+                }
+                "isAcceptable" => SVal::Bool(cid < 0),
+                "isReadable" | "isWritable" | "isConnectable" => SVal::Bool(true),
+                "readyOps" | "interestOps" => SVal::Int(1),
+                "cancel" => SVal::Unit,
+                "attachment" => SVal::Unit,
+                _ => SVal::Unit,
+            },
+            _ => SVal::Unit,
+        };
+        Ok(res)
+    }
+
     fn jvm_extern(&mut self, name: &str, vals: &[SVal]) -> Result<SVal, SsaError> {
         let (form, owner, member) = Self::jvm_split_sym(name);
         if form == "unbox-double" {
@@ -4324,7 +4892,7 @@ impl Interp {
                         "remove" => { self.host_objs.set(idx, HostObj::JdkThreadLocal(None, init)); Ok(SVal::Unit) }
                         _ => Ok(self.host_value(&cur.unwrap_or(SVal::Unit))),
                     },
-                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) | Some(HostObj::JdkServerSocket(_)) | Some(HostObj::JdkSocket(_)) | Some(HostObj::JdkStreamWrap(..)) | Some(HostObj::JdkByteStr(..)) | Some(HostObj::JdkInetAddr(..)) | Some(HostObj::JdkHttpUrlConn(..)) | Some(HostObj::JdkHttpConn(..)) | Some(HostObj::JdkHttpOut(..)) | Some(HostObj::JdkMemIn(..)) | Some(HostObj::JdkLocale(_)) | Some(HostObj::JdkCurrency(_)) | Some(HostObj::DoubleBox(_)) | Some(HostObj::JdkCollectorFn(..)) | Some(HostObj::JdkThread(..)) | Some(HostObj::JdkExecutor) | Some(HostObj::JdkFuture(_)) | Some(HostObj::JdkThreadHandle(..)) | Some(HostObj::JdkFutureSlot(_)) | Some(HostObj::JdkVirtualBuilder(..)) | Some(HostObj::JdkThreadSlotEx(..)) | Some(HostObj::JdkDatagramSocket(_)) | Some(HostObj::JdkDatagramPacket(_)) | Some(HostObj::JdkByteBuffer(..)) => Ok(SVal::Unit),
+                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) | Some(HostObj::JdkServerSocket(_)) | Some(HostObj::JdkSocket(_)) | Some(HostObj::JdkStreamWrap(..)) | Some(HostObj::JdkByteStr(..)) | Some(HostObj::JdkInetAddr(..)) | Some(HostObj::JdkHttpUrlConn(..)) | Some(HostObj::JdkHttpConn(..)) | Some(HostObj::JdkHttpOut(..)) | Some(HostObj::JdkMemIn(..)) | Some(HostObj::JdkLocale(_)) | Some(HostObj::JdkCurrency(_)) | Some(HostObj::DoubleBox(_)) | Some(HostObj::JdkCollectorFn(..)) | Some(HostObj::JdkThread(..)) | Some(HostObj::JdkExecutor) | Some(HostObj::JdkFuture(_)) | Some(HostObj::JdkThreadHandle(..)) | Some(HostObj::JdkFutureSlot(_)) | Some(HostObj::JdkVirtualBuilder(..)) | Some(HostObj::JdkThreadSlotEx(..)) | Some(HostObj::JdkDatagramSocket(_)) | Some(HostObj::JdkDatagramPacket(_)) | Some(HostObj::JdkByteBuffer(..)) | Some(HostObj::JdkSocketChannel(_)) | Some(HostObj::JdkServerSocketChannel(_)) | Some(HostObj::JdkFileChannel(_)) | Some(HostObj::JdkSelector(..)) | Some(HostObj::JdkSelectionKey(..)) => Ok(SVal::Unit),
                     Some(HostObj::JdkSqlConn(_)) | Some(HostObj::JdkSqlStmt(_)) | Some(HostObj::JdkSqlRs(_)) | Some(HostObj::JdkSqlRsMeta(_)) | Some(HostObj::JdkSqlDbMeta(_)) | Some(HostObj::Other(_)) | None => Ok(SVal::Int(0)),
                 }
             }
@@ -5666,8 +6234,8 @@ impl Interp {
                         || name.starts_with("ext/jvm/static-field/") || name.starts_with("ext/jvm/int-array-of")
                         || name.contains("/ThreadLocal/") || name.contains("/CopyOnWrite") || name.contains("/ConcurrentLinked")
                         || name.contains("/LinkedBlockingQueue/") || name.contains("/ArrayBlockingQueue/")
-                        || name.contains("java/net/") || name.contains("java/sql/") || name.contains("URLEncoder/") || name.contains("URLDecoder/") || name.contains("URI/") || name.contains("URL/")
-                        || name.contains("java/net/") || name.contains("java/sql/") || name.contains("URLEncoder/") || name.contains("URLDecoder/") || name.contains("URI/") || name.contains("URL/")
+                        || name.contains("java/net/") || name.contains("java/sql/") || name.contains("URLEncoder/") || name.contains("URLDecoder/") || name.contains("URI/") || name.contains("URL/") || name.contains("java/nio/channels/")
+                        || name.contains("java/net/") || name.contains("java/sql/") || name.contains("URLEncoder/") || name.contains("URLDecoder/") || name.contains("URI/") || name.contains("URL/") || name.contains("java/nio/channels/")
                         || name.contains("/stream/") || name.contains("/Stream/") || name.contains("/IntStream/")
                         || name.contains("/Collectors/") || name.contains("/Comparator/") || name.contains("/Collections/")
                         || name.contains("/Object/toString") || name.contains("/Object/equals") || name.contains("/Class/forName")

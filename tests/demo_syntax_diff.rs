@@ -9288,3 +9288,45 @@ fn jamo_nio_bytebuffer_and_datagram_socket_vs_javac() {
         assert_eq!(mine, theirs, "jamo {tag}: our output != javac+java");
     }
 }
+
+
+/// jamo `java.nio.channels` (FileChannel / SocketChannel / ServerSocketChannel / Selector)
+/// vs real `javac` + `java`: FileChannel open with `StandardOpenOption` masks (CREATE/WRITE/
+/// TRUNCATE_EXISTING), `write(ByteBuffer)`, `size()`, `position()`, `read(ByteBuffer)` from a
+/// reopened channel; a blocking `ServerSocketChannel.bind`/`accept` + `SocketChannel.open`/
+/// `connect`/`write(ByteBuffer)`/`read(ByteBuffer)` byte exchange; and a `Selector` with
+/// `OP_ACCEPT` registration, `select(timeout)`, `selectedKeys()`, `SelectionKey.isAcceptable()`/
+/// `channel()` and `accept()` on the selected server channel. Compared line-by-line with
+/// `javac` + `java`.
+#[test]
+fn jamo_nio_channels_file_socket_selector_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo nio channels diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("filechannel-write-read",
+         "import java.nio.channels.*; import java.nio.*; import java.nio.file.*; class P { static void main() throws Exception { FileChannel fc = FileChannel.open(Paths.get(\"/tmp/jamo_nio_fc.txt\"), StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING); fc.write(ByteBuffer.wrap(\"hello\".getBytes())); fc.close(); FileChannel rd = FileChannel.open(Paths.get(\"/tmp/jamo_nio_fc.txt\")); System.out.println(rd.size()); ByteBuffer b = ByteBuffer.allocate(16); int n = rd.read(b); System.out.println(n); b.flip(); byte[] out = new byte[n]; b.get(out); System.out.println(new String(out)); rd.close(); } }",
+         "5\n5\nhello"),
+        ("socketchannel-loopback",
+         "import java.nio.channels.*; import java.nio.*; import java.net.*; class P { static void main() throws Exception { ServerSocketChannel ssc = ServerSocketChannel.open(); ssc.bind(new InetSocketAddress(\"127.0.0.1\", 0)); int port = ((InetSocketAddress) ssc.getLocalAddress()).getPort(); SocketChannel sc = SocketChannel.open(); sc.connect(new InetSocketAddress(\"127.0.0.1\", port)); SocketChannel acc = ssc.accept(); sc.write(ByteBuffer.wrap(\"hi\".getBytes())); ByteBuffer b = ByteBuffer.allocate(8); int n = acc.read(b); System.out.println(n); b.flip(); byte[] out = new byte[n]; b.get(out); System.out.println(new String(out)); sc.close(); acc.close(); ssc.close(); } }",
+         "2\nhi"),
+        ("selector-accept-ready",
+         "import java.nio.channels.*; import java.nio.*; import java.net.*; class P { static void main() throws Exception { Selector sel = Selector.open(); ServerSocketChannel ssc = ServerSocketChannel.open(); ssc.bind(new InetSocketAddress(\"127.0.0.1\", 0)); int port = ((InetSocketAddress) ssc.getLocalAddress()).getPort(); ssc.configureBlocking(false); SelectionKey key = ssc.register(sel, SelectionKey.OP_ACCEPT); SocketChannel client = SocketChannel.open(); client.connect(new InetSocketAddress(\"127.0.0.1\", port)); int n = sel.select(1000); System.out.println(n > 0); for (SelectionKey k : sel.selectedKeys()) { System.out.println(k.isAcceptable()); ServerSocketChannel ch = (ServerSocketChannel) k.channel(); SocketChannel acc = ch.accept(); client.write(ByteBuffer.wrap(\"ok\".getBytes())); ByteBuffer b = ByteBuffer.allocate(4); int r = acc.read(b); b.flip(); byte[] out = new byte[r]; b.get(out); System.out.println(new String(out)); acc.close(); } client.close(); ssc.close(); sel.close(); } }",
+         "true\ntrue\nok"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "jamo {tag}: interpreter");
+        let dir = tmpdir("jamo_nioch");
+        let pf = format!("{dir}/P.java");
+        let real = ours.replacen("class P { static void main() {", "class P { public static void main(String[] a) throws Exception {", 1);
+        std::fs::write(&pf, &real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&pf).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").args(["-cp", &dir, "P"]).output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "jamo {tag}: our output != javac+java");
+    }
+}

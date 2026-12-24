@@ -33,6 +33,34 @@ mod imp {
         }
     }
 
+    /// `java.nio.channels.FileChannel` backing state: a real OS file handle + cursor.
+    pub struct FileChan { pub file: std::fs::File, pub pos: u64 }
+    pub fn file_open(path: &str, read: bool, write: bool, create: bool, truncate: bool, append: bool) -> Option<FileChan> {
+        let mut o = std::fs::OpenOptions::new();
+        o.read(read || !write).write(write).create(create);
+        if truncate { o.truncate(true); }
+        if append { o.append(true); }
+        let f = o.open(path).ok()?;
+        Some(FileChan { file: f, pos: 0 })
+    }
+    impl FileChan {
+        pub fn read(&mut self, max: usize) -> Vec<u8> {
+            use std::io::{Read, Seek, SeekFrom};
+            if self.file.seek(SeekFrom::Start(self.pos)).is_err() { return Vec::new(); }
+            let mut buf = alloc::vec![0u8; max];
+            match self.file.read(&mut buf) { Ok(n) => { self.pos += n as u64; buf.truncate(n); buf }, Err(_) => Vec::new() }
+        }
+        pub fn write(&mut self, data: &[u8]) -> usize {
+            use std::io::{Seek, SeekFrom, Write};
+            if self.file.seek(SeekFrom::Start(self.pos)).is_err() { return 0; }
+            match self.file.write(data) { Ok(n) => { self.pos += n as u64; n }, Err(_) => 0 }
+        }
+        pub fn size(&mut self) -> i64 { self.file.metadata().map(|m| m.len() as i64).unwrap_or(0) }
+        pub fn set_pos(&mut self, p: i64) -> i64 { self.pos = p.max(0) as u64; self.pos as i64 }
+        pub fn truncate(&mut self, n: i64) -> bool { self.file.set_len(n.max(0) as u64).is_ok() }
+        pub fn sync(&mut self) -> bool { self.file.sync_all().is_ok() }
+    }
+
     pub struct Listener(pub std::sync::Arc<TcpListener>);
     pub struct Stream {
         pub sock: Option<TcpStream>,
@@ -70,6 +98,16 @@ mod imp {
     }
 
     pub fn close(s: &mut Stream) { s.sock = None; }
+
+    /// Non-blocking readiness probe: true when at least one byte is available to read.
+    pub fn stream_readable(s: &Stream) -> bool {
+        let Some(sock) = s.sock.as_ref() else { return false };
+        let _ = sock.set_nonblocking(true);
+        let mut buf = [0u8; 1];
+        let ok = match sock.peek(&mut buf) { Ok(n) => n > 0, Err(_) => false };
+        let _ = sock.set_nonblocking(false);
+        ok
+    }
 
     /// Read whatever bytes are available within `timeout_ms` (blocking up to the timeout),
     /// returning the bytes read (empty on timeout or EOF).
@@ -204,6 +242,17 @@ mod imp {
 mod imp {
     use alloc::string::String;
     use alloc::vec::Vec;
+    pub struct FileChan;
+    pub fn file_open(_path: &str, _r: bool, _w: bool, _c: bool, _t: bool, _a: bool) -> Option<FileChan> { None }
+    impl FileChan {
+        pub fn read(&mut self, _max: usize) -> Vec<u8> { Vec::new() }
+        pub fn write(&mut self, _data: &[u8]) -> usize { 0 }
+        pub fn size(&mut self) -> i64 { 0 }
+        pub fn set_pos(&mut self, _p: i64) -> i64 { 0 }
+        pub fn truncate(&mut self, _n: i64) -> bool { false }
+        pub fn sync(&mut self) -> bool { false }
+    }
+
     #[derive(Clone, Debug)]
     pub struct UdpSocket;
     impl UdpSocket {
@@ -220,6 +269,7 @@ mod imp {
     pub fn accept(_l: &Listener) -> Option<Stream> { None }
     pub fn send_all(_s: &mut Stream, _d: &[u8]) -> bool { false }
     pub fn close(_s: &mut Stream) {}
+    pub fn stream_readable(_s: &Stream) -> bool { false }
     pub fn read_available(_s: &mut Stream, _timeout_ms: u64) -> Vec<u8> { Vec::new() }
     pub fn read_exact(_s: &mut Stream, _n: usize) -> Vec<u8> { Vec::new() }
     pub fn read_request(_s: &mut Stream) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> { None }

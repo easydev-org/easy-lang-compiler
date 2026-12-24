@@ -110,6 +110,9 @@
 
 - **jamo 语义提示迁移续**：`record_var_class` 的语义提示归一化补齐 `java/util/Map$Entry` → `MapEntry`（`Iterator<Map.Entry<K,V>>`/typed `for (Map.Entry<...>)` 的 `getKey`/`getValue` 分发）、`java/util/Queue` → `Queue`、`java/util/Stack`；hosted `java.util.Stack`/`Queue`/`PriorityQueue` 构造与方法（`push/pop/peek/isEmpty/size`），内部 list 备份的 `Queue`（`new LinkedList<>()`）`peek/poll/remove`，`Deque/ArrayDeque` 的 `peek/poll/remove` 别名；runtime 同步支持 `Stack`/`Deque` 的 `peek`/`poll`/`remove` 与 `Stack.push` 返回值。新增差分测试 `jamo_semantic_entry_stack_queue_deque_vs_javac`（8 例 vs javac+java）；回归 `jamo_iterator_collections`/`jamo_listiterator`/`jamo_semantic_driven`/`jamo_virtual_threads` 4 项全部通过。
 
+- **komo 有界 work-stealing 调度线程池**：`Dispatchers.Default`/`IO` 的 `KtDispatch` 不再每协程新建阻塞线程，而是把准备好的 worker 解释器任务提交到共享有界线程池（每 worker 本地 deque、最短队列放置、空闲 worker 从对端 deque 尾部窃取、按 `2*available_parallelism` 上限惰性增长、全员忙时临时线程溢出避免嵌套 `withContext(Default)` 死锁）；新增差分测试 `komo_bounded_dispatcher_worker_pool_vs_kotlinx`（16 并发 Default 原子计数、4 波×8 复用、8 个各睡 30ms 的 IO 协程并行 <200ms、withContext 值、64 协程吞吐 vs kotlinc+kotlinx）；回归 `komo_dispatcher_context`/`komo_coroutine_suspension`/`komo_custom_dispatcher`/`komo_coroutine_structured` 与既有并行测试均通过。
+- **damo `Finalizer` 确定性 GC 触发模型**：新增 `gc()` 内建（lower 到 `DartFinalizer` op 10）：一次确定性回收触发所有仍未 detach 的 `Finalizer`/`NativeFinalizer` 附件一次（按 attach 顺序、携带 token），并清空附件（后续 `gc()`/关闭阶段不重复触发），`detach` 的附件永不触发，回调可修改捕获状态；新增差分测试 `damo_finalizer_deterministic_gc_trigger_vs_dart`（5 例，同步标记对照 `dart run`，回调触发顺序按文档化确定性模型）；回归 `damo_core_finalizer_attachment_callback_semantics` 通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

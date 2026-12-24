@@ -7489,3 +7489,58 @@ fn jamo_listiterator_and_map_default_methods_vs_javac() {
         assert_eq!(jvm_out, exp_lines, "jamo {tag}: JVM target");
     }
 }
+
+
+/// cimo C++11 char-template literal operators (`template<char... Cs> operator""_x()` and
+/// `template<typename CharT, CharT... Cs> operator""_x()`), checked against `g++ -std=c++20`:
+/// the literal's characters become the non-type template parameter pack (`sizeof...(Cs)`,
+/// folds over `(unsigned long long)Cs`), for string literals and numeric suffixes, in runtime
+/// and `constexpr`/`static_assert` contexts, including the empty string literal.
+#[test]
+fn cimo_char_template_literal_operators_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let cases: &[(&str, &str, &str)] = &[
+        ("chart-string-size",
+         "template<typename CharT, CharT... Cs> constexpr unsigned long long operator\"\"_cnt() { return sizeof...(Cs); }\nint main() { print(\"hello\"_cnt); print(\"a\"_cnt); return 0; }",
+         "5\n1"),
+        ("charpack-number-size",
+         "template<char... Cs> constexpr unsigned long long operator\"\"_nd() { return sizeof...(Cs); }\nint main() { print(12345_nd); print(7_nd); return 0; }",
+         "5\n1"),
+        ("charpack-number-fold",
+         "template<char... Cs> constexpr unsigned long long operator\"\"_digitsum() { return (0 + ... + (unsigned long long)(Cs - '0')); }\nint main() { print(123_digitsum); print(9_digitsum); return 0; }",
+         "6\n9"),
+        ("chart-fold-sum",
+         "template<typename CharT, CharT... Cs> constexpr unsigned long long operator\"\"_sum() { return (0 + ... + (unsigned long long)Cs); }\nint main() { print(\"abc\"_sum); return 0; }",
+         "294"),
+        ("charpack-number-fold-static-assert",
+         "template<char... Cs> constexpr unsigned long long operator\"\"_digitsum() { return (0 + ... + (unsigned long long)(Cs - '0')); }\nstatic_assert(123_digitsum == 6, \"bad\");\nint main() { print(123_digitsum); return 0; }",
+         "6"),
+        ("chart-static-assert",
+         "template<typename CharT, CharT... Cs> constexpr unsigned long long operator\"\"_sum() { return (0 + ... + (unsigned long long)Cs); }\nstatic_assert(\"abc\"_sum == 294, \"bad\");\nint main() { print(\"abc\"_sum); return 0; }",
+         "294"),
+        ("chart-empty",
+         "template<typename CharT, CharT... Cs> constexpr unsigned long long operator\"\"_ec() { return sizeof...(Cs); }\nint main() { print(\"\"_ec); return 0; }",
+         "0"),
+        ("char-pointer-udl-still-works",
+         "constexpr unsigned long long operator\"\"_len(const char* s, size_t n) { return n * 2; }\nint main() { print(\"hello\"_len); return 0; }",
+         "10"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("cppcharudl");
+            let cf = format!("{dir}/a.cpp");
+            let binf = format!("{dir}/a.out");
+            let real = format!("#include <cstdio>\n#include <cstddef>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", ours);
+            std::fs::write(&cf, &real).unwrap();
+            let c = std::process::Command::new("g++").arg("-std=c++20").arg(&cf).arg("-o").arg(&binf).output().unwrap();
+            if !c.status.success() { panic!("g++ failed for {tag}: {}", String::from_utf8_lossy(&c.stderr)); }
+            let o = std::process::Command::new(&binf).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+}

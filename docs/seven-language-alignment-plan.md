@@ -92,6 +92,15 @@
 - 后端：`easy-lang-backend-core`、`easy-lang-backend-cranelift`、`easy-lang-backend-wasm`、`easy-lang-backend-jvm`(+jvm-ir)、`easy-lang-backend-js`、`easy-lang-backend-clr`(+clr-ir)、`easy-lang-backend-beam`(+beam-ir)、`easy-lang-backend-llvm`（新增：MIR→文本 LLVM IR `.ll`，由 clang/llc 汇编成目标文件；`llvm_arith_and_loop`/`llvm_prints_string_literal` 对照 clang 通过）、`easy-lang-backends`（聚合 `default_set`/`compile_to`）。
 - `easy-lang-compiler` 保留 IR/MIR/ABI/runtime/CLI/EarthVm/插件平台/tests/specs/docs，依赖改为 sibling repo 路径；旧 `easy-lang-frontend-demos` 仍保留其余 22 个非 7 目标语言，后续可按需迁移。
 
+## 2.z 本轮进展
+
+- **Dart SDK 3.14.5 已安装到 `/tmp/dart-sdk`**：damo 全部 30 个差分测试（含真实 `dart run` 对照）通过；`damo_core_finalizer_attachment_callback_semantics` 现在在 SDK 可用时也跑 `dart run` 对照同步输出前缀（Dart 不保证 core `Finalizer` 回调时机，仅当 Dart 真的触发回调才要求完全一致）。
+- **komo 真 OS 线程协程调度**：`Dispatchers.Default`/`IO` 的 `launch`/`async`/`withContext` 在真实 worker OS 线程上运行；新增末尾追加的 `B::KtDispatch`/`KtSleep`/`KtActiveWorkers`；worker 模式调度器 `__kt_wsched`（`delay` 真实 sleep、`await` 阻塞轮询）、box settle/队列 push 用 reentrant monitor 保护、worker box 在非挂起点 `join()` 阻塞等待（`__kt_wait_box`）；新增差分测试 `komo_parallel_coroutine_dispatchers_vs_kotlinx`（线程名/withContext/共享原子计数/CoroutineName/并行计时 vs kotlinc+kotlinx），全部 20 个 komo 差分测试通过。
+- **jamo 语义驱动降级**：`semantic::emit_type_hints`（`semantic::Analysis`）对 jamo 参数/局部/循环/lambda 变量的类型提示现在覆盖 emitter 启发式 `var_types`（`current_fn` 跟踪当前函数；`Iterator`/`ListIterator`/`Set`/`Deque` 规范化；保留 `HashSet`/`ArrayDeque` 等具体构造类以维持宿主分发）。`jamo_iterator_collections_vs_javac`、`jamo_listiterator_and_map_default_methods_vs_javac`、`jamo_semantic_driven_lowering_streams_lambdas_vs_javac` 等通过。
+- **chamo 覆盖扩展**：新增 LINQ `Aggregate(seed, (acc, x) => ...)`、`OrderBy(lambda)`（int/string key）、C# 小写 `string.Join(sep, list)`、`Where.Count/Sum`、字典 foreach、插值字符串；差分测试 `chamo_linq_aggregate_orderby_and_string_join_vs_mcs`（8 例 vs mcs+mono）。
+- **easy-lang-backend-llvm 扩展**：补充 MIR→LLVM IR 的 `StrConcat`/`IntToStr`/`StrToInt`/`Abs`/`StringLen`、`printf`/`snprintf`/`strtol`/`strcpy`/`strcat`/`malloc` 声明、换行格式化；新增 `llvm_string_ops` 测试（3 个 llvm 后端单测全部通过）。
+- **仓库重命名**：`demos-core` → `easy-lang-frontend-core`（crate `easy-lang-frontend-core`，lib `easy_frontend_core`，目录 `frontend-core/`），7 个前端 repo 依赖同步更新并推送。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

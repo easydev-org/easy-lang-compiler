@@ -5,26 +5,26 @@
 //!     `Class__main` member with a bogus `this` — the earlier bug that made every managed backend
 //!     treat the wrong function as entry and fail verification.
 //!   * the emitted IR is correct arithmetic (int = 32-bit, matching Java/C#), verified by execution.
-use demos_core::{brace, MemoryModel};
-use demos_core::brace::Syntax;
+use easy_frontend_core::{brace, MemoryModel};
+use easy_frontend_core::brace::Syntax;
 use easy_lang_backend_core::Output;
 
 const JAMO: Syntax = Syntax {
     decl_keywords: &["int","long","double","float","boolean","String","var","final"],
     func_keyword: "", class_keyword: "class", semicolon_optional: true,
-    print_builtin: "System.out.println", types: demos_core::TypeStrategy::StaticGeneric,
-    generics: demos_core::GenericsStrategy::Erasure, memory: MemoryModel::Tracing, implicit_return: false, host_jvm: true, host_clr: false, host_js: false, kotlin: false, dart: false,
+    print_builtin: "System.out.println", types: easy_frontend_core::TypeStrategy::StaticGeneric,
+    generics: easy_frontend_core::GenericsStrategy::Erasure, memory: MemoryModel::Tracing, implicit_return: false, host_jvm: true, host_clr: false, host_js: false, kotlin: false, dart: false,
 };
 const CHAMO: Syntax = Syntax {
     decl_keywords: &["var","int","long","double","float","bool","string","let","const"],
     func_keyword: "", class_keyword: "class", semicolon_optional: false,
-    print_builtin: "System.Console.WriteLine", types: demos_core::TypeStrategy::StaticGeneric,
-    generics: demos_core::GenericsStrategy::Mono, memory: MemoryModel::Tracing, implicit_return: false, host_jvm: false, host_clr: true, host_js: false, kotlin: false, dart: false,
+    print_builtin: "System.Console.WriteLine", types: easy_frontend_core::TypeStrategy::StaticGeneric,
+    generics: easy_frontend_core::GenericsStrategy::Mono, memory: MemoryModel::Tracing, implicit_return: false, host_jvm: false, host_clr: true, host_js: false, kotlin: false, dart: false,
 };
 
 fn lower(src: &str, syn: &Syntax) -> easy_lang_ir::Program {
     let ast = brace::parse(src, syn).expect("parse");
-    let p = demos_core::emit_program(&ast).expect("emit");
+    let p = easy_frontend_core::emit_program(&ast).expect("emit");
     // The entry must be `main` at funcs[0] after static-main handling + ProgramBuilder reorder.
     assert_eq!(p.funcs[0].name, "main", "static main must become the entry at funcs[0]");
     p

@@ -5243,7 +5243,8 @@ impl Interp {
                     | easy_lang_ir::B::IoFfiCallGeneric | easy_lang_ir::B::IoFfiClosure | easy_lang_ir::B::IoFfiClosureClose | easy_lang_ir::B::DartFinalizer
                     | easy_lang_ir::B::KtThreadSpawn | easy_lang_ir::B::KtThreadJoin | easy_lang_ir::B::KtThreadIsAlive | easy_lang_ir::B::KtThreadStart
                     | easy_lang_ir::B::KtMonitorEnter | easy_lang_ir::B::KtMonitorExit | easy_lang_ir::B::KtThreadName
-                    | easy_lang_ir::B::KtAtomicOp | easy_lang_ir::B::KtMonitorWait | easy_lang_ir::B::KtMonitorNotify) {
+                    | easy_lang_ir::B::KtAtomicOp | easy_lang_ir::B::KtMonitorWait | easy_lang_ir::B::KtMonitorNotify
+                    | easy_lang_ir::B::KtDispatch | easy_lang_ir::B::KtSleep | easy_lang_ir::B::KtActiveWorkers) {
                     let mut vals = Vec::with_capacity(args.len());
                     for a in args { vals.push(self.get(regs, *a)?.clone()); }
                     let out = self.exec_http_builtin(prog, b, &vals)?;
@@ -6447,6 +6448,34 @@ impl Interp {
                 let pr = self.worker_prog.clone().unwrap();
                 let idx = crate::kt_threads::spawn(self, pr, fi, caps, name, start);
                 Ok(SVal::Int(idx as i64 + 1))
+            }
+            KtDispatch => {
+                // `(closure) -> handle`: run the closure on a fresh worker OS thread sharing the
+                // identity heaps (Kotlin Dispatchers.Default/IO coroutine dispatch).
+                let clo = vals.first().cloned().unwrap_or(SVal::Unit);
+                let (fi, caps) = match clo {
+                    SVal::Clo(fi, caps) => (fi, caps),
+                    SVal::Thunk(fi, caps) => (fi, caps),
+                    _ => return Ok(SVal::Int(0)),
+                };
+                if self.worker_prog.is_none() { self.worker_prog = Some(alloc::sync::Arc::new(prog.clone())); }
+                let pr = self.worker_prog.clone().unwrap();
+                let idx = crate::kt_threads::spawn(self, pr, fi, caps, String::new(), true);
+                Ok(SVal::Int(idx as i64 + 1))
+            }
+            KtSleep => {
+                let ms = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                crate::arena::sleep_ms(ms);
+                Ok(SVal::Int(0))
+            }
+            KtActiveWorkers => {
+                let mut n = 0i64;
+                self.kt_threads.read(|v| {
+                    for s in v.iter().flatten() {
+                        if s.started && s.alive.load(core::sync::atomic::Ordering::SeqCst) { n += 1; }
+                    }
+                });
+                Ok(SVal::Int(n))
             }
             KtThreadJoin => {
                 let h = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);

@@ -3,20 +3,20 @@
 //! re-extract a tuple of all N registers — a fib was ~9x slower than the JVM path. This test locks
 //! in the liveness shrink: for a small multi-block function the number of `element/2` extractions in
 //! the generated abstract forms stays far below the register count, and the program still runs.
-use demos_core::{brace, MemoryModel};
-use demos_core::brace::Syntax;
+use easy_frontend_core::{brace, MemoryModel};
+use easy_frontend_core::brace::Syntax;
 use easy_lang_backend_core::Output;
 
 const JAMO: Syntax = Syntax {
     decl_keywords: &["int","long","double","float","boolean","String","var","final"],
     func_keyword: "", class_keyword: "class", semicolon_optional: true,
-    print_builtin: "System.out.println", types: demos_core::TypeStrategy::StaticGeneric,
-    generics: demos_core::GenericsStrategy::Erasure, memory: MemoryModel::Tracing, implicit_return: false,
+    print_builtin: "System.out.println", types: easy_frontend_core::TypeStrategy::StaticGeneric,
+    generics: easy_frontend_core::GenericsStrategy::Erasure, memory: MemoryModel::Tracing, implicit_return: false,
 };
 
 fn lower(src: &str) -> easy_lang_ir::Program {
     let ast = brace::parse(src, &JAMO).expect("parse");
-    demos_core::emit_program(&ast).expect("emit")
+    easy_frontend_core::emit_program(&ast).expect("emit")
 }
 
 #[test]

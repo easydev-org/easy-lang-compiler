@@ -34,7 +34,7 @@ easy-lang-backend-core = { path = "../easy-lang-backend-core" }
 wasmi = { version = "2.0.6", default-features = false, features = ["validate", "libm", "auto-dispatch"] }
 
 [dev-dependencies]
-demos-core = { path = "../easy-lang-frontend-core/demos-core" }
+easy-lang-frontend-core = { path = "../easy-lang-frontend-core/frontend-core" }
 easy-backend-cranelift = { path = "../easy-lang-backend-cranelift" }
 easy-backend-wasm = { path = "../easy-lang-backend-wasm" }
 easy-lang-jvm-ir = { path = "../easy-lang-backend-jvm/easy-lang-jvm-ir" }

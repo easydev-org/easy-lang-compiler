@@ -2794,6 +2794,16 @@ pub enum B {
     KtMonitorWait,
     /// `(lock, notify_all) -> 0` — `Object.notify()` (all == 0) / `notifyAll()` (all != 0).
     KtMonitorNotify,
+    /// `(closure) -> handle` — run `closure` on a fresh host OS-thread worker (pool-style
+    /// dispatch for Kotlin `Dispatchers.Default`/`IO` coroutines), sharing the identity heaps
+    /// and output queue. The returned handle is joined with `KtThreadJoin` / queried with
+    /// `KtThreadIsAlive` (same slot table).
+    KtDispatch,
+    /// `(ms) -> 0` — sleep the current host OS thread for `ms` milliseconds (real-time delay for
+    /// coroutines running on a worker-thread dispatcher).
+    KtSleep,
+    /// `() -> i64` — number of live worker OS threads (coroutine dispatcher workers).
+    KtActiveWorkers,
 }
 
 pub const CORE_STDLIB: &str = r#"

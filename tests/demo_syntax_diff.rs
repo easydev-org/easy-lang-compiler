@@ -7544,3 +7544,60 @@ fn cimo_char_template_literal_operators_vs_gpp() {
         }
     }
 }
+
+
+/// cimo operator function templates with class-template operands (`template<typename T> Box<T>
+/// operator+(Box<T>, Box<T>)`), member operator templates on generic classes (`Box<T>
+/// operator+`), and the C++ rule that built-in operand types (`int + int`, `string + string`)
+/// keep the built-in operator instead of instantiating the template — verified against `g++ -std=c++20`.
+#[test]
+fn cimo_operator_templates_class_operands_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let cases: &[(&str, &str, &str)] = &[
+        ("op-template-box-int",
+         "template<typename T> struct Box { T v; };\ntemplate<typename T> Box<T> operator+(Box<T> a, Box<T> b) { Box<T> r; r.v = a.v + b.v; return r; }\nint main() { Box<int> a; a.v = 2; Box<int> b; b.v = 3; Box<int> c = a + b; print(c.v); return 0; }",
+         "5"),
+        ("op-template-box-mul",
+         "template<typename T> struct Box { T v; };\ntemplate<typename T> Box<T> operator*(Box<T> a, Box<T> b) { Box<T> r; r.v = a.v * b.v; return r; }\nint main() { Box<int> a; a.v = 3; Box<int> b; b.v = 4; Box<int> c = a * b; print(c.v); return 0; }",
+         "12"),
+        ("op-template-box-chain",
+         "template<typename T> struct Box { T v; };\ntemplate<typename T> Box<T> operator+(Box<T> a, Box<T> b) { Box<T> r; r.v = a.v + b.v; return r; }\nint main() { Box<int> a; a.v = 1; Box<int> b; b.v = 2; Box<int> c; c.v = 3; Box<int> d = (a + b) + c; print(d.v); return 0; }",
+         "6"),
+        ("op-member-template-class",
+         "template<typename T> struct Box { T v; Box<T> operator+(Box<T> o) { Box<T> r; r.v = v + o.v; return r; } };\nint main() { Box<int> a; a.v = 2; Box<int> b; b.v = 3; Box<int> c = a + b; print(c.v); return 0; }",
+         "5"),
+        ("op-template-builtin-int-kept",
+         "template<typename T> T operator+(T a, T b) { return a * b + 1; }\nint main() { print(3 + 4); return 0; }",
+         "7"),
+        ("op-template-builtin-int-var",
+         "template<typename T> T operator*(T a, T b) { return a + b; }\nint main() { int x = 5; int y = 6; print(x * y); return 0; }",
+         "30"),
+        ("op-template-builtin-bold-int-kept",
+         "template<typename T> T operator-(T a, T b) { return a * b; }\nint main() { print(10 - 3); return 0; }",
+         "7"),
+        ("op-template-struct-still-works",
+         "struct V { int x; };\ntemplate<typename T> T operator+(T a, T b) { T r; r.x = a.x + b.x; return r; }\nint main() { V a; a.x = 2; V b; b.x = 3; V c = a + b; print(c.x); return 0; }",
+         "5"),
+        ("op-template-struct-chain",
+         "struct V { int x; };\ntemplate<typename T> T operator+(T a, T b) { T r; r.x = a.x + b.x; return r; }\ntemplate<typename T> T operator*(T a, int k) { T r; r.x = a.x * k; return r; }\nint main() { V a; a.x = 2; V b; b.x = 3; V c = (a + b) * 4; print(c.x); return 0; }",
+         "20"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("cppoptmpl");
+            let cf = format!("{dir}/a.cpp");
+            let binf = format!("{dir}/a.out");
+            let real = format!("#include <cstdio>\n#include <cstddef>\n#include <string>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", ours);
+            std::fs::write(&cf, &real).unwrap();
+            let c = std::process::Command::new("g++").arg("-std=c++20").arg(&cf).arg("-o").arg(&binf).output().unwrap();
+            if !c.status.success() { panic!("g++ failed for {tag}: {}", String::from_utf8_lossy(&c.stderr)); }
+            let o = std::process::Command::new(&binf).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+}

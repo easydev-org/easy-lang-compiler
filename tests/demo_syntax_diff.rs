@@ -9062,3 +9062,57 @@ fn jamo_chained_jdbc_and_net_connection_apis_vs_javac() {
         }
     }
 }
+
+
+/// cimo constant-expression default arguments vs real `g++` / `clang++`: arithmetic
+/// (`2 * 3 + 1`), shifts (`1 << 2`), integer division/subtraction (`10 / 2 - 1`), unary minus,
+/// bitwise operators and boolean/ternary defaults are constant-folded by the frontend into IR
+/// `Func::defaults` and filled at call sites; float defaults fold to their IEEE-754 bit pattern
+/// for the MIR/LLVM call-site padding. Each case is compared line-by-line with `g++ -std=c++20`
+/// and `clang++ -std=c++20`.
+#[test]
+fn cimo_const_expression_default_arguments_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let clang = have("clang++");
+    let cases: &[(&str, &str, &str)] = &[
+        ("default-arithmetic",
+         "int add(int a, int b = 2 * 3 + 1) { return a + b; }\nint main() { print(add(2)); print(add(2, 1)); return 0; }",
+         "9\n3"),
+        ("default-shift",
+         "int f(int a, int b = 1 << 2) { return a * b; }\nint main() { print(f(3)); return 0; }",
+         "12"),
+        ("default-div-sub",
+         "int g(int a, int b = 10 / 2 - 1) { return a + b; }\nint main() { print(g(5)); return 0; }",
+         "9"),
+        ("default-unary-neg",
+         "int f(int a, int b = -(3 + 1)) { return a + b; }\nint main() { print(f(10)); return 0; }",
+         "6"),
+        ("default-ternary-const",
+         "int h(int a, int b = (1 ? 4 : 9)) { return a + b; }\nint main() { print(h(5)); return 0; }",
+         "9"),
+        ("default-double-expression",
+         "double k(double x, double f = 1.5 * 2.0) { return x * f; }\nint main() { print(k(2.0)); return 0; }",
+         "6.0"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp || clang {
+            let dir = tmpdir("cppdefexpr");
+            let real = format!("#include <cstdio>\n#include <type_traits>\ntemplate<typename T> static void print(T x) {{ if constexpr (std::is_floating_point_v<T>) {{ if (x == (long long)x) printf(\"%lld.0\\n\", (long long)x); else printf(\"%.15g\\n\", x); }} else printf(\"%lld\\n\", (long long)x); }}\n{}\n", ours);
+            let cf = format!("{dir}/a.cpp");
+            std::fs::write(&cf, &real).unwrap();
+            for (tool, flag) in [("g++", gpp), ("clang++", clang)] {
+                if !flag { continue; }
+                let exe = format!("{dir}/a_{}", tool.trim_end_matches("++"));
+                let c = std::process::Command::new(tool).args(["-std=c++20", &cf, "-o", &exe]).output().unwrap();
+                assert!(c.status.success(), "cimo {tag}: {tool} failed: {}", String::from_utf8_lossy(&c.stderr));
+                let o = std::process::Command::new(&exe).output().unwrap();
+                let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+                assert_eq!(mine, theirs, "cimo {tag}: our output != {tool}");
+            }
+        }
+    }
+}

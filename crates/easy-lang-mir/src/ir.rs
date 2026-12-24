@@ -789,6 +789,11 @@ pub struct MProgram {
     /// alignment / alias / readonly hints for `Load`/`Store` so optimizers can reason about them.
     #[serde(default)]
     pub mem_info: alloc::collections::BTreeMap<(u16, u32, u32), MemInfo>,
+    /// Default argument values for functions with trailing defaults: function index -> parameter
+    /// index -> literal default value. A backend that expands default arguments at call sites
+    /// (the textual LLVM backend) pads missing trailing arguments from this table.
+    #[serde(default)]
+    pub default_args: alloc::collections::BTreeMap<u16, alloc::collections::BTreeMap<u32, i64>>,
 }
 
 /// Memory-operation metadata for one `Load`/`Store` (or `Call` touching memory).

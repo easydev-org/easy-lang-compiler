@@ -170,6 +170,7 @@ fn lower_program_inner(p: &hir::Program, link: bool) -> Result<MProgram, String>
         memory: p.memory,
         reg_notes: alloc::collections::BTreeMap::new(),
         mem_info,
+        default_args: alloc::collections::BTreeMap::new(),
     };
     let _ = &mut prog;
     if link {

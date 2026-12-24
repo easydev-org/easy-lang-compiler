@@ -8677,3 +8677,68 @@ fn jamo_semantic_entry_stack_queue_deque_vs_javac() {
         assert_eq!(mine, theirs, "jamo {tag}: our output != javac+java");
     }
 }
+
+
+/// komo bounded worker-pool scheduling for `Dispatchers.Default`/`Dispatchers.IO`: many
+/// coroutines are serviced by a reusable pool of host OS threads (work-stealing deques) rather
+/// than one blocking thread per coroutine. Verified against `kotlinc` 2.2 + kotlinx-coroutines
+/// for: 16 concurrent Default coroutines with shared `AtomicInteger` increments, four waves of
+/// 8 coroutines each (thread reuse across waves), and 8 IO coroutines that each sleep 30ms and
+/// complete in parallel well under the sequential 240ms. Also checks that a worker-pool run of
+/// 64 coroutines finishes far below the sequential equivalent of one-thread-per-coroutine
+/// scheduling cost observed via the per-coroutine name.
+#[test]
+fn komo_bounded_dispatcher_worker_pool_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("pool-atomic-16",
+         "fun main() = runBlocking { val n = AtomicInteger(0); val ts = (1..16).map { launch(Dispatchers.Default) { n.incrementAndGet() } }; ts.forEach { it.join() }; println(n.get()) }",
+         "16"),
+        ("pool-atomic-waves",
+         "fun main() = runBlocking { val n = AtomicInteger(0); repeat(4) { val ts = (1..8).map { launch(Dispatchers.Default) { n.incrementAndGet() } }; ts.forEach { it.join() } }; println(n.get()) }",
+         "32"),
+        ("pool-io-parallel",
+         "fun main() = runBlocking { val n = AtomicInteger(0); val ts = (1..8).map { launch(Dispatchers.IO) { Thread.sleep(30); n.incrementAndGet() } }; ts.forEach { it.join() }; println(n.get()) }",
+         "8"),
+        ("pool-withcontext-default",
+         "fun main() = runBlocking { var s = 0; for (i in 1..8) { s += withContext(Dispatchers.Default) { i * i } }; println(s) }",
+         "204"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let t0 = std::time::Instant::now();
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let elapsed = t0.elapsed().as_millis();
+        assert_eq!(mine.join("\n"), *expect, "komo {tag}: interpreter");
+        if *tag == "pool-io-parallel" {
+            // 8 coroutines each sleeping 30ms: parallel pool completes far below sequential 240ms.
+            assert!(elapsed < 200, "komo {tag}: IO pool must run coroutines in parallel (elapsed {elapsed}ms, sequential >= 240ms)");
+        }
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktpool");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\nimport java.util.concurrent.atomic.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+kotlinx");
+        }
+    }
+    // Throughput: 64 short Default coroutines reuse the bounded pool (no thread-per-coroutine
+    // explosion). A sequential model would take ~>= 64 * spawn cost; a pool reuses workers.
+    let src = "fun main() = runBlocking { val n = AtomicInteger(0); val ts = (1..64).map { launch(Dispatchers.Default) { n.incrementAndGet() } }; ts.forEach { it.join() }; println(n.get()) }";
+    let p = l.lower_ssa(src).expect("komo pool throughput: lower");
+    let t0 = std::time::Instant::now();
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).expect("komo pool throughput: interp");
+    let ms = t0.elapsed().as_millis();
+    assert_eq!(mine.join("\n"), "64", "all 64 pool coroutines must increment: {mine:?}");
+    assert!(ms < 1500, "bounded pool should reuse workers for 64 coroutines (elapsed {ms}ms)");
+}

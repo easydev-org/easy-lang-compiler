@@ -6453,8 +6453,9 @@ impl Interp {
                 Ok(SVal::Int(idx as i64 + 1))
             }
             KtDispatch => {
-                // `(closure) -> handle`: run the closure on a fresh worker OS thread sharing the
-                // identity heaps (Kotlin Dispatchers.Default/IO coroutine dispatch).
+                // `(closure) -> handle`: run the closure on the bounded worker thread pool
+                // sharing the identity heaps (Kotlin Dispatchers.Default/IO coroutine dispatch),
+                // reusing host threads instead of spawning one per coroutine.
                 let clo = vals.first().cloned().unwrap_or(SVal::Unit);
                 let (fi, caps) = match clo {
                     SVal::Clo(fi, caps) => (fi, caps),
@@ -6463,7 +6464,7 @@ impl Interp {
                 };
                 if self.worker_prog.is_none() { self.worker_prog = Some(alloc::sync::Arc::new(prog.clone())); }
                 let pr = self.worker_prog.clone().unwrap();
-                let idx = crate::kt_threads::spawn(self, pr, fi, caps, String::new(), true);
+                let idx = crate::kt_threads::spawn_dispatch(self, pr, fi, caps);
                 Ok(SVal::Int(idx as i64 + 1))
             }
             KtSleep => {

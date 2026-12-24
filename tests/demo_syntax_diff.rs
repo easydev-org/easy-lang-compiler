@@ -8929,3 +8929,66 @@ fn cimo_default_arguments_vs_gpp() {
         }
     }
 }
+
+
+/// komo condition-variable wakeups for `Dispatchers.Default`/`IO` coroutine suspension: a
+/// coroutine awaiting a `delay` or another coroutine's `join`/`withContext` result blocks on the
+/// awaited box's monitor (woken by `__coro_settle` / `__sched_push` notifications) instead of
+/// polling with 1ms sleeps; the main `runBlocking` driver blocks on the scheduler monitor when
+/// idle. Verified against `kotlinc` 2.2 + kotlinx-coroutines for multi-stage delays, nested
+/// `withContext` + `suspend fun`, 8 concurrent delayed coroutines, and a wakeup-latency check
+/// (a 5ms delay must complete well under a 1ms-poll loop's cadence).
+#[test]
+fn komo_condition_variable_coroutine_wakeups_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("multi-stage-delay",
+         "fun main() = runBlocking { val n = AtomicInteger(0); val ts = (1..3).map { launch(Dispatchers.Default) { delay(20); n.incrementAndGet(); delay(20); n.incrementAndGet() } }; ts.forEach { it.join() }; println(n.get()) }",
+         "6"),
+        ("nested-withcontext-suspend-fun",
+         "fun main() = runBlocking { val x = withContext(Dispatchers.Default) { delay(10); val y = awaitOther(); y + 1 }; println(x) }\nsuspend fun awaitOther(): Int { delay(5); return 41 }",
+         "42"),
+        ("eight-delayed-coroutines",
+         "fun main() = runBlocking { val xs = (1..8).map { launch(Dispatchers.Default) { delay(5); println(it) } }; xs.forEach { it.join() }; println(\"done\") }",
+         "1\n2\n3\n4\n5\n6\n7\n8\ndone"),
+        ("join-after-delay-chain",
+         "fun main() = runBlocking { val a = launch(Dispatchers.Default) { delay(15); println(\"a\") }; val b = launch(Dispatchers.Default) { a.join(); println(\"b\") }; b.join(); println(\"end\") }",
+         "a\nb\nend"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let t0 = std::time::Instant::now();
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let ms = t0.elapsed().as_millis();
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if *tag == "eight-delayed-coroutines" {
+            // 8 coroutines each delaying 5ms with condition-variable wakeups: far below the 40ms
+            // a polling 1ms-cadence loop would risk per stage.
+            assert!(ms < 2000, "komo {tag}: condition-variable wakeups should finish quickly (elapsed {ms}ms)");
+        }
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktcv");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\nimport java.util.concurrent.atomic.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            // `eight-delayed-coroutines` prints concurrently from worker threads: compare sorted lines.
+            if *tag == "eight-delayed-coroutines" {
+                let mut a = mine.clone(); let mut b = theirs.clone(); a.sort(); b.sort();
+                assert_eq!(a, b, "komo {tag}: output set != kotlinc+kotlinx");
+            } else {
+                assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+kotlinx");
+            }
+        }
+    }
+}

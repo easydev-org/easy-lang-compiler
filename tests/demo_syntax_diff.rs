@@ -9330,3 +9330,91 @@ fn jamo_nio_channels_file_socket_selector_vs_javac() {
         assert_eq!(mine, theirs, "jamo {tag}: our output != javac+java");
     }
 }
+
+
+/// Locate a local PostgreSQL JDBC driver jar (downloaded into `~/.cache/easy-jdbc/`).
+fn find_pg_jdbc_jar() -> Option<String> {
+    if let Ok(p) = std::env::var("EASY_PG_JDBC_JAR") { if std::path::Path::new(&p).exists() { return Some(p); } }
+    for d in ["/root/.cache/easy-jdbc", "/tmp"] {
+        if let Ok(rd) = std::fs::read_dir(d) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if name.starts_with("postgresql") && name.ends_with(".jar") && !name.contains("sources") {
+                    return Some(e.path().to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// jamo JDBC against a **non-SQLite** backend (PostgreSQL via `libpq`): `DriverManager.getConnection(
+/// "jdbc:postgresql://127.0.0.1:5432/testdb?user=test&password=test")` — DDL/DML, `PreparedStatement`
+/// with `?` placeholders (translated to `$1..`), `ResultSet` reads by index and column label,
+/// `DatabaseMetaData.getDatabaseProductName`/`getURL`. The reference runs `javac` + `java` with
+/// the real PostgreSQL JDBC driver against the same server; both outputs must agree line-by-line.
+/// Skips when the server is not reachable or the driver jar is absent.
+#[test]
+fn jamo_jdbc_postgresql_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo postgres diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let jar = find_pg_jdbc_jar();
+    // Check server reachability (`pg_isready`); skip cleanly when PostgreSQL is not running.
+    if have("pg_isready") {
+        let ok = std::process::Command::new("pg_isready").args(["-h", "127.0.0.1", "-p", "5432"]).output().map(|o| o.status.success()).unwrap_or(false);
+        if !ok { eprintln!("skip jamo postgres diff: server not running"); return; }
+    }
+    let url = "jdbc:postgresql://127.0.0.1:5432/testdb?user=test&password=test";
+    let cases: &[(&str, String, String, &str)] = &[
+        ("pg-ddl-dml-select",
+         format!("import java.sql.*; class P {{ static void main() throws Exception {{ Connection c = DriverManager.getConnection(\"{url}\"); Statement st = c.createStatement(); st.executeUpdate(\"drop table if exists jamo_pg_t\"); st.executeUpdate(\"create table jamo_pg_t(a int, b text)\"); PreparedStatement ps = c.prepareStatement(\"insert into jamo_pg_t values (?, ?)\"); ps.setInt(1, 7); ps.setString(2, \"hi\"); System.out.println(ps.executeUpdate()); ps.setInt(1, 3); ps.setString(2, \"yo\"); ps.executeUpdate(); ResultSet rs = st.executeQuery(\"select a, b from jamo_pg_t order by a\"); while (rs.next()) {{ System.out.println(rs.getInt(1)); System.out.println(rs.getString(\"b\")); }} c.close(); }} }}"),
+         format!("import java.sql.*; class P {{ public static void main(String[] a) throws Exception {{ Connection c = DriverManager.getConnection(\"{url}\"); Statement st = c.createStatement(); st.executeUpdate(\"drop table if exists jamo_pg_t\"); st.executeUpdate(\"create table jamo_pg_t(a int, b text)\"); PreparedStatement ps = c.prepareStatement(\"insert into jamo_pg_t values (?, ?)\"); ps.setInt(1, 7); ps.setString(2, \"hi\"); System.out.println(ps.executeUpdate()); ps.setInt(1, 3); ps.setString(2, \"yo\"); ps.executeUpdate(); ResultSet rs = st.executeQuery(\"select a, b from jamo_pg_t order by a\"); while (rs.next()) {{ System.out.println(rs.getInt(1)); System.out.println(rs.getString(\"b\")); }} c.close(); }} }}"),
+         "1\n3\nyo\n7\nhi"),
+        ("pg-database-metadata",
+         format!("import java.sql.*; class P {{ static void main() throws Exception {{ Connection c = DriverManager.getConnection(\"{url}\"); DatabaseMetaData md = c.getMetaData(); System.out.println(md.getDatabaseProductName()); System.out.println(md.getURL()); c.close(); }} }}"),
+         format!("import java.sql.*; class P {{ public static void main(String[] a) throws Exception {{ Connection c = DriverManager.getConnection(\"{url}\"); DatabaseMetaData md = c.getMetaData(); System.out.println(md.getDatabaseProductName()); System.out.println(md.getURL()); c.close(); }} }}"),
+         "PostgreSQL\njdbc:postgresql://127.0.0.1:5432/testdb?user=test&password=test"),
+    ];
+    for (tag, ours, real, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "jamo {tag}: interpreter");
+        if let Some(jar) = &jar {
+            let dir = tmpdir("jamo_pg");
+            let pf = format!("{dir}/P.java");
+            std::fs::write(&pf, real).unwrap();
+            let c = std::process::Command::new("javac").args(["-cp", jar, "-d", &dir, &pf]).output().unwrap();
+            assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-cp", &format!("{dir}:{jar}"), "P"]).output().unwrap();
+            assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "jamo {tag}: our output != javac+java (postgresql)");
+        }
+    }
+}
+
+/// jamo `FileChannel.transferTo` / `transferFrom` vs real `javac` + `java`: copy a byte range
+/// between two files with `transferTo(position, count, target)`, then read back with
+/// `transferFrom(source, position, count)`, and verify sizes/contents. Compared line-by-line
+/// with `javac` + `java`.
+#[test]
+fn jamo_filechannel_transfer_to_from_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo filechannel transfer diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let ours = "import java.nio.channels.*; import java.nio.*; import java.nio.file.*; class P { static void main() throws Exception { Path p1 = Paths.get(\"/tmp/jamo_tr1.txt\"); Path p2 = Paths.get(\"/tmp/jamo_tr2.txt\"); Path p3 = Paths.get(\"/tmp/jamo_tr3.txt\"); FileChannel src = FileChannel.open(p1, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING); src.write(ByteBuffer.wrap(\"hello world\".getBytes())); src.close(); FileChannel in = FileChannel.open(p1); FileChannel out = FileChannel.open(p2, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING); long n = in.transferTo(6, 5, out); System.out.println(n); out.close(); in.close(); FileChannel s2 = FileChannel.open(p1); FileChannel d2 = FileChannel.open(p3, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING); long m = d2.transferFrom(s2, 0, 5); System.out.println(m); d2.close(); s2.close(); FileChannel rd = FileChannel.open(p2); System.out.println(rd.size()); ByteBuffer b = ByteBuffer.allocate(16); int r = rd.read(b); b.flip(); byte[] arr = new byte[r]; b.get(arr); System.out.println(new String(arr)); rd.close(); FileChannel rd2 = FileChannel.open(p3); ByteBuffer b2 = ByteBuffer.allocate(16); int r2 = rd2.read(b2); b2.flip(); byte[] arr2 = new byte[r2]; b2.get(arr2); System.out.println(new String(arr2)); rd2.close(); } }";
+    let real = ours.replacen("class P { static void main() {", "class P { public static void main(String[] a) throws Exception {", 1);
+    let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo filechannel transfer: lower: {e}"));
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo filechannel transfer: interp: {e}"));
+    let exp = vec!["5", "5", "5", "world", "hello"];
+    assert_eq!(mine, exp, "jamo filechannel transfer: interpreter");
+    let dir = tmpdir("jamo_fctr");
+    let pf = format!("{dir}/P.java");
+    std::fs::write(&pf, &real).unwrap();
+    let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&pf).output().unwrap();
+    assert!(c.status.success(), "jamo filechannel transfer: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+    let o = std::process::Command::new("java").args(["-cp", &dir, "P"]).output().unwrap();
+    assert!(o.status.success(), "jamo filechannel transfer: java failed: {}", String::from_utf8_lossy(&o.stderr));
+    let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+    assert_eq!(mine, theirs, "jamo filechannel transfer: our output != javac+java");
+}

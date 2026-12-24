@@ -85,12 +85,134 @@ mod imp {
         } })
     }
 
-    pub struct Db {
+    pub struct SqliteDb {
         handle: *mut c_void,
         api: Api,
     }
     // The connection handle is only used from the single-threaded interpreter.
-    unsafe impl Send for Db {}
+    unsafe impl Send for SqliteDb {}
+
+    // ---- PostgreSQL (libpq) backend: `jdbc:postgresql://host:port/db?user=..&password=..` ----
+    type PgConnectFn = unsafe extern "C" fn(*const u8) -> *mut c_void;
+    type PgExecParamsFn = unsafe extern "C" fn(*mut c_void, *const u8, i32, *const *const u8, *const *const u8, *const i32, *const i32, i32) -> *mut c_void;
+    type PgResultStatusFn = unsafe extern "C" fn(*mut c_void) -> i32;
+    type PgNtuplesFn = unsafe extern "C" fn(*mut c_void) -> i32;
+    type PgNfieldsFn = unsafe extern "C" fn(*mut c_void) -> i32;
+    type PgFnameFn = unsafe extern "C" fn(*mut c_void, i32) -> *const u8;
+    type PgGetValueFn = unsafe extern "C" fn(*mut c_void, i32, i32) -> *const u8;
+    type PgGetIsNullFn = unsafe extern "C" fn(*mut c_void, i32, i32) -> i32;
+    type PgCmdTuplesFn = unsafe extern "C" fn(*mut c_void) -> *const u8;
+    type PgClearFn = unsafe extern "C" fn(*mut c_void);
+    type PgFinishFn = unsafe extern "C" fn(*mut c_void);
+    type PgErrorFn = unsafe extern "C" fn(*mut c_void) -> *const u8;
+    type PgStatusFn = unsafe extern "C" fn(*mut c_void) -> i32;
+    struct PgApi {
+        connect: PgConnectFn, exec_params: PgExecParamsFn, result_status: PgResultStatusFn,
+        ntuples: PgNtuplesFn, nfields: PgNfieldsFn, fname: PgFnameFn, get_value: PgGetValueFn,
+        get_is_null: PgGetIsNullFn, cmd_tuples: PgCmdTuplesFn, clear: PgClearFn, finish: PgFinishFn,
+        error: PgErrorFn, status: PgStatusFn,
+    }
+    fn load_pg() -> Option<PgApi> {
+        let libname = b"libpq.so.5\0";
+        let h = unsafe { dlopen(libname.as_ptr(), RTLD_NOW) };
+        if h.is_null() { return None; }
+        unsafe fn sym(h: *mut c_void, name: &[u8]) -> Option<*mut c_void> {
+            let p = unsafe { dlsym(h, name.as_ptr()) };
+            if p.is_null() { None } else { Some(p) }
+        }
+        macro_rules! g { ($n:literal) => { unsafe { core::mem::transmute(sym(h, concat!($n, "\0").as_bytes())?) } }; }
+        Some(unsafe { PgApi {
+            connect: g!("PQconnectdb"), exec_params: g!("PQexecParams"), result_status: g!("PQresultStatus"),
+            ntuples: g!("PQntuples"), nfields: g!("PQnfields"), fname: g!("PQfname"), get_value: g!("PQgetvalue"),
+            get_is_null: g!("PQgetisnull"), cmd_tuples: g!("PQcmdTuples"), clear: g!("PQclear"),
+            finish: g!("PQfinish"), error: g!("PQerrorMessage"), status: g!("PQstatus"),
+        } })
+    }
+    pub struct PgDb { conn: *mut c_void, api: PgApi }
+    unsafe impl Send for PgDb {}
+    impl PgDb {
+        pub fn open(conninfo: &str) -> Result<PgDb, String> {
+            let api = load_pg().ok_or_else(|| String::from("libpq not available"))?;
+            let mut c = conninfo.as_bytes().to_vec(); c.push(0);
+            let conn = unsafe { (api.connect)(c.as_ptr()) };
+            if conn.is_null() { return Err(String::from("PQconnectdb failed")); }
+            // CONNECTION_OK == 0
+            if unsafe { (api.status)(conn) } != 0 {
+                let msg = cstr(unsafe { (api.error)(conn) });
+                unsafe { (api.finish)(conn); }
+                return Err(msg.trim().to_string());
+            }
+            Ok(PgDb { conn, api })
+        }
+        pub fn close(&mut self) {
+            if !self.conn.is_null() { unsafe { (self.api.finish)(self.conn); } self.conn = core::ptr::null_mut(); }
+        }
+        pub fn exec(&self, sql: &str, params: &[SqlVal]) -> Result<SqlResult, String> {
+            if self.conn.is_null() { return Err(String::from("connection closed")); }
+            // Convert `?` placeholders to `$1, $2, ...` (JDBC style -> PostgreSQL native).
+            let mut q = String::new();
+            let mut idx = 0usize;
+            for ch in sql.chars() {
+                if ch == '?' { idx += 1; q.push('$'); q.push_str(&alloc::format!("{}", idx)); } else { q.push(ch); }
+            }
+            let mut qc = q.as_bytes().to_vec(); qc.push(0);
+            // Text-format parameter values (NULL = null pointer).
+            let mut pbytes: Vec<Vec<u8>> = Vec::new();
+            let mut nulls: Vec<u8> = Vec::new();
+            for p in params {
+                match p {
+                    SqlVal::Null => { pbytes.push(Vec::new()); nulls.push(1); }
+                    SqlVal::Int(v) => { pbytes.push(alloc::format!("{}", v).into_bytes()); nulls.push(0); }
+                    SqlVal::Float(v) => { pbytes.push(alloc::format!("{}", v).into_bytes()); nulls.push(0); }
+                    SqlVal::Text(s) => { pbytes.push(s.as_bytes().to_vec()); nulls.push(0); }
+                }
+            }
+            let mut ptrs: Vec<*const u8> = Vec::new();
+            // libpq text parameters must be NUL-terminated C strings (lengths passed as null).
+            for b in pbytes.iter_mut() { b.push(0); }
+            for (i, b) in pbytes.iter().enumerate() { ptrs.push(if nulls[i] != 0 { core::ptr::null() } else { b.as_ptr() }); }
+            let n = params.len() as i32;
+            let res = unsafe { (self.api.exec_params)(self.conn, qc.as_ptr(), n, core::ptr::null(), ptrs.as_ptr(), core::ptr::null(), core::ptr::null(), 0) };
+            if res.is_null() {
+                let msg = cstr(unsafe { (self.api.error)(self.conn) });
+                return Err(if msg.is_empty() { String::from("PQexecParams failed") } else { msg.trim().to_string() });
+            }
+            // PGRES_TUPLES_OK == 2, PGRES_COMMAND_OK == 1
+            let st = unsafe { (self.api.result_status)(res) };
+            if st != 1 && st != 2 {
+                let msg = cstr(unsafe { (self.api.error)(self.conn) });
+                unsafe { (self.api.clear)(res); }
+                return Err(if msg.is_empty() { alloc::format!("query failed (status {})", st) } else { msg.trim().to_string() });
+            }
+            let mut out = SqlResult::default();
+            if st == 2 {
+                let nf = unsafe { (self.api.nfields)(res) };
+                for i in 0..nf { out.cols.push(cstr(unsafe { (self.api.fname)(res, i) })); }
+                let nr = unsafe { (self.api.ntuples)(res) };
+                for r in 0..nr {
+                    let mut row: Vec<SqlVal> = Vec::with_capacity(nf as usize);
+                    for c in 0..nf {
+                        let isnull = unsafe { (self.api.get_is_null)(res, r, c) } != 0;
+                        if isnull { row.push(SqlVal::Null); continue; }
+                        let p = unsafe { (self.api.get_value)(res, r, c) };
+                        let txt = cstr(p);
+                        // Numeric-looking columns are exposed as Int/Float (JDBC getInt/getDouble work
+                        // on any text/numeric value; the interpreter converts too).
+                        let v = if let Ok(iv) = txt.parse::<i64>() { SqlVal::Int(iv) }
+                                else if let Ok(fv) = txt.parse::<f64>() { SqlVal::Float(fv) }
+                                else { SqlVal::Text(txt) };
+                        row.push(v);
+                    }
+                    out.rows.push(row);
+                }
+            } else {
+                let t = cstr(unsafe { (self.api.cmd_tuples)(res) });
+                out.changes = t.parse::<i64>().unwrap_or(0);
+            }
+            unsafe { (self.api.clear)(res); }
+            Ok(out)
+        }
+    }
 
     fn cstr(ptr: *const u8) -> String {
         if ptr.is_null() { return String::new(); }
@@ -100,8 +222,8 @@ mod imp {
         String::from_utf8_lossy(bytes).into_owned()
     }
 
-    impl Db {
-        pub fn open(path: &str) -> Result<Db, String> {
+    impl SqliteDb {
+        pub fn open(path: &str) -> Result<SqliteDb, String> {
             let api = load().ok_or_else(|| String::from("sqlite3 library not available"))?;
             let mut c = path.as_bytes().to_vec();
             c.push(0);
@@ -110,7 +232,7 @@ mod imp {
             if rc != 0 || handle.is_null() {
                 return Err(alloc::format!("sqlite open failed ({})", rc));
             }
-            Ok(Db { handle, api })
+            Ok(SqliteDb { handle, api })
         }
         pub fn close(&mut self) {
             if !self.handle.is_null() {
@@ -192,6 +314,15 @@ mod imp {
             Ok(SqlResult { cols, rows, changes })
         }
     }
+
+    pub enum Db { Sqlite(SqliteDb), Pg(PgDb) }
+    unsafe impl Send for Db {}
+    impl Db {
+        pub fn open(path: &str) -> Result<Db, String> { Ok(Db::Sqlite(SqliteDb::open(path)?)) }
+        pub fn close(&mut self) { match self { Db::Sqlite(d) => d.close(), Db::Pg(d) => d.close() } }
+        pub fn exec(&self, sql: &str, params: &[SqlVal]) -> Result<SqlResult, String> { match self { Db::Sqlite(d) => d.exec(sql, params), Db::Pg(d) => d.exec(sql, params) } }
+        pub fn product_name(&self) -> &'static str { match self { Db::Sqlite(_) => "SQLite", Db::Pg(_) => "PostgreSQL" } }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -204,6 +335,7 @@ mod imp {
         pub fn open(_path: &str) -> Result<Db, String> { Err(String::from("sqlite unavailable on wasm")) }
         pub fn close(&mut self) {}
         pub fn exec(&self, _sql: &str, _params: &[SqlVal]) -> Result<SqlResult, String> { Err(String::from("sqlite unavailable on wasm")) }
+        pub fn product_name(&self) -> &'static str { "SQLite" }
     }
 }
 
@@ -211,6 +343,23 @@ pub use imp::Db;
 
 /// Open a `jdbc:sqlite:` URL (`:memory:`, a filesystem path, or `file:...`).
 pub fn open_url(url: &str) -> Result<Db, String> {
+    if let Some(rest) = url.strip_prefix("jdbc:postgresql:") {
+        // `jdbc:postgresql://host:port/db?user=U&password=P` -> libpq conninfo string.
+        let (hostpath, query) = rest.split_once('?').unwrap_or((rest, ""));
+        let hp = hostpath.strip_prefix("//").unwrap_or(hostpath);
+        let (hostport, db) = hp.split_once('/').unwrap_or((hp, ""));
+        let (host, port) = hostport.split_once(':').unwrap_or((hostport, "5432"));
+        let mut info = alloc::format!("host={} port={} dbname={}", if host.is_empty() { "127.0.0.1" } else { host }, if port.is_empty() { "5432" } else { port }, db);
+        for kv in query.split('&') {
+            if let Some((k, v)) = kv.split_once('=') {
+                if !k.is_empty() { info.push_str(&alloc::format!(" {}={}", k, v)); }
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        { return Ok(Db::Pg(imp::PgDb::open(&info)?)); }
+        #[cfg(target_arch = "wasm32")]
+        { let _ = info; return Err(String::from("postgresql unavailable on wasm")); }
+    }
     let rest = url.strip_prefix("jdbc:sqlite:").unwrap_or(url);
     let path = if rest.is_empty() { ":memory:" } else { rest };
     Db::open(path)

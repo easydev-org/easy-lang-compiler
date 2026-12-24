@@ -341,6 +341,8 @@ pub struct Interp {
     ffi_libs: Vec<crate::httplib::Lib>,
     /// Hosted JDBC: real SQLite connections, statements (with bound parameters) and result sets.
     sql_conns: Vec<Option<crate::sqllib::Db>>,
+    /// JDBC URLs per connection (for `DatabaseMetaData.getURL`).
+    sql_urls: Vec<String>,
     /// Per-host-object socket/connection timeouts (`Socket.setSoTimeout`/`getSoTimeout`).
     socket_timeouts: BTreeMap<usize, i64>,
     /// Per-host-object unread bytes for `InputStream.read()` (single byte) after a bulk read.
@@ -640,7 +642,7 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), shared_out: None, pending_line: String::new(), budget, cells: crate::arena::SharedVec::new(Vec::new()), objs: crate::arena::SharedVec::new(Vec::new()), obj_live: crate::arena::SharedVec::new(Vec::new()), obj_rc: crate::arena::SharedVec::new(Vec::new()), obj_old: crate::arena::SharedVec::new(Vec::new()), obj_roots: crate::arena::SharedVec::new(Vec::new()), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: crate::arena::SharedVec::new(Vec::new()), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), socket_timeouts: BTreeMap::new(), socket_readbuf: BTreeMap::new(), udp_socks: Vec::new(), udp_packets: Vec::new(), file_chans: Vec::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new(), kt_threads: crate::arena::SharedVec::new(Vec::new()), thread_name: String::from("main"), thread_is_virtual: false, worker_prog: None, pending_threads: core::cell::RefCell::new(BTreeMap::new()), worker_results: crate::arena::SharedVec::new(Vec::new()) }
+        Interp { output: Vec::new(), shared_out: None, pending_line: String::new(), budget, cells: crate::arena::SharedVec::new(Vec::new()), objs: crate::arena::SharedVec::new(Vec::new()), obj_live: crate::arena::SharedVec::new(Vec::new()), obj_rc: crate::arena::SharedVec::new(Vec::new()), obj_old: crate::arena::SharedVec::new(Vec::new()), obj_roots: crate::arena::SharedVec::new(Vec::new()), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: crate::arena::SharedVec::new(Vec::new()), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), sql_urls: Vec::new(), socket_timeouts: BTreeMap::new(), socket_readbuf: BTreeMap::new(), udp_socks: Vec::new(), udp_packets: Vec::new(), file_chans: Vec::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new(), kt_threads: crate::arena::SharedVec::new(Vec::new()), thread_name: String::from("main"), thread_is_virtual: false, worker_prog: None, pending_threads: core::cell::RefCell::new(BTreeMap::new()), worker_results: crate::arena::SharedVec::new(Vec::new()) }
     }
 
     /// Public entry used by host worker threads: call function `fi` with `args`.
@@ -1511,6 +1513,7 @@ impl Interp {
                 let url = arg_str(self, 0);
                 let db = crate::sqllib::open_url(&url).map_err(|e| SsaError::Msg(alloc::format!("SQLException: {}", e)))?;
                 self.sql_conns.push(Some(db));
+                self.sql_urls.push(url.clone());
                 let idx = self.sql_conns.len() - 1;
                 Ok(self.host_new(HostObj::JdkSqlConn(idx)))
             }
@@ -1556,11 +1559,23 @@ impl Interp {
                 let cidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlConn(c)) => c, _ => return Err(SsaError::Msg(String::from("SQLException: bad connection"))) };
                 Ok(self.host_new(HostObj::JdkSqlDbMeta(cidx)))
             }
-            ("obj-method" | "iface-method", "DatabaseMetaData", "getDatabaseProductName") => Ok(SVal::Str(String::from("SQLite"))),
+            ("obj-method" | "iface-method", "DatabaseMetaData", "getDatabaseProductName") => {
+                let name = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlDbMeta(c)) => Some(c), _ => None }) {
+                    Some(c) => self.sql_conns.get(c).and_then(|d| d.as_ref()).map(|d| d.product_name()).unwrap_or("SQLite"),
+                    None => "SQLite",
+                };
+                Ok(SVal::Str(String::from(name)))
+            }
             ("obj-method" | "iface-method", "DatabaseMetaData", "getDatabaseProductVersion") => Ok(SVal::Str(String::from("3"))),
             ("obj-method" | "iface-method", "DatabaseMetaData", "getDriverName") => Ok(SVal::Str(String::from("SQLite JDBC"))),
             ("obj-method" | "iface-method", "DatabaseMetaData", "getDriverVersion") => Ok(SVal::Str(String::from("3"))),
-            ("obj-method" | "iface-method", "DatabaseMetaData", "getURL") => Ok(SVal::Str(String::from("jdbc:sqlite::memory:"))),
+            ("obj-method" | "iface-method", "DatabaseMetaData", "getURL") => {
+                let url = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlDbMeta(c)) => Some(c), _ => None }) {
+                    Some(c) => self.sql_urls.get(c).cloned().unwrap_or_else(|| String::from("jdbc:sqlite::memory:")),
+                    None => String::from("jdbc:sqlite::memory:"),
+                };
+                Ok(SVal::Str(url))
+            }
             ("obj-method" | "iface-method", "DatabaseMetaData", "getUserName") => Ok(SVal::Str(String::new())),
             ("obj-method" | "iface-method", "DatabaseMetaData", "getDatabaseMajorVersion") | ("obj-method" | "iface-method", "DatabaseMetaData", "getDatabaseMinorVersion") | ("obj-method" | "iface-method", "DatabaseMetaData", "getDriverMajorVersion") | ("obj-method" | "iface-method", "DatabaseMetaData", "getDriverMinorVersion") => Ok(SVal::Int(3)),
             ("obj-method" | "iface-method", "Connection", "commit") | ("obj-method" | "iface-method", "Connection", "rollback") => Ok(SVal::Unit),
@@ -3805,6 +3820,57 @@ impl Interp {
                         self.host_objs.set(si, HostObj::JdkSelector(chans, ready));
                     }
                     self.host_new(HostObj::JdkSelectionKey(fidx as i64, ops, 0))
+                }
+                "transferTo" if args.len() == 3 => {
+                    let pos = args[0].as_int().unwrap_or(0).max(0);
+                    let count = args[1].as_int().unwrap_or(0).max(0) as usize;
+                    let target = args[2].clone();
+                    let data = {
+                        let fc = self.file_chans.get_mut(fidx).and_then(|c| c.as_mut());
+                        match fc { Some(fc) => { let saved = fc.pos as i64; fc.set_pos(pos); let d = fc.read(count); fc.set_pos(saved); d }, None => Vec::new() }
+                    };
+                    let n = data.len() as i64;
+                    if let Some(ti) = Self::host_idx(&target) {
+                        match self.host_objs.get(ti) {
+                            Some(HostObj::JdkFileChannel(tf)) => { if let Some(tfc) = self.file_chans.get_mut(tf).and_then(|c| c.as_mut()) { tfc.write(&data); } }
+                            Some(HostObj::JdkSocketChannel(cid)) => {
+                                let cid = cid;
+                                if cid >= 0 && (cid as usize) < self.http_streams.len() {
+                                    if let Some(st) = self.http_streams[cid as usize].as_mut() { crate::httplib::send_all(st, &data); }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    SVal::Int(n)
+                }
+                "transferFrom" if args.len() == 3 => {
+                    let src = args[0].clone();
+                    let pos = args[1].as_int().unwrap_or(0).max(0);
+                    let count = args[2].as_int().unwrap_or(0).max(0) as usize;
+                    let mut data = Vec::new();
+                    if let Some(si) = Self::host_idx(&src) {
+                        match self.host_objs.get(si) {
+                            Some(HostObj::JdkFileChannel(sf)) => {
+                                if let Some(sfc) = self.file_chans.get_mut(sf).and_then(|c| c.as_mut()) {
+                                    let saved = sfc.pos as i64; sfc.set_pos(pos); data = sfc.read(count); sfc.set_pos(saved);
+                                }
+                            }
+                            Some(HostObj::JdkSocketChannel(cid)) => {
+                                let cid = cid;
+                                if cid >= 0 && (cid as usize) < self.http_streams.len() {
+                                    data = self.http_streams[cid as usize].as_mut().map(|st| crate::httplib::read_available(st, 500)).unwrap_or_default();
+                                    data.truncate(count);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let n = data.len() as i64;
+                    if let Some(fc) = self.file_chans.get_mut(fidx).and_then(|c| c.as_mut()) {
+                        let saved = fc.pos as i64; fc.set_pos(pos); fc.write(&data); fc.set_pos(saved);
+                    }
+                    SVal::Int(n)
                 }
                 _ => SVal::Unit,
             },

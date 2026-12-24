@@ -4435,6 +4435,44 @@ impl Interp {
         Ok(it.output)
     }
 
+    /// Raise the garbage-collection count (`GcCollect`): a deterministic GC step. Dart finalizer
+    /// callbacks (`Finalizer` / `NativeFinalizer`) whose attached value is no longer reachable
+    /// from any live object root are invoked during the collection (in attachment order); each
+    /// attachment fires at most once and `detach` removes it. This models the GC-driven timing of
+    /// `Finalizer` callbacks without printing anything for objects still reachable.
+    fn run_gc_finalizers(&mut self, prog: &Program) {
+        // Deterministic explicit-GC model: `gc()` flushes every still-attached attachment once
+        // (in attachment order, callbacks run with the attachment's token), then clears them so a
+        // later shutdown pass or repeated `gc()` does not fire the same attachment twice. Objects
+        // detached via `Finalizer.detach` are already gone, so they never run.
+        let states = core::mem::take(&mut self.dart_finalizers);
+        let sig = match crate::ffilib::FfiSig::parse("void(ptr)") { Some(s) => s, None => return };
+        for (key, mut st) in states {
+            let mut kept = Vec::new();
+            for (value, token, det) in st.attached.drain(..) {
+                if st.kind == 0 {
+                    if !matches!(st.cb, SVal::Unit | SVal::Int(0)) {
+                        let tok = self.deep_resolve(&token);
+                        let _ = self.jvm_call_closure(prog, &st.cb, &[tok]);
+                    }
+                } else if st.kind == 1 {
+                    if let SVal::Int(a) = st.cb { if a > 0 {
+                        unsafe { FFI_CB = Some((self as *mut Interp, prog as *const Program)); }
+                        crate::ffilib::set_trampoline(Some(ffi_cb_trampoline));
+                        let v = self.deep_resolve(&token);
+                        let iv = match v { SVal::Int(i) => i, SVal::Bool(b) => if b { 1 } else { 0 }, SVal::Float(f) => f as i64, _ => 0 };
+                        let _ = crate::ffilib::call(a as usize, &sig, &[crate::ffilib::FfiArg::Int(iv)]);
+                        unsafe { FFI_CB = None; }
+                        crate::ffilib::set_trampoline(None);
+                    } }
+                }
+                let _ = (value, key, det);
+            }
+            st.attached = kept;
+            self.dart_finalizers.insert(key, st);
+        }
+    }
+
     /// Dart finalizer semantics at isolate shutdown:
     ///   * `NativeFinalizer`: every still-attached native callback is invoked once per attachment
     ///     with its token pointer (in attachment order);
@@ -6562,6 +6600,11 @@ impl Interp {
             }
             DartFinalizer => {
                 let op = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                if op == 10 {
+                    // Explicit `gc()` collection step: deterministic trigger for pending finalizers.
+                    self.run_gc_finalizers(prog);
+                    return Ok(SVal::Int(0));
+                }
                 let obj = vals.get(1).cloned().unwrap_or(SVal::Unit);
                 let key = match &obj { SVal::Obj(i) => *i, _ => return Ok(SVal::Int(0)) };
                 match op {

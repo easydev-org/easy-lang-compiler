@@ -133,6 +133,9 @@
 
 - **easy-lang-backend-llvm 跨函数按值聚合**：`TypedPlan` 新增参数/返回聚合类型识别（块 0 参数与 `Direct` 调用结果种子为聚合根，记录 `reg_root`/`param_types`/`ret_type`）；识别出的聚合参数以 `%struct.T %p<k>` 按值传入（被调函数入口把它溢出到自己的 `%agg` SROA 槽并把槽地址存入 i64 字，字段访问/通用代码统一），返回聚合以 `%struct.T` 按值返回（`ret` 前从 `%agg` 装载），调用点以 `%struct.T` 传实参、把返回值存回调用方的 `%agg` 槽并写回句柄。新增单测 `llvm_cross_function_by_value_aggregate`（`sum(P) -> i64` 按值收参、`make() -> P` 按值返回，clang 执行得 `15` 与 `7`），llvm 后端 15 个单测全部通过。
 
+- **easy-lang-backend-llvm 跨函数按值聚合**：`TypedPlan` 增加参数/返回聚合类型识别（块 0 参数与 `Direct` 调用结果为聚合根，记录 `reg_root`/`param_types`/`ret_type`）；聚合参数以 `%struct.T` 按值传入（被调函数入口溢出到 `%agg` SROA 槽并把槽地址写入 i64 字），聚合返回值以 `%struct.T` 按值返回，调用点按值传参并把返回值存回调用方 `%agg` 槽。新增单测 `llvm_cross_function_by_value_aggregate`（clang 执行得 `15`/`7`），llvm 后端 15 个单测全部通过。
+- **jamo JDBC 语句结果集与 java.net 套接字 I/O**：`Statement.getResultSet()` 取回最近一次 `execute`/`executeQuery` 的结果集（runtime `SqlStmtState.last_rs`）；`OutputStream.write(int)` 单字节写、`InputStream.read()` 单字节读（每流未读缓冲 + EOF 重试）、`Socket/ServerSocket.getInetAddress()` → `InetAddress`（`getHostAddress`/`getHostName`）、`InetSocketAddress.getHostString/getHostName/getPort/getAddress/isUnresolved/toString`；`jamo_net_class_of` 补齐链式 `java.net` 结果类型（`getOutputStream`/`getInputStream`/`getInetAddress`/`getAddress`/`openConnection`/`getURL`）与 `InetAddress` 类映射。新增差分测试 `jamo_jdbc_statement_get_resultset_and_net_io_vs_javac`（5 例 vs javac+java：Statement/PreparedStatement execute+getResultSet、InetSocketAddress、真实回环 ServerSocket/Socket 线程写单字节并读回、URL 访问器）；回归 `jamo_jdbc_sqlite`/`jamo_jdk_net_sql`/`jamo_chained_jdbc` 等 4 项通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

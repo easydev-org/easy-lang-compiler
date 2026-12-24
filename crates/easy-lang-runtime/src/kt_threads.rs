@@ -113,6 +113,30 @@ pub fn spawn_dispatch(
     idx
 }
 
+/// Spawn a plain host OS thread running `job` (used for genuinely asynchronous I/O
+/// completion such as `AsynchronousFileChannel` callbacks / future completion). Returns a slot
+/// index in `kt_threads` whose liveness flag turns false when the job finishes.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn spawn_async_job(parent: &crate::Interp, job: alloc::boxed::Box<dyn FnOnce() + Send>) -> usize {
+    let alive = Arc::new(AtomicBool::new(true));
+    let slot = KtThreadSlot { handle: None, alive: alive.clone(), started: true, name: String::new(), is_virtual: false };
+    let idx = parent.kt_threads.push(Some(slot));
+    parent.worker_results.push(None);
+    let alive2 = alive.clone();
+    let _ = std::thread::Builder::new().name(String::from("easy-async-io")).spawn(move || {
+        job();
+        alive2.store(false, Ordering::SeqCst);
+    });
+    idx
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn spawn_async_job(parent: &crate::Interp, job: alloc::boxed::Box<dyn FnOnce() + Send>) -> usize {
+    job();
+    let slot = KtThreadSlot { alive: Arc::new(AtomicBool::new(false)), started: true, name: String::new(), is_virtual: false };
+    parent.kt_threads.push(Some(slot))
+}
+
 /// Submit a prepared job to the shared bounded work-stealing pool (used by the delayed
 /// continuation timer for `Kotlin delay` on a worker dispatcher).
 #[cfg(not(target_arch = "wasm32"))]

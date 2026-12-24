@@ -128,7 +128,7 @@ mod imp {
             finish: g!("PQfinish"), error: g!("PQerrorMessage"), status: g!("PQstatus"),
         } })
     }
-    pub struct PgDb { conn: *mut c_void, api: PgApi }
+    pub struct PgDb { conn: *mut c_void, api: PgApi, pub kind: &'static str }
     unsafe impl Send for PgDb {}
     impl PgDb {
         pub fn open(conninfo: &str) -> Result<PgDb, String> {
@@ -142,7 +142,13 @@ mod imp {
                 unsafe { (api.finish)(conn); }
                 return Err(msg.trim().to_string());
             }
-            Ok(PgDb { conn, api })
+            let mut db = PgDb { conn, api, kind: "PostgreSQL" };
+            // Detect the H2 PostgreSQL-wire-protocol server (`select version()` mentions "H2").
+            if let Ok(r) = db.exec("select version()", &[]) {
+                let txt = r.rows.first().and_then(|row| row.first()).map(|v| match v { SqlVal::Text(s) => s.clone(), _ => String::new() }).unwrap_or_default();
+                if txt.contains("H2 ") || txt.contains("using H2") { db.kind = "H2"; }
+            }
+            Ok(db)
         }
         pub fn close(&mut self) {
             if !self.conn.is_null() { unsafe { (self.api.finish)(self.conn); } self.conn = core::ptr::null_mut(); }
@@ -321,7 +327,7 @@ mod imp {
         pub fn open(path: &str) -> Result<Db, String> { Ok(Db::Sqlite(SqliteDb::open(path)?)) }
         pub fn close(&mut self) { match self { Db::Sqlite(d) => d.close(), Db::Pg(d) => d.close() } }
         pub fn exec(&self, sql: &str, params: &[SqlVal]) -> Result<SqlResult, String> { match self { Db::Sqlite(d) => d.exec(sql, params), Db::Pg(d) => d.exec(sql, params) } }
-        pub fn product_name(&self) -> &'static str { match self { Db::Sqlite(_) => "SQLite", Db::Pg(_) => "PostgreSQL" } }
+        pub fn product_name(&self) -> &'static str { match self { Db::Sqlite(_) => "SQLite", Db::Pg(d) => d.kind } }
     }
 }
 

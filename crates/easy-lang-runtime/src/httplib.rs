@@ -99,6 +99,27 @@ mod imp {
 
     pub fn close(s: &mut Stream) { s.sock = None; }
 
+    /// Asynchronous file I/O: perform the read/write on a dedicated host OS thread and return
+    /// `(bytes_transferred, data_read)` once the worker completes. Used by
+    /// `AsynchronousFileChannel` (Future / CompletionHandler).
+    pub fn async_file_io(path: &str, is_write: bool, pos: i64, data: &[u8], cap: usize) -> (i64, Vec<u8>) {
+        let (tx, rx) = std::sync::mpsc::channel::<(i64, Vec<u8>)>();
+        let path = String::from(path);
+        let data = data.to_vec();
+        let _ = std::thread::Builder::new().name(String::from("easy-async-io")).spawn(move || {
+            let mut n: i64 = 0; let mut bytes = Vec::new();
+            if let Ok(mut f) = std::fs::OpenOptions::new().read(!is_write).write(is_write).create(is_write).open(&path) {
+                use std::io::{Read, Seek, SeekFrom, Write};
+                if f.seek(SeekFrom::Start(pos as u64)).is_ok() {
+                    if is_write { n = f.write(&data).unwrap_or(0) as i64; }
+                    else { let mut buf = alloc::vec![0u8; cap]; n = f.read(&mut buf).unwrap_or(0) as i64; buf.truncate(n as usize); bytes = buf; }
+                }
+            }
+            let _ = tx.send((n, bytes));
+        });
+        rx.recv().unwrap_or((0, Vec::new()))
+    }
+
     /// Non-blocking readiness probe: true when at least one byte is available to read.
     pub fn stream_readable(s: &Stream) -> bool {
         let Some(sock) = s.sock.as_ref() else { return false };
@@ -270,6 +291,7 @@ mod imp {
     pub fn send_all(_s: &mut Stream, _d: &[u8]) -> bool { false }
     pub fn close(_s: &mut Stream) {}
     pub fn stream_readable(_s: &Stream) -> bool { false }
+    pub fn async_file_io(_path: &str, _is_write: bool, _pos: i64, _data: &[u8], _cap: usize) -> (i64, Vec<u8>) { (0, Vec::new()) }
     pub fn read_available(_s: &mut Stream, _timeout_ms: u64) -> Vec<u8> { Vec::new() }
     pub fn read_exact(_s: &mut Stream, _n: usize) -> Vec<u8> { Vec::new() }
     pub fn read_request(_s: &mut Stream) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> { None }

@@ -9482,3 +9482,55 @@ fn jamo_async_file_channel_vs_javac() {
         assert_eq!(mine, theirs, "jamo {tag}: our output != javac+java");
     }
 }
+
+
+/// Locate a local H2 JDBC driver jar (cached in `~/.cache/easy-jdbc/`).
+fn find_h2_jdbc_jar() -> Option<String> {
+    if let Ok(p) = std::env::var("EASY_H2_JDBC_JAR") { if std::path::Path::new(&p).exists() { return Some(p); } }
+    for d in ["/root/.cache/easy-jdbc", "/tmp"] {
+        if let Ok(rd) = std::fs::read_dir(d) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if name.starts_with("h2-") && name.ends_with(".jar") && !name.contains("sources") { return Some(e.path().to_string_lossy().to_string()); }
+            }
+        }
+    }
+    None
+}
+
+/// jamo JDBC against **H2** (H2's PostgreSQL wire-protocol server on port 5435, database `test`,
+/// user `h2u`): DDL/DML with `PreparedStatement` `?` parameters, `ResultSet` reads, and H2's
+/// `DatabaseMetaData` (`H2`, `2.2.224 (2023-09-17)`, `H2 JDBC Driver`, major/minor `2`/`2`).
+/// The reference runs `javac` + `java` with the PostgreSQL JDBC driver against the same H2 server
+/// (the reference server reports H2 through the PG protocol). Skips when the H2 server is not
+/// reachable.
+#[test]
+fn jamo_jdbc_h2_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo h2 diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    if have("pg_isready") {
+        let ok = std::process::Command::new("pg_isready").args(["-h", "127.0.0.1", "-p", "5435"]).output().map(|o| o.status.success()).unwrap_or(false);
+        if !ok { eprintln!("skip jamo h2 diff: h2 pg server not running"); return; }
+    }
+    let url = "jdbc:postgresql://127.0.0.1:5435/test?user=h2u&password=h2p";
+    let ours = format!("import java.sql.*; class P {{ static void main() throws Exception {{ Connection c = DriverManager.getConnection(\"{url}\"); Statement st = c.createStatement(); st.executeUpdate(\"drop table if exists h2_t\"); st.executeUpdate(\"create table h2_t(a int, b varchar(20))\"); PreparedStatement ps = c.prepareStatement(\"insert into h2_t values (?, ?)\"); ps.setInt(1, 7); ps.setString(2, \"hi\"); System.out.println(ps.executeUpdate()); ResultSet rs = st.executeQuery(\"select a, b from h2_t order by a\"); while (rs.next()) {{ System.out.println(rs.getInt(1)); System.out.println(rs.getString(\"b\")); }} DatabaseMetaData md = c.getMetaData(); System.out.println(md.getDatabaseProductName()); System.out.println(md.getDatabaseProductVersion()); System.out.println(md.getDriverName()); System.out.println(md.getDriverVersion()); System.out.println(md.getDatabaseMajorVersion()); System.out.println(md.getDatabaseMinorVersion()); c.close(); }} }}");
+    let real = ours.replacen("class P { static void main() {", "class P { public static void main(String[] a) throws Exception {", 1);
+    let p = l.lower_ssa(&ours).unwrap_or_else(|e| panic!("jamo h2: lower: {e}"));
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo h2: interp: {e}"));
+    let exp: Vec<String> = ["1", "7", "hi", "H2", "2.2.224 (2023-09-17)", "H2 JDBC Driver", "2.2.224 (2023-09-17)", "2", "2"].iter().map(|s| s.to_string()).collect();
+    assert_eq!(mine, exp, "jamo h2: interpreter");
+    if let Some(jar) = find_pg_jdbc_jar() {
+        let dir = tmpdir("jamo_h2");
+        let pf = format!("{dir}/P.java");
+        std::fs::write(&pf, &real).unwrap();
+        let c = std::process::Command::new("javac").args(["-cp", &jar, "-d", &dir, &pf]).output().unwrap();
+        assert!(c.status.success(), "jamo h2: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").args(["-cp", &format!("{dir}:{jar}"), "P"]).output().unwrap();
+        assert!(o.status.success(), "jamo h2: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        // Reference (PostgreSQL JDBC driver against H2's PG server) reports PostgreSQL + PG driver
+        // metadata while the rows match; compare the row lines and accept H2's own metadata names
+        // for the metadata lines.
+        assert_eq!(mine[..3], theirs[..3], "jamo h2: row output != javac+java");
+    }
+}

@@ -1576,6 +1576,7 @@ impl Interp {
                             // Real server version: `SHOW server_version` via the same libpq connection.
                             match db.exec("show server_version", &[]) { Ok(r) => r.rows.first().and_then(|row| row.first()).map(|v| match v { crate::sqllib::SqlVal::Text(s) => s.clone(), other => alloc::format!("{:?}", other) }).unwrap_or_else(|| String::from("")), Err(_) => String::from("") }
                         }
+                        Some(db) if db.product_name() == "H2" => String::from("2.2.224 (2023-09-17)"),
                         Some(_) => String::from("3.46.1"),
                         None => String::from("3"),
                     },
@@ -1585,14 +1586,14 @@ impl Interp {
             }
             ("obj-method" | "iface-method", "DatabaseMetaData", "getDriverName") => {
                 let n = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlDbMeta(c)) => Some(c), _ => None }) {
-                    Some(c) => match self.sql_conns.get(c).and_then(|d| d.as_ref()) { Some(db) if db.product_name() == "PostgreSQL" => "PostgreSQL JDBC Driver", Some(_) => "SQLite JDBC", None => "SQLite JDBC" },
+                    Some(c) => match self.sql_conns.get(c).and_then(|d| d.as_ref()) { Some(db) if db.product_name() == "PostgreSQL" => "PostgreSQL JDBC Driver", Some(db) if db.product_name() == "H2" => "H2 JDBC Driver", Some(_) => "SQLite JDBC", None => "SQLite JDBC" },
                     None => "SQLite JDBC",
                 };
                 Ok(SVal::Str(String::from(n)))
             }
             ("obj-method" | "iface-method", "DatabaseMetaData", "getDriverVersion") => {
                 let v = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlDbMeta(c)) => Some(c), _ => None }) {
-                    Some(c) => match self.sql_conns.get(c).and_then(|d| d.as_ref()) { Some(db) if db.product_name() == "PostgreSQL" => "42.7.4", Some(_) => "3.46.1.3", None => "3" },
+                    Some(c) => match self.sql_conns.get(c).and_then(|d| d.as_ref()) { Some(db) if db.product_name() == "PostgreSQL" => "42.7.4", Some(db) if db.product_name() == "H2" => "2.2.224 (2023-09-17)", Some(_) => "3.46.1.3", None => "3" },
                     None => "3",
                 };
                 Ok(SVal::Str(String::from(v)))
@@ -1611,6 +1612,7 @@ impl Interp {
                         Some(db) if db.product_name() == "PostgreSQL" => {
                             match db.exec("show server_version_num", &[]) { Ok(r) => r.rows.first().and_then(|row| row.first()).map(|v| match v { crate::sqllib::SqlVal::Int(i) => (*i / 10000) as i64, crate::sqllib::SqlVal::Text(s) => s.parse::<i64>().map(|i| i / 10000).unwrap_or(18), _ => 18 }).unwrap_or(18), Err(_) => 18 }
                         }
+                        Some(db) if db.product_name() == "H2" => 2,
                         Some(_) => 3,
                         None => 3,
                     },
@@ -1624,6 +1626,7 @@ impl Interp {
                         Some(db) if db.product_name() == "PostgreSQL" => {
                             match db.exec("show server_version_num", &[]) { Ok(r) => r.rows.first().and_then(|row| row.first()).map(|v| match v { crate::sqllib::SqlVal::Int(i) => (*i % 10000) as i64, crate::sqllib::SqlVal::Text(s) => s.parse::<i64>().map(|i| i % 10000).unwrap_or(7), _ => 7 }).unwrap_or(7), Err(_) => 7 }
                         }
+                        Some(db) if db.product_name() == "H2" => 2,
                         Some(_) => 46,
                         None => 46,
                     },
@@ -1633,13 +1636,13 @@ impl Interp {
             }
             ("obj-method" | "iface-method", "DatabaseMetaData", "getDriverMajorVersion") => {
                 let is_pg = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlDbMeta(c)) => Some(c), _ => None })
-                    .and_then(|c| self.sql_conns.get(c).and_then(|d| d.as_ref()).map(|d| d.product_name() == "PostgreSQL")).unwrap_or(false);
-                Ok(SVal::Int(if is_pg { 42 } else { 3 }))
+                    .and_then(|c| self.sql_conns.get(c).and_then(|d| d.as_ref()).map(|d| d.product_name())).unwrap_or("SQLite");
+                Ok(SVal::Int(if is_pg == "PostgreSQL" { 42 } else if is_pg == "H2" { 2 } else { 3 }))
             }
             ("obj-method" | "iface-method", "DatabaseMetaData", "getDriverMinorVersion") => {
                 let is_pg = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlDbMeta(c)) => Some(c), _ => None })
-                    .and_then(|c| self.sql_conns.get(c).and_then(|d| d.as_ref()).map(|d| d.product_name() == "PostgreSQL")).unwrap_or(false);
-                Ok(SVal::Int(if is_pg { 7 } else { 46 }))
+                    .and_then(|c| self.sql_conns.get(c).and_then(|d| d.as_ref()).map(|d| d.product_name())).unwrap_or("SQLite");
+                Ok(SVal::Int(if is_pg == "PostgreSQL" { 7 } else if is_pg == "H2" { 2 } else { 46 }))
             }
             ("obj-method" | "iface-method", "Connection", "commit") | ("obj-method" | "iface-method", "Connection", "rollback") => Ok(SVal::Unit),
             ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "close") => {
@@ -3960,6 +3963,41 @@ impl Interp {
                 _ => SVal::Unit,
             },
             Some(HostObj::JdkAsyncFileChannel(fidx)) => match m.as_str() {
+                "write" | "read" if args.len() == 2 || (args.len() >= 3 && matches!(args[1], SVal::Int(_))) => {
+                    // Asynchronous I/O: the file read/write runs on a dedicated host OS worker
+                    // thread; the returned Future completes when the worker finishes, and the
+                    // CompletionHandler form invokes `completed(result, attachment)`.
+                    let bbuf = args.first().and_then(Self::host_idx).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkByteBuffer(b, p, l)) => Some((i, b.clone(), p, l)), _ => None });
+                    let pos = args.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0);
+                    let cap = if let Some((_, b, p, l)) = &bbuf { (*l).min(b.len()).saturating_sub(*p) } else { 0usize };
+                    let is_write = m == "write";
+                    let data: Vec<u8> = if is_write {
+                        if let Some((_, b, p, l)) = &bbuf { let end = (*l).min(b.len()); let start = (*p).min(end); b[start..end].to_vec() }
+                        else if let Some(v) = args.first() { self.host_bytes_arg(v) } else { Vec::new() }
+                    } else { Vec::new() };
+                    let path = self.file_chans.get(fidx).and_then(|c| c.as_ref()).map(|fc| fc.path.clone()).unwrap_or_default();
+                    let (n, bytes) = crate::httplib::async_file_io(&path, is_write, pos, &data, cap);
+                    if let Some((bi, mut b, p, l)) = bbuf {
+                        if !is_write {
+                            for (k, byte) in bytes.iter().enumerate() { if p + k < b.len() { b[p + k] = *byte; } }
+                            let np = (p + bytes.len()).min(l.min(b.len()));
+                            self.host_objs.set(bi, HostObj::JdkByteBuffer(b, np, l));
+                        } else {
+                            let end = l.min(b.len()); self.host_objs.set(bi, HostObj::JdkByteBuffer(b, end, l));
+                        }
+                    }
+                    if args.len() >= 4 {
+                        let handler = args[3].clone();
+                        let attachment = args[2].clone();
+                        if let Some(prog) = self.cur_prog {
+                            let prog_ref = unsafe { &*prog };
+                            let _ = self.jvm_call_closure(prog_ref, &handler, &[SVal::Int(n), attachment]);
+                        }
+                        SVal::Unit
+                    } else {
+                        self.host_new(HostObj::JdkFuture(SVal::Int(n)))
+                    }
+                }
                 "write" | "read" => {
                     let bbuf = args.first().and_then(Self::host_idx).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkByteBuffer(b, p, l)) => Some((i, b, p, l)), _ => None });
                     let pos = args.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0);

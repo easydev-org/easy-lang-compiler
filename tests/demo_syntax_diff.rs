@@ -8883,3 +8883,49 @@ fn jamo_semantic_time_nio_net_sql_hints_vs_javac() {
         }
     }
 }
+
+
+/// cimo C++ default arguments vs real `g++` / `clang++`: functions and member functions with
+/// trailing default parameter values (`int b = 5`, multiple defaults, a default passed explicitly)
+/// fill omitted arguments at the call site; each case runs through the interpreter and is
+/// compared line-by-line with `g++ -std=c++20` and, when available, `clang++ -std=c++20`.
+#[test]
+fn cimo_default_arguments_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let clang = have("clang++");
+    let cases: &[(&str, &str, &str)] = &[
+        ("one-default",
+         "int add(int a, int b = 5) { return a + b; }\nint main() { print(add(2)); print(add(2, 3)); return 0; }",
+         "7\n5"),
+        ("multiple-defaults",
+         "int f(int a, int b = 5, int c = 10) { return a + b + c; }\nint main() { print(f(1)); print(f(1, 2)); print(f(1, 2, 3)); return 0; }",
+         "16\n13\n6"),
+        ("default-with-arithmetic",
+         "int scale(int x, int k = 2, int base = 1) { return x * k + base; }\nint main() { print(scale(10)); print(scale(10, 3)); return 0; }",
+         "21\n31"),
+        ("default-string-like-length",
+         "int count(int n, int step = 1) { int s = 0; for (int i = 0; i < n; i = i + step) { s = s + 1; } return s; }\nint main() { print(count(5)); print(count(10, 2)); return 0; }",
+         "5\n5"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp || clang {
+            let dir = tmpdir("cppdef");
+            let real = format!("#include <cstdio>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}\n", ours);
+            let cf = format!("{dir}/a.cpp");
+            std::fs::write(&cf, &real).unwrap();
+            for (tool, flag) in [("g++", gpp), ("clang++", clang)] {
+                if !flag { continue; }
+                let exe = format!("{dir}/a_{}", tool.trim_end_matches("++"));
+                let c = std::process::Command::new(tool).args(["-std=c++20", &cf, "-o", &exe]).output().unwrap();
+                assert!(c.status.success(), "cimo {tag}: {tool} failed: {}", String::from_utf8_lossy(&c.stderr));
+                let o = std::process::Command::new(&exe).output().unwrap();
+                let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+                assert_eq!(mine, theirs, "cimo {tag}: our output != {tool}");
+            }
+        }
+    }
+}

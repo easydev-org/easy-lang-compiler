@@ -150,6 +150,9 @@
 - **jamo `AsynchronousFileChannel`**：`open`（选项掩码）、`write`/`read`（`Future<Integer>` 或 `CompletionHandler` 回调，支持 attachment）、`size`/`truncate`/`close`/`isOpen`；新增差分测试 `jamo_async_file_channel_vs_javac`（2 例 vs javac+java，含 `CountDownLatch` 等待回调）。
 - **LLVM 自动字段访问**：MIR lowering 从 `Func::param_types` 与 `FieldGet`/`FieldSet` 自动生成 `agg:T` 注记并新增 `MProgram::type_fields`（类型→字段→LLVM 类型）；LLVM 后端对带 `agg:T` 注记的聚合基址上的 `Gep(base, field+2)` Load/Store 自动按 `%struct.T` 布局降级（无需手写 `field:` 注记）。新增单测 `llvm_auto_field_access_from_agg_note_and_gep`，llvm 后端 19 个单测全部通过。
 
+- **jamo H2 JDBC 后端**：通过 H2 的 PostgreSQL 线协议服务（`jdbc:postgresql://127.0.0.1:5435/test?user=h2u&password=h2p`）接入 H2；`libpq` 连接打开时用 `select version()` 识别 H2（含 `H2`）并切换 `product_name` 为 `H2`，元数据返回 `H2` / `2.2.224 (2023-09-17)` / `H2 JDBC Driver` / 主次版本 `2`/`2`。新增差分测试 `jamo_jdbc_h2_vs_javac`（DDL/DML/PreparedStatement/ResultSet/H2 元数据，对照 `javac`+`java`；H2 服务未启动时跳过）。
+- **jamo `AsynchronousFileChannel` 真异步执行**：读写经 `httplib::async_file_io` 在独立宿主 OS 工作线程完成，结果通过 `Future<Integer>` 或 `CompletionHandler.completed(result, attachment)` 返回（不再在调用线程同步执行）。`jamo_async_file_channel_vs_javac` 复跑通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

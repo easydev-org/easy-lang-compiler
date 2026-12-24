@@ -233,7 +233,7 @@ fn convert(code: &[P], nslots: u16, nparams: usize, name: &str) -> Result<Func, 
     }
     let n = code.len();
     if n == 0 {
-        return Ok(Func { name: String::from(name), blocks: alloc::vec![Block { params: Vec::new(), insts: Vec::new(), term: Term::Halt }], types: Vec::new(), is_export: false });
+        return Ok(Func { name: String::from(name), blocks: alloc::vec![Block { params: Vec::new(), insts: Vec::new(), term: Term::Halt }], types: Vec::new(), is_export: false, defaults: Vec::new() });
     }
 
     // ---- stack-height dataflow ----
@@ -622,5 +622,5 @@ fn convert(code: &[P], nslots: u16, nparams: usize, name: &str) -> Result<Func, 
         blocks.push(Block { params, insts, term });
     }
 
-    Ok(Func { name: String::from(name), blocks, types, is_export: false })
+    Ok(Func { name: String::from(name), blocks, types, is_export: false, defaults: Vec::new() })
 }

@@ -170,7 +170,19 @@ fn lower_program_inner(p: &hir::Program, link: bool) -> Result<MProgram, String>
         memory: p.memory,
         reg_notes: alloc::collections::BTreeMap::new(),
         mem_info,
-        default_args: alloc::collections::BTreeMap::new(),
+        // Propagate literal source defaults (HIR `Func::defaults`) so backends can expand
+        // omitted trailing arguments at call sites.
+        default_args: {
+            let mut m: alloc::collections::BTreeMap<u16, alloc::collections::BTreeMap<u32, i64>> = alloc::collections::BTreeMap::new();
+            for (fi, f) in p.funcs.iter().enumerate() {
+                let mut d = alloc::collections::BTreeMap::new();
+                for (k, v) in f.defaults.iter().enumerate() {
+                    if let Some(x) = v { d.insert(k as u32, *x); }
+                }
+                if !d.is_empty() { m.insert(fi as u16, d); }
+            }
+            m
+        },
     };
     let _ = &mut prog;
     if link {

@@ -611,6 +611,12 @@ pub struct Func {
     /// name using the target's foreign ABI; the language-level `main` entry is unaffected.
     #[serde(default)]
     pub is_export: bool,
+    /// Literal trailing default argument values (indexed by parameter position; `None` for a
+    /// parameter without a default). Frontends fill this from source defaults (`int b = 5`);
+    /// MIR lowering propagates it into `MProgram::default_args` so backends can expand omitted
+    /// call-site arguments.
+    #[serde(default)]
+    pub defaults: Vec<Option<i64>>,
 }
 
 impl Func {
@@ -2402,7 +2408,7 @@ impl FnBuilder {
             // fell through: return unit (`Halt`)
             self.blocks[self.cur as usize].term = Term::Halt;
         }
-        Func { name: self.name, blocks: self.blocks, types: self.types, is_export: self.is_export }
+        Func { name: self.name, blocks: self.blocks, types: self.types, is_export: self.is_export, defaults: Vec::new() }
     }
 }
 

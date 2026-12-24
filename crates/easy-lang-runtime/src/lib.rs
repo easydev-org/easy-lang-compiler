@@ -1579,6 +1579,9 @@ impl Interp {
                             match db.exec("show server_version", &[]) { Ok(r) => r.rows.first().and_then(|row| row.first()).map(|v| match v { crate::sqllib::SqlVal::Text(s) => s.clone(), other => alloc::format!("{:?}", other) }).unwrap_or_else(|| String::from("")), Err(_) => String::from("") }
                         }
                         Some(db) if db.product_name() == "H2" => String::from("2.2.224 (2023-09-17)"),
+                        Some(db) if db.product_name() == "MariaDB" => {
+                            match db.exec("select version()", &[]) { Ok(r) => r.rows.first().and_then(|row| row.first()).map(|v| match v { crate::sqllib::SqlVal::Text(s) => s.clone(), other => alloc::format!("{:?}", other) }).unwrap_or_default(), Err(_) => String::new() }
+                        }
                         Some(_) => String::from("3.46.1"),
                         None => String::from("3"),
                     },
@@ -1588,14 +1591,14 @@ impl Interp {
             }
             ("obj-method" | "iface-method", "DatabaseMetaData", "getDriverName") => {
                 let n = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlDbMeta(c)) => Some(c), _ => None }) {
-                    Some(c) => match self.sql_conns.get(c).and_then(|d| d.as_ref()) { Some(db) if db.product_name() == "PostgreSQL" => "PostgreSQL JDBC Driver", Some(db) if db.product_name() == "H2" => "H2 JDBC Driver", Some(_) => "SQLite JDBC", None => "SQLite JDBC" },
+                    Some(c) => match self.sql_conns.get(c).and_then(|d| d.as_ref()) { Some(db) if db.product_name() == "PostgreSQL" => "PostgreSQL JDBC Driver", Some(db) if db.product_name() == "H2" => "H2 JDBC Driver", Some(db) if db.product_name() == "MariaDB" => "MariaDB Connector/J", Some(_) => "SQLite JDBC", None => "SQLite JDBC" },
                     None => "SQLite JDBC",
                 };
                 Ok(SVal::Str(String::from(n)))
             }
             ("obj-method" | "iface-method", "DatabaseMetaData", "getDriverVersion") => {
                 let v = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlDbMeta(c)) => Some(c), _ => None }) {
-                    Some(c) => match self.sql_conns.get(c).and_then(|d| d.as_ref()) { Some(db) if db.product_name() == "PostgreSQL" => "42.7.4", Some(db) if db.product_name() == "H2" => "2.2.224 (2023-09-17)", Some(_) => "3.46.1.3", None => "3" },
+                    Some(c) => match self.sql_conns.get(c).and_then(|d| d.as_ref()) { Some(db) if db.product_name() == "PostgreSQL" => "42.7.4", Some(db) if db.product_name() == "H2" => "2.2.224 (2023-09-17)", Some(db) if db.product_name() == "MariaDB" => "3.5.1", Some(_) => "3.46.1.3", None => "3" },
                     None => "3",
                 };
                 Ok(SVal::Str(String::from(v)))
@@ -1615,6 +1618,10 @@ impl Interp {
                             match db.exec("show server_version_num", &[]) { Ok(r) => r.rows.first().and_then(|row| row.first()).map(|v| match v { crate::sqllib::SqlVal::Int(i) => (*i / 10000) as i64, crate::sqllib::SqlVal::Text(s) => s.parse::<i64>().map(|i| i / 10000).unwrap_or(18), _ => 18 }).unwrap_or(18), Err(_) => 18 }
                         }
                         Some(db) if db.product_name() == "H2" => 2,
+                        Some(db) if db.product_name() == "MariaDB" => {
+                            let v = match db.exec("select version()", &[]) { Ok(r) => r.rows.first().and_then(|row| row.first()).map(|x| match x { crate::sqllib::SqlVal::Text(s) => s.clone(), _ => String::new() }).unwrap_or_default(), Err(_) => String::new() };
+                            v.split('.').next().and_then(|s| s.parse::<i64>().ok()).unwrap_or(11) / 1
+                        }
                         Some(_) => 3,
                         None => 3,
                     },
@@ -1629,6 +1636,10 @@ impl Interp {
                             match db.exec("show server_version_num", &[]) { Ok(r) => r.rows.first().and_then(|row| row.first()).map(|v| match v { crate::sqllib::SqlVal::Int(i) => (*i % 10000) as i64, crate::sqllib::SqlVal::Text(s) => s.parse::<i64>().map(|i| i % 10000).unwrap_or(7), _ => 7 }).unwrap_or(7), Err(_) => 7 }
                         }
                         Some(db) if db.product_name() == "H2" => 2,
+                        Some(db) if db.product_name() == "MariaDB" => {
+                            let v = match db.exec("select version()", &[]) { Ok(r) => r.rows.first().and_then(|row| row.first()).map(|x| match x { crate::sqllib::SqlVal::Text(s) => s.clone(), _ => String::new() }).unwrap_or_default(), Err(_) => String::new() };
+                            v.split('.').nth(1).and_then(|s| s.parse::<i64>().ok()).unwrap_or(8)
+                        }
                         Some(_) => 46,
                         None => 46,
                     },
@@ -1639,12 +1650,12 @@ impl Interp {
             ("obj-method" | "iface-method", "DatabaseMetaData", "getDriverMajorVersion") => {
                 let is_pg = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlDbMeta(c)) => Some(c), _ => None })
                     .and_then(|c| self.sql_conns.get(c).and_then(|d| d.as_ref()).map(|d| d.product_name())).unwrap_or("SQLite");
-                Ok(SVal::Int(if is_pg == "PostgreSQL" { 42 } else if is_pg == "H2" { 2 } else { 3 }))
+                Ok(SVal::Int(if is_pg == "PostgreSQL" { 42 } else if is_pg == "H2" { 2 } else if is_pg == "MariaDB" { 3 } else { 3 }))
             }
             ("obj-method" | "iface-method", "DatabaseMetaData", "getDriverMinorVersion") => {
                 let is_pg = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlDbMeta(c)) => Some(c), _ => None })
                     .and_then(|c| self.sql_conns.get(c).and_then(|d| d.as_ref()).map(|d| d.product_name())).unwrap_or("SQLite");
-                Ok(SVal::Int(if is_pg == "PostgreSQL" { 7 } else if is_pg == "H2" { 2 } else { 46 }))
+                Ok(SVal::Int(if is_pg == "PostgreSQL" { 7 } else if is_pg == "H2" { 2 } else if is_pg == "MariaDB" { 5 } else { 46 }))
             }
             ("obj-method" | "iface-method", "Connection", "commit") | ("obj-method" | "iface-method", "Connection", "rollback") => Ok(SVal::Unit),
             ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "close") => {
@@ -4069,9 +4080,15 @@ impl Interp {
                         }
                     }
                     if args.len() >= 4 {
+                        // CompletionHandler: invoke `completed(result, attachment)` on a separate
+                        // worker OS thread (genuine asynchronous completion, not the calling thread).
                         let handler = args[3].clone();
                         let attachment = args[2].clone();
-                        if let Some(prog) = self.cur_prog {
+                        if let Some(pr) = self.worker_prog.clone() {
+                            if let Some((fi, caps)) = crate::kt_threads::closure_parts(&pr, &handler) {
+                                crate::kt_threads::spawn_closure_job(self, pr, fi, caps, alloc::vec![SVal::Int(n), attachment], String::from("easy-async-cb"));
+                            }
+                        } else if let Some(prog) = self.cur_prog {
                             let prog_ref = unsafe { &*prog };
                             let _ = self.jvm_call_closure(prog_ref, &handler, &[SVal::Int(n), attachment]);
                         }
@@ -5095,7 +5112,7 @@ impl Interp {
                             self.host_objs.update(idx, |o| if let HostObj::JdkLatch(k) = o { if *k > 0 { *k -= 1; } });
                             Ok(SVal::Unit)
                         }
-                        "getCount" => Ok(SVal::Int(n)),
+                        "getCount" => Ok(SVal::Int(self.host_objs.get(idx).and_then(|o| if let HostObj::JdkLatch(k) = o { Some(k) } else { None }).unwrap_or(0))),
                         "await" => {
                             // Block until the latch reaches zero (bounded by the timeout when given).
                             let is_zero = || self.host_objs.get(idx).and_then(|o| if let HostObj::JdkLatch(k) = o { Some(k) } else { None }).unwrap_or(0) == 0;

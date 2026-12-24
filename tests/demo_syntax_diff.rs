@@ -9561,3 +9561,84 @@ fn jamo_filechannel_map_mapped_byte_buffer_vs_javac() {
     let theirs = norm(&String::from_utf8_lossy(&o.stdout));
     assert_eq!(mine, theirs, "jamo filechannel map: our output != javac+java");
 }
+
+
+/// jamo `AsynchronousFileChannel` completion callbacks run on a separate OS thread vs real
+/// `javac` + `java`: a `CompletionHandler.completed` callback prints the transferred byte count,
+/// attachment, and whether it is executing on the `main` thread (false in both), synchronized by
+/// a `CountDownLatch` whose live count is observed before (1) and after (0) `await()`.
+#[test]
+fn jamo_async_file_channel_callback_thread_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo async callback thread diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let ours = "import java.nio.channels.*; import java.nio.*; import java.nio.file.*; import java.util.concurrent.*; class P { static void main() throws Exception { Path p = Paths.get(\"/tmp/jamo_afc3.txt\"); AsynchronousFileChannel ch = AsynchronousFileChannel.open(p, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING); CountDownLatch latch = new CountDownLatch(1); ch.write(ByteBuffer.wrap(\"world\".getBytes()), 0, \"att\", new CompletionHandler<Integer, String>() { public void completed(Integer r, String a) { System.out.println(\"wrote=\" + r + \":\" + a); System.out.println(Thread.currentThread().getName().equals(\"main\")); latch.countDown(); } public void failed(Throwable e, String a) {} }); System.out.println(latch.getCount()); latch.await(); System.out.println(latch.getCount()); AsynchronousFileChannel rd = AsynchronousFileChannel.open(p); ByteBuffer b = ByteBuffer.allocate(8); Future<Integer> f = rd.read(b, 0); System.out.println(f.get()); b.flip(); byte[] out = new byte[b.remaining()]; b.get(out); System.out.println(new String(out)); rd.close(); ch.close(); } }";
+    let real = ours.replacen("class P { static void main() {", "class P { public static void main(String[] a) throws Exception {", 1);
+    let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo async cb: lower: {e}"));
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo async cb: interp: {e}"));
+    let exp: Vec<String> = ["1", "wrote=5:att", "false", "0", "5", "world"].iter().map(|s| s.to_string()).collect();
+    assert_eq!(mine, exp, "jamo async callback thread: interpreter");
+    let dir = tmpdir("jamo_afccb");
+    let pf = format!("{dir}/P.java");
+    std::fs::write(&pf, &real).unwrap();
+    let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&pf).output().unwrap();
+    assert!(c.status.success(), "jamo async cb: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+    let o = std::process::Command::new("java").args(["-cp", &dir, "P"]).output().unwrap();
+    assert!(o.status.success(), "jamo async cb: java failed: {}", String::from_utf8_lossy(&o.stderr));
+    let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+    assert_eq!(mine, theirs, "jamo async callback thread: our output != javac+java");
+}
+
+
+/// Locate a local MariaDB/MySQL JDBC client jar (cached in `~/.cache/easy-jdbc/`).
+fn find_mariadb_jdbc_jar() -> Option<String> {
+    if let Ok(p) = std::env::var("EASY_MARIADB_JDBC_JAR") { if std::path::Path::new(&p).exists() { return Some(p); } }
+    for d in ["/root/.cache/easy-jdbc", "/tmp"] {
+        if let Ok(rd) = std::fs::read_dir(d) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if (name.starts_with("mariadb-java-client") || name.starts_with("mysql-connector")) && name.ends_with(".jar") && !name.contains("sources") {
+                    return Some(e.path().to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// jamo JDBC against **MariaDB/MySQL** via `libmariadb`: `DriverManager.getConnection(
+/// "jdbc:mariadb://127.0.0.1:3306/testdb?user=root")` — DDL/DML, `PreparedStatement` `?` binding,
+/// `ResultSet` reads by index and label, and MariaDB `DatabaseMetaData` (product/version/driver
+/// and major/minor versions). Reference: `javac` + `java` with the MariaDB Connector/J jar
+/// against the same server. Skips when the server is unreachable or the jar is absent.
+#[test]
+fn jamo_jdbc_mariadb_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo mariadb diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let jar = find_mariadb_jdbc_jar();
+    // Reachability check: a TCP connect to 127.0.0.1:3306.
+    if std::net::TcpStream::connect_timeout(&"127.0.0.1:3306".parse().unwrap(), std::time::Duration::from_millis(300)).is_err() {
+        eprintln!("skip jamo mariadb diff: server not running"); return;
+    }
+    let url = "jdbc:mariadb://127.0.0.1:3306/testdb?user=root";
+    let ours = format!("import java.sql.*; class P {{ static void main() throws Exception {{ Connection c = DriverManager.getConnection(\"{url}\"); Statement st = c.createStatement(); st.executeUpdate(\"drop table if exists mj_diff_t\"); st.executeUpdate(\"create table mj_diff_t(a int, b varchar(20))\"); PreparedStatement ps = c.prepareStatement(\"insert into mj_diff_t values (?, ?)\"); ps.setInt(1, 7); ps.setString(2, \"hi\"); System.out.println(ps.executeUpdate()); ps.setInt(1, 3); ps.setString(2, \"yo\"); ps.executeUpdate(); ResultSet rs = st.executeQuery(\"select a, b from mj_diff_t order by a\"); while (rs.next()) {{ System.out.println(rs.getInt(1) + \":\" + rs.getString(\"b\")); }} DatabaseMetaData md = c.getMetaData(); System.out.println(md.getDatabaseProductName()); System.out.println(md.getDatabaseProductVersion()); System.out.println(md.getDriverName()); System.out.println(md.getDriverVersion()); System.out.println(md.getDatabaseMajorVersion()); System.out.println(md.getDatabaseMinorVersion()); c.close(); }} }}");
+    let real = ours.replacen("class P { static void main() {", "class P { public static void main(String[] a) throws Exception {", 1);
+    let p = l.lower_ssa(&ours).unwrap_or_else(|e| panic!("jamo mariadb: lower: {e}"));
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo mariadb: interp: {e}"));
+    if let Some(jar) = &jar {
+        let dir = tmpdir("jamo_maria");
+        let pf = format!("{dir}/P.java");
+        std::fs::write(&pf, &real).unwrap();
+        let c = std::process::Command::new("javac").args(["-cp", jar, "-d", &dir, &pf]).output().unwrap();
+        assert!(c.status.success(), "jamo mariadb: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").args(["-cp", &format!("{dir}:{jar}"), "P"]).output().unwrap();
+        assert!(o.status.success(), "jamo mariadb: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "jamo mariadb: our output != javac+java");
+    } else {
+        // No reference jar: at least verify the rows and MariaDB metadata we produced.
+        assert_eq!(mine[0], "1");
+        assert_eq!(mine[1], "3:yo");
+        assert_eq!(mine[2], "7:hi");
+        assert_eq!(mine[3], "MariaDB");
+    }
+}

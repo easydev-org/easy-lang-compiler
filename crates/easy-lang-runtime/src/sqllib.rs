@@ -321,13 +321,130 @@ mod imp {
         }
     }
 
-    pub enum Db { Sqlite(SqliteDb), Pg(PgDb) }
+    // ---- MariaDB / MySQL (libmariadb) backend: `jdbc:mariadb://host:port/db?user=..&password=..` ----
+    type MyInitFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+    type MyConnectFn = unsafe extern "C" fn(*mut c_void, *const u8, *const u8, *const u8, *const u8, u32, *const u8, usize) -> *mut c_void;
+    type MyRealQueryFn = unsafe extern "C" fn(*mut c_void, *const u8, usize) -> i32;
+    type MyStoreResultFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+    type MyNumFieldsFn = unsafe extern "C" fn(*mut c_void) -> u32;
+    type MyFetchFieldDirectFn = unsafe extern "C" fn(*mut c_void, u32) -> *const c_void;
+    type MyNumRowsFn = unsafe extern "C" fn(*mut c_void) -> u64;
+    type MyFetchRowFn = unsafe extern "C" fn(*mut c_void) -> *mut *mut u8;
+    type MyFetchLengthsFn = unsafe extern "C" fn(*mut c_void) -> *mut u64;
+    type MyFreeResultFn = unsafe extern "C" fn(*mut c_void);
+    type MyAffectedRowsFn = unsafe extern "C" fn(*mut c_void) -> u64;
+    type MyErrorFn = unsafe extern "C" fn(*mut c_void) -> *const u8;
+    type MyCloseFn = unsafe extern "C" fn(*mut c_void);
+    struct MyApi {
+        init: MyInitFn, real_connect: MyConnectFn, real_query: MyRealQueryFn, store_result: MyStoreResultFn,
+        num_fields: MyNumFieldsFn, fetch_field_direct: MyFetchFieldDirectFn, num_rows: MyNumRowsFn,
+        fetch_row: MyFetchRowFn, fetch_lengths: MyFetchLengthsFn, free_result: MyFreeResultFn,
+        affected_rows: MyAffectedRowsFn, error: MyErrorFn, close: MyCloseFn,
+    }
+    fn load_my() -> Option<MyApi> {
+        let libname = b"libmariadb.so.3\0";
+        let h = unsafe { dlopen(libname.as_ptr(), RTLD_NOW) };
+        if h.is_null() { return None; }
+        unsafe fn sym(h: *mut c_void, name: &[u8]) -> Option<*mut c_void> {
+            let p = unsafe { dlsym(h, name.as_ptr()) };
+            if p.is_null() { None } else { Some(p) }
+        }
+        macro_rules! g { ($n:literal) => { unsafe { core::mem::transmute(sym(h, concat!($n, "\0").as_bytes())?) } }; }
+        Some(unsafe { MyApi {
+            init: g!("mysql_init"), real_connect: g!("mysql_real_connect"), real_query: g!("mysql_real_query"),
+            store_result: g!("mysql_store_result"), num_fields: g!("mysql_num_fields"),
+            fetch_field_direct: g!("mysql_fetch_field_direct"), num_rows: g!("mysql_num_rows"),
+            fetch_row: g!("mysql_fetch_row"), fetch_lengths: g!("mysql_fetch_lengths"),
+            free_result: g!("mysql_free_result"), affected_rows: g!("mysql_affected_rows"),
+            error: g!("mysql_error"), close: g!("mysql_close"),
+        } })
+    }
+    pub struct MysqlDb { conn: *mut c_void, api: MyApi }
+    unsafe impl Send for MysqlDb {}
+    impl MysqlDb {
+        pub fn open(host: &str, port: u32, db: &str, user: &str, pass: &str) -> Result<MysqlDb, String> {
+            let api = load_my().ok_or_else(|| String::from("libmariadb not available"))?;
+            let conn = unsafe { (api.init)(core::ptr::null_mut()) };
+            if conn.is_null() { return Err(String::from("mysql_init failed")); }
+            let mut h = host.as_bytes().to_vec(); h.push(0);
+            let mut u = user.as_bytes().to_vec(); u.push(0);
+            let mut p = pass.as_bytes().to_vec(); p.push(0);
+            let mut d = db.as_bytes().to_vec(); d.push(0);
+            let r = unsafe { (api.real_connect)(conn, h.as_ptr(), u.as_ptr(), p.as_ptr(), d.as_ptr(), port, core::ptr::null(), 0) };
+            if r.is_null() {
+                let msg = cstr(unsafe { (api.error)(conn) });
+                unsafe { (api.close)(conn); }
+                return Err(msg.trim().to_string());
+            }
+            Ok(MysqlDb { conn, api })
+        }
+        pub fn close(&mut self) {
+            if !self.conn.is_null() { unsafe { (self.api.close)(self.conn); } self.conn = core::ptr::null_mut(); }
+        }
+        pub fn exec(&self, sql: &str, params: &[SqlVal]) -> Result<SqlResult, String> {
+            if self.conn.is_null() { return Err(String::from("connection closed")); }
+            // Inline `?` parameters as SQL literals (libmariadb has no prepared-statement FFI path
+            // here); values are quoted/escaped so string/int/null parameters mirror JDBC binding.
+            let mut full = String::new();
+            let mut pi = 0usize;
+            for ch in sql.chars() {
+                if ch == '?' && pi < params.len() {
+                    match &params[pi] {
+                        SqlVal::Null => full.push_str("NULL"),
+                        SqlVal::Int(v) => full.push_str(&alloc::format!("{}", v)),
+                        SqlVal::Float(v) => full.push_str(&alloc::format!("{}", v)),
+                        SqlVal::Text(t) => { full.push('\''); for c in t.chars() { if c == '\'' { full.push_str("\\'"); } else { full.push(c); } } full.push('\''); }
+                    }
+                    pi += 1;
+                } else { full.push(ch); }
+            }
+            let r = unsafe { (self.api.real_query)(self.conn, full.as_ptr(), full.len()) };
+            if r != 0 {
+                let msg = cstr(unsafe { (self.api.error)(self.conn) });
+                return Err(if msg.is_empty() { String::from("query failed") } else { msg.trim().to_string() });
+            }
+            let res = unsafe { (self.api.store_result)(self.conn) };
+            if res.is_null() {
+                return Ok(SqlResult { cols: Vec::new(), rows: Vec::new(), changes: unsafe { (self.api.affected_rows)(self.conn) } as i64 });
+            }
+            let nf = unsafe { (self.api.num_fields)(res) } as usize;
+            let mut out = SqlResult::default();
+            for i in 0..nf {
+                let f = unsafe { (self.api.fetch_field_direct)(res, i as u32) };
+                // MYSQL_FIELD: char* name is the first member.
+                let namep = if f.is_null() { core::ptr::null() } else { unsafe { *(f as *const *const u8) } };
+                out.cols.push(if namep.is_null() { alloc::format!("col{}", i + 1) } else { cstr(namep) });
+            }
+            loop {
+                let row = unsafe { (self.api.fetch_row)(res) };
+                if row.is_null() { break; }
+                let lens = unsafe { (self.api.fetch_lengths)(res) };
+                let mut vals: Vec<SqlVal> = Vec::with_capacity(nf);
+                for i in 0..nf {
+                    let p = unsafe { *row.add(i) };
+                    if p.is_null() { vals.push(SqlVal::Null); continue; }
+                    let len = if lens.is_null() { 0 } else { (unsafe { *lens.add(i) }) as usize };
+                    let bytes = unsafe { core::slice::from_raw_parts(p, len) };
+                    let txt = String::from_utf8_lossy(bytes).into_owned();
+                    let v = if let Ok(iv) = txt.parse::<i64>() { SqlVal::Int(iv) }
+                            else if let Ok(fv) = txt.parse::<f64>() { SqlVal::Float(fv) }
+                            else { SqlVal::Text(txt) };
+                    vals.push(v);
+                }
+                out.rows.push(vals);
+            }
+            unsafe { (self.api.free_result)(res); }
+            Ok(out)
+        }
+    }
+
+    pub enum Db { Sqlite(SqliteDb), Pg(PgDb), Mysql(MysqlDb) }
     unsafe impl Send for Db {}
     impl Db {
         pub fn open(path: &str) -> Result<Db, String> { Ok(Db::Sqlite(SqliteDb::open(path)?)) }
-        pub fn close(&mut self) { match self { Db::Sqlite(d) => d.close(), Db::Pg(d) => d.close() } }
-        pub fn exec(&self, sql: &str, params: &[SqlVal]) -> Result<SqlResult, String> { match self { Db::Sqlite(d) => d.exec(sql, params), Db::Pg(d) => d.exec(sql, params) } }
-        pub fn product_name(&self) -> &'static str { match self { Db::Sqlite(_) => "SQLite", Db::Pg(d) => d.kind } }
+        pub fn close(&mut self) { match self { Db::Sqlite(d) => d.close(), Db::Pg(d) => d.close(), Db::Mysql(d) => d.close() } }
+        pub fn exec(&self, sql: &str, params: &[SqlVal]) -> Result<SqlResult, String> { match self { Db::Sqlite(d) => d.exec(sql, params), Db::Pg(d) => d.exec(sql, params), Db::Mysql(d) => d.exec(sql, params) } }
+        pub fn product_name(&self) -> &'static str { match self { Db::Sqlite(_) => "SQLite", Db::Pg(d) => d.kind, Db::Mysql(_) => "MariaDB" } }
     }
 }
 
@@ -349,6 +466,26 @@ pub use imp::Db;
 
 /// Open a `jdbc:sqlite:` URL (`:memory:`, a filesystem path, or `file:...`).
 pub fn open_url(url: &str) -> Result<Db, String> {
+    if let Some(rest) = url.strip_prefix("jdbc:mariadb:").or_else(|| url.strip_prefix("jdbc:mysql:")) {
+        // `jdbc:mariadb://host:port/db?user=U&password=P`
+        let (hostpath, query) = rest.split_once('?').unwrap_or((rest, ""));
+        let hp = hostpath.strip_prefix("//").unwrap_or(hostpath);
+        let (hostport, db) = hp.split_once('/').unwrap_or((hp, ""));
+        let (host, port) = hostport.split_once(':').unwrap_or((hostport, "3306"));
+        let port: u32 = port.parse().unwrap_or(3306);
+        let mut user = String::from("root");
+        let mut pass = String::new();
+        for kv in query.split('&') {
+            if let Some((k, v)) = kv.split_once('=') {
+                if k.eq_ignore_ascii_case("user") { user = String::from(v); }
+                if k.eq_ignore_ascii_case("password") { pass = String::from(v); }
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        { return Ok(Db::Mysql(imp::MysqlDb::open(if host.is_empty() { "127.0.0.1" } else { host }, port, db, &user, &pass)?)); }
+        #[cfg(target_arch = "wasm32")]
+        { let _ = (host, port, db, user, pass); return Err(String::from("mariadb unavailable on wasm")); }
+    }
     if let Some(rest) = url.strip_prefix("jdbc:postgresql:") {
         // `jdbc:postgresql://host:port/db?user=U&password=P` -> libpq conninfo string.
         let (hostpath, query) = rest.split_once('?').unwrap_or((rest, ""));

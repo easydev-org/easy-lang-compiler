@@ -137,6 +137,63 @@ pub fn spawn_async_job(parent: &crate::Interp, job: alloc::boxed::Box<dyn FnOnce
     parent.kt_threads.push(Some(slot))
 }
 
+/// Run a closure on a fresh host OS thread with its own worker interpreter (sharing the parent's
+/// heaps and output queue). Used for asynchronous callback dispatch (`AsynchronousFileChannel`
+/// `CompletionHandler.completed(result, attachment)`), so the callback genuinely executes on a
+/// separate OS thread rather than the calling thread. Returns the thread slot index.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn spawn_closure_job(
+    parent: &crate::Interp,
+    prog: Arc<crate::Program>,
+    fi: u16,
+    caps: alloc::vec::Vec<SVal>,
+    args: alloc::vec::Vec<SVal>,
+    name: String,
+) -> usize {
+    let alive = Arc::new(AtomicBool::new(true));
+    let slot = KtThreadSlot { handle: None, alive: alive.clone(), started: true, name: name.clone(), is_virtual: false };
+    let idx = parent.kt_threads.push(Some(slot));
+    parent.worker_results.push(None);
+    let mut it = crate::Interp::new_worker(parent, prog.clone(), name, 200_000_000);
+    it.cur_prog = Some(&*prog as *const crate::Program);
+    let alive2 = alive.clone();
+    let _ = std::thread::Builder::new().name(String::from("easy-async-cb")).spawn(move || {
+        let mut full = caps;
+        full.extend(args);
+        let _ = it.call_entry(&prog, fi, &full);
+        if !it.output.is_empty() {
+            if let Some(q) = &it.shared_out {
+                for l in core::mem::take(&mut it.output) { q.push(l); }
+            }
+        }
+        alive2.store(false, Ordering::SeqCst);
+    });
+    idx
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn spawn_closure_job(
+    parent: &crate::Interp,
+    _prog: Arc<crate::Program>,
+    _fi: u16,
+    _caps: alloc::vec::Vec<SVal>,
+    _args: alloc::vec::Vec<SVal>,
+    name: String,
+) -> usize {
+    let slot = KtThreadSlot { alive: Arc::new(AtomicBool::new(false)), started: true, name, is_virtual: false };
+    parent.kt_threads.push(Some(slot))
+}
+
+/// The closure index + captured values of a callable `SVal` (closure/thunk value or named
+/// function string), as used to dispatch async callbacks.
+pub fn closure_parts(prog: &crate::Program, clo: &SVal) -> Option<(u16, alloc::vec::Vec<SVal>)> {
+    match clo {
+        SVal::Clo(fi, caps) | SVal::Thunk(fi, caps) => Some((*fi, caps.clone())),
+        SVal::Str(name) => prog.funcs.iter().position(|g| g.name == *name).map(|i| (i as u16, alloc::vec::Vec::new())),
+        _ => None,
+    }
+}
+
 /// Submit a prepared job to the shared bounded work-stealing pool (used by the delayed
 /// continuation timer for `Kotlin delay` on a worker dispatcher).
 #[cfg(not(target_arch = "wasm32"))]

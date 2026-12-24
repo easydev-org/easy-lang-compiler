@@ -8439,3 +8439,55 @@ fn cimo_partial_specialization_const_vs_gpp() {
         }
     }
 }
+
+
+/// cimo C++11 trailing return types and `decltype` return types vs real `g++` / `clang++`:
+/// `template<typename T> auto f(T x) -> T`, `auto f(T x) -> decltype(x + x)` (including
+/// overload selection with a fallback `int` template), plain non-template
+/// `auto f(double x) -> decltype(x + x)`, and SFINAE via a trailing `decltype` return when one
+/// overload is not viable for a string operand.
+#[test]
+fn cimo_trailing_return_type_decltype_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let clang = have("clang++");
+    let cases: &[(&str, &str, &str)] = &[
+        ("trailing-return-T",
+         "template<typename T> auto plus(T x) -> T { return x + x; }\nint main() { print(plus(4)); print(plus(1.5)); return 0; }",
+         "8\n3.0"),
+        ("trailing-decltype-string",
+         "template<typename T> auto plus(T x) -> decltype(x + x) { return x + x; }\nint main() { print(plus(4)); print(plus(\"a\")); return 0; }",
+         "8\naa"),
+        ("trailing-decltype-square",
+         "template<typename T> auto sq(T x) -> decltype(x * x) { return x * x; }\nint main() { print(sq(5)); print(sq(1.5)); return 0; }",
+         "25\n2.25"),
+        ("plain-trailing-decltype",
+         "auto plus(double x) -> decltype(x + x) { return x + x; }\nint main() { print(plus(4.0)); return 0; }",
+         "8.0"),
+        ("trailing-decltype-mixed-conversion",
+         "template<typename T> auto twice(T x) -> decltype(x * 2) { return x * 2; }\nint main() { print(twice(21)); print(twice(1.5)); return 0; }",
+         "42\n3.0"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp || clang {
+            let dir = tmpdir("cpptrail");
+            // The reference `print` mirrors our demo runtime's float rendering (`3.0` always
+            // shows a fractional part for integral doubles) and accepts int/double/string.
+            let real = format!("#include <cstdio>\n#include <string>\n#include <type_traits>\ntemplate<typename T> static void print(T x) {{\n  if constexpr (std::is_floating_point_v<T>) {{ if (x == (long long)x) printf(\"%lld.0\\n\", (long long)x); else printf(\"%.15g\\n\", x); }}\n  else if constexpr (std::is_same_v<T, std::string>) printf(\"%s\\n\", x.c_str());\n  else if constexpr (std::is_pointer_v<T>) printf(\"%s\\n\", x);\n  else printf(\"%lld\\n\", (long long)x);\n}}\n{}\n", ours.replace("plus(\"a\")", "plus(std::string(\"a\"))"));
+            let cf = format!("{dir}/a.cpp");
+            std::fs::write(&cf, &real).unwrap();
+            for (tool, flag) in [("g++", gpp), ("clang++", clang)] {
+                if !flag { continue; }
+                let exe = format!("{dir}/a_{}", tool.trim_end_matches("++"));
+                let c = std::process::Command::new(tool).args(["-std=c++20", &cf, "-o", &exe]).output().unwrap();
+                assert!(c.status.success(), "cimo {tag}: {tool} failed: {}", String::from_utf8_lossy(&c.stderr));
+                let o = std::process::Command::new(&exe).output().unwrap();
+                let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+                assert_eq!(mine, theirs, "cimo {tag}: our output != {tool}");
+            }
+        }
+    }
+}

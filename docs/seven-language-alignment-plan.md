@@ -101,6 +101,9 @@
 - **easy-lang-backend-llvm 扩展**：补充 MIR→LLVM IR 的 `StrConcat`/`IntToStr`/`StrToInt`/`Abs`/`StringLen`、`printf`/`snprintf`/`strtol`/`strcpy`/`strcat`/`malloc` 声明、换行格式化；新增 `llvm_string_ops` 测试（3 个 llvm 后端单测全部通过）。
 - **仓库重命名**：`demos-core` → `easy-lang-frontend-core`（crate `easy-lang-frontend-core`，lib `easy_frontend_core`，目录 `frontend-core/`），7 个前端 repo 依赖同步更新并推送。
 
+- **cimo 模板/SFINAE 边界**：支持 `const T` 偏特化（`template<typename T> struct X<const T>`，`const` 模板实参与普通实参区分，`static_assert`/`constexpr` 求值，模板 id 视角修正 `static_assert` 条件拆分器）；支持 C++11 尾置返回类型与 `decltype` 返回类型（`auto f(T x) -> T`、`auto f(T x) -> decltype(x + x)` 按实例化解析，含表达式类型推导与算术转换）；新增差分测试 `cimo_partial_specialization_const_vs_gpp`（8 例）与 `cimo_trailing_return_type_decltype_vs_gpp`（5 例），均与 g++/clang++ 对照通过。
+- **验证**：jamo 全量差分 29 passed / 0 failed（`/tmp/jamo_suite3.txt`）；komo 20 passed；damo 30 passed；eramo 新差分通过；chamo 新差分通过；cimo 2 个新差分通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

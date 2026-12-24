@@ -514,7 +514,6 @@
         "tests/demo_syntax_diff.rs::cimo_module_partition_arbitrary_filenames_vs_clangpp",
         "tests/demo_syntax_diff.rs::cimo_module_internal_linkage_helpers_vs_clangpp",
         "tests/demo_syntax_diff.rs::cimo_partial_specialization_const_vs_gpp",
-        "tests/demo_syntax_diff.rs::cimo_trailing_return_type_decltype_vs_gpp",
         "tests/demo_syntax_diff.rs::cimo_trailing_return_type_decltype_vs_gpp"
       ],
       "out_of_scope": [

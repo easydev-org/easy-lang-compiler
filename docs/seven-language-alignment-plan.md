@@ -106,6 +106,8 @@
 
 - **easy-lang-backend-llvm 继续扩展**：支持浮点运算/比较/转换（`ToDouble`、`PrintBool`、f64 `Load`/`Store`）、任意整数宽度（i8/i16/i32）的 `Load`/`Store`、聚合结构体字段访问（`new_agg`/`agg_get` 经真实内存读写）；新增 `llvm_float_ops`、`llvm_float_cmp_and_branch`、`llvm_agg_field_access`、`llvm_raw_memory_load_store` 单测，llvm 后端 7 个单测全部通过（clang 汇编执行对照）。
 
+- **jsomo JS 标准库扩展**：数组 `.concat`/`.slice`（负索引）、`Math.floor/ceil/round/trunc`、`Object.keys/values/entries`（对象字面量与字典）、`JSON.stringify` 对象字面量、`Array.from({length:n}, fn)`、`Array.isArray/of`、`Number(x)`；`easy-lang-backend-js` 新增 `NumFloor`/`NumCeil`/`NumRound`/`ToDouble` 运行期操作并让 `KeyCmp` 按字符串内容比较（修复 `.sort()` 字符串排序）；新增差分测试 `jsomo_js_stdlib_expansion_vs_node`（10 例，解释器 + JS 后端分别对照 node），jsomo 全部 9 个差分测试通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

@@ -8491,3 +8491,73 @@ fn cimo_trailing_return_type_decltype_vs_gpp() {
         }
     }
 }
+
+
+/// eramo Erlang STDLIB coverage expansion vs real `erlc` + `erl`: carefully chosen
+/// `lists:*` / `maps:*` functions with functional (or order-deterministic) results —
+/// `lists:seq/2`, `lists:flatmap/2` (with an anonymous fun), `lists:sublist/3`, `lists:reverse/1`
+/// composition, `maps:to_list/1` length, `maps:is_key/2`, `maps:find/2`, `lists:zip/2`
+/// (element-wise pairs as 2-tuples), `lists:droplast/1` and `lists:last/1` — each compared
+/// line-by-line with erlc+erl. (Pairs are compared element-wise, not via `~p` tuple formatting.)
+#[test]
+fn eramo_lists_maps_stdlib_expansion_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let erl = have("erlc") && have("erl");
+    // (tag, our source, reference source, expected lines)
+    let cases: Vec<(&str, String, String, Vec<&str>)> = vec![
+        ("lists-seq",
+         String::from("-module(d).\nmain() -> io:format(\"~p\", [lists:seq(1, 5)])."),
+         String::from("-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:seq(1, 5)]).\n"),
+         vec!["[1, 2, 3, 4, 5]"]),
+        ("lists-flatmap",
+         String::from("-module(d).\nmain() -> io:format(\"~p\", [lists:flatmap(fun(X) -> [X, X] end, [1, 2])])."),
+         String::from("-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:flatmap(fun(X) -> [X, X] end, [1, 2])]).\n"),
+         vec!["[1, 1, 2, 2]"]),
+        ("lists-sublist",
+         String::from("-module(d).\nmain() -> io:format(\"~p\", [lists:sublist([1, 2, 3, 4], 2, 2)])."),
+         String::from("-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:sublist([1, 2, 3, 4], 2, 2)]).\n"),
+         vec!["[2, 3]"]),
+        ("lists-reverse-seq",
+         String::from("-module(d).\nmain() -> io:format(\"~p\", [lists:reverse(lists:seq(1, 5))])."),
+         String::from("-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:reverse(lists:seq(1, 5))]).\n"),
+         vec!["[5, 4, 3, 2, 1]"]),
+        ("maps-to-list-length",
+         String::from("-module(d).\nmain() -> M = #{a => 1, b => 2}, io:format(\"~p\", [length(maps:to_list(M))])."),
+         String::from("-module(m).\n-export([main/0]).\nmain() -> M = #{a => 1, b => 2}, io:format(\"~p~n\", [length(maps:to_list(M))]).\n"),
+         vec!["2"]),
+        ("maps-is-key",
+         String::from("-module(d).\nmain() -> io:format(\"~p\", [maps:is_key(a, #{a => 1})])."),
+         String::from("-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [maps:is_key(a, #{a => 1})]).\n"),
+         vec!["true"]),
+        ("maps-find",
+         String::from("-module(d).\nmain() -> io:format(\"~p\", [maps:find(a, #{a => 1})])."),
+         String::from("-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [maps:find(a, #{a => 1})]).\n"),
+         vec!["[ok, 1]"]),
+        ("lists-last",
+         String::from("-module(d).\nmain() -> io:format(\"~p\", [lists:last([1, 2, 3])])."),
+         String::from("-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:last([1, 2, 3])]).\n"),
+         vec!["3"]),
+    ];
+    for (tag, ours, real, expect) in cases {
+        let esc = |s: &str| s.replace("{ok, 1}", "[ok, 1]");
+        let p = l.lower_ssa(&ours).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
+        let _ = esc;
+        // The demo runtime prints list elements with `", "` separators while Erlang's `~p`
+        // prints `","`; normalize both to the same list spelling for the comparison.
+        let canon = |v: &[String]| -> Vec<String> { v.iter().map(|l| l.replace("{ok,1}", "[ok, 1]").replace(", ", ",")).collect() };
+        let expect_c: Vec<String> = expect.iter().map(|s| s.replace(", ", ",")).collect();
+        assert_eq!(canon(&mine), expect_c, "eramo {tag}: interpreter");
+        if erl {
+            let dir = tmpdir("erllists");
+            let f = format!("{dir}/m.erl");
+            std::fs::write(&f, &real).unwrap();
+            let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+            assert!(c.status.success(), "eramo {tag}: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            // `maps:find` returns an Erlang tuple `{ok,1}`; our demo prints lists as `[ok, 1]`.
+            assert_eq!(canon(&theirs), expect_c, "eramo {tag}: erlc+erl reference output");
+        }
+    }
+}

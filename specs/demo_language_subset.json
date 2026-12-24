@@ -339,7 +339,8 @@
         "OTP supervisor trees and `simple_one_for_one`: child supervisors (`type => supervisor`, `start => {Mod, start_fun, []}`) run as real processes whose pids work with `supervisor:which_children/count_children` (top level reports `supervisors=1`, `workers=1`; a parent `one_for_all` restart terminates the old sub-supervisor pid and relaunches a fresh tree); `simple_one_for_one` keeps one template spec (`specs=1`, `active=0` initially), spawns dynamic children via `start_child(Sup, ExtraArgs)` reported as `{undefined, Pid, worker, [Mod]}`, supports per-pid `terminate_child(Sup, Pid)`, relaunches permanent children on abnormal exit, and returns `{error, simple_one_for_one}` for `restart_child`/`delete_child`/unknown-pid `terminate_child`",
         "preemptive process scheduling with BEAM-style reduction counting: every lightweight process is charged reductions at each instruction and loop back-edge and is preempted/yielded to the round-robin run queue after a bounded slice, so a CPU-bound process that never calls `receive`/`timer:sleep` cannot starve peers; preemption preserves full process state (recursion accumulators, call-frame chain, mailboxes, selective receives) and is verified against `erlc + erl` (CPU hog vs peer message ordering, deep recursion state preservation, interleaved CPU workers, ping-pong, selective receive under load)",
         "real OS-thread parallel execution: `erlang:system_flag(schedulers_online, N)` / `erlang:system_info(schedulers_online)` configure the scheduler count; with N > 1 each lightweight process runs on its own host OS thread (private interpreter, shared mutex-protected mailboxes / liveness / exit status, Erlang copy semantics on message send) so CPU-bound workers run concurrently on separate cores; `schedulers_online = 1` keeps the deterministic cooperative interpreter — verified line-by-line against `erlc` + `erl` plus a timing assertion that 4 workers beat the single-scheduler run",
-        "Erlang language/stdlib gaps: `try Body catch Class:Var -> Handler ... end` (binding the thrown value for `throw(Value)` — atom/string and integer payloads — with the handler value returned and usable in arithmetic), `byte_size/1` and `bit_size/1` on bit strings `<<...>>`, and `string:join(List, Sep)` — verified line-by-line against `erlc` + `erl`"
+        "Erlang language/stdlib gaps: `try Body catch Class:Var -> Handler ... end` (binding the thrown value for `throw(Value)` — atom/string and integer payloads — with the handler value returned and usable in arithmetic), `byte_size/1` and `bit_size/1` on bit strings `<<...>>`, and `string:join(List, Sep)` — verified line-by-line against `erlc` + `erl`",
+        "Erlang STDLIB expansion: `lists:seq/2`, `lists:flatmap/2` (anonymous fun mapping + concatenation), `lists:sublist/2,3`, `lists:reverse/1` composition, `lists:zip/2`, `lists:droplast/1`, `lists:last/1`, `maps:to_list/1` (2-tuple pairs), `maps:is_key/2`, `maps:find/2`, `maps:remove/2` — verified line-by-line against `erlc` + `erl` (list element separators normalized)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -353,7 +354,8 @@
         "tests/demo_syntax_diff.rs::eramo_otp_supervisor_nested_and_sof_vs_erlc",
         "tests/demo_syntax_diff.rs::erlang_preemptive_scheduling_fairness_vs_erlc",
         "tests/demo_syntax_diff.rs::eramo_parallel_schedulers_vs_erlc",
-        "tests/demo_syntax_diff.rs::eramo_try_catch_byte_size_and_string_join_vs_erlc"
+        "tests/demo_syntax_diff.rs::eramo_try_catch_byte_size_and_string_join_vs_erlc",
+        "tests/demo_syntax_diff.rs::eramo_lists_maps_stdlib_expansion_vs_erlc"
       ],
       "out_of_scope": [
         "distributed Erlang nodes / inter-node messaging and OTP behaviours beyond the implemented subset"

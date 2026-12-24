@@ -127,6 +127,8 @@
 
 - **easy-lang-backend-llvm 强类型聚合 SROA（由 IR `types`/`fields` 元数据驱动）**：新增 `aggregate_layouts`（从 `MProgram::types` 推导每个类/结构体/记录的 LLVM 结构体字段列表与字节偏移：i64/i32/i8/i16/double/ptr 字段，word 对齐，嵌套命名类型 ptr），发射命名 LLVM 类型 `%struct.T` 与布局注释；`build_typed_plan` 基于 `p.types`/`p.fields` 识别函数内由 `Alloc` 派生的聚合根（含 `Cast`/`Copy`/`Gep` 指针字链）及其字段写/读（含 `F64->I64` 转换后存入 double 字段的值恢复与 `double` 类型 load），为每个聚合根分配独立 `%agg` SROA 槽并用带类型的 `getelementptr %struct.T` + `load`/`store` 降级（字段宽度/浮点类型不再退化为通用字内存）；未匹配形状回退通用内存路径。新增单元测试 `llvm_typed_aggregate_sroa_layout`（i64+double 结构体：命名类型、typed GEP 访问、double 存储/加载，clang 汇编执行输出 7 与 2）；llvm 后端 12 个单测全部通过。
 
+- **LLVM 默认参数扩展为常量表达式**：共享 emitter 新增 `fold_const_default`（折叠算术、移位、整除、一元负号、比较/逻辑、位运算与三元表达式；浮点默认值以 IEEE-754 位模式写入 IR `Func::defaults`），MIR 自动传播到 `MProgram::default_args`；LLVM 后端 `default_args` 调用点填充支持 float 位模式（`double` 默认值）与整数表达式折叠值。新增单测 `llvm_const_expression_and_float_defaults`（`2*3+1=7` 与 `1.5` 默认值，clang 执行得 9 与 3.0）、`llvm_nested_named_aggregate_layout`（嵌套命名类型字段 `%struct.Inner*` 强类型布局，clang 执行）；llvm 后端 14 个单测全部通过。cimo 新增差分测试 `cimo_const_expression_default_arguments_vs_gpp`（6 例：算术/移位/除法/一元负号/三元/浮点表达式默认值 vs g++/clang++），全部通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

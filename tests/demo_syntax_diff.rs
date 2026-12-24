@@ -8373,3 +8373,69 @@ fn eramo_try_catch_byte_size_and_string_join_vs_erlc() {
         }
     }
 }
+
+
+/// cimo C++20 partial specialization on `const T` vs real `g++` (and `clang++`): the primary
+/// template `template<typename T> struct is_const { static constexpr bool value = false; }` with
+/// `template<typename T> struct is_const<const T> { static constexpr bool value = true; }` must
+/// select the const-specialization for `is_const<const int>` (including in `static_assert`,
+/// `constexpr` globals and `const` template arguments of other templates like `A<const int>`),
+/// while `is_const<int>` stays on the primary. Compared line-by-line with g++ -std=c++20 and
+/// clang++ -std=c++20.
+#[test]
+fn cimo_partial_specialization_const_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let clang = have("clang++");
+    let cases: &[(&str, &str, &str)] = &[
+        ("is-const-values",
+         "template<typename T> struct is_const { static constexpr bool value = false; };\ntemplate<typename T> struct is_const<const T> { static constexpr bool value = true; };\nint main() { print(is_const<int>::value); print(is_const<const int>::value); return 0; }",
+         "0\n1"),
+        ("is-const-static-assert",
+         "template<typename T> struct is_const { static constexpr bool value = false; };\ntemplate<typename T> struct is_const<const T> { static constexpr bool value = true; };\nstatic_assert(is_const<const int>::value, \"const\");\nstatic_assert(!is_const<int>::value, \"plain\");\nint main() { print(42); return 0; }",
+         "42"),
+        ("const-arg-template-param",
+         "template<typename T> struct A { static constexpr int v = 1; };\ntemplate<typename T> struct A<const T> { static constexpr int v = 2; };\nint main() { print(A<int>::v); print(A<const int>::v); return 0; }",
+         "1\n2"),
+        ("constexpr-global-const-spec",
+         "template<typename T> struct A { static constexpr int v = 1; };\ntemplate<typename T> struct A<const T> { static constexpr int v = 2; };\nconstexpr int x = A<const int>::v;\nconstexpr int y = A<int>::v;\nint main() { print(x); print(y); return 0; }",
+         "2\n1"),
+        ("is-const-nested-class-type",
+         "template<typename T> struct is_const { static constexpr bool value = false; };\ntemplate<typename T> struct is_const<const T> { static constexpr bool value = true; };\ntemplate<typename T> struct Wrap { static constexpr bool inner = is_const<T>::value; };\nint main() { print(Wrap<const int>::inner); print(Wrap<int>::inner); return 0; }",
+         "1\n0"),
+        ("const-pointer-spec",
+         "template<typename T> struct is_ptr { static constexpr bool value = false; };\ntemplate<typename T> struct is_ptr<T*> { static constexpr bool value = true; };\nint main() { print(is_ptr<int>::value); print(is_ptr<int*>::value); return 0; }",
+         "0\n1"),
+        ("const-spec-static-assert-fail-not-triggered",
+         "template<typename T> struct A { static constexpr int v = 1; };\ntemplate<typename T> struct A<const T> { static constexpr int v = 2; };\nstatic_assert(A<int>::v == 1, \"plain\");\nstatic_assert(A<const int>::v == 2, \"const\");\nint main() { print(7); return 0; }",
+         "7"),
+        ("const-double-spec",
+         "template<typename T> struct A { static constexpr int v = 1; };\ntemplate<typename T> struct A<const T> { static constexpr int v = 2; };\nint main() { print(A<double>::v); print(A<const double>::v); return 0; }",
+         "1\n2"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        let dir = tmpdir("cppconst");
+        if gpp || clang {
+            let real = format!("#include <cstdio>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", ours);
+            let cf = format!("{dir}/a.cpp");
+            std::fs::write(&cf, &real).unwrap();
+            if gpp {
+                let c = std::process::Command::new("g++").args(["-std=c++20", &cf, "-o", &format!("{dir}/ag")]).output().unwrap();
+                assert!(c.status.success(), "cimo {tag}: g++ failed: {}", String::from_utf8_lossy(&c.stderr));
+                let o = std::process::Command::new(format!("{dir}/ag")).output().unwrap();
+                assert_eq!(mine, norm(&String::from_utf8_lossy(&o.stdout)), "cimo {tag}: our output != g++");
+            }
+            if clang {
+                let c = std::process::Command::new("clang++").args(["-std=c++20", &cf, "-o", &format!("{dir}/ac")]).output().unwrap();
+                assert!(c.status.success(), "cimo {tag}: clang++ failed: {}", String::from_utf8_lossy(&c.stderr));
+                let o = std::process::Command::new(format!("{dir}/ac")).output().unwrap();
+                assert_eq!(mine, norm(&String::from_utf8_lossy(&o.stdout)), "cimo {tag}: our output != clang++");
+            }
+            let _ = exp;
+        }
+    }
+}

@@ -86,9 +86,15 @@
 - jamo：`Object.wait/wait(ms)/notify/notifyAll` 真实 JVM 监视器；托管集合协议（Iterator/ListIterator/Map 默认方法/List 批量方法）；`semantic::emit_type_hints`/`emit_lambda_param_hints` 驱动部分降级（`var`、泛型结果、lambda 参数类型）。
 - damo：`dart:ffi`/`dart:isolate`/`dart:io`/`dart:convert`/`dart:mirrors` 等宿主调用已覆盖；无 Dart SDK，damo 差分测试为确定性解释器断言（`dart run` 对照在环境有 SDK 时执行）。
 
+## 2.y 仓库拆分（本轮完成）
+
+- 前端：`easy-lang-frontend-core`（demos-core + sdk/easy-lang-sdk）、`easy-lang-frontend-{jamo,chamo,jsomo,eramo,cimo,komo,damo}` 各自独立 repo。
+- 后端：`easy-lang-backend-core`、`easy-lang-backend-cranelift`、`easy-lang-backend-wasm`、`easy-lang-backend-jvm`(+jvm-ir)、`easy-lang-backend-js`、`easy-lang-backend-clr`(+clr-ir)、`easy-lang-backend-beam`(+beam-ir)、`easy-lang-backend-llvm`（新增：MIR→文本 LLVM IR `.ll`，由 clang/llc 汇编成目标文件；`llvm_arith_and_loop`/`llvm_prints_string_literal` 对照 clang 通过）、`easy-lang-backends`（聚合 `default_set`/`compile_to`）。
+- `easy-lang-compiler` 保留 IR/MIR/ABI/runtime/CLI/EarthVm/插件平台/tests/specs/docs，依赖改为 sibling repo 路径；旧 `easy-lang-frontend-demos` 仍保留其余 22 个非 7 目标语言，后续可按需迁移。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
-  → 构建 wasm（`touch crates/demos-core/src/lib.rs` 后 `cargo build --release --target wasm32-unknown-unknown --workspace`）
+  → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）
   → 全量回归 `--test-threads=1`（`demo_syntax_diff` + parity/programs/interop/targets/all_native/ub/subset_spec）
   → 清理探针文件（`tests/_probe.rs`、`tests/_dump.rs`、`crates/demos-core/tests/tmp_*.rs`）
   → 两仓库提交并推送（代理 `http://mihomo.infra.svc:7890`）。

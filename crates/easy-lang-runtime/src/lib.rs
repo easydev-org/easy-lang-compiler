@@ -414,6 +414,8 @@ struct SqlRsState {
     rows: Vec<Vec<crate::sqllib::SqlVal>>,
     cursor: i64,
     closed: bool,
+    /// Whether the most recent column getter read SQL NULL (`ResultSet.wasNull`).
+    last_was_null: bool,
 }
 
 /// Hosted-object state for `ext/jvm/...` foreign calls in the reference interpreter: objects
@@ -1758,7 +1760,7 @@ impl Interp {
                 let sql_override = if vals.len() > 1 { Some(arg_str(self, 1)) } else { None };
                 let r = run_stmt(self, sidx, sql_override.as_deref())?;
                 if let Some(st) = self.sql_stmts.get_mut(sidx) { st.last_changes = -1; }
-                self.sql_rs.push(SqlRsState { cols: r.cols, rows: r.rows, cursor: -1, closed: false });
+                self.sql_rs.push(SqlRsState { cols: r.cols, rows: r.rows, cursor: -1, closed: false, last_was_null: false });
                 let ridx = self.sql_rs.len() - 1;
                 if let Some(st) = self.sql_stmts.get_mut(sidx) { st.last_rs = Some(ridx); }
                 Ok(self.host_new(HostObj::JdkSqlRs(ridx)))
@@ -1792,7 +1794,7 @@ impl Interp {
                 if let Some(st) = self.sql_stmts.get_mut(sidx) { st.last_changes = if has_rows { -1 } else { r.changes }; }
                 // sqlite-jdbc: `execute` on a non-query reports updateCount = changes; on DDL 0 -> 1? keep changes.
                 if has_rows {
-                    self.sql_rs.push(SqlRsState { cols: r.cols, rows: r.rows, cursor: -1, closed: false });
+                    self.sql_rs.push(SqlRsState { cols: r.cols, rows: r.rows, cursor: -1, closed: false, last_was_null: false });
                     let ridx = self.sql_rs.len() - 1;
                     if let Some(st) = self.sql_stmts.get_mut(sidx) { st.last_rs = Some(ridx); }
                 } else if let Some(st) = self.sql_stmts.get_mut(sidx) { st.last_rs = None; }
@@ -1830,7 +1832,11 @@ impl Interp {
                 };
                 Ok(SVal::Bool(closed))
             }
-            ("obj-method" | "iface-method", "ResultSet", "wasNull") => Ok(SVal::Bool(false)),
+            ("obj-method" | "iface-method", "ResultSet", "wasNull") => {
+                let is_null = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlRs(r)) => Some(r), _ => None })
+                    .and_then(|r| self.sql_rs.get(r).map(|x| x.last_was_null)).unwrap_or(false);
+                Ok(SVal::Bool(is_null))
+            }
             ("obj-method" | "iface-method", "ResultSet", "getRow") => {
                 let row = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlRs(r)) => Some(r), _ => None }) {
                     Some(r) => self.sql_rs.get(r).map(|x| x.cursor + 1).unwrap_or(0),
@@ -1892,7 +1898,7 @@ impl Interp {
 
     /// Read a column value from the current row of a hosted `ResultSet`. The column argument is
     /// either a 1-based integer index or a column label (matched case-insensitively).
-    fn jdbc_rs_get<F: Fn(&crate::sqllib::SqlVal) -> SVal>(&self, vals: &[SVal], conv: &F) -> Result<SVal, SsaError> {
+    fn jdbc_rs_get<F: Fn(&crate::sqllib::SqlVal) -> SVal>(&mut self, vals: &[SVal], conv: &F) -> Result<SVal, SsaError> {
         let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Err(SsaError::Msg(String::from("SQLException: bad result set"))); };
         let ridx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlRs(r)) => r, _ => return Err(SsaError::Msg(String::from("SQLException: bad result set"))) };
         let rs = self.sql_rs.get(ridx).ok_or_else(|| SsaError::Msg(String::from("SQLException: bad result set")))?;
@@ -1905,8 +1911,11 @@ impl Interp {
             Some(v) => self.val_to_string(v).parse::<usize>().map(|i| i.max(1) - 1).unwrap_or(0),
             None => 0,
         };
-        let row = &rs.rows[rs.cursor as usize];
-        Ok(match row.get(col) { Some(v) => conv(v), None => SVal::Unit })
+        let is_null = matches!(rs.rows[rs.cursor as usize].get(col), Some(crate::sqllib::SqlVal::Null) | None);
+        let out = match rs.rows[rs.cursor as usize].get(col) { Some(v) => conv(v), None => SVal::Unit };
+        // Record the NULL-ness of this column read for a following `ResultSet.wasNull()`.
+        if let Some(state) = self.sql_rs.get_mut(ridx) { state.last_was_null = is_null; }
+        Ok(out)
     }
 
     /// Hosted `java.util.stream.Stream` / `IntStream` / `Collectors` simulation for the reference

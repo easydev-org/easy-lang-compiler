@@ -335,11 +335,64 @@ mod imp {
     type MyAffectedRowsFn = unsafe extern "C" fn(*mut c_void) -> u64;
     type MyErrorFn = unsafe extern "C" fn(*mut c_void) -> *const u8;
     type MyCloseFn = unsafe extern "C" fn(*mut c_void);
+    // Prepared statement API (`mysql_stmt_*`).
+    type StmtInitFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+    type StmtPrepareFn = unsafe extern "C" fn(*mut c_void, *const u8, usize) -> i32;
+    type StmtBindParamFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> i8;
+    type StmtExecuteFn = unsafe extern "C" fn(*mut c_void) -> i32;
+    type StmtBindResultFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> i8;
+    type StmtFetchFn = unsafe extern "C" fn(*mut c_void) -> i32;
+    type StmtFetchColumnFn = unsafe extern "C" fn(*mut c_void, *mut c_void, u32, u64) -> i32;
+    type StmtStoreResultFn = unsafe extern "C" fn(*mut c_void) -> i32;
+    type StmtResultMetadataFn = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+    type StmtFieldCountFn = unsafe extern "C" fn(*mut c_void) -> u32;
+    type StmtAffectedRowsFn = unsafe extern "C" fn(*mut c_void) -> u64;
+    type StmtCloseFn = unsafe extern "C" fn(*mut c_void);
+    type StmtErrorFn = unsafe extern "C" fn(*mut c_void) -> *const u8;
+    /// `MYSQL_BIND` (mariadb_stmt.h) mirrored with `#[repr(C)]` so the server sees the exact
+    /// libmariadb field offsets/padding.
+    #[repr(C)]
+    struct MyBind {
+        length: *mut u64,
+        is_null: *mut i8,
+        buffer: *mut c_void,
+        error: *mut i8,
+        row_ptr: *mut u8,
+        store_param_func: *mut c_void,
+        fetch_result: *mut c_void,
+        skip_result: *mut c_void,
+        buffer_length: u64,
+        offset: u64,
+        length_value: u64,
+        flags: u32,
+        pack_length: u32,
+        buffer_type: u32,
+        error_value: i8,
+        is_unsigned: i8,
+        long_data_used: i8,
+        is_null_value: i8,
+        extension: *mut c_void,
+    }
+    impl MyBind {
+        fn zeroed() -> MyBind {
+            MyBind { length: core::ptr::null_mut(), is_null: core::ptr::null_mut(), buffer: core::ptr::null_mut(),
+                error: core::ptr::null_mut(), row_ptr: core::ptr::null_mut(), store_param_func: core::ptr::null_mut(),
+                fetch_result: core::ptr::null_mut(), skip_result: core::ptr::null_mut(), buffer_length: 0, offset: 0,
+                length_value: 0, flags: 0, pack_length: 0, buffer_type: 0, error_value: 0, is_unsigned: 0,
+                long_data_used: 0, is_null_value: 0, extension: core::ptr::null_mut() }
+        }
+    }
     struct MyApi {
         init: MyInitFn, real_connect: MyConnectFn, real_query: MyRealQueryFn, store_result: MyStoreResultFn,
         num_fields: MyNumFieldsFn, fetch_field_direct: MyFetchFieldDirectFn, num_rows: MyNumRowsFn,
         fetch_row: MyFetchRowFn, fetch_lengths: MyFetchLengthsFn, free_result: MyFreeResultFn,
         affected_rows: MyAffectedRowsFn, error: MyErrorFn, close: MyCloseFn,
+        stmt_init: StmtInitFn, stmt_prepare: StmtPrepareFn, stmt_bind_param: StmtBindParamFn,
+        stmt_execute: StmtExecuteFn, stmt_bind_result: StmtBindResultFn, stmt_fetch: StmtFetchFn,
+        stmt_fetch_column: StmtFetchColumnFn,
+        stmt_store_result: StmtStoreResultFn, stmt_result_metadata: StmtResultMetadataFn,
+        stmt_field_count: StmtFieldCountFn, stmt_affected_rows: StmtAffectedRowsFn,
+        stmt_close: StmtCloseFn, stmt_error: StmtErrorFn,
     }
     fn load_my() -> Option<MyApi> {
         let libname = b"libmariadb.so.3\0";
@@ -357,6 +410,13 @@ mod imp {
             fetch_row: g!("mysql_fetch_row"), fetch_lengths: g!("mysql_fetch_lengths"),
             free_result: g!("mysql_free_result"), affected_rows: g!("mysql_affected_rows"),
             error: g!("mysql_error"), close: g!("mysql_close"),
+            stmt_init: g!("mysql_stmt_init"), stmt_prepare: g!("mysql_stmt_prepare"),
+            stmt_bind_param: g!("mysql_stmt_bind_param"), stmt_execute: g!("mysql_stmt_execute"),
+            stmt_bind_result: g!("mysql_stmt_bind_result"), stmt_fetch: g!("mysql_stmt_fetch"),
+            stmt_fetch_column: g!("mysql_stmt_fetch_column"),
+            stmt_store_result: g!("mysql_stmt_store_result"), stmt_result_metadata: g!("mysql_stmt_result_metadata"),
+            stmt_field_count: g!("mysql_stmt_field_count"), stmt_affected_rows: g!("mysql_stmt_affected_rows"),
+            stmt_close: g!("mysql_stmt_close"), stmt_error: g!("mysql_stmt_error"),
         } })
     }
     pub struct MysqlDb { conn: *mut c_void, api: MyApi }
@@ -381,8 +441,143 @@ mod imp {
         pub fn close(&mut self) {
             if !self.conn.is_null() { unsafe { (self.api.close)(self.conn); } self.conn = core::ptr::null_mut(); }
         }
+        /// Execute with real server-side prepared statements (`mysql_stmt_prepare`/`bind_param`/
+        /// `execute`/`bind_result`/`fetch`) so `?` parameters travel as typed binary values rather
+        /// than inline SQL text.
+        pub fn exec_prepared(&self, sql: &str, params: &[SqlVal]) -> Result<SqlResult, String> {
+            if self.conn.is_null() { return Err(String::from("connection closed")); }
+            let stmt = unsafe { (self.api.stmt_init)(self.conn) };
+            if stmt.is_null() { return Err(String::from("mysql_stmt_init failed")); }
+            let full = sql.as_bytes();
+            let rc = unsafe { (self.api.stmt_prepare)(stmt, full.as_ptr(), full.len()) };
+            if rc != 0 {
+                let msg = cstr(unsafe { (self.api.stmt_error)(stmt) });
+                unsafe { (self.api.stmt_close)(stmt); }
+                return Err(if msg.is_empty() { String::from("prepare failed") } else { msg.trim().to_string() });
+            }
+            // Typed parameter storage kept alive until after execute.
+            let mut int_vals: Vec<i64> = alloc::vec![0; params.len().max(1)];
+            let mut dbl_vals: Vec<f64> = alloc::vec![0.0; params.len().max(1)];
+            let mut str_vals: Vec<Vec<u8>> = Vec::new();
+            let mut nulls: Vec<i8> = alloc::vec![0; params.len().max(1)];
+            let mut lens: Vec<u64> = alloc::vec![0; params.len().max(1)];
+            let mut binds: Vec<MyBind> = (0..params.len()).map(|_| MyBind::zeroed()).collect();
+            for (i, p) in params.iter().enumerate() {
+                let b = &mut binds[i];
+                b.is_null = unsafe { nulls.as_mut_ptr().add(i) };
+                b.length = unsafe { lens.as_mut_ptr().add(i) };
+                match p {
+                    SqlVal::Null => { unsafe { *b.is_null = 1; } b.buffer_type = 6; }
+                    SqlVal::Int(v) => { int_vals[i] = *v; b.buffer_type = 8; b.buffer = unsafe { int_vals.as_mut_ptr().add(i) } as *mut c_void; b.buffer_length = 8; }
+                    SqlVal::Float(v) => { dbl_vals[i] = *v; b.buffer_type = 5; b.buffer = unsafe { dbl_vals.as_mut_ptr().add(i) } as *mut c_void; b.buffer_length = 8; }
+                    SqlVal::Text(t) => {
+                        str_vals.push(t.as_bytes().to_vec());
+                        let si = str_vals.len() - 1;
+                        let buf = &mut str_vals[si];
+                        b.buffer_type = 253; // MYSQL_TYPE_VAR_STRING
+                        b.buffer = buf.as_mut_ptr() as *mut c_void;
+                        b.buffer_length = buf.len() as u64;
+                        unsafe { *lens.as_mut_ptr().add(i) = buf.len() as u64; }
+                    }
+                }
+            }
+            if !params.is_empty() {
+                let r = unsafe { (self.api.stmt_bind_param)(stmt, binds.as_mut_ptr() as *mut c_void) };
+                if r != 0 {
+                    let msg = cstr(unsafe { (self.api.stmt_error)(stmt) });
+                    unsafe { (self.api.stmt_close)(stmt); }
+                    return Err(if msg.is_empty() { String::from("bind_param failed") } else { msg.trim().to_string() });
+                }
+            }
+            let rc = unsafe { (self.api.stmt_execute)(stmt) };
+            if rc != 0 {
+                let msg = cstr(unsafe { (self.api.stmt_error)(stmt) });
+                unsafe { (self.api.stmt_close)(stmt); }
+                return Err(if msg.is_empty() { String::from("execute failed") } else { msg.trim().to_string() });
+            }
+            let nf = unsafe { (self.api.stmt_field_count)(stmt) } as usize;
+            let mut out = SqlResult::default();
+            if nf == 0 {
+                out.changes = unsafe { (self.api.stmt_affected_rows)(stmt) } as i64;
+                unsafe { (self.api.stmt_close)(stmt); }
+                return Ok(out);
+            }
+            let meta = unsafe { (self.api.stmt_result_metadata)(stmt) };
+            if !meta.is_null() {
+                for i in 0..nf {
+                    let f = unsafe { (self.api.fetch_field_direct)(meta, i as u32) };
+                    let namep = if f.is_null() { core::ptr::null() } else { unsafe { *(f as *const *const u8) } };
+                    out.cols.push(if namep.is_null() { alloc::format!("col{}", i + 1) } else { cstr(namep) });
+                }
+                unsafe { (self.api.free_result)(meta); }
+            } else {
+                for i in 0..nf { out.cols.push(alloc::format!("col{}", i + 1)); }
+            }
+            // Result bindings: every column fetched as a string buffer.
+            let mut rbuf: Vec<Vec<u8>> = alloc::vec![alloc::vec![0u8; 4096]; nf];
+            let mut rlen: Vec<u64> = alloc::vec![0; nf];
+            let mut rnull: Vec<i8> = alloc::vec![0; nf];
+            let mut rerr: Vec<i8> = alloc::vec![0; nf];
+            let mut rbinds: Vec<MyBind> = (0..nf).map(|_| MyBind::zeroed()).collect();
+            for i in 0..nf {
+                let b = &mut rbinds[i];
+                b.length = unsafe { rlen.as_mut_ptr().add(i) };
+                b.is_null = unsafe { rnull.as_mut_ptr().add(i) };
+                b.error = unsafe { rerr.as_mut_ptr().add(i) };
+                b.buffer = rbuf[i].as_mut_ptr() as *mut c_void;
+                b.buffer_length = rbuf[i].len() as u64;
+                b.buffer_type = 253; // MYSQL_TYPE_VAR_STRING
+            }
+            let r = unsafe { (self.api.stmt_bind_result)(stmt, rbinds.as_mut_ptr() as *mut c_void) };
+            if r != 0 {
+                let msg = cstr(unsafe { (self.api.stmt_error)(stmt) });
+                unsafe { (self.api.stmt_close)(stmt); }
+                return Err(if msg.is_empty() { String::from("bind_result failed") } else { msg.trim().to_string() });
+            }
+            let _ = unsafe { (self.api.stmt_store_result)(stmt) };
+            loop {
+                let fr = unsafe { (self.api.stmt_fetch)(stmt) };
+                if fr == 0 || fr == 101 { /* OK (row) or MYSQL_DATA_TRUNCATED (long value) */ }
+                else if fr == 100 { break; } // MYSQL_NO_DATA
+                else {
+                    let msg = cstr(unsafe { (self.api.stmt_error)(stmt) });
+                    unsafe { (self.api.stmt_close)(stmt); }
+                    return Err(if msg.is_empty() { alloc::format!("fetch failed ({})", fr) } else { msg.trim().to_string() });
+                }
+                let mut row: Vec<SqlVal> = Vec::with_capacity(nf);
+                for i in 0..nf {
+                    if rnull[i] != 0 { row.push(SqlVal::Null); continue; }
+                    if rerr[i] != 0 {
+                        // Value longer than the bound buffer: fetch it with mysql_stmt_fetch_column
+                        // into a right-sized buffer.
+                        let need = (rlen[i] as usize).max(rbuf[i].len() + 1);
+                        rbuf[i].resize(need, 0);
+                        rbinds[i].buffer = rbuf[i].as_mut_ptr() as *mut c_void;
+                        rbinds[i].buffer_length = rbuf[i].len() as u64;
+                        let fc = unsafe { (self.api.stmt_fetch_column)(stmt, &mut rbinds[i] as *mut MyBind as *mut c_void, i as u32, 0) };
+                        if fc != 0 {
+                            let msg = cstr(unsafe { (self.api.stmt_error)(stmt) });
+                            unsafe { (self.api.stmt_close)(stmt); }
+                            return Err(if msg.is_empty() { String::from("fetch_column failed") } else { msg.trim().to_string() });
+                        }
+                    }
+                    let n = (rlen[i] as usize).min(rbuf[i].len());
+                    let txt = String::from_utf8_lossy(&rbuf[i][..n]).into_owned();
+                    let v = if let Ok(iv) = txt.parse::<i64>() { SqlVal::Int(iv) }
+                            else if let Ok(fv) = txt.parse::<f64>() { SqlVal::Float(fv) }
+                            else { SqlVal::Text(txt) };
+                    row.push(v);
+                }
+                out.rows.push(row);
+            }
+            unsafe { (self.api.stmt_close)(stmt); }
+            Ok(out)
+        }
+
         pub fn exec(&self, sql: &str, params: &[SqlVal]) -> Result<SqlResult, String> {
             if self.conn.is_null() { return Err(String::from("connection closed")); }
+            // Parameterized statements run as server-side prepared statements (typed binary params).
+            if !params.is_empty() { return self.exec_prepared(sql, params); }
             // Inline `?` parameters as SQL literals (libmariadb has no prepared-statement FFI path
             // here); values are quoted/escaped so string/int/null parameters mirror JDBC binding.
             let mut full = String::new();

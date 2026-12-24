@@ -163,6 +163,8 @@
 
 - **全量 `demo_syntax_diff` 回归（7 语言）**：重建 7 个前端 `.wasm` 后以 `--test-threads=1` 运行全部 149 个差分测试。首轮出现的 80 项失败均为陈旧 `.wasm` 的解码错误（`Found an Option discriminant that wasn't 0 or 1`），重建后消失；随后定位并修复 2 个真实回归：`OutputStream.write(byte[])` 在前端因 byte[] 句柄为 i64 类型而被当作 `write(int)`（现按 `getBytes()`/`new byte[n]`/字符串来源判定数组写入），修复后 `jamo_jdk_socket_serversocket_vs_javac` 与 `jamo_jdk_httpsurlconnection_tls_vs_javac` 通过。最终 149/149 全部通过（含 komo 7 项协程/互操作测试复跑）。
 
+- **jamo MariaDB/MySQL 服务端预处理语句**：带参数的 SQL 不再内联为字面量，改为 `mysql_stmt_init`/`mysql_stmt_prepare`/`mysql_stmt_bind_param`（`#[repr(C)] MYSQL_BIND`，typed binary 参数：`MYSQL_TYPE_LONGLONG`/`DOUBLE`/`VAR_STRING`/`NULL`）/`mysql_stmt_execute`；结果集经 `mysql_stmt_bind_result`/`mysql_stmt_fetch` 读取，超长值用 `mysql_stmt_fetch_column` 按实际长度重取，列名取自 `mysql_stmt_result_metadata`。runtime 记录 `ResultSet` 最近一次列读取的 NULL 状态供 `wasNull()` 返回（此前恒为 `false`）。新增差分测试 `jamo_jdbc_mariadb_prepared_statement_vs_javac`（`Int`/`Double`/含引号与 `%` 的 `String`/`NULL` 绑定 + `WHERE c LIKE ?` 查询 + `wasNull()`，对照 `javac`+`java`）。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

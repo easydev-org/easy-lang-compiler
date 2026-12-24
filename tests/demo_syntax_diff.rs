@@ -9642,3 +9642,37 @@ fn jamo_jdbc_mariadb_vs_javac() {
         assert_eq!(mine[3], "MariaDB");
     }
 }
+
+
+/// jamo MariaDB/MySQL **server-side prepared statements** vs real `javac` + `java`: the
+/// `PreparedStatement` binds `Int`, `Double`, `String` (with quotes/percent signs), and SQL
+/// `NULL` parameters through `mysql_stmt_prepare`/`mysql_stmt_bind_param`/`mysql_stmt_execute`,
+/// then runs a parameterized `SELECT ... WHERE c LIKE ?` (`mysql_stmt_bind_result`/`fetch`),
+/// reading columns by index/label and checking `ResultSet.wasNull()`. Compared line-by-line with
+/// `javac` + `java` using the MariaDB Connector/J jar. Skips when the server is unreachable.
+#[test]
+fn jamo_jdbc_mariadb_prepared_statement_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo mariadb prepared diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    if std::net::TcpStream::connect_timeout(&"127.0.0.1:3306".parse().unwrap(), std::time::Duration::from_millis(300)).is_err() {
+        eprintln!("skip jamo mariadb prepared diff: server not running"); return;
+    }
+    let url = "jdbc:mariadb://127.0.0.1:3306/testdb?user=app&password=apppass";
+    let body = format!("import java.sql.*; class P {{ static void main() throws Exception {{ Connection c = DriverManager.getConnection(\"{url}\"); Statement st = c.createStatement(); st.executeUpdate(\"drop table if exists mj_ps_t\"); st.executeUpdate(\"create table mj_ps_t(a int, b double, c varchar(40), d int)\"); PreparedStatement ps = c.prepareStatement(\"insert into mj_ps_t values (?, ?, ?, ?)\"); ps.setInt(1, 7); ps.setDouble(2, 2.5); ps.setString(3, \"it's 100% ok\"); ps.setNull(4, 0); System.out.println(ps.executeUpdate()); ps.setInt(1, 3); ps.setDouble(2, 1.25); ps.setString(3, \"hello\"); ps.setInt(4, 42); System.out.println(ps.executeUpdate()); PreparedStatement q = c.prepareStatement(\"select a, b, c, d from mj_ps_t where c like ? order by a\"); q.setString(1, \"%\"); ResultSet rs = q.executeQuery(); while (rs.next()) {{ System.out.println(rs.getInt(1) + \"|\" + rs.getDouble(2) + \"|\" + rs.getString(\"c\") + \"|\" + rs.getInt(4) + \"|\" + rs.wasNull()); }} c.close(); }} }}");
+    let real = body.replacen("class P { static void main() {", "class P { public static void main(String[] a) throws Exception {", 1);
+    let p = l.lower_ssa(&body).unwrap_or_else(|e| panic!("jamo mariadb prepared: lower: {e}"));
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo mariadb prepared: interp: {e}"));
+    let exp: Vec<String> = ["1", "1", "3|1.25|hello|42|false", "7|2.5|it's 100% ok|0|true"].iter().map(|s| s.to_string()).collect();
+    assert_eq!(mine, exp, "jamo mariadb prepared: interpreter");
+    if let Some(jar) = find_mariadb_jdbc_jar() {
+        let dir = tmpdir("jamo_maria_ps");
+        let pf = format!("{dir}/P.java");
+        std::fs::write(&pf, &real).unwrap();
+        let c = std::process::Command::new("javac").args(["-cp", &jar, "-d", &dir, &pf]).output().unwrap();
+        assert!(c.status.success(), "jamo mariadb prepared: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").args(["-cp", &format!("{dir}:{jar}"), "P"]).output().unwrap();
+        assert!(o.status.success(), "jamo mariadb prepared: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "jamo mariadb prepared: our output != javac+java");
+    }
+}

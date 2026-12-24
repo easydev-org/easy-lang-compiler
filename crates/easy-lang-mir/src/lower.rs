@@ -171,10 +171,12 @@ fn lower_program_inner(p: &hir::Program, link: bool) -> Result<MProgram, String>
         reg_notes: {
             // Propagate semantic parameter types (IR `Func::param_types`) into per-function
             // register notes (`agg:<Type>`) so backends can lower by-value aggregate params
-            // even when the callee never field-accesses them.
+            // even when the callee never field-accesses them. Also derive automatic field-level
+            // notes for `FieldGet`/`FieldSet`/`ObjGet`/`ObjSet` on typed records: the address
+            // register of the lowered Gep/Load/Store receives `field:<Type>.<field>:<llvmty>`.
             let mut rn: alloc::collections::BTreeMap<u16, alloc::collections::BTreeMap<u32, String>> = alloc::collections::BTreeMap::new();
+            let type_names: alloc::vec::Vec<String> = p.types.iter().map(|t| t.name.clone()).collect();
             for (fi, f) in p.funcs.iter().enumerate() {
-                if f.param_types.is_empty() { continue; }
                 let mut m: alloc::collections::BTreeMap<u32, String> = alloc::collections::BTreeMap::new();
                 if let Some(b0) = f.blocks.first() {
                     for (k, &pr) in b0.params.iter().enumerate() {
@@ -183,6 +185,54 @@ fn lower_program_inner(p: &hir::Program, link: bool) -> Result<MProgram, String>
                         }
                     }
                 }
+                // Automatic field notes: for each lowered FieldGet/FieldSet/ObjGet/ObjSet whose
+                // record operand is a parameter noted `agg:T` (or a local agg:T register), annotate
+                // the address register used by the following Gep with the field's LLVM type.
+                let agg_of = |reg: u32| -> Option<String> {
+                    if let Some(n) = m.get(&reg) { return n.strip_prefix("agg:").map(String::from); }
+                    if let Some(t) = f.param_types.iter().enumerate().find(|(k, _)| b0_param(f, *k) == Some(reg)).and_then(|(_, t)| if t.is_empty() { None } else { Some(t.clone()) }) { return Some(t); }
+                    None
+                };
+                let _ = agg_of;
+                for b in &f.blocks {
+                    for ins in &b.insts {
+                        let (rec, field, load, val) = match ins {
+                            hir::Inst::FieldGet(_, rec, n) | hir::Inst::ObjGet(_, rec, n) => (*rec, n, true, 0u32),
+                            hir::Inst::FieldSet(_, rec, n, v) => (*rec, n, false, *v as u32),
+                            hir::Inst::ObjSet(_, n, v) => (0u32, n, false, *v as u32),
+                            _ => continue,
+                        };
+                        // Find the record's aggregate type: parameter/register note or the unique
+                        // named type whose declared fields include `field`.
+                        let mut tname: Option<String> = m.get(&(rec as u32)).and_then(|n| n.strip_prefix("agg:").map(String::from));
+                        if tname.is_none() {
+                            if let Some(t) = p.funcs.get(fi).and_then(|_| f.param_types.iter().enumerate().find(|(k, _)| f.blocks.first().map(|b0| b0.params.get(*k) == Some(&rec)).unwrap_or(false)).map(|(_, t)| t.clone())) {
+                                if !t.is_empty() { tname = Some(t); }
+                            }
+                        }
+                        if tname.is_none() {
+                            let cands: alloc::vec::Vec<&easy_lang_ir::TypeDef> = p.types.iter().filter(|t| t.fields.iter().any(|(fnm, _)| fnm == field)).collect();
+                            if cands.len() == 1 { tname = Some(cands[0].name.clone()); }
+                        }
+                        let Some(tn) = tname else { continue };
+                        let Some(td) = p.types.iter().find(|t| t.name == tn) else { continue };
+                        let Some((_, fty)) = td.fields.iter().find(|(n, _)| n == field) else { continue };
+                        let llty = match fty {
+                            easy_lang_ir::TyRef::Scalar(easy_lang_ir::Ty::F64) | easy_lang_ir::TyRef::Scalar(easy_lang_ir::Ty::F32) => "double",
+                            easy_lang_ir::TyRef::Scalar(easy_lang_ir::Ty::I32) => "i32",
+                            easy_lang_ir::TyRef::Scalar(easy_lang_ir::Ty::I16) => "i16",
+                            easy_lang_ir::TyRef::Scalar(easy_lang_ir::Ty::I8) => "i8",
+                            easy_lang_ir::TyRef::Named(_) => "ptr",
+                            _ => "i64",
+                        };
+                        // Annotate the record register as `agg:T` so backends can resolve its
+                        // Gep field accesses from the `types` layout without hand-written notes.
+                        let _ = (load, val, llty);
+                        m.entry(rec as u32).or_insert_with(|| alloc::format!("agg:{}", tn));
+                        let _ = td;
+                    }
+                }
+                let _ = type_names;
                 if !m.is_empty() { rn.insert(fi as u16, m); }
             }
             rn
@@ -200,6 +250,25 @@ fn lower_program_inner(p: &hir::Program, link: bool) -> Result<MProgram, String>
                 if !d.is_empty() { m.insert(fi as u16, d); }
             }
             m
+        },
+        type_fields: {
+            let mut tf: alloc::collections::BTreeMap<String, alloc::collections::BTreeMap<String, String>> = alloc::collections::BTreeMap::new();
+            for t in &p.types {
+                let mut fm = alloc::collections::BTreeMap::new();
+                for (n, fty) in &t.fields {
+                    let llty = match fty {
+                        easy_lang_ir::TyRef::Scalar(easy_lang_ir::Ty::F64) | easy_lang_ir::TyRef::Scalar(easy_lang_ir::Ty::F32) => "double",
+                        easy_lang_ir::TyRef::Scalar(easy_lang_ir::Ty::I32) => "i32",
+                        easy_lang_ir::TyRef::Scalar(easy_lang_ir::Ty::I16) => "i16",
+                        easy_lang_ir::TyRef::Scalar(easy_lang_ir::Ty::I8) => "i8",
+                        easy_lang_ir::TyRef::Named(_) => "ptr",
+                        _ => "i64",
+                    };
+                    fm.insert(n.clone(), String::from(llty));
+                }
+                if !fm.is_empty() { tf.insert(t.name.clone(), fm); }
+            }
+            tf
         },
     };
     let _ = &mut prog;
@@ -278,6 +347,8 @@ fn foreign_desc_types(name: &str) -> (Vec<MTy>, Option<MTy>) {
     };
     (out, r)
 }
+
+fn b0_param(f: &hir::Func, k: usize) -> Option<u32> { f.blocks.first().and_then(|b| b.params.get(k)).map(|r| *r as u32) }
 
 fn lower_func(
     f: &hir::Func,

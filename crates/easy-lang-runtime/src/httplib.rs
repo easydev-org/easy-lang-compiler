@@ -34,14 +34,14 @@ mod imp {
     }
 
     /// `java.nio.channels.FileChannel` backing state: a real OS file handle + cursor.
-    pub struct FileChan { pub file: std::fs::File, pub pos: u64 }
+    pub struct FileChan { pub file: std::fs::File, pub pos: u64, pub path: String }
     pub fn file_open(path: &str, read: bool, write: bool, create: bool, truncate: bool, append: bool) -> Option<FileChan> {
         let mut o = std::fs::OpenOptions::new();
         o.read(read || !write).write(write).create(create);
         if truncate { o.truncate(true); }
         if append { o.append(true); }
         let f = o.open(path).ok()?;
-        Some(FileChan { file: f, pos: 0 })
+        Some(FileChan { file: f, pos: 0, path: String::from(path) })
     }
     impl FileChan {
         pub fn read(&mut self, max: usize) -> Vec<u8> {
@@ -242,7 +242,7 @@ mod imp {
 mod imp {
     use alloc::string::String;
     use alloc::vec::Vec;
-    pub struct FileChan;
+    pub struct FileChan { pub path: String }
     pub fn file_open(_path: &str, _r: bool, _w: bool, _c: bool, _t: bool, _a: bool) -> Option<FileChan> { None }
     impl FileChan {
         pub fn read(&mut self, _max: usize) -> Vec<u8> { Vec::new() }

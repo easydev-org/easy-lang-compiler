@@ -794,6 +794,12 @@ pub struct MProgram {
     /// (the textual LLVM backend) pads missing trailing arguments from this table.
     #[serde(default)]
     pub default_args: alloc::collections::BTreeMap<u16, alloc::collections::BTreeMap<u32, i64>>,
+    /// Field-type hints per named record type: `type name -> field name -> LLVM type`
+    /// (`i64`/`i32`/`i16`/`i8`/`double`/`ptr`). Descriptive metadata: MIR lowering derives it from
+    /// the IR `types` metadata so backends can annotate field accesses (`field:<Type>.<field>`)
+    /// without hand-written notes.
+    #[serde(default)]
+    pub type_fields: alloc::collections::BTreeMap<String, alloc::collections::BTreeMap<String, String>>,
 }
 
 /// Memory-operation metadata for one `Load`/`Store` (or `Call` touching memory).

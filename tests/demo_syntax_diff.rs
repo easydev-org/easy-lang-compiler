@@ -9371,9 +9371,9 @@ fn jamo_jdbc_postgresql_vs_javac() {
          format!("import java.sql.*; class P {{ public static void main(String[] a) throws Exception {{ Connection c = DriverManager.getConnection(\"{url}\"); Statement st = c.createStatement(); st.executeUpdate(\"drop table if exists jamo_pg_t\"); st.executeUpdate(\"create table jamo_pg_t(a int, b text)\"); PreparedStatement ps = c.prepareStatement(\"insert into jamo_pg_t values (?, ?)\"); ps.setInt(1, 7); ps.setString(2, \"hi\"); System.out.println(ps.executeUpdate()); ps.setInt(1, 3); ps.setString(2, \"yo\"); ps.executeUpdate(); ResultSet rs = st.executeQuery(\"select a, b from jamo_pg_t order by a\"); while (rs.next()) {{ System.out.println(rs.getInt(1)); System.out.println(rs.getString(\"b\")); }} c.close(); }} }}"),
          "1\n3\nyo\n7\nhi"),
         ("pg-database-metadata",
-         format!("import java.sql.*; class P {{ static void main() throws Exception {{ Connection c = DriverManager.getConnection(\"{url}\"); DatabaseMetaData md = c.getMetaData(); System.out.println(md.getDatabaseProductName()); System.out.println(md.getURL()); c.close(); }} }}"),
-         format!("import java.sql.*; class P {{ public static void main(String[] a) throws Exception {{ Connection c = DriverManager.getConnection(\"{url}\"); DatabaseMetaData md = c.getMetaData(); System.out.println(md.getDatabaseProductName()); System.out.println(md.getURL()); c.close(); }} }}"),
-         "PostgreSQL\njdbc:postgresql://127.0.0.1:5432/testdb?user=test&password=test"),
+         format!("import java.sql.*; class P {{ static void main() throws Exception {{ Connection c = DriverManager.getConnection(\"{url}\"); DatabaseMetaData md = c.getMetaData(); System.out.println(md.getDatabaseProductName()); System.out.println(md.getURL()); System.out.println(md.getDatabaseProductVersion()); System.out.println(md.getDriverName()); System.out.println(md.getDriverVersion()); System.out.println(md.getDatabaseMajorVersion()); System.out.println(md.getDatabaseMinorVersion()); System.out.println(md.getDriverMajorVersion()); System.out.println(md.getDriverMinorVersion()); c.close(); }} }}"),
+         format!("import java.sql.*; class P {{ public static void main(String[] a) throws Exception {{ Connection c = DriverManager.getConnection(\"{url}\"); DatabaseMetaData md = c.getMetaData(); System.out.println(md.getDatabaseProductName()); System.out.println(md.getURL()); System.out.println(md.getDatabaseProductVersion()); System.out.println(md.getDriverName()); System.out.println(md.getDriverVersion()); System.out.println(md.getDatabaseMajorVersion()); System.out.println(md.getDatabaseMinorVersion()); System.out.println(md.getDriverMajorVersion()); System.out.println(md.getDriverMinorVersion()); c.close(); }} }}"),
+         "PostgreSQL\njdbc:postgresql://127.0.0.1:5432/testdb?user=test&password=test\n18.7 (Ubuntu 18.7-0ubuntu0.26.04.1)\nPostgreSQL JDBC Driver\n42.7.4\n18\n7\n42\n7"),
     ];
     for (tag, ours, real, expect) in cases {
         let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
@@ -9417,4 +9417,68 @@ fn jamo_filechannel_transfer_to_from_vs_javac() {
     assert!(o.status.success(), "jamo filechannel transfer: java failed: {}", String::from_utf8_lossy(&o.stderr));
     let theirs = norm(&String::from_utf8_lossy(&o.stdout));
     assert_eq!(mine, theirs, "jamo filechannel transfer: our output != javac+java");
+}
+
+
+/// jamo SQLite `DatabaseMetaData` version/driver metadata vs real `javac` + `java` with the
+/// sqlite-jdbc driver: `getDatabaseProductName`/`getDatabaseProductVersion` (`3.46.1`),
+/// `getDriverName`/`getDriverVersion` (`3.46.1.3`), `getDatabaseMajorVersion`/`MinorVersion`
+/// (`3`/`46`) and `getDriverMajorVersion`/`MinorVersion` (`3`/`46`).
+#[test]
+fn jamo_sqlite_database_metadata_versions_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo sqlite metadata diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let Some(jar) = find_sqlite_jdbc_jar() else { eprintln!("skip jamo sqlite metadata diff: no driver jar"); return; };
+    let ours = "import java.sql.*; class P { static void main() throws Exception { Connection c = DriverManager.getConnection(\"jdbc:sqlite::memory:\"); DatabaseMetaData md = c.getMetaData(); System.out.println(md.getDatabaseProductName()); System.out.println(md.getDatabaseProductVersion()); System.out.println(md.getDriverName()); System.out.println(md.getDriverVersion()); System.out.println(md.getDatabaseMajorVersion()); System.out.println(md.getDatabaseMinorVersion()); System.out.println(md.getDriverMajorVersion()); System.out.println(md.getDriverMinorVersion()); c.close(); } }";
+    let real = ours.replacen("class P { static void main() {", "class P { public static void main(String[] a) throws Exception {", 1);
+    let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo sqlite metadata: lower: {e}"));
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo sqlite metadata: interp: {e}"));
+    let exp = vec!["SQLite", "3.46.1", "SQLite JDBC", "3.46.1.3", "3", "46", "3", "46"];
+    assert_eq!(mine, exp, "jamo sqlite metadata: interpreter");
+    let dir = tmpdir("jamo_sqmeta");
+    let pf = format!("{dir}/P.java");
+    std::fs::write(&pf, &real).unwrap();
+    let c = std::process::Command::new("javac").args(["-cp", &jar, "-d", &dir, &pf]).output().unwrap();
+    assert!(c.status.success(), "jamo sqlite metadata: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+    let o = std::process::Command::new("java").args(["--enable-native-access=ALL-UNNAMED", "-cp", &format!("{dir}:{jar}"), "P"]).output().unwrap();
+    assert!(o.status.success(), "jamo sqlite metadata: java failed: {}", String::from_utf8_lossy(&o.stderr));
+    let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+    assert_eq!(mine, theirs, "jamo sqlite metadata: our output != javac+java");
+}
+
+
+/// jamo `java.nio.channels.AsynchronousFileChannel` vs real `javac` + `java`:
+/// `AsynchronousFileChannel.open(Path, StandardOpenOption...)` with `write(ByteBuffer, position)`
+/// returning a `Future<Integer>` (`.get()`), `read(ByteBuffer, position)` + `.get()`, `size()`,
+/// and the `CompletionHandler` form `write(ByteBuffer, position, attachment, handler)` whose
+/// `completed(result, attachment)` callback runs with the byte count and attachment. Compared
+/// line-by-line with `javac` + `java`.
+#[test]
+fn jamo_async_file_channel_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo async filechannel diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("async-future-write-read",
+         "import java.nio.channels.*; import java.nio.*; import java.nio.file.*; import java.util.concurrent.*; class P { static void main() throws Exception { Path p = Paths.get(\"/tmp/jamo_afc.txt\"); AsynchronousFileChannel ch = AsynchronousFileChannel.open(p, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING); ByteBuffer w = ByteBuffer.wrap(\"hello\".getBytes()); Future<Integer> f = ch.write(w, 0); System.out.println(f.get()); ch.close(); AsynchronousFileChannel rd = AsynchronousFileChannel.open(p); ByteBuffer b = ByteBuffer.allocate(16); Future<Integer> r = rd.read(b, 0); System.out.println(r.get()); b.flip(); byte[] out = new byte[b.remaining()]; b.get(out); System.out.println(new String(out)); rd.close(); } }",
+         "5\n5\nhello"),
+        ("async-completion-handler",
+         "import java.nio.channels.*; import java.nio.*; import java.nio.file.*; import java.util.concurrent.*; class P { static void main() throws Exception { Path p = Paths.get(\"/tmp/jamo_afc2.txt\"); AsynchronousFileChannel ch = AsynchronousFileChannel.open(p, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING); final CountDownLatch latch = new CountDownLatch(1); ch.write(ByteBuffer.wrap(\"world\".getBytes()), 0, \"att\", new CompletionHandler<Integer, String>() { public void completed(Integer r, String a) { System.out.println(\"wrote=\" + r + \":\" + a); latch.countDown(); } public void failed(Throwable e, String a) {} }); latch.await(); ch.close(); AsynchronousFileChannel rd = AsynchronousFileChannel.open(p); System.out.println(rd.size()); ByteBuffer b = ByteBuffer.allocate(16); Future<Integer> r = rd.read(b, 0); System.out.println(r.get()); b.flip(); byte[] out = new byte[b.remaining()]; b.get(out); System.out.println(new String(out)); rd.close(); } }",
+         "wrote=5:att\n5\n5\nworld"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "jamo {tag}: interpreter");
+        let dir = tmpdir("jamo_afc");
+        let pf = format!("{dir}/P.java");
+        let real = ours.replacen("class P { static void main() {", "class P { public static void main(String[] a) throws Exception {", 1);
+        std::fs::write(&pf, &real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&pf).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").args(["-cp", &dir, "P"]).output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "jamo {tag}: our output != javac+java");
+    }
 }

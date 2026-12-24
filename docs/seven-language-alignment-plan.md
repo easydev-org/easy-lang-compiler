@@ -108,6 +108,8 @@
 
 - **jsomo JS 标准库扩展**：数组 `.concat`/`.slice`（负索引）、`Math.floor/ceil/round/trunc`、`Object.keys/values/entries`（对象字面量与字典）、`JSON.stringify` 对象字面量、`Array.from({length:n}, fn)`、`Array.isArray/of`、`Number(x)`；`easy-lang-backend-js` 新增 `NumFloor`/`NumCeil`/`NumRound`/`ToDouble` 运行期操作并让 `KeyCmp` 按字符串内容比较（修复 `.sort()` 字符串排序）；新增差分测试 `jsomo_js_stdlib_expansion_vs_node`（10 例，解释器 + JS 后端分别对照 node），jsomo 全部 9 个差分测试通过。
 
+- **jamo 语义提示迁移续**：`record_var_class` 的语义提示归一化补齐 `java/util/Map$Entry` → `MapEntry`（`Iterator<Map.Entry<K,V>>`/typed `for (Map.Entry<...>)` 的 `getKey`/`getValue` 分发）、`java/util/Queue` → `Queue`、`java/util/Stack`；hosted `java.util.Stack`/`Queue`/`PriorityQueue` 构造与方法（`push/pop/peek/isEmpty/size`），内部 list 备份的 `Queue`（`new LinkedList<>()`）`peek/poll/remove`，`Deque/ArrayDeque` 的 `peek/poll/remove` 别名；runtime 同步支持 `Stack`/`Deque` 的 `peek`/`poll`/`remove` 与 `Stack.push` 返回值。新增差分测试 `jamo_semantic_entry_stack_queue_deque_vs_javac`（8 例 vs javac+java）；回归 `jamo_iterator_collections`/`jamo_listiterator`/`jamo_semantic_driven`/`jamo_virtual_threads` 4 项全部通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

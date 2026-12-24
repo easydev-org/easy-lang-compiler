@@ -9181,3 +9181,64 @@ fn komo_delay_suspension_worker_reuse_vs_kotlinx() {
         }
     }
 }
+
+
+/// jamo JDBC `Statement.execute`/`getResultSet` and `java.net` socket/address I/O vs real
+/// `javac` + `java`: `execute("select ...")` returning `true` followed by `getResultSet()` and
+/// cursor reads (by index and by column label) for both `Statement` and `PreparedStatement`;
+/// `InetSocketAddress` host/port/address/unresolved; real loopback `ServerSocket(0)` +
+/// `Socket("127.0.0.1", port)` with a writer thread, `OutputStream.write(int)` single-byte
+/// writes, `InputStream.read()` single-byte reads, `getInetAddress().getHostAddress()`; and
+/// `URL` accessors (`getDefaultPort`, `getProtocol`, `getHost`, `getPort`, `getPath`, `getQuery`).
+/// Compared line-by-line with `javac` + `java` (with the sqlite-jdbc jar for the JDBC cases).
+#[test]
+fn jamo_jdbc_statement_get_resultset_and_net_io_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo jdbc/net io diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let jar = find_sqlite_jdbc_jar();
+    let cases: &[(&str, bool, &str, &str)] = &[
+        ("statement-execute-get-result-set",
+         true,
+         "import java.sql.*; class P { static void main() throws Exception { Connection c = DriverManager.getConnection(\"jdbc:sqlite::memory:\"); Statement st = c.createStatement(); st.executeUpdate(\"create table t(a int, b text)\"); st.executeUpdate(\"insert into t values (1, 'x')\"); st.executeUpdate(\"insert into t values (2, 'y')\"); boolean has = st.execute(\"select a, b from t order by a\"); System.out.println(has); ResultSet rs = st.getResultSet(); while (rs.next()) { System.out.println(rs.getInt(1)); System.out.println(rs.getString(2)); } } }",
+         "true\n1\nx\n2\ny"),
+        ("prepared-execute-get-result-set",
+         true,
+         "import java.sql.*; class P { static void main() throws Exception { Connection c = DriverManager.getConnection(\"jdbc:sqlite::memory:\"); Statement st = c.createStatement(); st.executeUpdate(\"create table t(a int, b text)\"); PreparedStatement ps = c.prepareStatement(\"insert into t values (?, ?)\"); ps.setInt(1, 5); ps.setString(2, \"hi\"); ps.executeUpdate(); ps.setInt(1, 6); ps.setString(2, \"yo\"); ps.executeUpdate(); PreparedStatement q = c.prepareStatement(\"select count(*) from t\"); boolean has = q.execute(); System.out.println(has); ResultSet rs = q.getResultSet(); rs.next(); System.out.println(rs.getInt(1)); } }",
+         "true\n2"),
+        ("inet-socket-address-methods",
+         false,
+         "import java.net.*; class P { static void main() throws Exception { InetSocketAddress a = new InetSocketAddress(\"127.0.0.1\", 8080); System.out.println(a.getHostString()); System.out.println(a.getPort()); System.out.println(a.getAddress().getHostAddress()); System.out.println(a.isUnresolved()); } }",
+         "127.0.0.1\n8080\n127.0.0.1\nfalse"),
+        ("loopback-socket-single-byte-io",
+         false,
+         "import java.net.*; class P { static void main() throws Exception { ServerSocket ss = new ServerSocket(0); int port = ss.getLocalPort(); Thread t = new Thread(() -> { try { Socket s = new Socket(\"127.0.0.1\", port); s.getOutputStream().write(72); s.getOutputStream().write(73); s.close(); } catch (Exception e) {} }); t.start(); Socket c = ss.accept(); int b1 = c.getInputStream().read(); int b2 = c.getInputStream().read(); System.out.println(b1); System.out.println(b2); System.out.println(c.getInetAddress().getHostAddress()); c.close(); ss.close(); t.join(); } }",
+         "72\n73\n127.0.0.1"),
+        ("url-accessors",
+         false,
+         "import java.net.*; class P { static void main() throws Exception { URL u = new URL(\"http://example.com:8080/p?q=1\"); System.out.println(u.getProtocol()); System.out.println(u.getHost()); System.out.println(u.getPort()); System.out.println(u.getPath()); System.out.println(u.getQuery()); System.out.println(u.getDefaultPort()); } }",
+         "http\nexample.com\n8080\n/p\nq=1\n80"),
+    ];
+    for (tag, jdbc, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "jamo {tag}: interpreter");
+        let dir = tmpdir("jamo_jdbcio");
+        let pf = format!("{dir}/P.java");
+        let real = ours.replacen("class P { static void main() {", "class P { public static void main(String[] a) throws Exception {", 1);
+        std::fs::write(&pf, &real).unwrap();
+        let (c, cp) = if *jdbc {
+            let Some(jar) = &jar else { continue };
+            let c = std::process::Command::new("javac").args(["-cp", jar, "-d", &dir, &pf]).output().unwrap();
+            (c, format!("{dir}:{jar}"))
+        } else {
+            let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&pf).output().unwrap();
+            (c, dir.clone())
+        };
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").args(["--enable-native-access=ALL-UNNAMED", "-cp", &cp, "P"]).output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "jamo {tag}: our output != javac+java");
+    }
+}

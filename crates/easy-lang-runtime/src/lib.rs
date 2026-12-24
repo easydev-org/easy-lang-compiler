@@ -343,6 +343,8 @@ pub struct Interp {
     sql_conns: Vec<Option<crate::sqllib::Db>>,
     /// Per-host-object socket/connection timeouts (`Socket.setSoTimeout`/`getSoTimeout`).
     socket_timeouts: BTreeMap<usize, i64>,
+    /// Per-host-object unread bytes for `InputStream.read()` (single byte) after a bulk read.
+    socket_readbuf: BTreeMap<usize, alloc::vec::Vec<u8>>,
     sql_stmts: Vec<SqlStmtState>,
     sql_rs: Vec<SqlRsState>,
     /// Live child processes spawned via `Process.start` (interactive stdin / kill / wait).
@@ -392,6 +394,8 @@ struct SqlStmtState {
     closed: bool,
     /// `getUpdateCount()` after `executeUpdate`/`execute` on this statement (-1 = none).
     last_changes: i64,
+    /// Result set produced by the last `execute(...)` (`Statement.getResultSet()`).
+    last_rs: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -596,7 +600,7 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), shared_out: None, pending_line: String::new(), budget, cells: crate::arena::SharedVec::new(Vec::new()), objs: crate::arena::SharedVec::new(Vec::new()), obj_live: crate::arena::SharedVec::new(Vec::new()), obj_rc: crate::arena::SharedVec::new(Vec::new()), obj_old: crate::arena::SharedVec::new(Vec::new()), obj_roots: crate::arena::SharedVec::new(Vec::new()), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: crate::arena::SharedVec::new(Vec::new()), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), socket_timeouts: BTreeMap::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new(), kt_threads: crate::arena::SharedVec::new(Vec::new()), thread_name: String::from("main"), thread_is_virtual: false, worker_prog: None, pending_threads: core::cell::RefCell::new(BTreeMap::new()), worker_results: crate::arena::SharedVec::new(Vec::new()) }
+        Interp { output: Vec::new(), shared_out: None, pending_line: String::new(), budget, cells: crate::arena::SharedVec::new(Vec::new()), objs: crate::arena::SharedVec::new(Vec::new()), obj_live: crate::arena::SharedVec::new(Vec::new()), obj_rc: crate::arena::SharedVec::new(Vec::new()), obj_old: crate::arena::SharedVec::new(Vec::new()), obj_roots: crate::arena::SharedVec::new(Vec::new()), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: crate::arena::SharedVec::new(Vec::new()), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), socket_timeouts: BTreeMap::new(), socket_readbuf: BTreeMap::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new(), kt_threads: crate::arena::SharedVec::new(Vec::new()), thread_name: String::from("main"), thread_is_virtual: false, worker_prog: None, pending_threads: core::cell::RefCell::new(BTreeMap::new()), worker_results: crate::arena::SharedVec::new(Vec::new()) }
     }
 
     /// Public entry used by host worker threads: call function `fi` with `args`.
@@ -1436,7 +1440,7 @@ impl Interp {
             ("obj-method" | "iface-method", "Connection", "createStatement") => {
                 let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Err(SsaError::Msg(String::from("SQLException: bad connection"))); };
                 let cidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlConn(c)) => c, _ => return Err(SsaError::Msg(String::from("SQLException: bad connection"))) };
-                self.sql_stmts.push(SqlStmtState { conn: cidx, prepared_sql: None, params: Vec::new(), closed: false, last_changes: -1 });
+                self.sql_stmts.push(SqlStmtState { conn: cidx, prepared_sql: None, params: Vec::new(), closed: false, last_changes: -1, last_rs: None });
                 let sidx = self.sql_stmts.len() - 1;
                 Ok(self.host_new(HostObj::JdkSqlStmt(sidx)))
             }
@@ -1444,7 +1448,7 @@ impl Interp {
                 let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Err(SsaError::Msg(String::from("SQLException: bad connection"))); };
                 let cidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlConn(c)) => c, _ => return Err(SsaError::Msg(String::from("SQLException: bad connection"))) };
                 let sql = arg_str(self, 1);
-                self.sql_stmts.push(SqlStmtState { conn: cidx, prepared_sql: Some(sql), params: Vec::new(), closed: false, last_changes: -1 });
+                self.sql_stmts.push(SqlStmtState { conn: cidx, prepared_sql: Some(sql), params: Vec::new(), closed: false, last_changes: -1, last_rs: None });
                 let sidx = self.sql_stmts.len() - 1;
                 Ok(self.host_new(HostObj::JdkSqlStmt(sidx)))
             }
@@ -1580,7 +1584,18 @@ impl Interp {
                 if let Some(st) = self.sql_stmts.get_mut(sidx) { st.last_changes = -1; }
                 self.sql_rs.push(SqlRsState { cols: r.cols, rows: r.rows, cursor: -1, closed: false });
                 let ridx = self.sql_rs.len() - 1;
+                if let Some(st) = self.sql_stmts.get_mut(sidx) { st.last_rs = Some(ridx); }
                 Ok(self.host_new(HostObj::JdkSqlRs(ridx)))
+            }
+            ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "getResultSet") => {
+                let rs = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlStmt(s)) => Some(s), _ => None }) {
+                    Some(s) => self.sql_stmts.get(s).and_then(|st| st.last_rs),
+                    None => None,
+                };
+                match rs {
+                    Some(ridx) => Ok(self.host_new(HostObj::JdkSqlRs(ridx))),
+                    None => Ok(SVal::Unit),
+                }
             }
             ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "executeUpdate") => {
                 let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Err(SsaError::Msg(String::from("SQLException: bad statement"))); };
@@ -1602,7 +1617,9 @@ impl Interp {
                 // sqlite-jdbc: `execute` on a non-query reports updateCount = changes; on DDL 0 -> 1? keep changes.
                 if has_rows {
                     self.sql_rs.push(SqlRsState { cols: r.cols, rows: r.rows, cursor: -1, closed: false });
-                }
+                    let ridx = self.sql_rs.len() - 1;
+                    if let Some(st) = self.sql_stmts.get_mut(sidx) { st.last_rs = Some(ridx); }
+                } else if let Some(st) = self.sql_stmts.get_mut(sidx) { st.last_rs = None; }
                 Ok(SVal::Bool(has_rows))
             }
             ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "getUpdateCount") => {
@@ -2311,7 +2328,21 @@ impl Interp {
                                     "isClosed" => SVal::Bool(cid < 0 || (cid as usize) >= self.http_streams.len() || self.http_streams[cid as usize].is_none()),
                                     "setSoTimeout" => { let t = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0); self.socket_timeouts.insert(idx, t); SVal::Unit }
                                     "getSoTimeout" => SVal::Int(*self.socket_timeouts.get(&idx).unwrap_or(&0)),
+                                    "getInetAddress" => self.host_new(HostObj::JdkInetAddr(String::from("127.0.0.1"), 0)),
                                     "getPort" | "getLocalPort" | "setTcpNoDelay" | "shutdownOutput" => SVal::Int(0),
+                                    _ => SVal::Unit,
+                                };
+                                return Ok(res);
+                            }
+                            HostObj::JdkInetAddr(host, port) => {
+                                let res = match m.as_str() {
+                                    "getHostString" | "getHostName" | "toString" => SVal::Str(host.clone()),
+                                    "getPort" => SVal::Int(port),
+                                    "getAddress" => self.host_new(HostObj::JdkInetAddr(host.clone(), 0)),
+                                    "isUnresolved" => SVal::Bool(false),
+                                    "getHostAddress" | "getCanonicalHostName" => SVal::Str(host.clone()),
+                                    "isLoopbackAddress" => SVal::Bool(host.starts_with("127.") || host == "localhost"),
+                                    "isAnyLocalAddress" => SVal::Bool(host == "0.0.0.0"),
                                     _ => SVal::Unit,
                                 };
                                 return Ok(res);
@@ -2419,6 +2450,9 @@ impl Interp {
                             }
                             HostObj::JdkMemIn(data, cur) => {
                                 let res = match m.as_str() {
+                                    "read" if vals.len() <= 1 => {
+                                        if cur < data.len() { SVal::Int(data[cur] as i64) } else { SVal::Int(-1) }
+                                    }
                                     "read" => {
                                         let arr = vals.get(1).cloned().unwrap_or(SVal::Unit);
                                         let off = vals.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
@@ -2453,8 +2487,11 @@ impl Interp {
                             HostObj::JdkStreamWrap(_is_in, cid) => {
                                 let res = match m.as_str() {
                                     "write" => {
+                                        // `write(int)` writes a single byte; `write(byte[])` writes the array.
                                         let data = match vals.get(1) {
-                                            Some(v) => self.bytes_of_host(v),
+                                            Some(v) if matches!(v, SVal::List(_) | SVal::Cell(_)) => self.bytes_of_host(v),
+                                            Some(v) if Self::host_idx(v).is_some() => self.bytes_of_host(v),
+                                            Some(v) => alloc::vec![self.host_value(v).as_int().unwrap_or(0) as u8],
                                             None => Vec::new(),
                                         };
                                         if cid >= 0 && (cid as usize) < self.http_streams.len() {
@@ -2465,6 +2502,28 @@ impl Interp {
                                         SVal::Unit
                                     }
                                     "flush" => SVal::Unit,
+                                    "read" if vals.len() <= 1 => {
+                                        // Read from the socket; when a peer is still sending, retry briefly
+                                        // before reporting EOF (-1) so consecutive single-byte reads see
+                                        // every byte the writer flushed.
+                                        let mut tries = 0;
+                                        loop {
+                                            let key = cid.max(0) as usize;
+                                            if self.socket_readbuf.get(&key).map(|b| b.is_empty()).unwrap_or(true) {
+                                                let data = if cid >= 0 && (cid as usize) < self.http_streams.len() {
+                                                    self.http_streams[cid as usize].as_mut().map(|st| crate::httplib::read_available(st, 200)).unwrap_or_default()
+                                                } else { Vec::new() };
+                                                self.socket_readbuf.insert(key, data);
+                                            }
+                                            let b = self.socket_readbuf.get_mut(&key).and_then(|v| if v.is_empty() { None } else { Some(v.remove(0)) });
+                                            if let Some(b) = b { return Ok(SVal::Int(b as i64)); }
+                                            // A closed peer (read returned 0 bytes) means EOF; retry a few
+                                            // times for data still in flight.
+                                            tries += 1;
+                                            if tries >= 5 { return Ok(SVal::Int(-1)); }
+                                            crate::arena::sleep_ms(5);
+                                        }
+                                    }
                                     "read" => {
                                         let arr = vals.get(1).cloned().unwrap_or(SVal::Unit);
                                         let off = vals.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;

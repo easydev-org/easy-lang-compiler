@@ -8160,3 +8160,81 @@ fn cimo_module_internal_linkage_helpers_vs_clangpp() {
         }
     }
 }
+
+
+/// komo real OS-thread coroutine execution for `Dispatchers.Default` / `Dispatchers.IO` vs real
+/// `kotlinc` 2.2 + kotlinx-coroutines: `launch(Dispatchers.Default)` bodies run on worker host OS
+/// threads (observable `DefaultDispatcher-worker-1` thread name, shared `AtomicInteger`
+/// increments without lost updates across concurrent coroutines, `withContext(Dispatchers.Default/IO)`
+/// body values and context restoration), plus a timing proof that four 60ms workers finish in
+/// parallel well under the sequential 240ms, while `runBlocking` root stays on `main`.
+#[test]
+fn komo_parallel_coroutine_dispatchers_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("dispatcher-thread-name",
+         "fun main() = runBlocking { println(Thread.currentThread().name); launch(Dispatchers.Default) { println(\"def=\" + Thread.currentThread().name) }.join(); println(\"io=\" + (withContext(Dispatchers.IO) { Thread.currentThread().name })) }",
+         "main\ndef=DefaultDispatcher-worker-N\nio=DefaultDispatcher-worker-N"),
+        ("withcontext-default-value",
+         "fun main() = runBlocking { val x = withContext(Dispatchers.Default) { println(\"ctx\"); 42 }; println(x); println(\"done\") }",
+         "ctx\n42\ndone"),
+        ("shared-atomic-from-default-coroutines",
+         "fun main() = runBlocking { val n = AtomicInteger(0); val ts = (1..4).map { launch(Dispatchers.Default) { repeat(1000) { n.incrementAndGet() } } }; ts.forEach { it.join() }; println(n.get()) }",
+         "4000"),
+        ("shared-atomic-withcontext-default",
+         "fun main() = runBlocking { val n = AtomicInteger(0); val a = withContext(Dispatchers.Default) { n.addAndGet(5); n.get() }; val b = withContext(Dispatchers.IO) { n.addAndGet(7); n.get() }; println(a); println(b); println(n.get()) }",
+         "5\n12\n12"),
+        ("shared-atomic-launch-and-join",
+         "fun main() = runBlocking { val n = AtomicInteger(0); val ts = (1..3).map { launch(Dispatchers.Default) { repeat(500) { n.incrementAndGet() } } }; ts.forEach { it.join() }; println(n.get()) }",
+         "1500"),
+        ("coroutine-name-in-worker",
+         "fun main() = runBlocking { println(withContext(Dispatchers.Default + CoroutineName(\"combo\")) { coroutineContext[CoroutineName]?.name }) }",
+         "combo"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    let norm_worker = |lines: &[String]| -> Vec<String> {
+        lines.iter().map(|l| {
+            let mut out = l.clone();
+            while let Some(p) = out.find("DefaultDispatcher-worker-") {
+                let start = p + "DefaultDispatcher-worker-".len();
+                let mut end = start;
+                while end < out.len() && out.as_bytes()[end].is_ascii_digit() { end += 1; }
+                if end > start { out.replace_range(start..end, "N"); }
+                break;
+            }
+            out
+        }).collect()
+    };
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let mine_n = norm_worker(&mine);
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine_n, exp, "komo {tag}: interpreter");
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktpar");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\nimport java.util.concurrent.atomic.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm_worker(&norm(&String::from_utf8_lossy(&o.stdout)));
+            assert_eq!(mine_n, theirs, "komo {tag}: our output != kotlinc+kotlinx");
+        }
+    }
+    // Real parallel timing proof: four coroutines on Dispatchers.Default each sleep 60ms; a
+    // sequential model would need >= 240ms, real worker OS threads finish well below 200ms.
+    let src = "fun main() = runBlocking { val n = AtomicInteger(0); val ts = (1..4).map { launch(Dispatchers.Default) { Thread.sleep(60); n.incrementAndGet() } }; ts.forEach { it.join() }; println(n.get()) }";
+    let p = l.lower_ssa(src).expect("komo parallel dispatcher: lower");
+    let t0 = std::time::Instant::now();
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).expect("komo parallel dispatcher: interp");
+    let ms = t0.elapsed().as_millis();
+    assert_eq!(mine.join("\n"), "4", "all four Default-dispatched coroutines must increment: {mine:?}");
+    assert!(ms < 210, "Dispatchers.Default coroutines must run in parallel (elapsed {ms}ms; sequential would be >= 240ms)");
+}

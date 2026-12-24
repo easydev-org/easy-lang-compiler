@@ -1041,15 +1041,57 @@ fn build_cppmod_bmi(entry: &std::path::Path) -> Result<String, String> {
     let src = std::fs::read_to_string(entry).map_err(|e| format!("cppmod: read {}: {}", entry.display(), e))?;
     let dir = entry.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
     let name = entry.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+    // A partition interface unit declares `module name:part;` -> BMI key `module:name:part`
+    // (matching `link_cpp_modules_cached`), otherwise key by file stem (`module:name`).
+    let mut decl_mod: Option<String> = None;
+    for line in src.lines() {
+        let t = line.trim();
+        let t = t.strip_prefix("export ").unwrap_or(t);
+        if let Some(r) = t.strip_prefix("module ") {
+            let m = r.trim_end().trim_end_matches(';').trim();
+            if !m.is_empty() && (m.contains(':') || !name.contains('-')) { decl_mod = Some(m.to_string()); break; }
+        }
+    }
     let key = if name.ends_with(".cppm") {
-        format!("module:{}", name.trim_end_matches(".cppm"))
+        match decl_mod {
+            Some(m) => format!("module:{}", m),
+            None => format!("module:{}", name.trim_end_matches(".cppm")),
+        }
     } else {
         format!("header:{}", name)
     };
     let cache_dir = dir.join("gcm.cache");
     std::fs::create_dir_all(&cache_dir).map_err(|e| format!("cppmod: mkdir: {}", e))?;
     let path = cache_dir.join(format!("{}.bmi", key.replace(':', "_").replace('/', "_")));
-    std::fs::write(&path, &src).map_err(|e| format!("cppmod: write BMI: {}", e))?;
+    // Store the unit with its imported dependencies flattened (like a real BMI, which carries
+    // its exported module/partition references), so a later link can reuse the BMI after the
+    // `.cppm` sources are deleted. Fall back to the raw source when dependency linking fails
+    // (e.g. an implementation unit is not yet available).
+    let stem = name.trim_end_matches(".cppm").trim_end_matches(".hpp").trim_end_matches(".h");
+    let entry_path = entry.canonicalize().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| entry.to_string_lossy().into_owned());
+    let loader_dir = dir.clone();
+    let mut loader = move |importer: &str, spec: &str| -> Option<(String, String)> {
+        let importer_dir = std::path::Path::new(importer).parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
+        let d = if spec.starts_with("./") || spec.starts_with("../") { importer_dir } else { loader_dir.clone() };
+        let mut cand = d.join(spec);
+        if !cand.exists() { cand = loader_dir.join(spec); }
+        if !cand.exists() { return None; }
+        let canon = cand.canonicalize().ok()?;
+        let s = std::fs::read_to_string(&canon).ok()?;
+        Some((canon.to_string_lossy().into_owned(), s))
+    };
+    // The unit is an interface unit when it declares `export module` (partition included).
+    let is_iface = src.lines().any(|l| l.trim_start().starts_with("export module "));
+    let stored = if is_iface {
+        match easy_lang_frontends::cppmod::link_cpp_modules(&entry_path, &src, &mut loader) {
+            Ok(l) => l.source,
+            Err(_) => easy_lang_frontends::cppmod::LinkUnitFlat::flatten(&src),
+        }
+    } else {
+        easy_lang_frontends::cppmod::LinkUnitFlat::flatten(&src)
+    };
+    let _ = stem;
+    std::fs::write(&path, &stored).map_err(|e| format!("cppmod: write BMI: {}", e))?;
     Ok(path.to_string_lossy().into_owned())
 }
 

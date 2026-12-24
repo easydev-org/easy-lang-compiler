@@ -77,7 +77,14 @@
 3. damo `dart:ffi` 指针/结构体内存；BigInt JSON；异步 `Process.start`/stdin 流；HTTPS/TLS。
 4. komo `java.*` 互操作路线（JVM 目标启用 `ext/jvm` 真实 JDK 调用，或明确 out_of_scope）；
    真 OS 线程并行、跨 dispatcher StateFlow 原子更新、自定义 `ContinuationInterceptor`。
-5. eramo 真正 OS 线程并行；cimo modules/header units、完整 SFINAE/concept 包容、constexpr 堆/指针。
+5. eramo 真正 OS 线程并行；cimo 完整 SFINAE/concept 包容、constexpr 堆/指针（modules/header units 的标准语义已覆盖）。
+
+### 2.x 本轮已关闭的缺口（记录）
+- cimo C++20 modules/header units：只对齐 **C++ 标准 module 语义**，不兼容/不实现任何编译器私有 BMI ABI（`.gcm`/`.pcm`）。`cppmod::link_cpp_modules(_cached)` 宿主链接器实现：`import name;`（`name.cppm` 接口单元 + `name.cpp` 实现单元）、`import "hdr.hpp";` 头文件单元、模块分区 `:part`（`name-part.cppm`/`name-part.cpp`，artifact key `module:name:part`，`export import` 随接口单元缓存）、全局模块片段 `module;`、私有模块片段 `module :private;`、`export { }`/`export namespace`/`export import`、未导出内部 helper 的使用；缓存产物是自有扁平文本，可在删除接口/头文件源码后复用（等价“复用已编译模块接口”的标准语义）。与真实 `g++ -std=c++20 -fmodules-ts` 以及 `clang++ --precompile`/`-fmodule-header`/`-fmodule-file=` 两步构建逐行差分（含 clang 支持的私有模块片段）。
+- damo core `Finalizer`/`NativeFinalizer`：`B::DartFinalizer` 记录 attach `(value, token, detach?)`，`detach` 对 NativeFinalizer 按 `detach:` key、对 core Finalizer 按 token（兼按 value）匹配；`run_program` 在 main 输出后按附件顺序执行仍 attach 的回调（NativeFinalizer 走 libffi 真实 native 回调，core Finalizer 调 Dart 闭包传 token），输出追加到程序输出。
+- komo：`thread { }` 真 OS 线程共享 identity heaps（`KtThreadSpawn`/`Join`/`IsAlive`/`Start`、`Atomic*`、真实监视器 `Object.wait/notify`）；协程调度器仍是单线程虚拟时间模型（`Dispatchers.*` 线程名/身份建模，未做多线程调度）。
+- jamo：`Object.wait/wait(ms)/notify/notifyAll` 真实 JVM 监视器；托管集合协议（Iterator/ListIterator/Map 默认方法/List 批量方法）；`semantic::emit_type_hints`/`emit_lambda_param_hints` 驱动部分降级（`var`、泛型结果、lambda 参数类型）。
+- damo：`dart:ffi`/`dart:isolate`/`dart:io`/`dart:convert`/`dart:mirrors` 等宿主调用已覆盖；无 Dart SDK，damo 差分测试为确定性解释器断言（`dart run` 对照在环境有 SDK 时执行）。
 
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`

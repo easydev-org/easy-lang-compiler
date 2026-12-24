@@ -378,7 +378,8 @@ pub struct Interp {
 struct DartFinalizerState {
     kind: i64,
     cb: SVal,
-    attached: Vec<(SVal, Option<SVal>)>,
+    /// attachments: (attached value, token, optional detach key)
+    attached: Vec<(SVal, SVal, Option<SVal>)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -4417,14 +4418,27 @@ impl Interp {
         let n = it.kt_threads.len();
         for i in 0..n { crate::kt_threads::join(&it, i); }
         let lines = q.snapshot();
+        let main_n = lines.len();
         it.output.extend(lines);
+        // Run Dart finalizer callbacks (NativeFinalizer native callbacks + core Finalizer Dart
+        // closures) after the isolate body; their printed output follows the program output.
         it.run_shutdown_finalizers(prog);
+        let fin = q.snapshot();
+        if fin.len() > main_n {
+            let mut tail = fin;
+            tail.drain(0..main_n);
+            it.output.extend(tail);
+        }
         Ok(it.output)
     }
 
-    /// Dart `NativeFinalizer` semantics: at isolate shutdown every still-attached native
-    /// finalizer callback is invoked once per attachment with its token (in attachment order).
-    /// Core `Finalizer` callbacks are not guaranteed to run, so they are only tracked.
+    /// Dart finalizer semantics at isolate shutdown:
+    ///   * `NativeFinalizer`: every still-attached native callback is invoked once per attachment
+    ///     with its token pointer (in attachment order);
+    ///   * core `Finalizer`: Dart does not guarantee callback timing, so this runtime defines a
+    ///     deterministic shutdown model — every still-attached attachment (not removed by
+    ///     `detach`) invokes the Dart callback once with its token, in attachment order.
+    /// Callbacks that attach new attachments are processed in a following round.
     fn run_shutdown_finalizers(&mut self, prog: &Program) {
         for _round in 0..8 {
             if self.dart_finalizers.is_empty() { break; }
@@ -4432,12 +4446,22 @@ impl Interp {
             let sig = match crate::ffilib::FfiSig::parse("void(ptr)") { Some(s) => s, None => return };
             let mut any = false;
             for (_, st) in states {
+                if st.kind == 0 {
+                    // Core `Finalizer`: call the Dart closure with each still-attached token.
+                    if matches!(st.cb, SVal::Unit | SVal::Int(0)) { continue; }
+                    for (_val, token, _det) in st.attached {
+                        let tok = self.deep_resolve(&token);
+                        let _ = self.jvm_call_closure(prog, &st.cb, &[tok]);
+                        any = true;
+                    }
+                    continue;
+                }
                 if st.kind != 1 { continue; }
                 let addr = match st.cb { SVal::Int(a) if a > 0 => a as usize, _ => continue };
                 any = true;
                 unsafe { FFI_CB = Some((self as *mut Interp, prog as *const Program)); }
                 crate::ffilib::set_trampoline(Some(ffi_cb_trampoline));
-                for (token, _det) in st.attached {
+                for (_val, token, _det) in st.attached {
                     let v = self.deep_resolve(&token);
                     let iv = match v { SVal::Int(i) => i, SVal::Bool(b) => if b { 1 } else { 0 }, SVal::Float(f) => f as i64, _ => 0 };
                     let _ = crate::ffilib::call(addr, &sig, &[crate::ffilib::FfiArg::Int(iv)]);
@@ -6514,17 +6538,33 @@ impl Interp {
                         self.dart_finalizers.insert(key, DartFinalizerState { kind, cb, attached: Vec::new() });
                     }
                     1 => {
+                        let value = vals.get(2).cloned().unwrap_or(SVal::Unit);
                         let token = vals.get(3).cloned().unwrap_or(SVal::Unit);
                         let has_det = vals.get(4).and_then(|v| v.as_int().ok()).unwrap_or(0) != 0;
                         let det = if has_det { Some(vals.get(5).cloned().unwrap_or(SVal::Unit)) } else { None };
                         if let Some(st) = self.dart_finalizers.get_mut(&key) {
-                            st.attached.push((token, det));
+                            st.attached.push((value, token, det));
                         }
                     }
                     2 => {
+                        // `detach(key)`: for `NativeFinalizer` the argument is the `detach:` key
+                        // recorded at attach time; for core `Finalizer` it is the attachment token
+                        // itself (Dart `Finalizer.detach(Object token)`).
                         let want = vals.get(2).cloned().unwrap_or(SVal::Unit);
+                        let want_v = self.deep_resolve(&want);
+                        let att = self.dart_finalizers.get(&key).map(|st| st.attached.clone()).unwrap_or_default();
+                        let kept: Vec<(SVal, SVal, Option<SVal>)> = att.into_iter().filter(|(val, tok, det)| {
+                            if let Some(d) = det {
+                                // `NativeFinalizer` attaches record an explicit `detach:` key.
+                                d != &want
+                            } else {
+                                // Core `Finalizer.detach(token)` matches the token; also accept the
+                                // attached value itself (lenient against demo call sites).
+                                self.deep_resolve(tok) != want_v && self.deep_resolve(val) != want_v
+                            }
+                        }).collect();
                         if let Some(st) = self.dart_finalizers.get_mut(&key) {
-                            st.attached.retain(|(_, det)| det.as_ref() != Some(&want));
+                            st.attached = kept;
                         }
                     }
                     _ => {}

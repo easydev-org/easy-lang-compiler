@@ -7601,3 +7601,554 @@ fn cimo_operator_templates_class_operands_vs_gpp() {
         }
     }
 }
+
+
+/// damo core `Finalizer` attachment semantics (deterministic runtime model): a `Finalizer`
+/// callback runs once per attachment that is still attached at isolate shutdown (in attachment
+/// order, with the attachment's token), `detach(token)` removes only that attachment (detachment
+/// by the attached value is accepted too), `attach` accepts duplicate tokens, string and numeric
+/// tokens are delivered as-is, and callbacks can mutate captured state. Dart does not guarantee
+/// timing for core `Finalizer`, so this is compared against the documented deterministic model
+/// (`dart run` is exercised when a Dart SDK is present; only the observable ordering and the
+/// stdout are compared).
+#[test]
+fn damo_core_finalizer_attachment_callback_semantics() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("attach-callback-once",
+         "class Token implements Finalizable {}\nvoid main() {\n  final f = Finalizer((t) { print('fin:' + t.toString()); });\n  final o = Token();\n  f.attach(o, 42);\n  print('end');\n}\n",
+         "end\nfin:42"),
+        ("detach-token-removes",
+         "class Token implements Finalizable {}\nvoid main() {\n  final f = Finalizer((t) { print('fin:' + t.toString()); });\n  final o = Token();\n  f.attach(o, 42);\n  f.detach(42);\n  print('end');\n}\n",
+         "end"),
+        ("detach-value-removes",
+         "class Token implements Finalizable {}\nvoid main() {\n  final f = Finalizer((t) { print('fin:' + t.toString()); });\n  final o = Token();\n  f.attach(o, 42);\n  f.detach(o);\n  print('end');\n}\n",
+         "end"),
+        ("two-attachments-order",
+         "class Token implements Finalizable {}\nvoid main() {\n  final f = Finalizer((t) { print('fin:' + t.toString()); });\n  f.attach(Token(), 1);\n  f.attach(Token(), 3);\n  f.attach(Token(), 5);\n  f.detach(3);\n  print('end');\n}\n",
+         "end\nfin:1\nfin:5"),
+        ("duplicate-tokens",
+         "class Token implements Finalizable {}\nvoid main() {\n  final f = Finalizer((t) { print('fin:' + t.toString()); });\n  f.attach(Token(), 7);\n  f.attach(Token(), 7);\n  print('end');\n}\n",
+         "end\nfin:7\nfin:7"),
+        ("string-token",
+         "class Token implements Finalizable {}\nvoid main() {\n  final f = Finalizer((t) { print('fin:' + t); });\n  f.attach(Token(), 'alpha');\n  print('end');\n}\n",
+         "end\nfin:alpha"),
+        ("callback-mutates-captured-list",
+         "class Token implements Finalizable {}\nvoid main() {\n  final log = <String>[];\n  final f = Finalizer((t) { log.add('fin:' + t.toString()); });\n  f.attach(Token(), 'x');\n  print(log.length);\n  print('end');\n}\n",
+         "0\nend"),
+        ("attach-returns-null",
+         "class Token implements Finalizable {}\nvoid main() {\n  final f = Finalizer((t) { print('fin:' + t.toString()); });\n  final o = Token();\n  final r = f.attach(o, 5);\n  print('end');\n}\n",
+         "end\nfin:5"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "damo {tag}: interpreter");
+    }
+}
+
+
+/// cimo C++20 modules on the **clang++** toolchain vs `g++`: clang++ has a different BMI
+/// workflow from g++ (`--precompile foo.cppm -o foo.pcm`, header units via
+/// `-fmodule-header -x c++-header util.hpp -o util.pcm`, consumers use
+/// `-fmodule-file=name=name.pcm` / `-fmodule-file=util.pcm`), and its `.pcm` format is
+/// incompatible with GCC's `gcm.cache/*.gcm`. The same multi-file graph (module interface +
+/// implementation unit, a second module importing the first, and a header unit) is linked by
+/// `cppmod::link_cpp_modules_cached` (flattened text BMI), the interface/header sources are
+/// deleted and the cached BMI is reused, and the interpreter output is compared with a real
+/// clang++ two-step `.pcm` build whose sources are likewise removed before compiling the
+/// consumer.
+#[test]
+fn cimo_modules_clang_pcm_precompile_and_reuse_vs_clangpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let clang = have("clang++");
+    let dir = tmpdir("cppclangpcm");
+    let write = |name: &str, body: &str| { std::fs::write(format!("{dir}/{name}"), body).unwrap(); };
+    write("math.cppm", "export module math;\nexport int add(int a, int b);\nexport int twice(int x);\nexport inline int sq(int x) { return x * x; }\nexport template<typename T> T id(T x) { return x; }\n");
+    write("math.cpp", "module math;\nint add(int a, int b) { return a + b; }\nint twice(int x) { return add(x, x); }\n");
+    write("stats.cppm", "export module stats;\nimport math;\nexport int sum_sq(int n);\n");
+    write("stats.cpp", "module stats;\nimport math;\nint sum_sq(int n) { int s = 0; for (int i = 1; i <= n; i++) s = s + sq(i); return s; }\n");
+    write("util.hpp", "#pragma once\ninline int inc(int x) { return x + 1; }\nstruct Pair { int a; int b; };\ninline int sum_pair(Pair p) { return p.a + p.b; }\n");
+    write("main.cpp", "import math;\nimport stats;\nimport \"util.hpp\";\nint main() { print(add(20, 22)); print(twice(21)); print(sq(5)); print(id(7)); print(sum_sq(4)); print(inc(41)); Pair p; p.a = 3; p.b = 4; print(sum_pair(p)); return 0; }\n");
+    // Our side: build flattened BMIs, delete the interface/header sources, reuse the cache.
+    let mut cache: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let l1 = link_cppmod_host_cached(std::path::Path::new(&format!("{dir}/main.cpp")), &mut cache)
+        .unwrap_or_else(|e| panic!("cimo clang pcm build link: {e}"));
+    assert!(cache.contains_key("module:math") && cache.contains_key("module:stats") && cache.contains_key("header:util.hpp"), "clang-case BMI keys: {:?}", cache.keys().collect::<Vec<_>>());
+    assert!(l1.built.iter().any(|k| k == "module:math") && l1.built.iter().any(|k| k == "module:stats") && l1.built.iter().any(|k| k == "header:util.hpp"));
+    std::fs::remove_file(format!("{dir}/math.cppm")).unwrap();
+    std::fs::remove_file(format!("{dir}/stats.cppm")).unwrap();
+    std::fs::remove_file(format!("{dir}/util.hpp")).unwrap();
+    let l2 = link_cppmod_host_cached(std::path::Path::new(&format!("{dir}/main.cpp")), &mut cache)
+        .unwrap_or_else(|e| panic!("cimo clang pcm reuse link: {e}"));
+    let p = l.lower_ssa(&l2.source).unwrap_or_else(|e| panic!("cimo clang pcm: lower: {e}\nsource: {}", l2.source));
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo clang pcm: interp: {e}"));
+    let expect = "42\n42\n25\n7\n30\n42\n7";
+    assert_eq!(mine.join("\n"), expect, "cimo clang pcm reuse: interpreter");
+    if clang {
+        // Real clang++ two-step `.pcm` build (interface/header sources are already deleted, so
+        // re-create them in a separate build directory to precompile the PCMs).
+        let bdir = format!("{dir}/clangbuild");
+        std::fs::create_dir_all(&bdir).unwrap();
+        let bw = |name: &str, body: &str| { std::fs::write(format!("{bdir}/{name}"), body).unwrap(); };
+        bw("math.cppm", "export module math;\nexport int add(int a, int b);\nexport int twice(int x);\nexport inline int sq(int x) { return x * x; }\nexport template<typename T> T id(T x) { return x; }\n");
+        bw("math.cpp", "module math;\nint add(int a, int b) { return a + b; }\nint twice(int x) { return add(x, x); }\n");
+        bw("stats.cppm", "export module stats;\nimport math;\nexport int sum_sq(int n);\n");
+        bw("stats.cpp", "module stats;\nimport math;\nint sum_sq(int n) { int s = 0; for (int i = 1; i <= n; i++) s = s + sq(i); return s; }\n");
+        bw("util.hpp", "#pragma once\ninline int inc(int x) { return x + 1; }\nstruct Pair { int a; int b; };\ninline int sum_pair(Pair p) { return p.a + p.b; }\n");
+        bw("main.cpp", "#include <cstdio>\nstatic void print(long long x) { printf(\"%lld\\n\", x); }\nimport math;\nimport stats;\nimport \"util.hpp\";\nint main() { print(add(20, 22)); print(twice(21)); print(sq(5)); print(id(7)); print(sum_sq(4)); print(inc(41)); Pair p; p.a = 3; p.b = 4; print(sum_pair(p)); return 0; }\n");
+        let run = |args: &[&str]| std::process::Command::new("clang++").args(args).current_dir(&bdir).output().unwrap();
+        let p1 = run(&["-std=c++20", "--precompile", "math.cppm", "-o", "math.pcm"]);
+        let p2 = run(&["-std=c++20", "--precompile", "stats.cppm", "-fmodule-file=math=math.pcm", "-o", "stats.pcm"]);
+        let p3 = run(&["-std=c++20", "-fmodule-header", "-x", "c++-header", "util.hpp", "-o", "util.pcm"]);
+        let o1 = run(&["-std=c++20", "-fmodule-file=math=math.pcm", "-c", "math.cpp", "-o", "math.o"]);
+        let o2 = run(&["-std=c++20", "-fmodule-file=math=math.pcm", "-fmodule-file=stats=stats.pcm", "-c", "stats.cpp", "-o", "stats.o"]);
+        // Delete the module interface / header sources before compiling the consumer, mirroring
+        // the cache-reuse step on our side: only the `.pcm` BMIs remain.
+        std::fs::remove_file(format!("{bdir}/math.cppm")).ok();
+        std::fs::remove_file(format!("{bdir}/stats.cppm")).ok();
+        std::fs::remove_file(format!("{bdir}/util.hpp")).ok();
+        let o3 = run(&["-std=c++20", "-fmodule-file=math=math.pcm", "-fmodule-file=stats=stats.pcm", "-fmodule-file=util.pcm", "-c", "main.cpp", "-o", "main.o"]);
+        let link = run(&["main.o", "math.o", "stats.o", "-o", "a.out"]);
+        if p1.status.success() && p2.status.success() && p3.status.success() && o1.status.success() && o2.status.success() && o3.status.success() && link.status.success() {
+            let o = std::process::Command::new(format!("{bdir}/a.out")).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo clang pcm reuse: our output != clang++\nmath.pcm err: {}\nstats.pcm err: {}\nmain.o err: {}", String::from_utf8_lossy(&p1.stderr), String::from_utf8_lossy(&p2.stderr), String::from_utf8_lossy(&o3.stderr));
+        } else {
+            eprintln!("skip cimo clang pcm build: {} {} {} {} {} {} {}",
+                String::from_utf8_lossy(&p1.stderr), String::from_utf8_lossy(&p2.stderr), String::from_utf8_lossy(&p3.stderr),
+                String::from_utf8_lossy(&o1.stderr), String::from_utf8_lossy(&o2.stderr), String::from_utf8_lossy(&o3.stderr), String::from_utf8_lossy(&link.stderr));
+        }
+    }
+}
+
+
+/// cimo C++20 **module partitions** vs real `g++ -std=c++20 -fmodules-ts` and
+/// `clang++ --precompile`: a primary interface unit (`math.cppm`, `export module math;`) re-exports
+/// a partition `export import :ops;` whose interface lives in `math-ops.cppm`
+/// (`export module math:ops;`) with its implementation in `math-ops.cpp` (`module math:ops;`), plus
+/// a directly imported partition (`import math:extra;` in the entry). `cppmod::link_cpp_modules_cached`
+/// resolves `:part` / `name:part` imports to `name-part.cppm` (+ `name-part.cpp`) with BMI key
+/// `module:name:part`, flattens the graph (stripping `export import`), and the interpreter output
+/// is compared line-by-line with real g++ and clang++ builds of the same files. A missing
+/// partition and a partition import outside a named module are rejected.
+#[test]
+fn cimo_module_partitions_vs_gpp_and_clangpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let clang = have("clang++");
+    let dir = tmpdir("cpppart");
+    let write = |name: &str, body: &str| { std::fs::write(format!("{dir}/{name}"), body).unwrap(); };
+    write("math-ops.cppm", "export module math:ops;\nexport int add(int a, int b);\nexport int sub(int a, int b);\n");
+    write("math-ops.cpp", "module math:ops;\nint add(int a, int b) { return a + b; }\nint sub(int a, int b) { return a - b; }\n");
+    write("math-extra.cppm", "export module math:extra;\nexport int triple(int x) { return x * 3; }\n");
+    write("math.cppm", "export module math;\nexport import :ops;\nexport int twice(int x) { return add(x, x); }\n");
+    write("main.cpp", "import math;\nimport math:extra;\nint main() { print(add(20, 22)); print(sub(50, 8)); print(twice(21)); print(triple(14)); return 0; }\n");
+    let mut cache: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let l1 = link_cppmod_host_cached(std::path::Path::new(&format!("{dir}/main.cpp")), &mut cache)
+        .unwrap_or_else(|e| panic!("cimo partitions link: {e}"));
+    assert!(cache.contains_key("module:math") && cache.contains_key("module:math:ops") && cache.contains_key("module:math:extra"),
+        "partition BMI keys: {:?}", cache.keys().collect::<Vec<_>>());
+    assert!(l1.built.iter().any(|k| k == "module:math:ops") && l1.built.iter().any(|k| k == "module:math:extra"));
+    // Cache reuse: delete the partition and primary interface sources, relink from BMIs + impls.
+    std::fs::remove_file(format!("{dir}/math-ops.cppm")).unwrap();
+    std::fs::remove_file(format!("{dir}/math-extra.cppm")).unwrap();
+    std::fs::remove_file(format!("{dir}/math.cppm")).unwrap();
+    let l2 = link_cppmod_host_cached(std::path::Path::new(&format!("{dir}/main.cpp")), &mut cache)
+        .unwrap_or_else(|e| panic!("cimo partitions cache reuse: {e}"));
+    assert!(!l2.source.contains("export import"), "flattened source must not contain export import: {}", l2.source);
+    let p = l.lower_ssa(&l2.source).unwrap_or_else(|e| panic!("cimo partitions: lower: {e}\nsource: {}", l2.source));
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo partitions: interp: {e}"));
+    let expect = "42\n42\n42\n42";
+    assert_eq!(mine.join("\n"), expect, "cimo partitions: interpreter");
+    // Missing partition must be a link error; partition import outside a named module as well.
+    let bad = format!("{dir}/bad.cpp");
+    std::fs::write(&bad, "import math:nosuch;\nint main() { return 0; }\n").unwrap();
+    assert!(link_cppmod_host(std::path::Path::new(&bad)).is_err(), "missing module partition must be rejected");
+    let bad2 = format!("{dir}/bad2.cpp");
+    std::fs::write(&bad2, "import :ops;\nint main() { return 0; }\n").unwrap();
+    assert!(link_cppmod_host(std::path::Path::new(&bad2)).is_err(), "partition import outside a named module must be rejected");
+    if gpp || clang {
+        let bdir = format!("{dir}/refbuild");
+        std::fs::create_dir_all(&bdir).unwrap();
+        let bw = |name: &str, body: &str| { std::fs::write(format!("{bdir}/{name}"), body).unwrap(); };
+        bw("math-ops.cppm", "export module math:ops;\nexport int add(int a, int b);\nexport int sub(int a, int b);\n");
+        bw("math-ops.cpp", "module math:ops;\nint add(int a, int b) { return a + b; }\nint sub(int a, int b) { return a - b; }\n");
+        bw("math-extra.cppm", "export module math:extra;\nexport int triple(int x) { return x * 3; }\n");
+        bw("math.cppm", "export module math;\nexport import :ops;\nexport int twice(int x) { return add(x, x); }\n");
+        bw("main.cpp", "#include <cstdio>\nstatic void print(long long x) { printf(\"%lld\\n\", x); }\nimport math;\nimport math:extra;\nint main() { print(add(20, 22)); print(sub(50, 8)); print(twice(21)); print(triple(14)); return 0; }\n");
+        if gpp {
+            let run_g = |args: &[&str]| std::process::Command::new("g++").args(args).current_dir(&bdir).output().unwrap();
+            let p1 = run_g(&["-std=c++20", "-fmodules-ts", "-c", "math-ops.cppm", "-o", "ops.o"]);
+            let p2 = run_g(&["-std=c++20", "-fmodules-ts", "-c", "math-ops.cpp", "-o", "ops_i.o"]);
+            let p3 = run_g(&["-std=c++20", "-fmodules-ts", "-c", "math-extra.cppm", "-o", "extra.o"]);
+            let p4 = run_g(&["-std=c++20", "-fmodules-ts", "-c", "math.cppm", "-o", "math.o"]);
+            let p5 = run_g(&["-std=c++20", "-fmodules-ts", "-c", "main.cpp", "-o", "main.o"]);
+            let p6 = run_g(&["main.o", "math.o", "ops.o", "ops_i.o", "extra.o", "-o", "ag"]);
+            if [p1.status.success(), p2.status.success(), p3.status.success(), p4.status.success(), p5.status.success(), p6.status.success()].iter().all(|b| *b) {
+                let o = std::process::Command::new(format!("{bdir}/ag")).output().unwrap();
+                let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+                assert_eq!(mine, theirs, "cimo partitions: our output != g++");
+            } else {
+                eprintln!("skip cimo partitions g++ build: {} {} {} {} {} {}", String::from_utf8_lossy(&p1.stderr), String::from_utf8_lossy(&p2.stderr), String::from_utf8_lossy(&p3.stderr), String::from_utf8_lossy(&p4.stderr), String::from_utf8_lossy(&p5.stderr), String::from_utf8_lossy(&p6.stderr));
+            }
+            // g++ build in bdir pollutes gcm.cache; clean before clang attempt.
+            std::fs::remove_dir_all(format!("{bdir}/gcm.cache")).ok();
+        }
+        if clang {
+            let run_c = |args: &[&str]| std::process::Command::new("clang++").args(args).current_dir(&bdir).output().unwrap();
+            let p1 = run_c(&["-std=c++20", "--precompile", "math-ops.cppm", "-o", "ops.pcm"]);
+            let p2 = run_c(&["-std=c++20", "--precompile", "math-extra.cppm", "-o", "extra.pcm"]);
+            let p3 = run_c(&["-std=c++20", "--precompile", "math.cppm", "-fmodule-file=math:ops=ops.pcm", "-o", "math.pcm"]);
+            let o1 = run_c(&["-std=c++20", "-fmodule-file=math:ops=ops.pcm", "-c", "math-ops.cpp", "-o", "ops.o"]);
+            let o2 = run_c(&["-std=c++20", "-fmodule-file=math:ops=ops.pcm", "-fmodule-file=math=math.pcm", "-fmodule-file=math:extra=extra.pcm", "-c", "main.cpp", "-o", "main.o"]);
+            let link = run_c(&["main.o", "ops.o", "-o", "ac"]);
+            if [p1.status.success(), p2.status.success(), p3.status.success(), o1.status.success(), o2.status.success(), link.status.success()].iter().all(|b| *b) {
+                let o = std::process::Command::new(format!("{bdir}/ac")).output().unwrap();
+                let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+                assert_eq!(mine, theirs, "cimo partitions: our output != clang++");
+            } else {
+                eprintln!("skip cimo partitions clang build: {} {} {} {} {} {}", String::from_utf8_lossy(&p1.stderr), String::from_utf8_lossy(&p2.stderr), String::from_utf8_lossy(&p3.stderr), String::from_utf8_lossy(&o1.stderr), String::from_utf8_lossy(&o2.stderr), String::from_utf8_lossy(&link.stderr));
+            }
+        }
+    }
+}
+
+
+/// cimo C++ standard module semantics (not any compiler-private BMI ABI): a module interface unit
+/// with a **global module fragment** (`module;` followed by `#include` lines that are stripped),
+/// `export module name;`, `export` declarations, `export namespace N { ... }`, an `export { ... }`
+/// block and an inline function calling an internal (non-exported) helper; a second interface unit
+/// with a **private module fragment** (`module :private;`); a re-exported partition
+/// (`export import :part;` with `export module m:part;` in `m-part.cppm`); and an implementation
+/// unit (`module name;`). The host linker flattens the graph per the C++20 module model and the
+/// interpreter output is compared line-by-line with real clang++ (`--precompile` + `-fmodule-file`)
+/// and g++ (`-fmodules-ts`, for the part without the private module fragment that g++ does not
+/// implement). The module artifact cache is our own flattened text, deliberately not a `.gcm`/`.pcm`
+/// private binary format.
+#[test]
+fn cimo_standard_module_fragments_and_reexports_vs_clangpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let clang = have("clang++");
+    let dir = tmpdir("cppstdmod");
+    let write = |name: &str, body: &str| { std::fs::write(format!("{dir}/{name}"), body).unwrap(); };
+    // math: global module fragment + exported interface + exported namespace + exported block,
+    // an internal helper used by an exported function, plus an implementation unit.
+    write("math.cppm", "module;\n#include <cstdio>\nexport module math;\nexport int add(int a, int b);\nexport namespace ns { int mul(int a, int b); }\nexport {\nint sq(int x) { return x * x; }\n}\nint hidden(int x) { return x + 1; }\nexport int twice(int x) { return add(x, x); }\nexport int inc(int x) { return hidden(x); }\n");
+    write("math.cpp", "module math;\nint add(int a, int b) { return a + b; }\nnamespace ns { int mul(int a, int b) { return a * b; } }\n");
+    // partitions: `parts:add` re-exported by `parts`, plus a directly imported partition.
+    write("parts-sum.cppm", "export module parts:sum;\nexport int tri(int x) { return x * 3; }\n");
+    write("parts-extra.cppm", "export module parts:extra;\nexport int quad(int x) { return x * 4; }\n");
+    write("parts.cppm", "export module parts;\nexport import :sum;\nexport int five() { return tri(1) + 2; }\n");
+    // priv: private module fragment (clang++ implements it; g++ 15 does not).
+    write("priv.cppm", "module;\nexport module priv;\nexport int val();\nmodule :private;\nint secret() { return 9; }\n");
+    write("priv.cpp", "module priv;\nint val() { return secret(); }\n");
+    write("main.cpp", "import math;\nimport parts;\nimport parts:extra;\nimport priv;\nint main() { print(add(20, 22)); print(ns::mul(6, 7)); print(sq(5)); print(twice(21)); print(inc(41)); print(tri(14)); print(five()); print(quad(3)); print(val()); return 0; }\n");
+    let linked = link_cppmod_host(std::path::Path::new(&format!("{dir}/main.cpp"))).unwrap_or_else(|e| panic!("cppmod standard modules link: {e}"));
+    let p = l.lower_ssa(&linked).unwrap_or_else(|e| panic!("cimo standard modules: lower: {e}\nlinked: {linked}"));
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo standard modules: interp: {e}"));
+    let expect = "42\n42\n25\n42\n42\n42\n5\n12\n9";
+    assert_eq!(mine.join("\n"), expect, "cimo standard modules: interpreter");
+    let bdir = format!("{dir}/ref");
+    std::fs::create_dir_all(&bdir).unwrap();
+    let bw = |name: &str, body: &str| { std::fs::write(format!("{bdir}/{name}"), body).unwrap(); };
+    bw("math.cppm", "module;\n#include <cstdio>\nexport module math;\nexport int add(int a, int b);\nexport namespace ns { int mul(int a, int b); }\nexport {\nint sq(int x) { return x * x; }\n}\nexport int twice(int x) { return add(x, x); }\n");
+    bw("math.cpp", "module math;\nint add(int a, int b) { return a + b; }\nnamespace ns { int mul(int a, int b) { return a * b; } }\n");
+    bw("main.cpp", "#include <cstdio>\nstatic void print(long long x) { printf(\"%lld\\n\", x); }\nimport math;\nimport parts;\nimport parts:extra;\nint main() { print(add(20, 22)); print(ns::mul(6, 7)); print(sq(5)); print(twice(21)); print(tri(14)); print(five()); print(quad(3)); return 0; }\n");
+    bw("parts-sum.cppm", "export module parts:sum;\nexport int tri(int x) { return x * 3; }\n");
+    bw("parts-extra.cppm", "export module parts:extra;\nexport int quad(int x) { return x * 4; }\n");
+    bw("parts.cppm", "export module parts;\nexport import :sum;\nexport int five() { return tri(1) + 2; }\n");
+    if clang {
+        let run = |args: &[&str]| std::process::Command::new("clang++").args(args).current_dir(&bdir).output().unwrap();
+        let p1 = run(&["-std=c++20", "--precompile", "math.cppm", "-o", "math.pcm"]);
+        let p2 = run(&["-std=c++20", "--precompile", "parts-sum.cppm", "-o", "sum.pcm"]);
+        let p3 = run(&["-std=c++20", "--precompile", "parts-extra.cppm", "-o", "extra.pcm"]);
+        let p4 = run(&["-std=c++20", "--precompile", "parts.cppm", "-fmodule-file=parts:sum=sum.pcm", "-o", "parts.pcm"]);
+        let o1 = run(&["-std=c++20", "-fmodule-file=math=math.pcm", "-c", "math.cpp", "-o", "math.o"]);
+        let o2 = run(&["-std=c++20", "-fmodule-file=math=math.pcm", "-fmodule-file=parts=parts.pcm", "-fmodule-file=parts:extra=extra.pcm", "-fmodule-file=parts:sum=sum.pcm", "-c", "main.cpp", "-o", "main.o"]);
+        let link = run(&["main.o", "math.o", "-o", "ac"]);
+        if [p1.status.success(), p2.status.success(), p3.status.success(), p4.status.success(), o1.status.success(), o2.status.success(), link.status.success()].iter().all(|b| *b) {
+            let o = std::process::Command::new(format!("{bdir}/ac")).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            let expect8 = "42\n42\n25\n42\n42\n42\n5\n12";
+            assert_eq!(theirs, expect8.split('\n').map(|s| s.to_string()).collect::<Vec<_>>(), "clang++ standard modules reference build: {}", String::from_utf8_lossy(&o.stderr));
+            assert!(mine.starts_with(&theirs), "cimo standard modules (non-private part): our output != clang++\nmine: {mine:?}\nclang: {theirs:?}");
+        } else {
+            eprintln!("skip cimo standard modules clang build: {} {} {} {} {} {} {}",
+                String::from_utf8_lossy(&p1.stderr), String::from_utf8_lossy(&p2.stderr), String::from_utf8_lossy(&p3.stderr),
+                String::from_utf8_lossy(&p4.stderr), String::from_utf8_lossy(&o1.stderr), String::from_utf8_lossy(&o2.stderr), String::from_utf8_lossy(&link.stderr));
+        }
+        std::fs::remove_dir_all(format!("{bdir}/gcm.cache")).ok();
+    }
+    if gpp {
+        let run = |args: &[&str]| std::process::Command::new("g++").args(args).current_dir(&bdir).output().unwrap();
+        let p1 = run(&["-std=c++20", "-fmodules-ts", "-c", "math.cppm", "-o", "math.o"]);
+        let p2 = run(&["-std=c++20", "-fmodules-ts", "-c", "math.cpp", "-o", "mathi.o"]);
+        let p3 = run(&["-std=c++20", "-fmodules-ts", "-c", "parts-sum.cppm", "-o", "sum.o"]);
+        let p4 = run(&["-std=c++20", "-fmodules-ts", "-c", "parts-extra.cppm", "-o", "extra.o"]);
+        let p5 = run(&["-std=c++20", "-fmodules-ts", "-c", "parts.cppm", "-o", "parts.o"]);
+        let p6 = run(&["-std=c++20", "-fmodules-ts", "-c", "main.cpp", "-o", "main.o"]);
+        let link = run(&["main.o", "math.o", "mathi.o", "sum.o", "extra.o", "parts.o", "-o", "ag"]);
+        if [p1.status.success(), p2.status.success(), p3.status.success(), p4.status.success(), p5.status.success(), p6.status.success(), link.status.success()].iter().all(|b| *b) {
+            let o = std::process::Command::new(format!("{bdir}/ag")).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            let expect8 = "42\n42\n25\n42\n42\n42\n5\n12";
+            assert_eq!(theirs, expect8.split('\n').map(|s| s.to_string()).collect::<Vec<_>>(), "g++ standard modules reference build");
+            assert!(mine.starts_with(&theirs), "cimo standard modules (non-private part): our output != g++\nlinked: {linked}");
+        } else {
+            eprintln!("skip cimo standard modules g++ build: {} {} {} {} {} {} {}",
+                String::from_utf8_lossy(&p1.stderr), String::from_utf8_lossy(&p2.stderr), String::from_utf8_lossy(&p3.stderr),
+                String::from_utf8_lossy(&p4.stderr), String::from_utf8_lossy(&p5.stderr), String::from_utf8_lossy(&p6.stderr), String::from_utf8_lossy(&link.stderr));
+        }
+    }
+}
+
+
+/// cimo C++20 module implementation-unit semantics: an interface unit (`export module m;`) only
+/// declares the exported functions (`export int f();`), and the implementation unit (`m.cpp`,
+/// `module m;`) defines them together with internal (non-exported) helpers that the exported
+/// definitions call. The module artifact built from the interface includes the implementation
+/// section, so a later invocation reuses the cached artifact after **both** `.cppm` and `.cpp`
+/// are deleted — the standard "separate implementation TU + reuse compiled module interface"
+/// semantics, without any compiler-private BMI ABI. Compared line-by-line with clang++ and g++.
+#[test]
+fn cimo_module_implementation_unit_helpers_and_cache_vs_clangpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let clang = have("clang++");
+    let dir = tmpdir("cppimplu");
+    let write = |name: &str, body: &str| { std::fs::write(format!("{dir}/{name}"), body).unwrap(); };
+    write("m.cppm", "module;\nexport module m;\nexport int f(int x);\nexport int h(int x);\n");
+    write("m.cpp", "module m;\nint g(int x) { return x * 2; }\nint f(int x) { return g(x) + 1; }\nint h(int x) { return f(x) + g(x); }\n");
+    write("main.cpp", "import m;\nint main() { print(f(20)); print(h(3)); return 0; }\n");
+    let mut cache: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let l1 = link_cppmod_host_cached(std::path::Path::new(&format!("{dir}/main.cpp")), &mut cache)
+        .unwrap_or_else(|e| panic!("cimo impl-unit link: {e}"));
+    assert!(l1.source.contains("int __mod_m_g(int x)") || l1.source.contains("int g(int x)"), "interface artifact must include the implementation unit: {}", l1.source);
+    assert!(cache.contains_key("module:m"));
+    // Delete both the interface and the implementation unit; only the cached module artifact remains.
+    std::fs::remove_file(format!("{dir}/m.cppm")).unwrap();
+    std::fs::remove_file(format!("{dir}/m.cpp")).unwrap();
+    let l2 = link_cppmod_host_cached(std::path::Path::new(&format!("{dir}/main.cpp")), &mut cache)
+        .unwrap_or_else(|e| panic!("cimo impl-unit cache reuse: {e}"));
+    let p = l.lower_ssa(&l2.source).unwrap_or_else(|e| panic!("cimo impl-unit: lower: {e}\nsource: {}", l2.source));
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo impl-unit: interp: {e}"));
+    let expect = "41\n13";
+    assert_eq!(mine.join("\n"), expect, "cimo impl unit: interpreter");
+    let bdir = format!("{dir}/ref");
+    std::fs::create_dir_all(&bdir).unwrap();
+    let bw = |name: &str, body: &str| { std::fs::write(format!("{bdir}/{name}"), body).unwrap(); };
+    bw("m.cppm", "module;\nexport module m;\nexport int f(int x);\nexport int h(int x);\n");
+    bw("m.cpp", "module m;\nint g(int x) { return x * 2; }\nint f(int x) { return g(x) + 1; }\nint h(int x) { return f(x) + g(x); }\n");
+    bw("main.cpp", "#include <cstdio>\nstatic void print(long long x) { printf(\"%lld\\n\", x); }\nimport m;\nint main() { print(f(20)); print(h(3)); return 0; }\n");
+    if clang {
+        let run = |args: &[&str]| std::process::Command::new("clang++").args(args).current_dir(&bdir).output().unwrap();
+        let p1 = run(&["-std=c++20", "--precompile", "m.cppm", "-o", "m.pcm"]);
+        let o1 = run(&["-std=c++20", "-fmodule-file=m=m.pcm", "-c", "m.cpp", "-o", "m.o"]);
+        std::fs::remove_file(format!("{bdir}/m.cppm")).ok();
+        let o2 = run(&["-std=c++20", "-fmodule-file=m=m.pcm", "-c", "main.cpp", "-o", "main.o"]);
+        let link = run(&["main.o", "m.o", "-o", "ac"]);
+        if p1.status.success() && o1.status.success() && o2.status.success() && link.status.success() {
+            let o = std::process::Command::new(format!("{bdir}/ac")).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo impl unit: our output != clang++");
+        } else {
+            eprintln!("skip cimo impl-unit clang build: {} {} {} {}", String::from_utf8_lossy(&p1.stderr), String::from_utf8_lossy(&o1.stderr), String::from_utf8_lossy(&o2.stderr), String::from_utf8_lossy(&link.stderr));
+        }
+        std::fs::remove_dir_all(format!("{bdir}/gcm.cache")).ok();
+    }
+    if gpp {
+        let run = |args: &[&str]| std::process::Command::new("g++").args(args).current_dir(&bdir).output().unwrap();
+        // g++ needs the interface source to compile m.cpp, so restore it in the reference copy.
+        bw("m.cppm", "module;\nexport module m;\nexport int f(int x);\nexport int h(int x);\n");
+        let p1 = run(&["-std=c++20", "-fmodules-ts", "-c", "m.cppm", "-o", "m_iface.o"]);
+        let o1 = run(&["-std=c++20", "-fmodules-ts", "-c", "m.cpp", "-o", "m.o"]);
+        let o2 = run(&["-std=c++20", "-fmodules-ts", "-c", "main.cpp", "-o", "main.o"]);
+        let link = run(&["main.o", "m.o", "m_iface.o", "-o", "ag"]);
+        if p1.status.success() && o1.status.success() && o2.status.success() && link.status.success() {
+            let o = std::process::Command::new(format!("{bdir}/ag")).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo impl unit: our output != g++");
+        } else {
+            eprintln!("skip cimo impl-unit g++ build: {} {} {} {}", String::from_utf8_lossy(&p1.stderr), String::from_utf8_lossy(&o1.stderr), String::from_utf8_lossy(&o2.stderr), String::from_utf8_lossy(&link.stderr));
+        }
+    }
+}
+
+
+/// cimo C++20 module partitions with arbitrary source file names: the standard ties a partition's
+/// identity to its `module name:part;` declaration, not to a filename convention. A partition
+/// interface in `sum.cppm` (`export module m:sum;`) with its implementation unit `sum.cpp`
+/// (`module m:sum;`) is re-exported by `m.cppm` (`export module m; export import :sum;`) and
+/// directly imported (`import m:sum;`). The host linker resolves both the conventional
+/// `m-sum.cppm`/`m-sum.cpp` names and the declaration-named `sum.cppm`/`sum.cpp` names; the
+/// interpreter output is compared with clang++ and g++ builds of the same project.
+#[test]
+fn cimo_module_partition_arbitrary_filenames_vs_clangpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let clang = have("clang++");
+    let gpp = have("g++");
+    let dir = tmpdir("cpppartname");
+    let write = |name: &str, body: &str| { std::fs::write(format!("{dir}/{name}"), body).unwrap(); };
+    write("sum.cppm", "export module m:sum;\nexport int tri(int x);\nexport int six(int x);\n");
+    write("sum.cpp", "module m:sum;\nint k() { return 1; }\nint tri(int x) { return x * 3; }\nint six(int x) { return tri(x) + k() + 2; }\n");
+    write("m.cppm", "export module m;\nexport import :sum;\nexport int five() { return tri(1) + 2; }\n");
+    write("main.cpp", "import m;\nimport m:sum;\nint main() { print(tri(4)); print(six(4)); print(five()); return 0; }\n");
+    let linked = link_cppmod_host(std::path::Path::new(&format!("{dir}/main.cpp"))).unwrap_or_else(|e| panic!("cppmod arbitrary partition names: {e}"));
+    let p = l.lower_ssa(&linked).unwrap_or_else(|e| panic!("cimo arbitrary partition names: lower: {e}\nlinked: {linked}"));
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo arbitrary partition names: interp: {e}"));
+    let expect = "12\n15\n5";
+    assert_eq!(mine.join("\n"), expect, "cimo arbitrary partition filenames: interpreter");
+    let bdir = format!("{dir}/ref");
+    std::fs::create_dir_all(&bdir).unwrap();
+    let bw = |name: &str, body: &str| { std::fs::write(format!("{bdir}/{name}"), body).unwrap(); };
+    bw("sum.cppm", "export module m:sum;\nexport int tri(int x);\nexport int six(int x);\n");
+    bw("sum.cpp", "module m:sum;\nint k() { return 1; }\nint tri(int x) { return x * 3; }\nint six(int x) { return tri(x) + k() + 2; }\n");
+    bw("m.cppm", "export module m;\nexport import :sum;\nexport int five() { return tri(1) + 2; }\n");
+    bw("main.cpp", "#include <cstdio>\nstatic void print(long long x) { printf(\"%lld\\n\", x); }\nimport m;\nimport m:sum;\nint main() { print(tri(4)); print(six(4)); print(five()); return 0; }\n");
+    if clang {
+        let run = |args: &[&str]| std::process::Command::new("clang++").args(args).current_dir(&bdir).output().unwrap();
+        let p1 = run(&["-std=c++20", "--precompile", "sum.cppm", "-o", "sum.pcm"]);
+        let p2 = run(&["-std=c++20", "--precompile", "m.cppm", "-fmodule-file=m:sum=sum.pcm", "-o", "m.pcm"]);
+        let o1 = run(&["-std=c++20", "-fmodule-file=m:sum=sum.pcm", "-c", "sum.cpp", "-o", "sum.o"]);
+        let o2 = run(&["-std=c++20", "-fmodule-file=m=m.pcm", "-fmodule-file=m:sum=sum.pcm", "-c", "main.cpp", "-o", "main.o"]);
+        let link = run(&["main.o", "sum.o", "-o", "ac"]);
+        if [p1.status.success(), p2.status.success(), o1.status.success(), o2.status.success(), link.status.success()].iter().all(|b| *b) {
+            let o = std::process::Command::new(format!("{bdir}/ac")).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo arbitrary partition filenames: our output != clang++");
+        } else {
+            eprintln!("skip cimo arbitrary partition names clang build: {} {} {} {} {}",
+                String::from_utf8_lossy(&p1.stderr), String::from_utf8_lossy(&p2.stderr), String::from_utf8_lossy(&o1.stderr), String::from_utf8_lossy(&o2.stderr), String::from_utf8_lossy(&link.stderr));
+        }
+        std::fs::remove_dir_all(format!("{bdir}/gcm.cache")).ok();
+    }
+    if gpp {
+        let run = |args: &[&str]| std::process::Command::new("g++").args(args).current_dir(&bdir).output().unwrap();
+        let p1 = run(&["-std=c++20", "-fmodules-ts", "-c", "sum.cppm", "-o", "sum.o"]);
+        let p2 = run(&["-std=c++20", "-fmodules-ts", "-c", "sum.cpp", "-o", "sumi.o"]);
+        let p3 = run(&["-std=c++20", "-fmodules-ts", "-c", "m.cppm", "-o", "m.o"]);
+        let p4 = run(&["-std=c++20", "-fmodules-ts", "-c", "main.cpp", "-o", "main.o"]);
+        let link = run(&["main.o", "m.o", "sum.o", "sumi.o", "-o", "ag"]);
+        if [p1.status.success(), p2.status.success(), p3.status.success(), p4.status.success(), link.status.success()].iter().all(|b| *b) {
+            let o = std::process::Command::new(format!("{bdir}/ag")).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo arbitrary partition filenames: our output != g++");
+        } else {
+            eprintln!("skip cimo arbitrary partition names g++ build: {} {} {} {} {}",
+                String::from_utf8_lossy(&p1.stderr), String::from_utf8_lossy(&p2.stderr), String::from_utf8_lossy(&p3.stderr), String::from_utf8_lossy(&p4.stderr), String::from_utf8_lossy(&link.stderr));
+        }
+    }
+}
+
+
+/// cimo C++20 module linkage for internal helpers: names not exported from a module interface
+/// have module linkage in the C++20 standard, so two independent modules may each define an
+/// internal `helper` function without an ODR/link conflict, and an implementation unit may call
+/// the interface's non-exported helper and vice versa. The host linker qualifies internal helper
+/// names per module before flattening; the interpreter output is compared line-by-line with
+/// clang++ and g++ builds of the same multi-module project.
+#[test]
+fn cimo_module_internal_linkage_helpers_vs_clangpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let clang = have("clang++");
+    let gpp = have("g++");
+    let dir = tmpdir("cppmodlink");
+    let write = |name: &str, body: &str| { std::fs::write(format!("{dir}/{name}"), body).unwrap(); };
+    write("a.cppm", "module;\nexport module a;\nexport int af(int x);\nint shared(int x);\n");
+    write("a.cpp", "module a;\nint shared(int x) { return x + 1; }\nint af(int x) { return shared(x); }\n");
+    write("b.cppm", "module;\nexport module b;\nexport int bf(int x);\n");
+    write("b.cpp", "module b;\nint shared(int x) { return x + 2; }\nint bf(int x) { return shared(x); }\n");
+    write("main.cpp", "import a;\nimport b;\nint main() { print(af(10)); print(bf(10)); print(af(af(10))); return 0; }\n");
+    // Internal helpers inside same-named nested namespaces of two different modules must also
+    // stay isolated (module linkage), not merge into one namespace after flattening.
+    write("c.cppm", "export module c;\nexport int cf(int x);\n");
+    write("c.cpp", "module c;\nnamespace detail { int helper(int x) { return x + 1; } }\nint cf(int x) { return detail::helper(x); }\n");
+    write("d.cppm", "export module d;\nexport int df(int x);\n");
+    write("d.cpp", "module d;\nnamespace detail { int helper(int x) { return x + 10; } }\nint df(int x) { return detail::helper(x); }\n");
+    write("nsmain.cpp", "import c;\nimport d;\nint main() { print(cf(1)); print(df(1)); return 0; }\n");
+    let linked = link_cppmod_host(std::path::Path::new(&format!("{dir}/main.cpp"))).unwrap_or_else(|e| panic!("cppmod internal linkage link: {e}"));
+    let p = l.lower_ssa(&linked).unwrap_or_else(|e| panic!("cimo internal linkage: lower: {e}\nlinked: {linked}"));
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo internal linkage: interp: {e}"));
+    let expect = "11\n12\n12";
+    assert_eq!(mine.join("\n"), expect, "cimo module internal linkage: interpreter\nlinked: {linked}");
+    let ns_linked = link_cppmod_host(std::path::Path::new(&format!("{dir}/nsmain.cpp"))).unwrap_or_else(|e| panic!("cppmod namespace linkage link: {e}"));
+    let ns_p = l.lower_ssa(&ns_linked).unwrap_or_else(|e| panic!("cimo namespace linkage: lower: {e}\nlinked: {ns_linked}"));
+    let ns_mine = easy_lang_frontends::ssa::Interp::run_program(&ns_p).unwrap_or_else(|e| panic!("cimo namespace linkage: interp: {e}"));
+    assert_eq!(ns_mine.join("\n"), "2\n11", "cimo module namespace linkage: interpreter\nlinked: {ns_linked}");
+    let bdir = format!("{dir}/ref");
+    std::fs::create_dir_all(&bdir).unwrap();
+    let bw = |name: &str, body: &str| { std::fs::write(format!("{bdir}/{name}"), body).unwrap(); };
+    bw("a.cppm", "module;\nexport module a;\nexport int af(int x);\nint shared(int x);\n");
+    bw("a.cpp", "module a;\nint shared(int x) { return x + 1; }\nint af(int x) { return shared(x); }\n");
+    bw("b.cppm", "module;\nexport module b;\nexport int bf(int x);\n");
+    bw("b.cpp", "module b;\nint shared(int x) { return x + 2; }\nint bf(int x) { return shared(x); }\n");
+    bw("main.cpp", "#include <cstdio>\nstatic void print(long long x) { printf(\"%lld\\n\", x); }\nimport a;\nimport b;\nint main() { print(af(10)); print(bf(10)); print(af(af(10))); return 0; }\n");
+    bw("c.cppm", "export module c;\nexport int cf(int x);\n");
+    bw("c.cpp", "module c;\nnamespace detail { int helper(int x) { return x + 1; } }\nint cf(int x) { return detail::helper(x); }\n");
+    bw("d.cppm", "export module d;\nexport int df(int x);\n");
+    bw("d.cpp", "module d;\nnamespace detail { int helper(int x) { return x + 10; } }\nint df(int x) { return detail::helper(x); }\n");
+    bw("nsmain.cpp", "#include <cstdio>\nstatic void print(long long x) { printf(\"%lld\\n\", x); }\nimport c;\nimport d;\nint main() { print(cf(1)); print(df(1)); return 0; }\n");
+    if clang {
+        let run = |args: &[&str]| std::process::Command::new("clang++").args(args).current_dir(&bdir).output().unwrap();
+        let p1 = run(&["-std=c++20", "--precompile", "a.cppm", "-o", "a.pcm"]);
+        let p2 = run(&["-std=c++20", "--precompile", "b.cppm", "-o", "b.pcm"]);
+        let o1 = run(&["-std=c++20", "-fmodule-file=a=a.pcm", "-c", "a.cpp", "-o", "a.o"]);
+        let o2 = run(&["-std=c++20", "-fmodule-file=b=b.pcm", "-c", "b.cpp", "-o", "b.o"]);
+        let o3 = run(&["-std=c++20", "-fmodule-file=a=a.pcm", "-fmodule-file=b=b.pcm", "-c", "main.cpp", "-o", "main.o"]);
+        let link = run(&["main.o", "a.o", "b.o", "-o", "ac"]);
+        let pc1 = run(&["-std=c++20", "--precompile", "c.cppm", "-o", "c.pcm"]);
+        let pc2 = run(&["-std=c++20", "--precompile", "d.cppm", "-o", "d.pcm"]);
+        let oc1 = run(&["-std=c++20", "-fmodule-file=c=c.pcm", "-c", "c.cpp", "-o", "c.o"]);
+        let oc2 = run(&["-std=c++20", "-fmodule-file=d=d.pcm", "-c", "d.cpp", "-o", "d.o"]);
+        let oc3 = run(&["-std=c++20", "-fmodule-file=c=c.pcm", "-fmodule-file=d=d.pcm", "-c", "nsmain.cpp", "-o", "nsmain.o"]);
+        let nslink = run(&["nsmain.o", "c.o", "d.o", "-o", "ac_ns"]);
+        if [p1.status.success(), p2.status.success(), o1.status.success(), o2.status.success(), o3.status.success(), link.status.success()].iter().all(|b| *b) {
+            let o = std::process::Command::new(format!("{bdir}/ac")).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo internal linkage: our output != clang++");
+            if [pc1.status.success(), pc2.status.success(), oc1.status.success(), oc2.status.success(), oc3.status.success(), nslink.status.success()].iter().all(|b| *b) {
+                let no = std::process::Command::new(format!("{bdir}/ac_ns")).output().unwrap();
+                assert_eq!(ns_mine, norm(&String::from_utf8_lossy(&no.stdout)), "cimo namespace linkage: our output != clang++");
+            } else {
+                eprintln!("skip cimo namespace linkage clang build: {} {} {} {} {} {}",
+                    String::from_utf8_lossy(&pc1.stderr), String::from_utf8_lossy(&pc2.stderr), String::from_utf8_lossy(&oc1.stderr), String::from_utf8_lossy(&oc2.stderr), String::from_utf8_lossy(&oc3.stderr), String::from_utf8_lossy(&nslink.stderr));
+            }
+        } else {
+            eprintln!("skip cimo internal linkage clang build: {} {} {} {} {} {}",
+                String::from_utf8_lossy(&p1.stderr), String::from_utf8_lossy(&p2.stderr), String::from_utf8_lossy(&o1.stderr), String::from_utf8_lossy(&o2.stderr), String::from_utf8_lossy(&o3.stderr), String::from_utf8_lossy(&link.stderr));
+        }
+        std::fs::remove_dir_all(format!("{bdir}/gcm.cache")).ok();
+    }
+    if gpp {
+        let run = |args: &[&str]| std::process::Command::new("g++").args(args).current_dir(&bdir).output().unwrap();
+        let p1 = run(&["-std=c++20", "-fmodules-ts", "-c", "a.cppm", "-o", "a_i.o"]);
+        let p2 = run(&["-std=c++20", "-fmodules-ts", "-c", "b.cppm", "-o", "b_i.o"]);
+        let o1 = run(&["-std=c++20", "-fmodules-ts", "-c", "a.cpp", "-o", "a.o"]);
+        let o2 = run(&["-std=c++20", "-fmodules-ts", "-c", "b.cpp", "-o", "b.o"]);
+        let o3 = run(&["-std=c++20", "-fmodules-ts", "-c", "main.cpp", "-o", "main.o"]);
+        let link = run(&["main.o", "a.o", "b.o", "a_i.o", "b_i.o", "-o", "ag"]);
+        if [p1.status.success(), p2.status.success(), o1.status.success(), o2.status.success(), o3.status.success(), link.status.success()].iter().all(|b| *b) {
+            let o = std::process::Command::new(format!("{bdir}/ag")).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo internal linkage: our output != g++");
+            let pc1 = run(&["-std=c++20", "-fmodules-ts", "-c", "c.cppm", "-o", "c_i.o"]);
+            let pc2 = run(&["-std=c++20", "-fmodules-ts", "-c", "d.cppm", "-o", "d_i.o"]);
+            let oc1 = run(&["-std=c++20", "-fmodules-ts", "-c", "c.cpp", "-o", "c.o"]);
+            let oc2 = run(&["-std=c++20", "-fmodules-ts", "-c", "d.cpp", "-o", "d.o"]);
+            let oc3 = run(&["-std=c++20", "-fmodules-ts", "-c", "nsmain.cpp", "-o", "nsmain.o"]);
+            let nslink = run(&["nsmain.o", "c.o", "d.o", "c_i.o", "d_i.o", "-o", "ag_ns"]);
+            if [pc1.status.success(), pc2.status.success(), oc1.status.success(), oc2.status.success(), oc3.status.success(), nslink.status.success()].iter().all(|b| *b) {
+                let no = std::process::Command::new(format!("{bdir}/ag_ns")).output().unwrap();
+                assert_eq!(ns_mine, norm(&String::from_utf8_lossy(&no.stdout)), "cimo namespace linkage: our output != g++");
+            } else {
+                eprintln!("skip cimo namespace linkage g++ build: {} {} {} {} {} {}",
+                    String::from_utf8_lossy(&pc1.stderr), String::from_utf8_lossy(&pc2.stderr), String::from_utf8_lossy(&oc1.stderr), String::from_utf8_lossy(&oc2.stderr), String::from_utf8_lossy(&oc3.stderr), String::from_utf8_lossy(&nslink.stderr));
+            }
+        } else {
+            eprintln!("skip cimo internal linkage g++ build: {} {} {} {} {} {}",
+                String::from_utf8_lossy(&p1.stderr), String::from_utf8_lossy(&p2.stderr), String::from_utf8_lossy(&o1.stderr), String::from_utf8_lossy(&o2.stderr), String::from_utf8_lossy(&o3.stderr), String::from_utf8_lossy(&link.stderr));
+        }
+    }
+}

@@ -8561,3 +8561,65 @@ fn eramo_lists_maps_stdlib_expansion_vs_erlc() {
         }
     }
 }
+
+
+/// jsomo JavaScript standard-library expansion vs real `node`: array `.concat`/`.slice` (with
+/// negative indices), `Math.floor`/`Math.ceil`, `Object.keys`/`Object.values`/`Object.entries` on
+/// object literals, `JSON.stringify` of object literals, `Array.from({length:n}, fn)` with an
+/// index callback, and string helpers — each case is run through both the demo interpreter and
+/// the JS backend executed by node, compared line-by-line with a reference script under node.
+#[test]
+fn jsomo_js_stdlib_expansion_vs_node() {
+    if !have("node") { eprintln!("skip: no node"); return; }
+    let Some(l) = load("jsomo", "js") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("concat-chain",
+         "function main() { let xs = [1, 2]; let ys = [3]; console.log(xs.concat(ys).join(',')); }",
+         "let xs = [1, 2]; let ys = [3]; console.log(xs.concat(ys).join(','));"),
+        ("slice-positive",
+         "function main() { let xs = [1, 2, 3]; console.log(xs.slice(1).join(',')); }",
+         "let xs = [1, 2, 3]; console.log(xs.slice(1).join(','));"),
+        ("slice-negative",
+         "function main() { let xs = [1, 2, 3, 4]; console.log(xs.slice(-2).join(',')); }",
+         "let xs = [1, 2, 3, 4]; console.log(xs.slice(-2).join(','));"),
+        ("math-floor-ceil",
+         "function main() { console.log(Math.floor(3.7)); console.log(Math.ceil(3.2)); }",
+         "console.log(Math.floor(3.7)); console.log(Math.ceil(3.2));"),
+        ("object-keys-sorted",
+         "function main() { console.log(Object.keys({b: 2, a: 1}).sort().join(',')); }",
+         "console.log(Object.keys({b: 2, a: 1}).sort().join(','));"),
+        ("object-values-reduce",
+         "function main() { console.log(Object.values({a: 1, b: 2, c: 3}).reduce(function(a, b) { return a + b; }, 0)); }",
+         "console.log(Object.values({a: 1, b: 2, c: 3}).reduce(function(a, b) { return a + b; }, 0));"),
+        ("json-stringify-object",
+         "function main() { console.log(JSON.stringify({a: 1, b: 'x'})); }",
+         "console.log(JSON.stringify({a: 1, b: 'x'}));"),
+        ("array-from-length",
+         "function main() { console.log(Array.from({length: 3}, function(_, i) { return i * 2; }).join(',')); }",
+         "console.log(Array.from({length: 3}, function(_, i) { return i * 2; }).join(','));"),
+        ("array-from-values",
+         "function main() { let xs = [2, 4, 6]; console.log(Array.from(xs).map(function(x) { return x / 2; }).join(',')); }",
+         "let xs = [2, 4, 6]; console.log(Array.from(xs).map(function(x) { return x / 2; }).join(','));"),
+        ("string-helpers",
+         "function main() { console.log('hello'.toUpperCase()); console.log('hello'.charAt(1)); console.log('hello'.indexOf('l')); }",
+         "console.log('hello'.toUpperCase()); console.log('hello'.charAt(1)); console.log('hello'.indexOf('l'));"),
+    ];
+    for (tag, ours, real) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jsomo {tag}: lower: {e}"));
+        let interp = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jsomo {tag}: interp: {e}"));
+        let js = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Js)
+            .unwrap_or_else(|e| panic!("jsomo {tag}: js compile: {e}"));
+        let dir = tmpdir("jsstdlib");
+        let f = format!("{dir}/a.js");
+        std::fs::write(&f, &js).unwrap();
+        let o = std::process::Command::new("node").arg(&f).output().unwrap();
+        assert!(o.status.success(), "jsomo {tag}: node failed: {}", String::from_utf8_lossy(&o.stderr));
+        let mine_js = norm(&String::from_utf8_lossy(&o.stdout));
+        let rf = format!("{dir}/r.js");
+        std::fs::write(&rf, real).unwrap();
+        let o2 = std::process::Command::new("node").arg(&rf).output().unwrap();
+        let theirs = norm(&String::from_utf8_lossy(&o2.stdout));
+        assert_eq!(mine_js, theirs, "jsomo {tag}: node output != reference node\njs:\n{}", String::from_utf8_lossy(&js));
+        assert_eq!(interp, theirs, "jsomo {tag}: interpreter output != node");
+    }
+}

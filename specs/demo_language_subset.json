@@ -282,7 +282,8 @@
         "async/await methods returning Task<T>, Task.Run(lambda), Task.FromResult(v), Task.Delay (synchronous resolution; differential vs mcs+mono)",
         "runtime `is` operator checking real class tags across inheritance (`x is B`, `x is A`)",
         "string concatenation with string-typed collection elements (`Split(..)[0]`, dictionary `kv.Key`)",
-        "real async/Task scheduling: async methods return a Task box immediately, `await Task.Delay`/`Task.Yield`/`Task.Run` suspend and resume via microtasks, `Task.FromResult`/`Task.CompletedTask`, and `.Result`/`.Wait()` pump the queue until settled (ordering matches mcs+mono)"
+        "real async/Task scheduling: async methods return a Task box immediately, `await Task.Delay`/`Task.Yield`/`Task.Run` suspend and resume via microtasks, `Task.FromResult`/`Task.CompletedTask`, and `.Result`/`.Wait()` pump the queue until settled (ordering matches mcs+mono)",
+        "LINQ `Aggregate(seed, (acc, x) => ...)` (array/list fold over a 2-argument lambda), `OrderBy(lambda)` ordering with integer and string keys, `string.Join(sep, list)` (C# lowercase `string` spelling as well as `String.Join`) for arrays and LINQ results, `Where(...).Count()` / `Sum()`, dictionary `foreach` with `kv.Key`/`kv.Value`, and interpolated strings (`$\"x={expr}\"`) — verified against interpreter and `mcs`+`mono` where supported"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -294,7 +295,8 @@
         "tests/demo_syntax_diff.rs::chamo_property_and_linq_operators_vs_mcs",
         "tests/demo_syntax_diff.rs::komo_damo_chamo_jamo_runtime_type_tests",
         "tests/demo_syntax_diff.rs::damo_chamo_jsomo_string_element_typing",
-        "tests/demo_syntax_diff.rs::chamo_async_task_scheduling_vs_mcs"
+        "tests/demo_syntax_diff.rs::chamo_async_task_scheduling_vs_mcs",
+        "tests/demo_syntax_diff.rs::chamo_linq_aggregate_orderby_and_string_join_vs_mcs"
       ],
       "out_of_scope": []
     },

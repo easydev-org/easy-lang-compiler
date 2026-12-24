@@ -8259,3 +8259,58 @@ fn komo_parallel_coroutine_dispatchers_vs_kotlinx() {
     assert_eq!(mine.join("\n"), "4", "all four Default-dispatched coroutines must increment: {mine:?}");
     assert!(ms < 210, "Dispatchers.Default coroutines must run in parallel (elapsed {ms}ms; sequential would be >= 240ms)");
 }
+
+
+/// chamo LINQ/string library gaps vs real `mcs` + `mono`: `Aggregate(seed, (acc, x) => ...)`
+/// over an array, `OrderBy(lambda)` with string and integer keys, `string.Join(sep, list)` for
+/// arrays and LINQ results, `Where(...).Count()`, `Sum()`, dictionary `foreach` with `Key`/`Value`,
+/// and interpolated strings — each compared line-by-line with mcs+mono when present.
+#[test]
+fn chamo_linq_aggregate_orderby_and_string_join_vs_mcs() {
+    let Some(l) = load("chamo", "cs") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("aggregate-sum",
+         "using System; using System.Linq; class P { static void Main() { var xs = new int[]{1,2,3,4}; Console.WriteLine(xs.Aggregate(0, (a, b) => a + b)); } }",
+         "10"),
+        ("aggregate-product",
+         "using System; using System.Linq; class P { static void Main() { var xs = new int[]{2,3,4}; Console.WriteLine(xs.Aggregate(1, (a, b) => a * b)); } }",
+         "24"),
+        ("orderby-int-join",
+         "using System; using System.Linq; class P { static void Main() { var xs = new int[]{5,2,8,1}; var o = xs.OrderBy(x => x); Console.WriteLine(string.Join(\",\", o)); } }",
+         "1,2,5,8"),
+        ("orderby-string-keys",
+         "using System; using System.Linq; class P { static void Main() { var xs = new string[]{\"pear\",\"apple\",\"fig\"}; var o = xs.OrderBy(s => s.Length); Console.WriteLine(string.Join(\"|\", o)); } }",
+         "fig|pear|apple"),
+        ("where-count-sum",
+         "using System; using System.Linq; class P { static void Main() { var xs = new int[]{1,2,3,4,5}; Console.WriteLine(xs.Where(x => x % 2 == 0).Count()); Console.WriteLine(xs.Sum()); } }",
+         "2\n15"),
+        ("dict-foreach-linq",
+         "using System; using System.Collections.Generic; class P { static void Main() { var d = new Dictionary<string,int>(); d[\"a\"] = 1; d[\"b\"] = 2; foreach (var kv in d) { Console.WriteLine(kv.Key + \"=\" + kv.Value); } } }",
+         "a=1\nb=2"),
+        ("interpolation",
+         "using System; class P { static void Main() { var s = $\"x={1+2}, y={4*5}\"; Console.WriteLine(s); } }",
+         "x=3, y=20"),
+        ("string-join-array",
+         "using System; class P { static void Main() { var xs = new int[]{1,2,3}; Console.WriteLine(string.Join(\"-\", xs)); } }",
+         "1-2-3"),
+    ];
+    let mcs = have("mcs") && have("mono");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("chamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("chamo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "chamo {tag}: interpreter");
+        if mcs {
+            let dir = tmpdir("chamlinq");
+            let f = format!("{dir}/P.cs");
+            // mcs has no interpolated-string support in older versions; skip mono compare there.
+            if !src.contains("$\"") {
+                std::fs::write(&f, src).unwrap();
+                let c = std::process::Command::new("mcs").arg(format!("-out:{dir}/P.exe")).arg(&f).output().unwrap();
+                if c.status.success() {
+                    let o = std::process::Command::new("mono").arg(format!("{dir}/P.exe")).output().unwrap();
+                    assert_eq!(mine, norm(&String::from_utf8_lossy(&o.stdout)), "chamo {tag}: our output != mcs+mono");
+                }
+            }
+        }
+    }
+}

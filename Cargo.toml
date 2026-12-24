@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/easy-lang-jvm-sig", "crates/easy-lang-ir", "crates/easy-lang-mir", "crates/easy-lang-abi", "crates/easy-lang-runtime", "crates/easy-lang-backend-core", "crates/easy-lang-backends", "crates/easy-backend-js", "crates/easy-lang-jvm-ir", "crates/easy-backend-jvm", "crates/easy-lang-clr-ir", "crates/easy-backend-clr", "crates/easy-lang-beam-ir", "crates/easy-backend-beam"]
+members = ["crates/easy-lang-jvm-sig", "crates/easy-lang-ir", "crates/easy-lang-mir", "crates/easy-lang-abi", "crates/easy-lang-runtime"]
 # The wasm plugins + example are independent crates (their own target/build); keep them out.
 exclude = ["sdk/lang0000-plugin", "sdk/lang0001-plugin", "sdk/lang0002-plugin", "sdk/lang0003-plugin", "sdk/lang0004-plugin", "sdk/example-calc", "sdk/easy-lang-sdk"]
 
@@ -25,13 +25,18 @@ easy-lang-ir = { version = "0.1.0", path = "crates/easy-lang-ir" }
 easy-lang-mir = { version = "0.1.0", path = "crates/easy-lang-mir" }
 easy-lang-abi = { version = "0.1.0", path = "crates/easy-lang-abi" }
 easy-lang-runtime = { version = "0.1.0", path = "crates/easy-lang-runtime" }
-easy-lang-backends = { version = "0.1.0", path = "crates/easy-lang-backends" }
-easy-backend-jvm = { version = "0.1.0", path = "crates/easy-backend-jvm" }
-easy-backend-clr = { version = "0.1.0", path = "crates/easy-backend-clr" }
-easy-backend-beam = { version = "0.1.0", path = "crates/easy-backend-beam" }
-easy-backend-js = { version = "0.1.0", path = "crates/easy-backend-js" }
-easy-lang-backend-core = { version = "0.1.0", path = "crates/easy-lang-backend-core" }
+easy-lang-backends = { version = "0.1.0", path = "../easy-lang-backends" }
+easy-backend-jvm = { path = "../easy-lang-backend-jvm" }
+easy-backend-clr = { path = "../easy-lang-backend-clr" }
+easy-backend-beam = { path = "../easy-lang-backend-beam" }
+easy-backend-js = { path = "../easy-lang-backend-js" }
+easy-lang-backend-core = { path = "../easy-lang-backend-core" }
 wasmi = { version = "2.0.6", default-features = false, features = ["validate", "libm", "auto-dispatch"] }
 
 [dev-dependencies]
-demos-core = { path = "../easy-lang-frontend-demos/crates/demos-core" }
+demos-core = { path = "../easy-lang-frontend-core/demos-core" }
+easy-backend-cranelift = { path = "../easy-lang-backend-cranelift" }
+easy-backend-wasm = { path = "../easy-lang-backend-wasm" }
+easy-lang-jvm-ir = { path = "../easy-lang-backend-jvm/easy-lang-jvm-ir" }
+easy-lang-clr-ir = { path = "../easy-lang-backend-clr/easy-lang-clr-ir" }
+easy-lang-beam-ir = { path = "../easy-lang-backend-beam/easy-lang-beam-ir" }

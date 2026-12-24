@@ -6,6 +6,14 @@
 //! to native OR js, and both must give the same answer.)
 use easy_lang_frontends::plugin::Language;
 
+/// Locate a built language plugin `.wasm` (split frontend repos first, legacy demos repo fallback).
+fn wasm_file(name: &str) -> String {
+    let p = format!("/root/easy-lang-frontend-{}/target/wasm32-unknown-unknown/release/{}.wasm", name, name);
+    if std::path::Path::new(&p).exists() { return p; }
+    format!("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/{}.wasm", name)
+}
+
+
 fn have_node() -> bool {
     std::process::Command::new("node").arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
 }
@@ -13,7 +21,7 @@ fn have_node() -> bool {
 /// Lower `src` with the named demo plugin, run it in the interpreter, then compile to JS and run
 /// that under node. Returns (interp_output, js_output).
 fn both(name: &str, src: &str) -> Option<(Vec<String>, Vec<String>)> {
-    let path = format!("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/{}.wasm", name);
+    let path = wasm_file(name);
     let bytes = std::fs::read(&path).ok()?;
     let lang = easy_lang_frontends::wasm::WasmLangPlugin::load(
         &bytes, name, "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).ok()?;

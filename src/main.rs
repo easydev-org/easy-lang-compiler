@@ -196,7 +196,7 @@ fn main() {
                 Err(e) => { eprintln!("lower: {}", e); std::process::exit(1); }
             }
         } else {
-            let wasm_path = format!("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/{}.wasm", name);
+            let wasm_path = wasm_file(&name);
             let bytes = std::fs::read(&wasm_path).unwrap_or_else(|e| { eprintln!("language `{}` not built in and wasm unreadable ({}): {}", name, wasm_path, e); std::process::exit(2); });
             let plugin = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, &name, "js", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap_or_else(|e| { eprintln!("load wasm: {}", e); std::process::exit(2); });
             let l = easy_lang_frontends::plugin::Language::lower_ssa(&plugin, &linked).unwrap_or_else(|e| { eprintln!("lower: {}", e); std::process::exit(1); });
@@ -215,7 +215,7 @@ fn main() {
     if argv[0] == "--demo-cppmod" {
         let entry = match argv.get(1) { Some(f) => std::path::PathBuf::from(f), None => { eprintln!("usage: easyc --demo-cppmod <entry.cpp>"); std::process::exit(2); } };
         let linked = link_cppmod_entry(&entry).unwrap_or_else(|e| { eprintln!("{}", e); std::process::exit(1); });
-        let wasm_path = format!("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/cimo.wasm");
+        let wasm_path = wasm_file("cimo");
         let bytes = std::fs::read(&wasm_path).unwrap_or_else(|e| { eprintln!("cimo.wasm unreadable ({}): {}", wasm_path, e); std::process::exit(2); });
         let plugin = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "cimo", "ci", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap_or_else(|e| { eprintln!("load wasm: {}", e); std::process::exit(2); });
         let prog = easy_lang_frontends::plugin::Language::lower_ssa(&plugin, &linked).unwrap_or_else(|e| { eprintln!("lower: {}", e); std::process::exit(1); });
@@ -1007,6 +1007,13 @@ fn link_esm_entry(entry: &std::path::Path) -> Result<String, String> {
 
 /// Host-side C++ module loader: read `entry` and resolve `import name;` (name.cppm / name.cpp)
 /// and `import "header.hpp";` relative to the importing file.
+/// Locate a built language plugin `.wasm` (split frontend repos first, legacy demos repo fallback).
+fn wasm_file(name: &str) -> String {
+    let p = format!("/root/easy-lang-frontend-{}/target/wasm32-unknown-unknown/release/{}.wasm", name, name);
+    if std::path::Path::new(&p).exists() { return p; }
+    format!("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/{}.wasm", name)
+}
+
 fn link_cppmod_entry(entry: &std::path::Path) -> Result<String, String> {
     let entry_src = std::fs::read_to_string(entry).map_err(|e| format!("cppmod: read {}: {}", entry.display(), e))?;
     let base_dir = entry.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();

@@ -5,8 +5,16 @@
 //! The test skips (passes) if the wasm is not present, so CI without the demos repo still runs.
 use easy_lang_frontends::plugin::Language;
 
+/// Locate a built language plugin `.wasm` (split frontend repos first, legacy demos repo fallback).
+fn wasm_file(name: &str) -> String {
+    let p = format!("/root/easy-lang-frontend-{}/target/wasm32-unknown-unknown/release/{}.wasm", name, name);
+    if std::path::Path::new(&p).exists() { return p; }
+    format!("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/{}.wasm", name)
+}
+
+
 fn wasm() -> Option<Vec<u8>> {
-    let p = "/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/cimo.wasm";
+    let p = wasm_file("cimo");
     std::fs::read(p).ok()
 }
 
@@ -71,7 +79,7 @@ fn cimo_cpp_class_this_and_method() {
 fn chamo_csharp_class_this() {
     // C#-like: class + this + method + new, on a value record (Tracing model).
     let src = "class Box { int v; int get() { return this.v; } }\nint main() { Box b = new Box(); b.v = 9; print(b.get()); return 0; }";
-    let bytes = match std::fs::read("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/chamo.wasm") { Ok(b) => b, Err(_) => { eprintln!("skip: chamo.wasm not built"); return; } };
+    let bytes = match std::fs::read(wasm_file("chamo")) { Ok(b) => b, Err(_) => { eprintln!("skip: chamo.wasm not built"); return; } };
     let lang = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "chamo", "cs", easy_lang_frontends::managed::GcPolicy::MarkSweep).expect("load");
     let p = lang.lower_ssa(src).expect("lower");
     let it = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap();

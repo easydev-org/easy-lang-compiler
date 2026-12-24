@@ -148,11 +148,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "easy-backend-cranelift"
+version = "0.1.0"
+dependencies = [
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "easy-elf",
+ "easy-lang-backend-core",
+ "easy-lang-ir",
+ "easy-lang-mir",
+ "target-lexicon",
+]
+
+[[package]]
 name = "easy-backend-js"
 version = "0.1.0"
 dependencies = [
  "easy-lang-backend-core",
- "easy-lang-backends",
  "easy-lang-ir",
  "easy-lang-mir",
 ]
@@ -164,6 +176,15 @@ dependencies = [
  "easy-lang-backend-core",
  "easy-lang-ir",
  "easy-lang-jvm-ir",
+ "easy-lang-mir",
+]
+
+[[package]]
+name = "easy-backend-wasm"
+version = "0.1.0"
+dependencies = [
+ "easy-lang-backend-core",
+ "easy-lang-ir",
  "easy-lang-mir",
 ]
 
@@ -189,17 +210,15 @@ dependencies = [
 name = "easy-lang-backends"
 version = "0.1.0"
 dependencies = [
- "cranelift-codegen",
- "cranelift-frontend",
  "easy-backend-beam",
  "easy-backend-clr",
+ "easy-backend-cranelift",
  "easy-backend-js",
  "easy-backend-jvm",
- "easy-elf",
+ "easy-backend-wasm",
  "easy-lang-backend-core",
  "easy-lang-ir",
  "easy-lang-mir",
- "target-lexicon",
 ]
 
 [[package]]
@@ -217,13 +236,18 @@ dependencies = [
  "demos-core",
  "easy-backend-beam",
  "easy-backend-clr",
+ "easy-backend-cranelift",
  "easy-backend-js",
  "easy-backend-jvm",
+ "easy-backend-wasm",
  "easy-elf",
  "easy-lang-abi",
  "easy-lang-backend-core",
  "easy-lang-backends",
+ "easy-lang-beam-ir",
+ "easy-lang-clr-ir",
  "easy-lang-ir",
+ "easy-lang-jvm-ir",
  "easy-lang-mir",
  "easy-lang-runtime",
  "wasmi",

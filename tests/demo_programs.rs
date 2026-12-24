@@ -4,10 +4,18 @@
 //! evidence across the whole language set, not just one sample each.
 use easy_lang_frontends::plugin::Language;
 
+/// Locate a built language plugin `.wasm` (split frontend repos first, legacy demos repo fallback).
+fn wasm_file(name: &str) -> String {
+    let p = format!("/root/easy-lang-frontend-{}/target/wasm32-unknown-unknown/release/{}.wasm", name, name);
+    if std::path::Path::new(&p).exists() { return p; }
+    format!("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/{}.wasm", name)
+}
+
+
 struct Case { lang: &'static str, progs: &'static [(&'static str, &'static str)] } // (src, expected)
 
 fn run_both(lang: &str, src: &str) -> Result<String, String> {
-    let path = format!("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/{}.wasm", lang);
+    let path = wasm_file(lang);
     let bytes = std::fs::read(&path).map_err(|_| format!("{}: wasm missing", lang))?;
     let plugin = easy_lang_frontends::wasm::WasmLangPlugin::load(
         &bytes, lang, "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).map_err(|e| format!("{}: load {}", lang, e))?;

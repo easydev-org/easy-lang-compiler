@@ -8,8 +8,16 @@
 use easy_lang_frontends::plugin::Language;
 use easy_lang_frontends::target::Output;
 
+/// Locate a built language plugin `.wasm` (split frontend repos first, legacy demos repo fallback).
+fn wasm_file(name: &str) -> String {
+    let p = format!("/root/easy-lang-frontend-{}/target/wasm32-unknown-unknown/release/{}.wasm", name, name);
+    if std::path::Path::new(&p).exists() { return p; }
+    format!("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/{}.wasm", name)
+}
+
+
 fn load(name: &str, ext: &str) -> Option<easy_lang_frontends::wasm::WasmLangPlugin> {
-    let bytes = std::fs::read(format!("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/{}.wasm", name)).ok()?;
+    let bytes = std::fs::read(wasm_file(name)).ok()?;
     easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, name, ext, easy_lang_frontends::managed::GcPolicy::MarkSweep).ok()
 }
 

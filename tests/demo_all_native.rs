@@ -2,8 +2,16 @@
 //! This is the completion check: every demo runs on the full AOT pipeline, not just interp.
 use easy_lang_frontends::plugin::Language;
 
+/// Locate a built language plugin `.wasm` (split frontend repos first, legacy demos repo fallback).
+fn wasm_file(name: &str) -> String {
+    let p = format!("/root/easy-lang-frontend-{}/target/wasm32-unknown-unknown/release/{}.wasm", name, name);
+    if std::path::Path::new(&p).exists() { return p; }
+    format!("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/{}.wasm", name)
+}
+
+
 fn check(name: &str, src: &str, want: &str) {
-    let path = format!("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/{}.wasm", name);
+    let path = wasm_file(name);
     let bytes = match std::fs::read(&path) { Ok(b) => b, Err(_) => { eprintln!("skip {}: not built", name); return; } };
     let lang = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, name, "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).expect("load");
     let p = lang.lower_ssa(src).unwrap_or_else(|e| panic!("{}: lower: {}", name, e));

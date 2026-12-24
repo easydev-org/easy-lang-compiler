@@ -10,6 +10,14 @@
 //! compiles these programs *correctly*, not just plausibly.
 use easy_lang_frontends::plugin::Language;
 
+/// Locate a built language plugin `.wasm` (split frontend repos first, legacy demos repo fallback).
+fn wasm_file(name: &str) -> String {
+    let p = format!("/root/easy-lang-frontend-{}/target/wasm32-unknown-unknown/release/{}.wasm", name, name);
+    if std::path::Path::new(&p).exists() { return p; }
+    format!("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/{}.wasm", name)
+}
+
+
 fn have(cmd: &str) -> bool {
     // Toolchains disagree on version flags (and lua/fpc exit non-zero for them); we only
     // need to know the binary exists, so use `command -v`.
@@ -20,7 +28,7 @@ fn have(cmd: &str) -> bool {
 
 /// Lower a program with a demo plugin and run it in our reference interpreter.
 fn ours(lang: &str, src: &str) -> Option<Vec<String>> {
-    let path = format!("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/{}.wasm", lang);
+    let path = wasm_file(lang);
     let bytes = std::fs::read(&path).ok()?;
     let plugin = easy_lang_frontends::wasm::WasmLangPlugin::load(
         &bytes, lang, "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).ok()?;
@@ -499,7 +507,7 @@ fn diff_pascal() {
     if !have("fpc") { eprintln!("skip pascal: fpc not available"); return; }
     use easy_lang_frontends::plugin::Language;
     let ours_src = "program d;\nvar s, i: integer;\nbegin\n  s := 0; i := 1;\n  while i <= 10 do\n  begin\n    s := s + i;\n    i := i + 1\n  end;\n  writeln(s)\nend.";
-    let bytes = std::fs::read("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/pamo.wasm").unwrap();
+    let bytes = std::fs::read(wasm_file("pamo")).unwrap();
     let plugin = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "pamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
     let p = plugin.lower_ssa(ours_src).unwrap();
     let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap();
@@ -594,7 +602,7 @@ fn diff_pascal() {
 fn diff_erlang() {
     if !have("erl") || !have("erlc") { eprintln!("skip erlang: not available"); return; }
     use easy_lang_frontends::plugin::Language;
-    let bytes = std::fs::read("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/eramo.wasm").unwrap();
+    let bytes = std::fs::read(wasm_file("eramo")).unwrap();
     let plugin = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "eramo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
 
     // (ours_src, real_erl_source, expected)
@@ -751,7 +759,7 @@ fn diff_java() {
     if !have("javac") || !have("java") { eprintln!("skip java: not available"); return; }
     use easy_lang_frontends::plugin::Language;
     let ours_src = "int main(){ int s=0; int i=1; while(i<=10){ s=s+i; i=i+1; } print(s); return 0; }";
-    let bytes = std::fs::read("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/jamo.wasm").unwrap();
+    let bytes = std::fs::read(wasm_file("jamo")).unwrap();
     let plugin = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).unwrap();
     let p = plugin.lower_ssa(ours_src).unwrap();
     let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap();
@@ -2401,7 +2409,7 @@ fn have_jasmin() -> bool { have("jasmin") && have("java") }
 fn jvm_run(jamo_src: &str, tag: &str) -> Option<Vec<String>> {
     use easy_lang_frontends::plugin::Language;
     if !have_jasmin() { return None; }
-    let bytes = std::fs::read("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/jamo.wasm").ok()?;
+    let bytes = std::fs::read(wasm_file("jamo")).ok()?;
     let plugin = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).ok()?;
     let prog = plugin.lower_ssa(jamo_src).ok()?;
     let class = easy_lang_frontends::backend_jvm::lower_to_jvm(&prog).ok()?;
@@ -2507,7 +2515,7 @@ fn have_ilasm() -> bool { have("ilasm") && have("mono") }
 fn clr_run(jamo_src: &str, tag: &str) -> Option<Vec<String>> {
     use easy_lang_frontends::plugin::Language;
     if !have_ilasm() { return None; }
-    let bytes = std::fs::read("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/jamo.wasm").ok()?;
+    let bytes = std::fs::read(wasm_file("jamo")).ok()?;
     let plugin = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).ok()?;
     let prog = plugin.lower_ssa(jamo_src).ok()?;
     let asm = easy_lang_frontends::backend_clr::lower_to_clr(&prog).ok()?;
@@ -2580,7 +2588,7 @@ fn have_erl() -> bool { have("erl") }
 fn beam_run(jamo_src: &str, tag: &str) -> Option<Vec<String>> {
     use easy_lang_frontends::plugin::Language;
     if !have_erl() { return None; }
-    let bytes = std::fs::read("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/jamo.wasm").ok()?;
+    let bytes = std::fs::read(wasm_file("jamo")).ok()?;
     let plugin = easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, "jamo", "x", easy_lang_frontends::managed::GcPolicy::MarkSweep).ok()?;
     let prog = plugin.lower_ssa(jamo_src).ok()?;
     let m = easy_lang_frontends::backend_beam::lower_to_beam(&prog).ok()?;

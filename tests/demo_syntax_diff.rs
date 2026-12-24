@@ -7652,6 +7652,27 @@ fn damo_core_finalizer_attachment_callback_semantics() {
         let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
         let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
         assert_eq!(mine.join("\n"), *expect, "damo {tag}: interpreter");
+        // `dart run` is exercised when a Dart SDK is available: Dart's GC timing is not
+        // guaranteed, so only the synchronous part (before `end`) is compared with our
+        // deterministic model (the callback may or may not run for the real VM).
+        if have("dart") {
+            let dir = tmpdir("damo_core_fin");
+            let df = format!("{dir}/main.dart");
+            let src2 = format!("import 'dart:ffi';\n{src}");
+            std::fs::write(&df, src2).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+            if o.status.success() {
+                let theirs: Vec<String> = String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.trim().is_empty()).map(|l| l.trim().to_string()).collect();
+                // Compare the pre-callback prefix and check Dart never emits a spurious extra line.
+                let mine_pre: Vec<String> = mine.iter().filter(|l| !l.starts_with("fin:")).cloned().collect();
+                let theirs_pre: Vec<String> = theirs.iter().filter(|l| !l.starts_with("fin:")).cloned().collect();
+                assert_eq!(mine_pre, theirs_pre, "damo {tag}: synchronous output != dart run");
+                for l in &theirs { assert!(l.starts_with("fin:") || mine_pre.contains(l), "damo {tag}: unexpected dart output line: {l}"); }
+                if theirs.iter().any(|l| l.starts_with("fin:")) {
+                    assert_eq!(mine, theirs, "damo {tag}: when Dart runs the callback the outputs must match");
+                }
+            }
+        }
     }
 }
 

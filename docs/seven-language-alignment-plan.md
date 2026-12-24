@@ -146,6 +146,10 @@
 - **jamo `FileChannel.transferTo`/`transferFrom`/`map`**：前端分发 + runtime（file→file / socket 通道间按 position/count 传输，保留原 position）。新增差分测试 `jamo_filechannel_transfer_to_from_vs_javac`（对照 `javac`+`java`）。
 - **LLVM 字段级语义类型注记**：`MProgram::reg_notes` 支持 `field:<Type>.<field>[:<llvmty>]` 注记在 Load/Store 地址寄存器上，后端直接经命名 `%struct.T` 布局（字段索引 + 类型化宽度）降级，基址寄存器（Gep base 或同类型 `agg:T` 注记寄存器）自动获得 `%agg` 槽；新增单测 `llvm_field_note_typed_sroa_access`（`field:P.y:double` 生成 `getelementptr %struct.P ... i32 1` + `load double`，clang 汇编通过），llvm 后端 18 个单测全部通过。
 
+- **jamo JDBC 真实元数据**：`DatabaseMetaData` 不再返回占位值——PostgreSQL 后端经 libpq `show server_version`/`show server_version_num` 返回真实产品版本/主次版本、驱动名 `PostgreSQL JDBC Driver`/版本 `42.7.4`；SQLite 返回 `3.46.1`/`SQLite JDBC`/`3.46.1.3`/`3`/`46`。新增差分测试 `jamo_sqlite_database_metadata_versions_vs_javac`，并扩展 `jamo_jdbc_postgresql_vs_javac` 覆盖全部版本/驱动字段（对照 `javac`+`java`）。
+- **jamo `AsynchronousFileChannel`**：`open`（选项掩码）、`write`/`read`（`Future<Integer>` 或 `CompletionHandler` 回调，支持 attachment）、`size`/`truncate`/`close`/`isOpen`；新增差分测试 `jamo_async_file_channel_vs_javac`（2 例 vs javac+java，含 `CountDownLatch` 等待回调）。
+- **LLVM 自动字段访问**：MIR lowering 从 `Func::param_types` 与 `FieldGet`/`FieldSet` 自动生成 `agg:T` 注记并新增 `MProgram::type_fields`（类型→字段→LLVM 类型）；LLVM 后端对带 `agg:T` 注记的聚合基址上的 `Gep(base, field+2)` Load/Store 自动按 `%struct.T` 布局降级（无需手写 `field:` 注记）。新增单测 `llvm_auto_field_access_from_agg_note_and_gep`，llvm 后端 19 个单测全部通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

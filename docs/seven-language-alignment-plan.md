@@ -120,6 +120,8 @@
 - **cimo C++ 默认参数**：前端解析 `int b = 5` 等尾随默认参数写入共享 IR `Func::defaults`，省略实参在调用点自动填充；新增差分测试 `cimo_default_arguments_vs_gpp`（4 例 vs g++/clang++），全部通过。
 - **easy-lang-backend-llvm 默认参数与参数初始化**：MIR `MProgram::default_args`（描述性：函数索引→参数索引→默认字面量），LLVM 后端在 `Callee::Direct` 调用点按表补齐省略的尾随实参；同时修复有参数函数的入参初始化（`%p<k>` 存入块参数槽，此前误读未初始化的 `%r<k>`）；新增 `llvm_default_args_call_site_expansion` 单测（clang 汇编执行得 7），llvm 后端 9 个单测全部通过。
 
+- **LLVM 默认参数改由 IR `Func::defaults` 驱动**：共享 IR `easy-lang-ir::Func` 新增 `defaults: Vec<Option<i64>>`（字面量默认参数值），前端 emitter 将源码默认值写入 IR，MIR lowering 自动传播为 `MProgram::default_args`（无需手工注入）；`easy-lang-backend-llvm` 新增 `llvm_record_aggregate_fields`（`NewRec`/`FieldGet`/`FieldSet` 自描述块字段读写）与 `llvm_object_aggregate_fields_and_float_slot`（对象字段布局 + 原始位模式读写）两个聚合测试，默认参数测试改为直接从 `Func::defaults` 走通；llvm 后端 11 个单测全部通过，cimo 默认参数差分测试 `cimo_default_arguments_vs_gpp` 复跑通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

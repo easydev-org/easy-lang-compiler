@@ -122,6 +122,9 @@
 
 - **LLVM 默认参数改由 IR `Func::defaults` 驱动**：共享 IR `easy-lang-ir::Func` 新增 `defaults: Vec<Option<i64>>`（字面量默认参数值），前端 emitter 将源码默认值写入 IR，MIR lowering 自动传播为 `MProgram::default_args`（无需手工注入）；`easy-lang-backend-llvm` 新增 `llvm_record_aggregate_fields`（`NewRec`/`FieldGet`/`FieldSet` 自描述块字段读写）与 `llvm_object_aggregate_fields_and_float_slot`（对象字段布局 + 原始位模式读写）两个聚合测试，默认参数测试改为直接从 `Func::defaults` 走通；llvm 后端 11 个单测全部通过，cimo 默认参数差分测试 `cimo_default_arguments_vs_gpp` 复跑通过。
 
+- **komo `await`/`join` 条件变量唤醒（替代 1ms 轮询）**：worker 协程挂起改为在等待的 box 监视器上 `__kt_mon_wait`（`KtMonitorWait`）阻塞等待，`__coro_settle`/`__sched_push` 在同一监视器上 `notify_all` 立即唤醒；`runBlocking` 驱动空闲时在 scheduling 监视器上等待、`withContext(Default/IO)` 与 `join` 的非挂起等待同理；新增差分测试 `komo_condition_variable_coroutine_wakeups_vs_kotlinx`（4 例 vs kotlinc+kotlinx：多阶段 delay、嵌套 withContext + suspend fun、8 并发 delay 协程、延迟后 join 链）。回归 `komo_dispatcher_context`/`komo_coroutine_suspension`/`komo_parallel_coroutine_dispatchers`/`komo_bounded_dispatcher_worker_pool` 4 项通过。
+- **jamo 链式 JDBC / net 连接 API 迁移**：新增 `jamo_driver_manager_class_of` 依据语义派生表递归解析嵌套 JDBC 方法链（`DriverManager.getConnection(...).createStatement().executeQuery(...)`）；`Connection.getMetaData()` → `DatabaseMetaData`（`getDatabaseProductName`/版本/驱动/URL），`ResultSetMetaData` 列计数/标签；`URL.openConnection()` → `URLConnection`（`getURL`/`getContentType`/`getContentLength`/`setRequestProperty`/`connect`）；`Socket.setSoTimeout`/`getSoTimeout` 超时状态（runtime 按 host 对象索引记录）；新增差分测试 `jamo_chained_jdbc_and_net_connection_apis_vs_javac`（6 例，对照 javac+java 及文档化 SQLite 输出）；回归 `jamo_jdk_net_sql`/`jamo_jdk_time_nio`/`jamo_semantic_time_nio_net_sql`/`jamo_semantic_entry_stack_queue_deque` 4 项通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

@@ -341,6 +341,8 @@ pub struct Interp {
     ffi_libs: Vec<crate::httplib::Lib>,
     /// Hosted JDBC: real SQLite connections, statements (with bound parameters) and result sets.
     sql_conns: Vec<Option<crate::sqllib::Db>>,
+    /// Per-host-object socket/connection timeouts (`Socket.setSoTimeout`/`getSoTimeout`).
+    socket_timeouts: BTreeMap<usize, i64>,
     sql_stmts: Vec<SqlStmtState>,
     sql_rs: Vec<SqlRsState>,
     /// Live child processes spawned via `Process.start` (interactive stdin / kill / wait).
@@ -484,6 +486,7 @@ pub enum HostObj {
     JdkSqlRs(usize),
     /// `java.sql.ResultSetMetaData` (index into the SQL result-set table).
     JdkSqlRsMeta(usize),
+    JdkSqlDbMeta(usize),
     /// `java.lang.Thread`: name, optional runnable closure, started flag.
     JdkThread(String, SVal, bool),
     /// `java.util.concurrent.ExecutorService` (synchronous interpreter model).
@@ -593,7 +596,7 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), shared_out: None, pending_line: String::new(), budget, cells: crate::arena::SharedVec::new(Vec::new()), objs: crate::arena::SharedVec::new(Vec::new()), obj_live: crate::arena::SharedVec::new(Vec::new()), obj_rc: crate::arena::SharedVec::new(Vec::new()), obj_old: crate::arena::SharedVec::new(Vec::new()), obj_roots: crate::arena::SharedVec::new(Vec::new()), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: crate::arena::SharedVec::new(Vec::new()), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new(), kt_threads: crate::arena::SharedVec::new(Vec::new()), thread_name: String::from("main"), thread_is_virtual: false, worker_prog: None, pending_threads: core::cell::RefCell::new(BTreeMap::new()), worker_results: crate::arena::SharedVec::new(Vec::new()) }
+        Interp { output: Vec::new(), shared_out: None, pending_line: String::new(), budget, cells: crate::arena::SharedVec::new(Vec::new()), objs: crate::arena::SharedVec::new(Vec::new()), obj_live: crate::arena::SharedVec::new(Vec::new()), obj_rc: crate::arena::SharedVec::new(Vec::new()), obj_old: crate::arena::SharedVec::new(Vec::new()), obj_roots: crate::arena::SharedVec::new(Vec::new()), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: crate::arena::SharedVec::new(Vec::new()), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), socket_timeouts: BTreeMap::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new(), kt_threads: crate::arena::SharedVec::new(Vec::new()), thread_name: String::from("main"), thread_is_virtual: false, worker_prog: None, pending_threads: core::cell::RefCell::new(BTreeMap::new()), worker_results: crate::arena::SharedVec::new(Vec::new()) }
     }
 
     /// Public entry used by host worker threads: call function `fi` with `args`.
@@ -1462,6 +1465,18 @@ impl Interp {
             }
             ("obj-method" | "iface-method", "Connection", "setAutoCommit") => Ok(SVal::Unit),
             ("obj-method" | "iface-method", "Connection", "getAutoCommit") => Ok(SVal::Bool(true)),
+            ("obj-method" | "iface-method", "Connection", "getMetaData") => {
+                let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Err(SsaError::Msg(String::from("SQLException: bad connection"))); };
+                let cidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlConn(c)) => c, _ => return Err(SsaError::Msg(String::from("SQLException: bad connection"))) };
+                Ok(self.host_new(HostObj::JdkSqlDbMeta(cidx)))
+            }
+            ("obj-method" | "iface-method", "DatabaseMetaData", "getDatabaseProductName") => Ok(SVal::Str(String::from("SQLite"))),
+            ("obj-method" | "iface-method", "DatabaseMetaData", "getDatabaseProductVersion") => Ok(SVal::Str(String::from("3"))),
+            ("obj-method" | "iface-method", "DatabaseMetaData", "getDriverName") => Ok(SVal::Str(String::from("SQLite JDBC"))),
+            ("obj-method" | "iface-method", "DatabaseMetaData", "getDriverVersion") => Ok(SVal::Str(String::from("3"))),
+            ("obj-method" | "iface-method", "DatabaseMetaData", "getURL") => Ok(SVal::Str(String::from("jdbc:sqlite::memory:"))),
+            ("obj-method" | "iface-method", "DatabaseMetaData", "getUserName") => Ok(SVal::Str(String::new())),
+            ("obj-method" | "iface-method", "DatabaseMetaData", "getDatabaseMajorVersion") | ("obj-method" | "iface-method", "DatabaseMetaData", "getDatabaseMinorVersion") | ("obj-method" | "iface-method", "DatabaseMetaData", "getDriverMajorVersion") | ("obj-method" | "iface-method", "DatabaseMetaData", "getDriverMinorVersion") => Ok(SVal::Int(3)),
             ("obj-method" | "iface-method", "Connection", "commit") | ("obj-method" | "iface-method", "Connection", "rollback") => Ok(SVal::Unit),
             ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "close") => {
                 if let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) {
@@ -1706,7 +1721,7 @@ impl Interp {
     fn jvm_stream_extern(&mut self, prog: &Program, name: &str, vals: &[SVal]) -> Result<SVal, SsaError> {
         let (form, owner, member) = Self::jvm_split_sym(name);
         let short_owner = owner.rsplit('/').next().unwrap_or(owner.as_str()).to_string();
-        if matches!(short_owner.as_str(), "DriverManager" | "Connection" | "Statement" | "PreparedStatement" | "ResultSet" | "ResultSetMetaData")
+        if matches!(short_owner.as_str(), "DriverManager" | "Connection" | "Statement" | "PreparedStatement" | "ResultSet" | "ResultSetMetaData" | "DatabaseMetaData")
             || (short_owner == "Class" && member.starts_with("forName(")) {
             return self.jdbc_extern(&form, &short_owner, &member, vals);
         }
@@ -2294,6 +2309,9 @@ impl Interp {
                                         SVal::Unit
                                     }
                                     "isClosed" => SVal::Bool(cid < 0 || (cid as usize) >= self.http_streams.len() || self.http_streams[cid as usize].is_none()),
+                                    "setSoTimeout" => { let t = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0); self.socket_timeouts.insert(idx, t); SVal::Unit }
+                                    "getSoTimeout" => SVal::Int(*self.socket_timeouts.get(&idx).unwrap_or(&0)),
+                                    "getPort" | "getLocalPort" | "setTcpNoDelay" | "shutdownOutput" => SVal::Int(0),
                                     _ => SVal::Unit,
                                 };
                                 return Ok(res);
@@ -2357,6 +2375,29 @@ impl Interp {
                                             _ => SVal::Unit,
                                         }
                                     }
+                                    "getURL" => {
+                                        match self.host_objs.get(idx) {
+                                            Some(HostObj::JdkHttpConn(h)) => self.host_new(HostObj::JdkUrl(h.url.clone())),
+                                            _ => self.host_new(HostObj::JdkUrl(String::new())),
+                                        }
+                                    }
+                                    "getContentType" | "getContentEncoding" => {
+                                        self.http_conn_fetch(idx)?;
+                                        let name = m.clone();
+                                        match self.host_objs.get(idx) {
+                                            Some(HostObj::JdkHttpConn(h)) => h.resp_headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(&name.replace("get", "").replace("Content", "content-"))).map(|(_, v)| SVal::Str(v.clone())).unwrap_or(SVal::Unit),
+                                            _ => SVal::Unit,
+                                        }
+                                    }
+                                    "getContentLength" | "getContentLengthLong" => {
+                                        self.http_conn_fetch(idx)?;
+                                        match self.host_objs.get(idx) {
+                                            Some(HostObj::JdkHttpConn(h)) => SVal::Int(h.resp_body.len() as i64),
+                                            _ => SVal::Int(0),
+                                        }
+                                    }
+                                    "setConnectTimeout" | "setReadTimeout" => SVal::Unit,
+                                    "connect" => { self.http_conn_fetch(idx)?; SVal::Unit }
                                     "disconnect" => SVal::Unit,
                                     _ => SVal::Unit,
                                 };
@@ -3990,7 +4031,7 @@ impl Interp {
                         _ => Ok(self.host_value(&cur.unwrap_or(SVal::Unit))),
                     },
                     Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) | Some(HostObj::JdkServerSocket(_)) | Some(HostObj::JdkSocket(_)) | Some(HostObj::JdkStreamWrap(..)) | Some(HostObj::JdkByteStr(..)) | Some(HostObj::JdkInetAddr(..)) | Some(HostObj::JdkHttpUrlConn(..)) | Some(HostObj::JdkHttpConn(..)) | Some(HostObj::JdkHttpOut(..)) | Some(HostObj::JdkMemIn(..)) | Some(HostObj::JdkLocale(_)) | Some(HostObj::JdkCurrency(_)) | Some(HostObj::DoubleBox(_)) | Some(HostObj::JdkCollectorFn(..)) | Some(HostObj::JdkThread(..)) | Some(HostObj::JdkExecutor) | Some(HostObj::JdkFuture(_)) | Some(HostObj::JdkThreadHandle(..)) | Some(HostObj::JdkFutureSlot(_)) | Some(HostObj::JdkVirtualBuilder(..)) | Some(HostObj::JdkThreadSlotEx(..)) => Ok(SVal::Unit),
-                    Some(HostObj::JdkSqlConn(_)) | Some(HostObj::JdkSqlStmt(_)) | Some(HostObj::JdkSqlRs(_)) | Some(HostObj::JdkSqlRsMeta(_)) | Some(HostObj::Other(_)) | None => Ok(SVal::Int(0)),
+                    Some(HostObj::JdkSqlConn(_)) | Some(HostObj::JdkSqlStmt(_)) | Some(HostObj::JdkSqlRs(_)) | Some(HostObj::JdkSqlRsMeta(_)) | Some(HostObj::JdkSqlDbMeta(_)) | Some(HostObj::Other(_)) | None => Ok(SVal::Int(0)),
                 }
             }
             _ => Ok(SVal::Int(0)),

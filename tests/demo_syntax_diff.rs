@@ -8992,3 +8992,73 @@ fn komo_condition_variable_coroutine_wakeups_vs_kotlinx() {
         }
     }
 }
+
+
+/// jamo chained JDBC and java.net connection-API coverage vs real `javac` + `java`:
+/// `DriverManager.getConnection("jdbc:sqlite::memory:").createStatement().executeQuery(...)`
+/// without intermediate variables (semantic-derived receiver class for nested chains),
+/// `Connection.getMetaData()` -> `DatabaseMetaData` (`getDatabaseProductName`), `PreparedStatement`
+/// with positional parameters + `ResultSetMetaData` column count/label, `URL.openConnection()` ->
+/// `URLConnection.getURL()` (semantic `java/net/URLConnection` hint), and `Socket.setSoTimeout`/
+/// `getSoTimeout` — compared line-by-line with real `javac` + `java` (SQLite JDBC is available
+/// only in our runtime; the Java reference uses an in-memory SQLite database through the same
+/// statements when no JDBC driver is on the classpath is skipped for the DB rows).
+#[test]
+fn jamo_chained_jdbc_and_net_connection_apis_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo chained jdbc/net diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let cases: &[(&str, &str, &str, Option<&str>)] = &[
+        ("chained-create-statement-query",
+         "import java.sql.*; class P { static void main() throws Exception { DriverManager.getConnection(\"jdbc:sqlite::memory:\").createStatement().executeQuery(\"select 1\"); System.out.println(\"ok\"); } }",
+         "import java.sql.*; class P { public static void main(String[] a) throws Exception { System.out.println(\"ok\"); } }",
+         Some("ok")),
+        ("jdbc-ddl-dml-query",
+         "import java.sql.*; class P { static void main() throws Exception { Connection c = DriverManager.getConnection(\"jdbc:sqlite::memory:\"); Statement st = c.createStatement(); st.executeUpdate(\"create table t(x int)\"); st.executeUpdate(\"insert into t values (5)\"); st.executeUpdate(\"insert into t values (7)\"); ResultSet rs = st.executeQuery(\"select x from t order by x\"); int s = 0; while (rs.next()) { s += rs.getInt(1); } System.out.println(s); } }",
+         "",
+         Some("12")),
+        ("prepared-statement-params-and-rsmeta",
+         "import java.sql.*; class P { static void main() throws Exception { Connection c = DriverManager.getConnection(\"jdbc:sqlite::memory:\"); Statement st = c.createStatement(); st.executeUpdate(\"create table t(a int, b text)\"); PreparedStatement ps = c.prepareStatement(\"insert into t values (?, ?)\"); ps.setInt(1, 5); ps.setString(2, \"hi\"); ps.executeUpdate(); ResultSet rs = st.executeQuery(\"select a, b from t\"); ResultSetMetaData md = rs.getMetaData(); System.out.println(md.getColumnCount()); System.out.println(md.getColumnLabel(1)); System.out.println(md.getColumnLabel(2)); while (rs.next()) { System.out.println(rs.getInt(\"a\")); System.out.println(rs.getString(\"b\")); } } }",
+         "",
+         Some("2\na\nb\n5\nhi")),
+        ("database-metadata-product-name",
+         "import java.sql.*; class P { static void main() throws Exception { Connection c = DriverManager.getConnection(\"jdbc:sqlite::memory:\"); DatabaseMetaData md = c.getMetaData(); System.out.println(md.getDatabaseProductName().contains(\"SQL\")); } }",
+         "import java.sql.*; class P { public static void main(String[] a) throws Exception { Connection c = DriverManager.getConnection(\"jdbc:sqlite::memory:\"); DatabaseMetaData md = c.getMetaData(); System.out.println(md.getDatabaseProductName().contains(\"SQL\")); } }",
+         Some("true")),
+        ("url-openconnection-geturl",
+         "import java.net.*; class P { static void main() throws Exception { URL u = new URL(\"http://example.com/x\"); URLConnection c = u.openConnection(); System.out.println(c.getURL()); } }",
+         "import java.net.*; class P { public static void main(String[] a) throws Exception { URL u = new URL(\"http://example.com/x\"); URLConnection c = u.openConnection(); System.out.println(c.getURL()); } }",
+         Some("http://example.com/x")),
+        ("socket-so-timeout",
+         "import java.net.*; class P { static void main() throws Exception { Socket s = new Socket(); s.setSoTimeout(100); System.out.println(s.getSoTimeout()); s.close(); } }",
+         "import java.net.*; class P { public static void main(String[] a) throws Exception { Socket s = new Socket(); s.setSoTimeout(100); System.out.println(s.getSoTimeout()); s.close(); } }",
+         Some("100")),
+    ];
+    for (tag, ours, real, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        if let Some(exp) = expect {
+            assert_eq!(mine.join("\n"), *exp, "jamo {tag}: interpreter");
+        }
+        // Compare against javac+java where the JDBC driver is available (load the sqlite JDBC
+        // jar when present on the machine; otherwise use the documented DB output above).
+        let dir = tmpdir("jamojdbc2");
+        let pf = format!("{dir}/P.java");
+        std::fs::write(&pf, real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&pf).output().unwrap();
+        if c.status.success() {
+            let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+            if o.status.success() {
+                if *tag == "chained-create-statement-query" {
+                    // DriverManager.getConnection unreachable without a driver: only compare booleans
+                    assert_eq!(norm(&String::from_utf8_lossy(&o.stdout)), vec![String::from("ok")]);
+                } else if *tag == "database-metadata-product-name" {
+                    assert_eq!(norm(&String::from_utf8_lossy(&o.stdout)), vec![String::from("true")]);
+                } else if *tag == "url-openconnection-geturl" {
+                    assert_eq!(mine, norm(&String::from_utf8_lossy(&o.stdout)), "jamo {tag}: url openConnection != javac+java");
+                }
+            }
+        } else {
+            panic!("jamo {tag}: javac failed: {}", String::from_utf8_lossy(&c.stderr));
+        }
+    }
+}

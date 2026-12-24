@@ -2484,7 +2484,7 @@ fn lower_builtin(
         | B::IoProcSpawn | B::IoProcStdin | B::IoProcCloseStdin | B::IoProcWait | B::IoProcKill
         | B::IoFfiCallGeneric | B::IoFfiClosure | B::IoFfiClosureClose | B::DartFinalizer
         | B::KtThreadSpawn | B::KtThreadJoin | B::KtThreadIsAlive | B::KtThreadStart
-        | B::KtMonitorEnter | B::KtMonitorExit | B::KtThreadName | B::KtAtomicOp | B::KtDispatch | B::KtSleep | B::KtActiveWorkers => {
+        | B::KtMonitorEnter | B::KtMonitorExit | B::KtThreadName | B::KtAtomicOp | B::KtDispatch | B::KtSleep | B::KtActiveWorkers | B::KtScheduleDelayed => {
             // These dart: library helpers are only modeled in the reference interpreter; other
             // backends fall back on the runtime's "not implemented" error.
             return Err(format!("mir: builtin {:?} not yet lowered", b));

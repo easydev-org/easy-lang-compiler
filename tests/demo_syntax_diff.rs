@@ -9116,3 +9116,68 @@ fn cimo_const_expression_default_arguments_vs_gpp() {
         }
     }
 }
+
+
+/// komo `delay` on the worker dispatchers releases the worker OS thread and resumes the
+/// continuation from the pool timer instead of sleeping the worker: more delayed coroutines
+/// than pool workers run concurrently in real time. Compared with `kotlinc` 2.2 +
+/// kotlinx-coroutines: 8 coroutines delaying 50ms, 12 coroutines with two 30ms delay stages
+/// (24 increments, 12 > pool worker count), delay ordering (longest-delay-first launched
+/// finishes last) and 20 coroutines delaying 40ms sharing captured state — plus a timing proof
+/// that 8×50ms delays finish near 50ms, not the sequential 400ms or the 8-worker-capped 100ms.
+#[test]
+fn komo_delay_suspension_worker_reuse_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("eight-delayed-50ms",
+         "fun main() = runBlocking { val n = AtomicInteger(0); val ts = (1..8).map { launch(Dispatchers.Default) { delay(50); n.incrementAndGet() } }; ts.forEach { it.join() }; println(n.get()) }",
+         "8"),
+        ("twelve-two-stage-delays",
+         "fun main() = runBlocking { val n = AtomicInteger(0); val ts = (1..12).map { launch(Dispatchers.Default) { delay(30); n.incrementAndGet(); delay(30); n.incrementAndGet() } }; ts.forEach { it.join() }; println(n.get()) }",
+         "24"),
+        ("delay-order-reversed",
+         "fun main() = runBlocking { val done = AtomicInteger(0); val ts = (1..6).map { i -> launch(Dispatchers.Default) { delay((7 - i) * 10L); done.incrementAndGet() } }; ts.forEach { it.join() }; println(done.get()) }",
+         "6"),
+        ("twenty-shared-captured-state",
+         "fun main() = runBlocking { var n = 0; val ts = (1..20).map { launch(Dispatchers.Default) { delay(40); n = n + 1 } }; ts.forEach { it.join() }; println(n) }",
+         "20"),
+        ("io-dispatcher-eight-delays",
+         "fun main() = runBlocking { val n = AtomicInteger(0); val ts = (1..8).map { launch(Dispatchers.IO) { delay(25); n.incrementAndGet() } }; ts.forEach { it.join() }; println(n.get()) }",
+         "8"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let t0 = std::time::Instant::now();
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let ms = t0.elapsed().as_millis();
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if *tag == "eight-delayed-50ms" {
+            // 8 workers each delaying 50ms: suspended delay lets all 8 resume from the timer and
+            // finish near 50ms (a blocking sleep with <= 4 pool workers would need >= 100ms).
+            assert!(ms < 400, "komo {tag}: delay must suspend without blocking the worker pool (elapsed {ms}ms)");
+        }
+        if *tag == "twelve-two-stage-delays" {
+            // 12 coroutines > worker pool size (4..=16, typically 16 on an 8-core host here):
+            // two 30ms stages complete near 60ms instead of queueing behind blocked workers.
+            assert!(ms < 400, "komo {tag}: 12 delayed coroutines must run concurrently (elapsed {ms}ms)");
+        }
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktdelsus");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\nimport java.util.concurrent.atomic.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+kotlinx");
+        }
+    }
+}

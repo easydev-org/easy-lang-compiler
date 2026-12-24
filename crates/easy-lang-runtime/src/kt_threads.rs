@@ -113,6 +113,29 @@ pub fn spawn_dispatch(
     idx
 }
 
+/// Submit a prepared job to the shared bounded work-stealing pool (used by the delayed
+/// continuation timer for `Kotlin delay` on a worker dispatcher).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn submit_pool_job(job: PoolJob) {
+    pool::submit(job);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn submit_pool_job(_job: PoolJob) {}
+
+/// Wait `ms` on a timer OS thread, then submit `job` to the shared worker pool (non-blocking
+/// delayed continuation resumption for coroutine `delay` on worker dispatchers).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn spawn_delay_timer(ms: i64, job: PoolJob) {
+    let _ = std::thread::Builder::new().name(String::from("easy-delay-timer")).spawn(move || {
+        crate::arena::sleep_ms(ms);
+        pool::submit(job);
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn spawn_delay_timer(_ms: i64, _job: PoolJob) {}
+
 #[cfg(target_arch = "wasm32")]
 pub fn spawn_dispatch(
     parent: &crate::Interp,

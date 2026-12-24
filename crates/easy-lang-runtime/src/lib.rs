@@ -5336,7 +5336,7 @@ impl Interp {
                     | easy_lang_ir::B::KtThreadSpawn | easy_lang_ir::B::KtThreadJoin | easy_lang_ir::B::KtThreadIsAlive | easy_lang_ir::B::KtThreadStart
                     | easy_lang_ir::B::KtMonitorEnter | easy_lang_ir::B::KtMonitorExit | easy_lang_ir::B::KtThreadName
                     | easy_lang_ir::B::KtAtomicOp | easy_lang_ir::B::KtMonitorWait | easy_lang_ir::B::KtMonitorNotify
-                    | easy_lang_ir::B::KtDispatch | easy_lang_ir::B::KtSleep | easy_lang_ir::B::KtActiveWorkers) {
+                    | easy_lang_ir::B::KtDispatch | easy_lang_ir::B::KtSleep | easy_lang_ir::B::KtActiveWorkers | easy_lang_ir::B::KtScheduleDelayed) {
                     let mut vals = Vec::with_capacity(args.len());
                     for a in args { vals.push(self.get(regs, *a)?.clone()); }
                     let out = self.exec_http_builtin(prog, b, &vals)?;
@@ -6559,6 +6559,41 @@ impl Interp {
             KtSleep => {
                 let ms = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
                 crate::arena::sleep_ms(ms);
+                Ok(SVal::Int(0))
+            }
+            KtScheduleDelayed => {
+                // `(ms, closure) -> 0`: run `closure` on the shared work-stealing pool after `ms`
+                // (a timer OS thread waits out the delay, then submits a pool job that runs the
+                // closure on whichever worker is free).
+                let ms = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0).max(0);
+                let clo = vals.get(1).cloned().unwrap_or(SVal::Unit);
+                let (fi, caps) = match clo {
+                    SVal::Clo(fi, caps) => (fi, caps),
+                    SVal::Thunk(fi, caps) => (fi, caps),
+                    SVal::Str(name2) => match prog.funcs.iter().position(|g| g.name == name2) {
+                        Some(i) => (i as u16, Vec::new()),
+                        None => return Ok(SVal::Int(0)),
+                    },
+                    _ => return Ok(SVal::Int(0)),
+                };
+                if self.worker_prog.is_none() { self.worker_prog = Some(alloc::sync::Arc::new(prog.clone())); }
+                let pr = self.worker_prog.clone().unwrap();
+                let mut it = crate::Interp::new_worker(self, pr.clone(), String::from("DefaultDispatcher-worker-1"), 200_000_000);
+                it.cur_prog = Some(&*pr as *const crate::Program);
+                let job: crate::kt_threads::PoolJob = alloc::boxed::Box::new(move || {
+                    let _ = it.call_entry(&pr, fi, &caps);
+                    if !it.output.is_empty() {
+                        if let Some(q) = &it.shared_out {
+                            for l in core::mem::take(&mut it.output) { q.push(l); }
+                        }
+                    }
+                });
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    crate::kt_threads::spawn_delay_timer(ms, job);
+                }
+                #[cfg(target_arch = "wasm32")]
+                { let _ = (ms, job); }
                 Ok(SVal::Int(0))
             }
             KtActiveWorkers => {

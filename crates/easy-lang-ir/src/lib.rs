@@ -2810,6 +2810,10 @@ pub enum B {
     KtSleep,
     /// `() -> i64` — number of live worker OS threads (coroutine dispatcher workers).
     KtActiveWorkers,
+    /// `(ms: I64, closure) -> 0` — schedule `closure` to run on the shared worker pool after
+    /// `ms` milliseconds (Kotlin `delay` on a worker dispatcher releases the worker thread and
+    /// resumes the continuation from the pool timer). Appended at the END for tag stability.
+    KtScheduleDelayed,
 }
 
 pub const CORE_STDLIB: &str = r#"

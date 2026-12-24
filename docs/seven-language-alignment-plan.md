@@ -129,6 +129,8 @@
 
 - **LLVM 默认参数扩展为常量表达式**：共享 emitter 新增 `fold_const_default`（折叠算术、移位、整除、一元负号、比较/逻辑、位运算与三元表达式；浮点默认值以 IEEE-754 位模式写入 IR `Func::defaults`），MIR 自动传播到 `MProgram::default_args`；LLVM 后端 `default_args` 调用点填充支持 float 位模式（`double` 默认值）与整数表达式折叠值。新增单测 `llvm_const_expression_and_float_defaults`（`2*3+1=7` 与 `1.5` 默认值，clang 执行得 9 与 3.0）、`llvm_nested_named_aggregate_layout`（嵌套命名类型字段 `%struct.Inner*` 强类型布局，clang 执行）；llvm 后端 14 个单测全部通过。cimo 新增差分测试 `cimo_const_expression_default_arguments_vs_gpp`（6 例：算术/移位/除法/一元负号/三元/浮点表达式默认值 vs g++/clang++），全部通过。
 
+- **komo `delay` 挂起释放 worker 线程**：`__coro_suspend` 在 worker 调度器遇到 delay 标记时不再阻塞 `__kt_sleep`，而是通过 `__kt_delay_cont`（`B::KtScheduleDelayed`，IR 末尾追加变体）把续体交给 runtime 定时器线程；定时器等待 `ms` 后把恢复任务提交回 work-stealing 线程池，由 `__kt_worker_cont_run` 在协程上下文中恢复续体。`withContext(Dispatchers.Default/IO)` 的 worker 路径改用独立 body box（完成时由 reaction 把结果传播到 scope box），使 scope 在异步挂起期间保持 pending，修复 `nested-withcontext-suspend-fun` 回归（输出 42）。新增差分测试 `komo_delay_suspension_worker_reuse_vs_kotlinx`（5 例 vs kotlinc+kotlinx：8 个 50ms 延迟、12 个两阶段 30ms 延迟=24 次增量、延迟顺序、20 协程共享捕获状态、IO 调度器 8 延迟，含并行时序断言）；回归 `komo_condition_variable`/`komo_dispatcher_context`/`komo_coroutine_suspension`/`komo_parallel_coroutine_dispatchers`/`komo_bounded_dispatcher_worker_pool` 全部通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

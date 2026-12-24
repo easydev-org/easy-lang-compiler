@@ -116,6 +116,10 @@
 - **jamo 语义提示迁移（java.time / nio.file / net / sql）**：内嵌 JDK 签名表扩展 `LocalDate`/`LocalTime`/`LocalDateTime`/`Instant`/`Duration`/`Period`/`ZoneId`/`DayOfWeek`/`Month`/`DateTimeFormatter`、`Path`/`Paths`/`Files`、`URI`/`URL`/`InetSocketAddress`/`ServerSocket`/`Socket`/`HttpURLConnection`/`HttpsURLConnection`、`OutputStream`/`InputStream`、`Locale`/`Currency`、`DriverManager`/`Connection`/`Statement`/`PreparedStatement`/`ResultSet`/`Date`/`Time`/`Timestamp`；`Table::lookup_static_varargs`/`lookup_method_varargs` 容忍变参（`Paths.get`、`Files.writeString`、`DriverManager.getConnection`）；`emitter_class_of` 输出带包前缀的类型名、`record_var_class` 剥掉 `java/time/`、`java/nio/file/`、`java/net/`、`java/sql/`、`java/io/` 前缀；补齐 `Period.plusMonths/plusDays/withDays/normalized` 等链式方法与 runtime `Period` 运算（含 `plusDays/minusDays/plusMonths/.../withYears/withMonths/withDays/normalized`）。新增差分测试 `jamo_semantic_time_nio_net_sql_hints_vs_javac`（8 例 vs javac+java）；回归 `jamo_jdk_time_nio`/`jamo_jdk_net_sql`/`jamo_semantic_entry_stack_queue_deque`/`jamo_semantic_driven` 4 项全部通过。
 - **easy-lang-backend-llvm 闭包/函数指针**：lower `MInst::CallClosure`（闭包块 `[code][ncaps][cap...]`，捕获字前置到实参），`Callee::Indirect` 经 `inttoptr` 调用；新增 `llvm_closure_call_via_block` 测试（覆盖 ClosureBlock 调用与手工 MIR `Callee::Indirect`），llvm 后端 8 个单测全部通过。
 
+- **jamo 全量差分回归**：在 time/nio/net/sql 语义提示迁移之后重跑 `jamo_` 全量（31 个测试）：`31 passed; 0 failed`（`/tmp/jamo_suite4.txt`，3318.67s）。
+- **cimo C++ 默认参数**：前端解析 `int b = 5` 等尾随默认参数写入共享 IR `Func::defaults`，省略实参在调用点自动填充；新增差分测试 `cimo_default_arguments_vs_gpp`（4 例 vs g++/clang++），全部通过。
+- **easy-lang-backend-llvm 默认参数与参数初始化**：MIR `MProgram::default_args`（描述性：函数索引→参数索引→默认字面量），LLVM 后端在 `Callee::Direct` 调用点按表补齐省略的尾随实参；同时修复有参数函数的入参初始化（`%p<k>` 存入块参数槽，此前误读未初始化的 `%r<k>`）；新增 `llvm_default_args_call_site_expansion` 单测（clang 汇编执行得 7），llvm 后端 9 个单测全部通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

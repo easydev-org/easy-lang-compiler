@@ -11916,3 +11916,58 @@ fn eramo_binary_string_lists_maps_proplists_expansion5_vs_erlc() {
         }
     }
 }
+
+
+/// komo flow/channel API surface vs real `kotlinc` + `kotlinx.coroutines`: `flowOf(...).reduce`,
+/// `count`, `first`/`first { }`, `single`, `fold`, `toSet`, `sorted`, `last`, `drop`,
+/// `reversed`, `distinctUntilChanged`, `collectIndexed`, `flatMapConcat`, `transform { emit(...) }`,
+/// `toList().sorted()`/`chunked`, `listOf(...).asFlow()`, `channelFlow { send(...) }.toList()` and
+/// `Channel.toList()`. Output compared line-by-line with `kotlinc` + `kotlinx.coroutines`.
+#[test]
+fn komo_flow_and_channel_api_surface_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("flow-reduce", "fun main() { runBlocking { println(flowOf(1, 2, 3).reduce { a, b -> a + b }) } }", "6"),
+        ("flow-count", "fun main() { runBlocking { println(flowOf(2, 4).count()) } }", "2"),
+        ("flow-first", "fun main() { runBlocking { println(flowOf(1, 2, 3).first()); println(flowOf(1, 2, 3).first { it > 1 }) } }", "1\n2"),
+        ("flow-single", "fun main() { runBlocking { println(flowOf(5).single()) } }", "5"),
+        ("flow-fold", "fun main() { runBlocking { println(flowOf(1, 2, 3).fold(0) { a, b -> a + b }) } }", "6"),
+        ("flow-toSet", "fun main() { runBlocking { println(flowOf(1, 2, 2, 3).toSet()) } }", "[1, 2, 3]"),
+        ("flow-sorted", "fun main() { runBlocking { println(flowOf(3, 1, 2).toList().sorted()) } }", "[1, 2, 3]"),
+        ("flow-last", "fun main() { runBlocking { println(flowOf(1, 2, 3).last()) } }", "3"),
+        ("flow-drop-reversed", "fun main() { runBlocking { println(flowOf(1, 2, 3).drop(1).toList()); println(flowOf(1, 2, 3).toList().reversed()) } }", "[2, 3]\n[3, 2, 1]"),
+        ("flow-distinct", "fun main() { runBlocking { println(flowOf(1, 1, 2, 2, 1).distinctUntilChanged().toList()) } }", "[1, 2, 1]"),
+        ("flow-collectIndexed", "fun main() { runBlocking { flowOf(10, 20).collectIndexed { i, v -> println(\"$i:$v\") } } }", "0:10\n1:20"),
+        ("flow-flatMapConcat", "fun main() { runBlocking { println(flowOf(1, 2).flatMapConcat { v -> flowOf(v, v * 10) }.toList()) } }", "[1, 10, 2, 20]"),
+        ("flow-transform", "fun main() { runBlocking { println(flowOf(1, 2).transform { v -> emit(v); emit(v + 1) }.toList()) } }", "[1, 2, 2, 3]"),
+        ("list-chunked", "fun main() { runBlocking { println(flowOf(1, 2, 3).toList().chunked(2)) } }", "[[1, 2], [3]]"),
+        ("list-asFlow", "fun main() { runBlocking { println(listOf(1, 2, 3).asFlow().map { it * 2 }.toList()) } }", "[2, 4, 6]"),
+        ("channelFlow-tolist", "fun main() { runBlocking { println(channelFlow { send(1); send(2) }.toList()) } }", "[1, 2]"),
+        ("channel-tolist", "fun main() { runBlocking { val ch = Channel<Int>(2); ch.send(1); ch.send(2); ch.close(); println(ch.toList()) } }", "[1, 2]"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktflowapi");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\nimport kotlinx.coroutines.channels.*\nimport kotlinx.coroutines.flow.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java")
+                .args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"])
+                .output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinx.coroutines");
+        }
+    }
+}

@@ -310,6 +310,7 @@
 
 - **第 18 轮全量回归发现并修复的 2 个回归**：`/tmp/full_diff18.log` 串行运行中 `jamo_iterator_collections_vs_javac`（`foreach-deque` JVM 目标输出空）与 `jamo_jdk_streams_collectors_vs_javac`（`mapToInt().max()` 被 Kotlin `max` 分支截获输出 list 而非 `OptionalInt[8]`）失败。修复：`emit_foreach` 不再无条件把循环变量标为 `RecvKind::List`（保留已声明的字符串类型）；`max`/`min`/`windowed`/`zip` 的 Kotlin 分支加 `em.kotlin` 守卫（`recv_kind_of` 也不再把 `max`/`min` 泛化为列表方法）。两项均单独复跑通过。见 `easy-lang-frontend-core` `0170a13`。
 
+- **P3 eramo STDLIB 扩展 5**：新增 `binary:part/3`（子二进制，按字节切片重组）、`binary:copy/2`（重复拼接）、`binary:first/1`、`binary:last/1`、`binary:at/2`、`string:prefix/2`（返回后缀或 `nomatch`）、`lists:mapfoldl/3`、`lists:mapfoldr/3`（映射 + 折叠收集）、`lists:unzip/1`、`lists:filtermap/2`、`maps:map/2`、`maps:fold/3`、`proplists:get_all_values/2` 与 `proplists:delete/2`。新增差分 `eramo_binary_string_lists_maps_proplists_expansion5_vs_erlc`（12 例 vs `erlc`+`erl`）；`eramo_binary_string_maps_proplists_stdlib_expansion4` 回归通过；`demo_syntax_diff` 总数 191 → **192**。
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

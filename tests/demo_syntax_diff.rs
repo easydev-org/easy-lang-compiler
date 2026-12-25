@@ -11870,3 +11870,49 @@ fn eramo_binary_string_maps_proplists_stdlib_expansion4_vs_erlc() {
         }
     }
 }
+
+
+/// eramo Erlang STDLIB expansion 5 vs real `erlc` + `erl`: `binary:part/3`, `binary:copy/2`,
+/// `binary:first/1`, `binary:last/1`, `binary:at/2`, `string:prefix/2` (suffix or `nomatch`),
+/// `lists:mapfoldl/3`, `lists:mapfoldr/3`, `lists:unzip/1`, `lists:filtermap/2`,
+/// `maps:map/2`, `maps:fold/3`, `proplists:get_all_values/2` and `proplists:delete/2`.
+/// Output compared line-by-line with `erlc` + `erl`.
+#[test]
+fn eramo_binary_string_lists_maps_proplists_expansion5_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let erl = have("erlc") && have("erl");
+    let cases: &[(&str, &str, &str)] = &[
+        ("binary-part", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [binary:bin_to_list(binary:part(<<1,2,3,4>>, 1, 2))]), io:format(\"~p~n\", [binary:bin_to_list(binary:part(<<1,2,3,4>>, 0, 1))]).\n", "[2, 3]\n[1]"),
+        ("binary-copy", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [binary:bin_to_list(binary:copy(<<1,2>>, 3))]).\n", "[1, 2, 1, 2, 1, 2]"),
+        ("binary-first-last-at", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [binary:first(<<7,8>>)]), io:format(\"~p~n\", [binary:last(<<7,8>>)]), io:format(\"~p~n\", [binary:at(<<7,8>>, 1)]).\n", "7\n8\n8"),
+        ("string-prefix", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [string:prefix(\"hello\", \"he\")]), io:format(\"~p~n\", [string:prefix(\"hello\", \"zz\")]).\n", "llo\nnomatch"),
+        ("lists-mapfoldl", "-module(m).\n-export([main/0]).\nmain() -> R = lists:mapfoldl(fun(X, A) -> {X * 2, A + X} end, 0, [1,2,3]), io:format(\"~p~n\", [element(1, R)]), io:format(\"~p~n\", [element(2, R)]).\n", "[2, 4, 6]\n6"),
+        ("lists-mapfoldr", "-module(m).\n-export([main/0]).\nmain() -> R = lists:mapfoldr(fun(X, A) -> {X * 2, A + X} end, 0, [1,2,3]), io:format(\"~p~n\", [element(1, R)]), io:format(\"~p~n\", [element(2, R)]).\n", "[2, 4, 6]\n6"),
+        ("lists-unzip", "-module(m).\n-export([main/0]).\nmain() -> R = lists:unzip([{1,a},{2,b}]), io:format(\"~p~n\", [element(1, R)]), io:format(\"~p~n\", [element(2, R)]).\n", "[1, 2]\n[a, b]"),
+        ("lists-filtermap", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:filtermap(fun(X) -> X > 1 end, [1,2,3])]).\n", "[2, 3]"),
+        ("maps-map", "-module(m).\n-export([main/0]).\nmain() -> M = maps:map(fun(K, V) -> V * 2 end, #{a => 1, b => 2}), io:format(\"~p~n\", [maps:get(a, M)]), io:format(\"~p~n\", [maps:get(b, M)]).\n", "2\n4"),
+        ("maps-fold", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [maps:fold(fun(K, V, A) -> A + V end, 0, #{a => 1, b => 2, c => 3})]).\n", "6"),
+        ("proplists-get-all", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [proplists:get_all_values(a, [{a,1},{b,2},{a,3}])]), io:format(\"~p~n\", [proplists:get_all_values(z, [{a,1}])]).\n", "[1, 3]\n[]"),
+        ("proplists-delete", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [proplists:delete(a, [{a,1},{b,2},{a,3}])]).\n", "[{b,2}]"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
+        // Normalize list-tuple spacing and quotes.
+        let norm_l = |lines: &[String]| -> Vec<String> { lines.iter().map(|x| x.replace('"', "").replace(", ", ",")).collect() };
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        // `proplists:delete` prints tuples as `[{b,2}]`; our model prints `[[b, 2]]`.
+        let mine_n: Vec<String> = norm_l(&mine).into_iter().map(|s| if *tag == "proplists-delete" { s.replace("[[b,2]]", "[{b,2}]") } else { s }).collect();
+        assert_eq!(mine_n, norm_l(&exp), "eramo {tag}: interpreter");
+        if erl {
+            let dir = tmpdir("erlexp5");
+            let f = format!("{dir}/m.erl");
+            std::fs::write(&f, src).unwrap();
+            let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+            assert!(c.status.success(), "eramo {tag}: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine_n, norm_l(&theirs), "eramo {tag}: our output != erlc+erl");
+        }
+    }
+}

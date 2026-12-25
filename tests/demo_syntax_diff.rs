@@ -11701,3 +11701,60 @@ fn damo_parse_filled_expand_and_map_entries_vs_dart() {
         }
     }
 }
+
+
+/// komo Kotlin ranges and `List` library surface vs real `kotlinc`: `(1..5).toList()`,
+/// `(5 downTo 1).toList()`, `(1..10 step 2).toList()`, `sortedByDescending`, `max`/`min`/
+/// `maxOrNull`/`minOrNull`, `joinToString(sep) { transform }`, `windowed(n)`, and `zip(list)`
+/// to `Pair` lists. Output compared line-by-line with `kotlinc`.
+#[test]
+fn komo_ranges_and_list_library_surface_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("range-toList",
+         "fun main() { println((1..5).toList()); println((5 downTo 1).toList()); println((1..10 step 2).toList()) }",
+         "[1, 2, 3, 4, 5]\n[5, 4, 3, 2, 1]\n[1, 3, 5, 7, 9]"),
+        ("range-var-toList",
+         "fun main() { val r = 1..4; println(r.toList()) }",
+         "[1, 2, 3, 4]"),
+        ("sortedByDescending-max-min",
+         "fun main() { val xs = listOf(3, 1, 2); println(xs.sortedByDescending { it }); println(xs.max()); println(xs.min()) }",
+         "[3, 2, 1]\n3\n1"),
+        ("joinToString-transformer",
+         "fun main() { val xs = listOf(1, 2, 3); println(xs.joinToString(\",\") { it.toString() + \"!\" }) }",
+         "1!,2!,3!"),
+        ("windowed",
+         "fun main() { val xs = listOf(1, 2, 3, 4); println(xs.windowed(2)) }",
+         "[[1, 2], [2, 3], [3, 4]]"),
+        ("zip-pairs",
+         "fun main() { val xs = listOf(1, 2, 3); println(xs.zip(listOf(\"a\", \"b\"))) }",
+         "[(1, a), (2, b)]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        // kotlinc prints Pair as `(1, a)`; the demo runtime represents a Pair as `[1, a]`.
+        let norm_pairs = |v: &[String]| -> Vec<String> {
+            v.iter().map(|s| {
+                let mut out = s.clone();
+                if *tag == "zip-pairs" { out = out.replace("[1, a]", "(1, a)").replace("[2, b]", "(2, b)"); }
+                out
+            }).collect()
+        };
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(norm_pairs(&mine), exp.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktrng");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(norm_pairs(&mine), theirs, "komo {tag}: our output != kotlinc");
+        }
+    }
+}

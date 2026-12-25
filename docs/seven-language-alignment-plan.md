@@ -302,6 +302,8 @@
 
 - **P3 damo `int.parse`/`double.parse`/`List.filled`/`List.expand`/`Map.entries`**：`emit_dart_call` 新增 `int.parse`（`StrToInt`）、`double.parse`（`ToDouble`）、`List.filled(n, v)`；`List` 新增 `expand`（展平映射结果，`recv_kind_of` 将 `expand` 视为列表返回方法）；`Map.entries` 返回 `[key, value]` 对列表（字典方法形式与属性形式都支持），`for (final e in m.entries)` 的循环变量记录为列表类型使 `e.key`/`e.value` 生效；`brace.rs` 支持 Dart 的 `List<T>.filled(...)` 泛型静态调用。顺带修复上一轮新增的 `compareTo` 命中 `BigInt.compareTo`（加 `!dart_bigint_expr` 守卫）。新增差分 `damo_parse_filled_expand_and_map_entries_vs_dart`（6 例 vs `dart run`）；`damo_bigint_arithmetic`/`damo_compareto_and_isnotempty`/`damo_dart_libraries`/`damo_stream_constructors`/`damo_typed_data` 回归通过；`demo_syntax_diff` 总数 187 → **188**。
 
+- **P3 komo Kotlin 区间与 List 库表面**：`recv_kind_of` 识别 `__range`/`__range_step`/`__down_to`/`__until` 为列表，使 `(1..5).toList()`/`(5 downTo 1).toList()`/`(1..10 step 2).toList()` 可用；`List` 新增 `sortedByDescending`、`max`/`min`/`maxOrNull`/`minOrNull`（`MaxList`/`MinList`，空列表为 0）、`joinToString(sep) { transform }`（逐元素映射后拼接）、`windowed(n[, step])`（滑窗嵌套列表）、`zip(list)` 无 transform 形式返回 `Pair` 列表（`[first, second]`）。新增差分 `komo_ranges_and_list_library_surface_vs_kotlinc`（6 例 vs `kotlinc`）；`komo_collections_flow_and_stateflow`/`komo_damo_list_and_string_library` 回归通过；`demo_syntax_diff` 总数 188 → **189**。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

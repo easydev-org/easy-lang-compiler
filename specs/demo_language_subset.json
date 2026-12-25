@@ -314,7 +314,8 @@
         "LINQ `Aggregate(seed, (acc, x) => ...)` (array/list fold over a 2-argument lambda), `OrderBy(lambda)` ordering with integer and string keys, `string.Join(sep, list)` (C# lowercase `string` spelling as well as `String.Join`) for arrays and LINQ results, `Where(...).Count()` / `Sum()`, dictionary `foreach` with `kv.Key`/`kv.Value`, and interpolated strings (`$\"x={expr}\"`) — verified against interpreter and `mcs`+`mono` where supported",
         "C# exception handling: `try { throw new Exception(\"msg\") } catch (Exception e) { e.Message }`, qualified `catch (System.Exception e)`, `finally` ordering, `switch`/ternary — verified against `mcs` + `mono`",
         "C# collection initializers (`new List<int> {1,2,3}` / `new HashSet<int> {...}` / `new Dictionary<string,int> { {\"a\",1}, ... }`), generic type arguments in declarations (`List<int>`, `Dictionary<string,int>`), generic class instantiation `G<T>`, and dictionary-literal indexing — verified against `mcs` + `mono`",
-        "C# switch expressions (`x switch { 1 => \"one\", _ => \"other\" }`), lowered to `__switchv` value dispatch; captured exception message string coercion on the JVM target (`e.getMessage()` stringifies the `__msg` field)"
+        "C# switch expressions (`x switch { 1 => \"one\", _ => \"other\" }`), lowered to `__switchv` value dispatch; captured exception message string coercion on the JVM target (`e.getMessage()` stringifies the `__msg` field)",
+        "C# pattern matching: `o is int n` / `o is string s` / `o is double d` type patterns with variable binding (`__is_pattern`), `x is T` type tests on primitives/objects, unbraced single-statement `if` bodies — verified against `mcs` + `mono`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -330,7 +331,8 @@
         "tests/demo_syntax_diff.rs::chamo_linq_aggregate_orderby_and_string_join_vs_mcs",
         "tests/demo_syntax_diff.rs::chamo_exception_message_and_finally_vs_mcs",
         "tests/demo_syntax_diff.rs::chamo_collection_initializers_and_generics_vs_mcs",
-        "tests/demo_syntax_diff.rs::chamo_switch_expression_interpreter"
+        "tests/demo_syntax_diff.rs::chamo_switch_expression_interpreter",
+        "tests/demo_syntax_diff.rs::chamo_pattern_matching_is_vs_mcs"
       ],
       "out_of_scope": []
     },
@@ -441,7 +443,8 @@
         "JavaScript stdlib expansion: array `.concat(ys)` / `.slice(start[, end])` (negative indices from the end), `Math.floor/ceil/round/trunc` (Node `NumFloor`/`NumCeil`/`NumRound`/`ToDouble` runtime ops), `Object.keys`/`Object.values`/`Object.entries` on object literals and dictionaries, `JSON.stringify` of object literals, `Array.from({length:n}, (element, index) => ...)`, `Array.isArray`/`Array.of`, `Number(x)`; JS backend `KeyCmp` compares string handles by content so `.sort()` orders strings correctly under node — verified line-by-line against `node` (interpreter and JS backend)",
         "JS `Error`/`message`, `try/catch/finally`, variadic `Math.max`/`Math.min`, `Math.trunc`, `Math.sqrt`, `Array.isArray` (lists only), `Array.from`/`Array.of`, `JSON.stringify`/`JSON.parse`, `String`/`Number` coercion — verified against `node`",
         "nested `JSON.parse` objects/arrays (`JSON.parse('{\"a\":{\"b\":2},\"xs\":[1,2,3]}')`), `Object.keys/values` on object-literal variable aliases — verified against `node`",
-        "JS `Map` iteration: `new Map(iterable [[k,v],...])`, `map.keys()/values()/entries()` (arrays), `map.forEach((v,k) => ...)`, `map.size`, `map.has/delete/clear` — verified against `node` (via `Array.from(m.keys())` etc.)"
+        "JS `Map` iteration: `new Map(iterable [[k,v],...])`, `map.keys()/values()/entries()` (arrays), `map.forEach((v,k) => ...)`, `map.size`, `map.has/delete/clear` — verified against `node` (via `Array.from(m.keys())` etc.)",
+        "JS `Set` iteration: `set.values()/keys()/entries()` (list), `set.forEach((v) => ...)`, template-string interpolation `${expr}` in expressions"
       ],
       "unsupported": [],
       "differential_tests": [

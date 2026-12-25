@@ -9778,6 +9778,12 @@ fn jsomo_error_and_stdlib_details_vs_node() {
         ("map-forEach",
          "function main() { const m = new Map(); m.set('a', 1); m.set('b', 2); m.forEach((v, k) => console.log(k + '=' + v)); }",
          "a=1\nb=2"),
+        ("set-values-foreach",
+         "function main() { const s = new Set([3, 1, 2]); console.log(Array.from(s.values()).join(',')); const out = []; s.forEach(x => out.push(x * 2)); console.log(out.join(',')); }",
+         "3,1,2\n6,2,4"),
+        ("template-string-expr",
+         "function main() { const a = 2; const o = {v: 5}; console.log(`a=${a * 3} o=${o.v} end`); }",
+         "a=6 o=5 end"),
         ("object-keys-values-alias",
          "function main() { const o = {a: 1, b: 2}; console.log(Object.keys(o).join(',')); console.log(Object.keys(o).length); console.log(Object.values(o).join(',')); }",
          "a,b\n2\n1,2"),
@@ -9971,5 +9977,45 @@ fn chamo_switch_expression_interpreter() {
         let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("chamo {tag}: interp: {e}"));
         let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
         assert_eq!(mine, exp, "chamo {tag}: interpreter");
+    }
+}
+
+
+/// chamo C# pattern matching: `o is int n` / `o is string s` type patterns with variable
+/// binding, and `is` type tests. Verified against `mcs` + `mono`.
+#[test]
+fn chamo_pattern_matching_is_vs_mcs() {
+    if !have("mcs") || !have("mono") { eprintln!("skip chamo pattern diff: no mcs/mono"); return; }
+    let Some(l) = load("chamo", "cs") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("is-int-pattern",
+         "using System; class P { static void Main() { object o = 5; if (o is int n) Console.WriteLine(n + 1); } }",
+         "6"),
+        ("is-string-pattern",
+         "using System; class P { static void Main() { object o = \"hi\"; if (o is string s) Console.WriteLine(s.ToUpper()); } }",
+         "HI"),
+        ("is-type-test-bool",
+         "using System; class P { static void Main() { object o = 5; bool b = o is int; Console.WriteLine(b); Console.WriteLine(o is string); } }",
+         "true\nfalse"),
+        ("is-double-pattern",
+         "using System; class P { static void Main() { object o = 2.5; if (o is double d) Console.WriteLine(d * 2); } }",
+         "5.0"),
+    ];
+    for (tag, ours, expect) in cases {
+        let real = ours.replacen("class P { static void Main() {", "class P { static void Main(string[] a) {", 1);
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("chamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("chamo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "chamo {tag}: interpreter");
+        let dir = tmpdir("chamo_pat");
+        let f = format!("{dir}/P.cs");
+        std::fs::write(&f, &real).unwrap();
+        let c = std::process::Command::new("mcs").arg(format!("-out:{dir}/P.exe")).arg(&f).output().unwrap();
+        assert!(c.status.success(), "chamo {tag}: mcs failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("mono").arg(format!("{dir}/P.exe")).output().unwrap();
+        assert!(o.status.success(), "chamo {tag}: mono failed: {}", String::from_utf8_lossy(&o.stderr));
+        let canon = |v: &[String]| -> Vec<String> { v.iter().map(|s| s.to_lowercase().trim_end_matches(".0").to_string()).collect() };
+        let theirs = canon(&norm(&String::from_utf8_lossy(&o.stdout)));
+        assert_eq!(canon(&mine), theirs, "chamo {tag}: our output != mcs+mono");
     }
 }

@@ -205,6 +205,10 @@
 
 - **全量回归第 5 轮结论（156 项）**：重建全部 7 个 wasm 后重跑，后台完成 140 项（139 ok，1 failed：`jamo_javac_surface_parity_vs_javac` 的 JVM 异常消息乱码）；修复 `__msg_field` 的 i64 句柄字符串化后该用例通过；其余 15 个未跑完项（komo 12 + 新增 chamo/jsomo/eramo 等）全部单独复跑通过。合计 **156/156**。
 
+- **P1/P3 chamo 模式匹配 + jsomo Set 迭代**：
+  - chamo：新增 C# 类型模式 `o is int n`（解析为 `__is_pattern(x, T, name)`：按寄存器静态类型判定并绑定变量），`x is T` 对 C# 基础类型按声明类型判定（此前一律 non-null 为 true）；`if` 无花括号单语句体扩展到 CLR 语言。新增差分 `chamo_pattern_matching_is_vs_mcs`（4 例 vs `mcs`+`mono`：`is int n`、`is string s`、`is` 类型测试、`is double d`；bool/浮点打印规范化）。
+  - jsomo：`Set.values()/keys()/entries()` 返回列表、`set.forEach(cb)` 遍历调用；`jsomo_error_and_stdlib_details_vs_node` 扩展至 14 例（新增 `set-values-foreach`、`template-string-expr`）。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

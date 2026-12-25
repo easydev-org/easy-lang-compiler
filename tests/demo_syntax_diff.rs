@@ -11458,3 +11458,42 @@ fn komo_produce_consume_launchin_vs_kotlinx() {
         }
     }
 }
+
+
+/// damo Dart `compareTo` and `isNotEmpty` vs real `dart run`: numeric and string `compareTo`
+/// (`-1`/`0`/`1`), `List`/`Map`/`String` `isNotEmpty` property, and
+/// `xs.sort((a, b) => a.compareTo(b))` comparator sorting. Verified line-by-line with `dart run`.
+#[test]
+fn damo_compareto_and_isnotempty_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let dart = have("dart");
+    let cases: &[(&str, &str, &str)] = &[
+        ("int-compareTo",
+         "void main() { print(1.compareTo(2)); print(3.compareTo(1)); print(2.compareTo(2)); }",
+         "-1\n1\n0"),
+        ("string-compareTo",
+         "void main() { print('a'.compareTo('b')); print('b'.compareTo('a')); print('x'.compareTo('x')); }",
+         "-1\n1\n0"),
+        ("isNotEmpty-properties",
+         "void main() { final xs = [1]; print(xs.isNotEmpty); final m = <String, int>{'a': 1}; print(m.isNotEmpty); print(''.isNotEmpty); print('x'.isNotEmpty); }",
+         "true\ntrue\nfalse\ntrue"),
+        ("sort-with-compareTo",
+         "void main() { final xs = [3, 1, 2]; xs.sort((a, b) => a.compareTo(b)); print(xs); }",
+         "[1, 2, 3]"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "damo {tag}: interpreter");
+        if dart {
+            let dir = tmpdir("damocmp");
+            let f = format!("{dir}/main.dart");
+            std::fs::write(&f, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&f).output().unwrap();
+            assert!(o.status.success(), "dart run failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "damo {tag}: our output != dart run");
+        }
+    }
+}

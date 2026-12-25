@@ -10298,3 +10298,35 @@ fn chamo_using_object_initializer_tuples_vs_mcs() {
         assert_eq!(mine, theirs, "chamo {tag}: our output != mcs+mono");
     }
 }
+
+
+/// damo `dart:typed_data` fixed-width list indexing (`Int32List`, `Uint16List`, `Int16List`,
+/// `Uint32List`, `Float64List`) vs real `dart`: trimming/masking on store and sign-extension on
+/// read (`Int32List` -1, `Uint16List` 70000 -> 4464, `Int16List` 70000 -> 4464, `Uint32List` -1
+/// -> 4294967295), plus `fromList` and float lists.
+#[test]
+fn damo_typed_list_width_indexing_vs_dart() {
+    if !have("dart") { eprintln!("skip damo typed list diff: no dart"); return; }
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("int32-wrap", "import 'dart:typed_data';\nvoid main() { var b = Int32List(3); b[0] = 5; b[1] = -1; b[2] = 0xFFFFFFFF; print(b.length); print(b[0]); print(b[1]); print(b[2]); }", "3\n5\n-1\n-1"),
+        ("uint16-mask", "import 'dart:typed_data';\nvoid main() { var u = Uint16List(2); u[0] = 70000; print(u[0]); }", "4464"),
+        ("int16-sign", "import 'dart:typed_data';\nvoid main() { var i = Int16List(2); i[0] = 70000; print(i[0]); }", "4464"),
+        ("uint32-mask", "import 'dart:typed_data';\nvoid main() { var u = Uint32List(1); u[0] = -1; print(u[0]); }", "4294967295"),
+        ("int32-from-list", "import 'dart:typed_data';\nvoid main() { var b = Int32List.fromList([1, -2, 4096]); print(b[0]); print(b[1]); print(b[2]); }", "1\n-2\n4096"),
+        ("float64-list", "import 'dart:typed_data';\nvoid main() { var b = Float64List(2); b[0] = 1.5; b[1] = 2; print(b[0]); print(b[1]); }", "1.5\n2.0"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "damo {tag}: interpreter");
+        let dir = tmpdir("damo_tl");
+        let f = format!("{dir}/p.dart");
+        std::fs::write(&f, ours).unwrap();
+        let o = std::process::Command::new("dart").arg("run").arg(&f).output().unwrap();
+        assert!(o.status.success(), "damo {tag}: dart failed: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "damo {tag}: our output != dart");
+    }
+}

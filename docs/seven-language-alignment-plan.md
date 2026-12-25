@@ -286,6 +286,8 @@
 
 - **P3 komo `Mutex.isLocked`/`lock`/`unlock`/`withLock`**：`Mutex()` 改为 identity 对象 `{locked}`（此前为整数 0），`lock`/`unlock` 设置/清除 `locked`，`withLock { }` 在块执行期间置锁、结束后解锁并返回块值；`isLocked` 属性在协程改写中降为 `__kt_mutex_is_locked(m)` helper（`__obj_get(m, "locked") != 0`），新增 `__obj_get` 表达式降级。新增差分 `komo_mutex_is_locked_vs_kotlinx`（3 例 vs `kotlinc`+`kotlinx.coroutines.sync.Mutex`）；`komo_coroutine_suspension`/`komo_coroutine_structured_concurrency` 回归通过；`demo_syntax_diff` 总数 181 → **182**。
 
+- **P3 komo `produce` / `consumeEach` / `launchIn`（含任意 callee trailing-lambda 解析）**：`brace.rs` 新增 Kotlin 任意 callee 后接 `{` 的 trailing-lambda 解析分支（此前 `produce<Int> { ... }` 被解析成 `Call("produce",[Call("send",...)])`）；`produce` 在协程预改写中收集 lambda 内顶层 `send(v)` 列表并降为 `__kt_produce([v...])`，发射器构建已填充并关闭的 Channel wrapper；`Channel.consumeEach { body }` 对缓冲项逐个调用 lambda 后关闭通道；`flow.launchIn(scope)` 在当前 eager flow 模型上执行 `onStart`/`onEach`/`onCompletion` 副作用并返回已完成的 job box；协程 builder lambda 内的 `this` 改写为 `__scope`（`kotlin_coro_lambda`）。新增差分 `komo_produce_consume_launchin_vs_kotlinx`（7 例 vs `kotlinc`+`kotlinx.coroutines`）；`komo_mutex_is_locked`/`komo_channel_for_iteration`/`komo_channel_backpressure` 回归通过；`demo_syntax_diff` 总数 182 → **183**。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

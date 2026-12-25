@@ -11399,3 +11399,62 @@ fn komo_mutex_is_locked_vs_kotlinx() {
         }
     }
 }
+
+
+/// komo `produce` / `consumeEach` / `launchIn` vs real `kotlinc` + `kotlinx.coroutines`:
+/// `produce<Int> { send(...) }` builds a channel carrying the sent values (receive / `for (x in ch)`
+/// see them in order); `channel.consumeEach { }` iterates buffered items and closes the channel;
+/// `flow.launchIn(scope)` starts a collector in the scope so `onStart`/`onEach`/`onCompletion`
+/// effects run. Output compared line-by-line with `kotlinc` + `kotlinx.coroutines`.
+#[test]
+fn komo_produce_consume_launchin_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("produce-receive",
+         "fun main() { runBlocking { val ch = produce<Int> { send(1); send(2); send(3) }; println(ch.receive()); println(ch.receive()); println(ch.receive()) } }",
+         "1\n2\n3"),
+        ("produce-for-iteration",
+         "fun main() { runBlocking { val ch = produce<Int> { send(10); send(20) }; for (x in ch) println(x) } }",
+         "10\n20"),
+        ("produce-strings",
+         "fun main() { runBlocking { val ch = produce<String> { send(\"a\"); send(\"b\") }; for (x in ch) println(\"item=\" + x) } }",
+         "item=a\nitem=b"),
+        ("consumeEach-items",
+         "fun main() { runBlocking { val ch = Channel<Int>(3); ch.send(1); ch.send(2); ch.send(3); ch.close(); ch.consumeEach { println(\"v=\" + it) } } }",
+         "v=1\nv=2\nv=3"),
+        ("consumeEach-produce",
+         "fun main() { runBlocking { val ch = produce<Int> { send(4); send(5) }; ch.consumeEach { println(it * 2) } } }",
+         "8\n10"),
+        ("launchIn-onEach",
+         "fun main() { runBlocking { flowOf(1, 2, 3).onEach { println(it) }.launchIn(this); delay(10); println(\"done\") } }",
+         "1\n2\n3\ndone"),
+        ("launchIn-onStart-onCompletion",
+         "fun main() { runBlocking { flowOf(7, 8).onStart { println(\"start\") }.onEach { println(\"e\" + it) }.onCompletion { println(\"done\") }.launchIn(this); delay(10) } }",
+         "start\ne7\ne8\ndone"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktprod");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\nimport kotlinx.coroutines.channels.*\nimport kotlinx.coroutines.flow.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java")
+                .args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"])
+                .output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinx.coroutines");
+        }
+    }
+}

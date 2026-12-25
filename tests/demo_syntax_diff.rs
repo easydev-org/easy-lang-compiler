@@ -12063,3 +12063,42 @@ fn damo_string_list_map_surface_expansion_vs_dart() {
         }
     }
 }
+
+
+/// eramo Erlang STDLIB expansion 6 vs real `erlc` + `erl`: `lists:reverse/2`, `lists:append/1`,
+/// `lists:delete/2`, `lists:split/2`, `lists:takewhile/2`, `lists:dropwhile/2`,
+/// `lists:prefix/2`, `lists:suffix/2`, `lists:merge/2` and `lists:zipwith3/4`. Output compared
+/// line-by-line with `erlc` + `erl`.
+#[test]
+fn eramo_lists_stdlib_expansion6_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let erl = have("erlc") && have("erl");
+    let cases: &[(&str, &str, &str)] = &[
+        ("reverse-tail", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:reverse([1,2,3], [4,5])]).\n", "[3, 2, 1, 4, 5]"),
+        ("append-lists", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:append([[1],[2,3]])]).\n", "[1, 2, 3]"),
+        ("delete-first", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:delete(2, [1,2,3,2])]).\n", "[1, 3, 2]"),
+        ("split", "-module(m).\n-export([main/0]).\nmain() -> R = lists:split(2, [1,2,3,4]), io:format(\"~p~n\", [element(1, R)]), io:format(\"~p~n\", [element(2, R)]).\n", "[1, 2]\n[3, 4]"),
+        ("takewhile", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:takewhile(fun(X) -> X < 3 end, [1,2,3,4])]).\n", "[1, 2]"),
+        ("dropwhile", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:dropwhile(fun(X) -> X < 3 end, [1,2,3,4])]).\n", "[3, 4]"),
+        ("prefix-suffix", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:prefix([1,2], [1,2,3])]), io:format(\"~p~n\", [lists:prefix([1,3], [1,2,3])]), io:format(\"~p~n\", [lists:suffix([2,3], [1,2,3])]), io:format(\"~p~n\", [lists:suffix([1,2], [1,2,3])]).\n", "true\nfalse\ntrue\nfalse"),
+        ("merge", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:merge([1,3], [2,4])]).\n", "[1, 2, 3, 4]"),
+        ("zipwith3", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:zipwith3(fun(A, B, C) -> A + B + C end, [1], [2], [3])]).\n", "[6]"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
+        let norm_l = |lines: &[String]| -> Vec<String> { lines.iter().map(|x| x.replace('"', "").replace(", ", ",")).collect() };
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(norm_l(&mine), norm_l(&exp), "eramo {tag}: interpreter");
+        if erl {
+            let dir = tmpdir("erlexp6");
+            let f = format!("{dir}/m.erl");
+            std::fs::write(&f, src).unwrap();
+            let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+            assert!(c.status.success(), "eramo {tag}: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(norm_l(&mine), norm_l(&theirs), "eramo {tag}: our output != erlc+erl");
+        }
+    }
+}

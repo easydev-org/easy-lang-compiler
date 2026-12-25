@@ -182,6 +182,8 @@
   - eramo：新增差分 `eramo_lists_fun_case_expansion_vs_erlc`（`lists:map`/`foldl`/`sort`/`reverse`、`case` 字面量模式、匿名 `fun` 应用、`string:uppercase`、`maps:get`，6 例 vs `erlc`+`erl`）。
   - 三门语言自有差分从 10/8/6 增至 11/9/7；全量差分总数 150 → 153。
 
+- **wasm 插件编码一致性校验（P0 工程化）**：全量回归曾因陈旧 `.wasm` 造成批量假失败。新增 helper `wasm_is_fresh(name)`（比较 `.wasm` mtime 与共享前端 `frontend-core` / 对应语言前端源码的最新 mtime），`load()` 在过期时给出明确的 `eprintln!` 警告并提示重建命令，便于定位（不影响测试逻辑）。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

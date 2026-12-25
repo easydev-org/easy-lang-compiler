@@ -11,7 +11,30 @@ fn wasm_file(name: &str) -> String {
 }
 
 
+/// Warn when the plugin `.wasm` is older than the shared frontend source: a stale wasm decodes
+/// the current IR payload incorrectly and produces confusing failures (`Option discriminant`).
+fn wasm_stale_warn(name: &str) {
+    let wasm = wasm_file(name);
+    let Ok(wm) = std::fs::metadata(&wasm).and_then(|m| m.modified()) else { return; };
+    let mut newest: Option<std::time::SystemTime> = None;
+    for p in [
+        "/root/easy-lang-frontend-core/frontend-core/src/lib.rs".to_string(),
+        format!("/root/easy-lang-frontend-core/frontend-core/src/brace.rs"),
+        format!("/root/easy-lang-frontend-{name}/src/lib.rs"),
+    ] {
+        if let Ok(m) = std::fs::metadata(&p).and_then(|x| x.modified()) {
+            if newest.map(|n| m > n).unwrap_or(true) { newest = Some(m); }
+        }
+    }
+    if let Some(n) = newest {
+        if n > wm {
+            eprintln!("WARNING: {wasm} is older than the frontend source; rebuild it (cd /root/easy-lang-frontend-{name} && cargo build --offline --release --target wasm32-unknown-unknown)");
+        }
+    }
+}
+
 fn load(name: &str, ext: &str) -> Option<easy_lang_frontends::wasm::WasmLangPlugin> {
+    wasm_stale_warn(name);
     let bytes = std::fs::read(wasm_file(name)).ok()?;
     easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, name, ext, easy_lang_frontends::managed::GcPolicy::MarkSweep).ok()
 }

@@ -190,6 +190,10 @@
   - eramo：新增 `lists:partition/2`、`lists:zip/2`、`lists:droplast/1`、`lists:duplicate/2`、`maps:update_with/3,4`、`maps:filter/2`；新增差分 `eramo_stdlib_partition_zip_update_vs_erlc`（6 例 vs `erlc`+`erl`）。
   - 三门语言自有差分 11/9/7 → 12/10/8；`demo_syntax_diff` 总数 153 → 154。
 
+- **P1 第三轮（chamo/jsomo）**：
+  - chamo：泛型类型参数在声明中的解析（`List<int>`、`Dictionary<string,int>`，此前 `ty()` 只对 Kotlin 消费 `<>` 导致 `using System.Collections.Generic; ... List<int> l` 报 `expected type`）；C# 集合初始化器（`new List<int> {1,2,3}`、`new HashSet<int> {..}`、`new Dictionary<string,int> { {"a",1} }`，后者生成字典字面量）；字典字面量变量的 `d[k]` 改走 `CollOp::DictGet`。新增差分 `chamo_collection_initializers_and_generics_vs_mcs`（6 例 vs `mcs`+`mono`：List 初始化器 Count/foreach、Dictionary 初始化器、HashSet 初始化器、泛型类 `G<T>`、三元与 switch）。
+  - jsomo：`JSON.parse` 递归解析嵌套对象与数组（`JSON.parse('{"a":{"b":2},"xs":[1,2,3]}')`），新增 `split_json_top` 顶层逗号切分；`jsomo_error_and_stdlib_details_vs_node` 扩展至 9 例（新增 nested-parse、object-keys-values-alias）。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

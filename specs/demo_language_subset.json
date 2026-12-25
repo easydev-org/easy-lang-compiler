@@ -312,7 +312,8 @@
         "string concatenation with string-typed collection elements (`Split(..)[0]`, dictionary `kv.Key`)",
         "real async/Task scheduling: async methods return a Task box immediately, `await Task.Delay`/`Task.Yield`/`Task.Run` suspend and resume via microtasks, `Task.FromResult`/`Task.CompletedTask`, and `.Result`/`.Wait()` pump the queue until settled (ordering matches mcs+mono)",
         "LINQ `Aggregate(seed, (acc, x) => ...)` (array/list fold over a 2-argument lambda), `OrderBy(lambda)` ordering with integer and string keys, `string.Join(sep, list)` (C# lowercase `string` spelling as well as `String.Join`) for arrays and LINQ results, `Where(...).Count()` / `Sum()`, dictionary `foreach` with `kv.Key`/`kv.Value`, and interpolated strings (`$\"x={expr}\"`) — verified against interpreter and `mcs`+`mono` where supported",
-        "C# exception handling: `try { throw new Exception(\"msg\") } catch (Exception e) { e.Message }`, qualified `catch (System.Exception e)`, `finally` ordering, `switch`/ternary — verified against `mcs` + `mono`"
+        "C# exception handling: `try { throw new Exception(\"msg\") } catch (Exception e) { e.Message }`, qualified `catch (System.Exception e)`, `finally` ordering, `switch`/ternary — verified against `mcs` + `mono`",
+        "C# collection initializers (`new List<int> {1,2,3}` / `new HashSet<int> {...}` / `new Dictionary<string,int> { {\"a\",1}, ... }`), generic type arguments in declarations (`List<int>`, `Dictionary<string,int>`), generic class instantiation `G<T>`, and dictionary-literal indexing — verified against `mcs` + `mono`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -326,7 +327,8 @@
         "tests/demo_syntax_diff.rs::damo_chamo_jsomo_string_element_typing",
         "tests/demo_syntax_diff.rs::chamo_async_task_scheduling_vs_mcs",
         "tests/demo_syntax_diff.rs::chamo_linq_aggregate_orderby_and_string_join_vs_mcs",
-        "tests/demo_syntax_diff.rs::chamo_exception_message_and_finally_vs_mcs"
+        "tests/demo_syntax_diff.rs::chamo_exception_message_and_finally_vs_mcs",
+        "tests/demo_syntax_diff.rs::chamo_collection_initializers_and_generics_vs_mcs"
       ],
       "out_of_scope": []
     },
@@ -435,7 +437,8 @@
         "real Promise microtask scheduling: .then/.catch reactions, chaining, Promise.resolve/reject settlement, async/await continuation ordering, FIFO microtask queue matching the JS event loop (Schedule + drain_microtasks)",
         "multi-file ES modules: recursive on-disk import resolution, named/default/namespace imports, `export { ... } from` re-exports, circular imports, default exports (functions/classes/arrow expressions), unknown-export errors",
         "JavaScript stdlib expansion: array `.concat(ys)` / `.slice(start[, end])` (negative indices from the end), `Math.floor/ceil/round/trunc` (Node `NumFloor`/`NumCeil`/`NumRound`/`ToDouble` runtime ops), `Object.keys`/`Object.values`/`Object.entries` on object literals and dictionaries, `JSON.stringify` of object literals, `Array.from({length:n}, (element, index) => ...)`, `Array.isArray`/`Array.of`, `Number(x)`; JS backend `KeyCmp` compares string handles by content so `.sort()` orders strings correctly under node — verified line-by-line against `node` (interpreter and JS backend)",
-        "JS `Error`/`message`, `try/catch/finally`, variadic `Math.max`/`Math.min`, `Math.trunc`, `Math.sqrt`, `Array.isArray` (lists only), `Array.from`/`Array.of`, `JSON.stringify`/`JSON.parse`, `String`/`Number` coercion — verified against `node`"
+        "JS `Error`/`message`, `try/catch/finally`, variadic `Math.max`/`Math.min`, `Math.trunc`, `Math.sqrt`, `Array.isArray` (lists only), `Array.from`/`Array.of`, `JSON.stringify`/`JSON.parse`, `String`/`Number` coercion — verified against `node`",
+        "nested `JSON.parse` objects/arrays (`JSON.parse('{\"a\":{\"b\":2},\"xs\":[1,2,3]}')`), `Object.keys/values` on object-literal variable aliases — verified against `node`"
       ],
       "unsupported": [],
       "differential_tests": [

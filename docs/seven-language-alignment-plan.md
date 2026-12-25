@@ -253,6 +253,8 @@
 
 - **P3 eramo OTP `gen_statem`**：`gen_statem:start_link/call/cast/stop` 降为 `__statem_*`，内嵌 `STATEM_RUNTIME`（用同一 Erlang 子集编写并在前端解析注入）：`start_link(Mod, Args, Opts)` 调 `init(Args)` 得 `{ok, StateName, Data}`，`callback_mode/0` 选 `state_functions` 或 `handle_event_function`，在真实轻量进程中循环维护状态名与数据；回调结果 `{next_state, S, Data[, Actions]}`、`{keep_state, Data[, Actions]}`、`{keep_state_and_data[, Actions]}`、`{repeat_state...}`、`{stop, Reason[, Data]}` / `{stop_and_reply, ...}` 与 `{reply, From, Reply}` action 由 `__statem_update`/`__statem_reply` 处理；`cast` 不等待回执（`Op == cast` 跳过 `From ! ...`），`stop` 调 `terminate/3`。解析器补充 `M#{K => V}` map update 语法（降为链式 `maps:put`）；`__erl_apply` 合成器支持 4 元函数；修复 `__binp#` 位串参数绑定误匹配普通参数名导致普通子句头变量丢失的 bug。新增差分 `eramo_gen_statem_behaviour_vs_erlc`（2 例：`state_functions` 与 `handle_event_function`，解释器与 `erlc`+`erl` 逐行一致）；`eramo_otp_supervisor` 三项、`erlang_gen_server`、`eramo_lists_maps_stdlib`、`eramo_try_catch` 回归通过；`demo_syntax_diff` 总数 172 → **173**。
 
+- **P3 komo 嵌套 `withContext(Dispatchers.Default)` 栈溢出与工作线程栈修复**：`__coro_suspend` 对已 settle 的 awaitable 改为内联恢复时，5 槽 scope box（`withContext`/`coroutineScope` 作用域）在循环内反复嵌套恢复会形成深递归导致 `komo_bounded_dispatcher_worker_pool` 栈溢出；改为仅普通 promise box 走内联快速路径、scope box 保持调度器入队恢复（`__sched_push`），同时为 `KtDispatch` 工作池与溢出线程设置 32MiB 栈。`komo_bounded_dispatcher_worker_pool`/`komo_channel_backpressure`/`komo_coroutine_exception_handler`/`komo_coroutine_suspension` 回归通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

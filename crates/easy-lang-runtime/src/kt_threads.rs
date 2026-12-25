@@ -315,7 +315,9 @@ mod pool {
         let cv = Arc::new(Condvar::new());
         let busy = Arc::new(AtomicUsize::new(0));
         let (q2, cv2, busy2) = (queue.clone(), cv.clone(), busy.clone());
-        let _ = std::thread::Builder::new().name(String::from("easy-dispatch-pool")).spawn(move || {
+        // Deeply nested coroutine chains (e.g. 64 chained suspensions in a pool job) recurse
+        // through the interpreter; give pool workers a generous stack so they cannot overflow.
+        let _ = std::thread::Builder::new().name(String::from("easy-dispatch-pool")).stack_size(32 * 1024 * 1024).spawn(move || {
             worker_loop(q2, cv2, busy2, me);
         });
         Worker { queue, cv, busy }
@@ -360,7 +362,7 @@ mod pool {
         let all_busy = workers.iter().all(|w| w.busy.load(Ordering::SeqCst) > 0);
         if all_busy && best_len == 0 {
             // Saturated: spill to a temporary OS thread so nested dispatchers cannot deadlock.
-            let _ = std::thread::Builder::new().name(String::from("easy-dispatch-overflow")).spawn(move || job());
+            let _ = std::thread::Builder::new().name(String::from("easy-dispatch-overflow")).stack_size(32 * 1024 * 1024).spawn(move || job());
             return;
         }
         workers[best].queue.lock().unwrap().push_back(job);

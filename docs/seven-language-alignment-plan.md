@@ -261,6 +261,8 @@
 
 - **P3 jamo `AsynchronousServerSocketChannel`/`AsynchronousSocketChannel`**：前端新增两个异步通道类型跟踪（`jamo_time_simple`/`jamo_time_factory_class`/`jamo_time_method_result`/`jamo_conc_class_of` 的 `accept`/`connect`/`read`/`write` → `Future`），静态 `open()` 与实例 `bind`/`getLocalAddress`/`accept`/`connect`/`read`/`write`/`isOpen`/`close` 发射真实 `java/nio/channels/Asynchronous*Channel` 调用；解释器新增 `HostObj::JdkAsyncServerSocketChannel`/`JdkAsyncSocketChannel`/`JdkAsyncFuture`（懒执行 `Future.get()`：accept 阻塞接受连接、read/write 通过真实 loopback TCP 流收发、connect 建立连接），并用 `async_sock_open` 跟踪通道打开状态。新增差分 `jamo_async_socket_channel_vs_javac`（2 例：异步 loopback 双向回显、open/close 状态；解释器 + javac+java + JVM 目标字节码引用断言逐行一致）；`jamo_nio_channels_file_socket_selector`/`jamo_async_file_channel` 回归通过；`demo_syntax_diff` 总数 174 → **175**。
 
+- **P3 cimo 折叠约束（fold constraints）**：`constraint_eval` 的 concept-pack 折叠扩展为四种形式：一元右折 `(P && ...)`/`(P || ...)`、一元左折 `(... && P)`/`(... || P)`、二元折 `(P && ... && init)`/`(init && ... && P)`/`(P || ... || init)`；空包按 C++ 规则（一元 `&&` 为 true、`||` 为 false，二元由 init 决定），且受约束包 `template<C... Ts>` 在空包时视为满足（`concept_atoms_pack` 空包短路），元素违反约束时 SFINAE 拒绝。新增差分 `cimo_fold_concept_constraints_vs_gpp`（10 个接受用例 + 4 个拒绝用例，逐行对照 `g++ -std=c++20`）；`cimo_variadic_templates_and_concepts`/`cimo_concepts_subsumption_and_requires`/`cimo_type_level_metaprogramming`/`cimo_template_metaprogramming_sfinae` 回归通过；`demo_syntax_diff` 总数 175 → **176**。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

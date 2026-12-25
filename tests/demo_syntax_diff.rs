@@ -11004,3 +11004,77 @@ class P { static void main() throws Exception {
         }
     }
 }
+
+
+/// cimo C++20 fold constraints over parameter packs vs real `g++ -std=c++20`: all four fold
+/// forms in concept bodies — unary right `(P && ...)` / `(P || ...)`, unary left `(... && P)` /
+/// `(... || P)`, binary right `(P && ... && init)` / `(P || ... || init)` and binary left
+/// `(init && ... && P)` — applied to constrained template parameter packs `template<C... Ts>`,
+/// including the empty-pack cases (unary `&&` true, unary `||` false, binary decided by the
+/// init) and rejection (SFINAE) when a pack element violates the constraint. Every accepted case
+/// is interpreted and compared line-by-line with `g++`; rejected cases must be compile errors.
+#[test]
+fn cimo_fold_concept_constraints_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let pre = "template<typename T> concept Integral = sizeof(T) == 4;\ntemplate<typename T> concept Floating = sizeof(T) == 8;\ntemplate<typename T> concept Num = Integral<T> || Floating<T>;\n";
+    let cases: &[(&str, &str, &str)] = &[
+        ("fold-unary-right-and",
+         &format!("{pre}template<typename... Ts> concept AllInt = (Integral<Ts> && ...);\ntemplate<AllInt... Ts> int f(Ts... xs) {{ return sizeof...(xs); }}\nint main() {{ print(f(1, 2, 3)); return 0; }}"),
+         "3"),
+        ("fold-unary-left-and",
+         &format!("{pre}template<typename... Ts> concept AllInt = (... && Integral<Ts>);\ntemplate<AllInt... Ts> int f(Ts... xs) {{ return sizeof...(xs); }}\nint main() {{ print(f(1, 2)); return 0; }}"),
+         "2"),
+        ("fold-unary-right-or",
+         &format!("{pre}template<typename... Ts> concept AnyNum = (Num<Ts> || ...);\ntemplate<AnyNum... Ts> int f(Ts... xs) {{ return sizeof...(xs); }}\nint main() {{ print(f(1.5, 2)); return 0; }}"),
+         "2"),
+        ("fold-unary-left-or",
+         &format!("{pre}template<typename... Ts> concept AnyNum = (... || Num<Ts>);\ntemplate<AnyNum... Ts> int f(Ts... xs) {{ return sizeof...(xs); }}\nint main() {{ print(f(1.5, 2)); return 0; }}"),
+         "2"),
+        ("fold-binary-right-and-init",
+         &format!("{pre}template<typename... Ts> concept AllInt = (Integral<Ts> && ... && true);\ntemplate<AllInt... Ts> int f(Ts... xs) {{ return sizeof...(xs); }}\nint main() {{ print(f(1, 2)); return 0; }}"),
+         "2"),
+        ("fold-binary-left-and-init",
+         &format!("{pre}template<typename... Ts> concept AllInt = (true && ... && Integral<Ts>);\ntemplate<AllInt... Ts> int f(Ts... xs) {{ return sizeof...(xs); }}\nint main() {{ print(f(1, 2)); return 0; }}"),
+         "2"),
+        ("fold-binary-right-or-init",
+         &format!("{pre}template<typename... Ts> concept AnyNum = (Num<Ts> || ... || false);\ntemplate<AnyNum... Ts> int f(Ts... xs) {{ return sizeof...(xs); }}\nint main() {{ print(f(1.5, 2.5)); return 0; }}"),
+         "2"),
+        ("fold-empty-and-true",
+         &format!("{pre}template<typename... Ts> concept AllInt = (Integral<Ts> && ...);\ntemplate<AllInt... Ts> int f(Ts... xs) {{ return sizeof...(xs); }}\nint main() {{ print(f()); return 0; }}"),
+         "0"),
+        ("fold-empty-or-false",
+         &format!("{pre}template<typename... Ts> concept AnyInt = (Integral<Ts> || ...);\ntemplate<AnyInt... Ts> int f(Ts... xs) {{ return sizeof...(xs); }}\nint main() {{ print(f()); return 0; }}"),
+         "0"),
+        ("fold-binary-empty-init",
+         &format!("{pre}template<typename... Ts> concept AnyInt = (Integral<Ts> || ... || false);\ntemplate<AnyInt... Ts> int f(Ts... xs) {{ return sizeof...(xs); }}\nint main() {{ print(f()); return 0; }}"),
+         "0"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("cfoldc");
+            let cf = format!("{dir}/a.cpp");
+            let binf = format!("{dir}/a.out");
+            let real = format!("#include <cstdio>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", src);
+            std::fs::write(&cf, &real).unwrap();
+            let c = std::process::Command::new("g++").arg("-std=c++20").arg(&cf).arg("-o").arg(&binf).output().unwrap();
+            assert!(c.status.success(), "g++ failed for {tag}: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new(&binf).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+    // SFINAE rejection cases: a pack element violating the fold constraint must be rejected.
+    let bad_cases = [
+        format!("{pre}template<typename... Ts> concept AllInt = (Integral<Ts> && ...);\ntemplate<AllInt... Ts> int f(Ts... xs) {{ return sizeof...(xs); }}\nint main() {{ print(f(1, 2.5)); return 0; }}"),
+        format!("{pre}template<typename... Ts> concept AllInt = (... && Integral<Ts>);\ntemplate<AllInt... Ts> int f(Ts... xs) {{ return sizeof...(xs); }}\nint main() {{ print(f(1, 2.5)); return 0; }}"),
+        format!("{pre}template<typename... Ts> concept AnyInt = (Integral<Ts> || ... || false);\ntemplate<AnyInt... Ts> int f(Ts... xs) {{ return sizeof...(xs); }}\nint main() {{ print(f(1.5, 2.5)); return 0; }}"),
+        format!("{pre}template<typename... Ts> concept AllInt = (Integral<Ts> && ... && true);\ntemplate<AllInt... Ts> int f(Ts... xs) {{ return sizeof...(xs); }}\nint main() {{ print(f(1, 2.5)); return 0; }}"),
+    ];
+    for (i, bad) in bad_cases.iter().enumerate() {
+        assert!(l.lower_ssa(bad).is_err(), "cimo fold-constraint violation case {i} should be rejected");
+    }
+}

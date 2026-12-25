@@ -275,6 +275,8 @@
 
 - **P3 eramo STDLIB 扩展（第二批）**：新增 `lists:usort/1`（排序去重）、`lists:max/1`/`lists:min/1`、`lists:nthtail/2`、`lists:keyfind/3`（兼容 `__lists_keyfind` 命名）、`lists:keydelete/3`、`lists:splitwith/2`、`lists:zipwith/3`（`Fun(X,Y)` 逐对应用）、`maps:merge/2`（右侧覆盖、返回新 map）、`string:split/2`（首次分割）与 `string:split/3`（`all`）；新增差分 `eramo_lists_maps_string_stdlib_expansion2_vs_erlc`（11 例 vs `erlc`+`erl`，归一化 tuple/map/字符串显示后逐行一致）；`eramo_lists_maps_stdlib_expansion`/`eramo_stdlib_partition_zip_update`/`eramo_lists_fun_case_expansion` 回归通过；`demo_syntax_diff` 总数 180 → **181**。
 
+- **修复 `emit_foreach` 的 helper 索引越界（komo 无 Channel 程序栈溢出）**：Kotlin 模式对所有 `for` 循环无条件调用 `__kt_chan_items`，而未使用 Channel 的程序不生成该 helper，`helper_index` 回退到 0（主函数自身）造成无限递归栈溢出（`komo_damo_classes_defaults_consts` 在全量跑中触发）。改为仅当 `em.fns` 含 `__kt_chan_items` 时才调用；该测试与 komo 6 项回归全部通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

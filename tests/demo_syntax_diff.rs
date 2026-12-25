@@ -9832,3 +9832,53 @@ fn eramo_lists_fun_case_expansion_vs_erlc() {
         assert_eq!(mine_ns, theirs, "eramo {tag}: our output != erlc+erl");
     }
 }
+
+
+/// eramo Erlang stdlib expansion: `lists:partition/2`, `lists:zip/2`, `lists:droplast/1`,
+/// `lists:duplicate/2`, `maps:update_with/3,4`, `maps:filter/2` vs real `erlc` + `erl`.
+/// Output is canonicalized for Erlang map/tuple/list spelling differences (`#{a => 1}` vs
+/// `{a: 1}`, `{1, a}` vs `[1, a]`).
+#[test]
+fn eramo_stdlib_partition_zip_update_vs_erlc() {
+    if !have("erlc") || !have("erl") { eprintln!("skip eramo stdlib diff: no erlc"); return; }
+    let Some(l) = load("eramo", "erl") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("lists-partition",
+         "main() -> io:format(\"~p\", [lists:partition(fun(X) -> X > 2 end, [1, 2, 3, 4])]).",
+         "[[3,4],[1,2]]"),
+        ("lists-zip",
+         "main() -> io:format(\"~p\", [lists:zip([1, 2], [a, b])]).",
+         "[[1,a],[2,b]]"),
+        ("lists-droplast",
+         "main() -> io:format(\"~p\", [lists:droplast([1, 2, 3])]).",
+         "[1,2]"),
+        ("lists-duplicate",
+         "main() -> io:format(\"~p\", [lists:duplicate(3, x)]).",
+         "[x,x,x]"),
+        ("maps-update-with",
+         "main() -> io:format(\"~p\", [maps:get(a, maps:update_with(a, fun(V) -> V + 1 end, 0, #{a => 1}))]).",
+         "2"),
+        ("maps-filter",
+         "main() -> io:format(\"~p\", [maps:get(b, maps:filter(fun(_K, V) -> V > 1 end, #{a => 1, b => 2}))]).",
+         "2"),
+    ];
+    for (tag, ours, expect) in cases {
+        let ours_full = format!("-module(d).\n{}", ours);
+        let real_full = format!("-module(m).\n-export([main/0]).\n{}\n", ours);
+        let p = l.lower_ssa(&ours_full).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let canon = |v: &[String]| -> Vec<String> {
+            v.iter().map(|s| s.replace(", ", ",").replace(' ', "").replace('{', "[").replace('}', "]")).collect()
+        };
+        let mine = canon(&easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}")));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "eramo {tag}: interpreter");
+        let dir = tmpdir("eramo_std2");
+        let f = format!("{dir}/m.erl");
+        std::fs::write(&f, &real_full).unwrap();
+        let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+        assert!(c.status.success(), "eramo {tag}: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+        let theirs = canon(&norm(&String::from_utf8_lossy(&o.stdout)));
+        assert_eq!(mine, theirs, "eramo {tag}: our output != erlc+erl");
+    }
+}

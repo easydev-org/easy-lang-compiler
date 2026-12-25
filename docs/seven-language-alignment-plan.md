@@ -184,6 +184,12 @@
 
 - **wasm 插件编码一致性校验（P0 工程化）**：全量回归曾因陈旧 `.wasm` 造成批量假失败。新增 helper `wasm_is_fresh(name)`（比较 `.wasm` mtime 与共享前端 `frontend-core` / 对应语言前端源码的最新 mtime），`load()` 在过期时给出明确的 `eprintln!` 警告并提示重建命令，便于定位（不影响测试逻辑）。
 
+- **P1 第二轮（chamo/jsomo/eramo）**：
+  - chamo：`string.Format(...)`（C# 小写 `string` 别名映射到 `String.*`）与 `String.Format` 现都能解析/发射，`string.Format("{0}+{1}={2}",1,2,3)` → `1+2=3`。
+  - jsomo：`Object.keys/values` 对对象字面量别名变量（`const o = {a:1,b:2}; Object.keys(o)`）静态收集字段（此前返回空列表），新增 `obj_literal_aliases` 记录。
+  - eramo：新增 `lists:partition/2`、`lists:zip/2`、`lists:droplast/1`、`lists:duplicate/2`、`maps:update_with/3,4`、`maps:filter/2`；新增差分 `eramo_stdlib_partition_zip_update_vs_erlc`（6 例 vs `erlc`+`erl`）。
+  - 三门语言自有差分 11/9/7 → 12/10/8；`demo_syntax_diff` 总数 153 → 154。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

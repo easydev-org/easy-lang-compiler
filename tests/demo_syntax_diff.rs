@@ -11497,3 +11497,46 @@ fn damo_compareto_and_isnotempty_vs_dart() {
         }
     }
 }
+
+
+/// eramo Erlang BIF/STDLIB expansion 3 vs real `erlc` + `erl`: `list_to_integer`, `integer_to_list`,
+/// `atom_to_list`, `list_to_atom`, `is_atom`, `lists:member/2`, `lists:all/2`, `lists:any/2`,
+/// `maps:size/1`, plus the previously supported `byte_size`/`tuple_size`/`element`/`hd`/`tl`/
+/// `lists:append`/`lists:last`/`maps:values`/`string:uppercase`/`abs`/`max`/`min` as a regression
+/// sweep. Output compared line-by-line with `erlc` + `erl` (strings normalized).
+#[test]
+fn eramo_bif_stdlib_expansion3_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let erl = have("erlc") && have("erl");
+    let cases: &[(&str, &str, &str)] = &[
+        ("list-to-integer", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [list_to_integer(\"42\")]).\n", "42"),
+        ("integer-to-list", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [integer_to_list(123)]).\n", "123"),
+        ("atom-to-list", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [atom_to_list(hello)]).\n", "hello"),
+        ("list-to-atom", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [list_to_atom(\"xyz\")]).\n", "xyz"),
+        ("is-atom", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [is_atom(a)]), io:format(\"~p~n\", [is_atom(1)]).\n", "true\nfalse"),
+        ("lists-member", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:member(2, [1,2,3])]), io:format(\"~p~n\", [lists:member(9, [1,2,3])]).\n", "true\nfalse"),
+        ("lists-all-any", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:all(fun(X) -> X > 0 end, [1,2,3])]), io:format(\"~p~n\", [lists:any(fun(X) -> X > 2 end, [1,2,3])]), io:format(\"~p~n\", [lists:any(fun(X) -> X > 9 end, [1,2,3])]).\n", "true\ntrue\nfalse"),
+        ("maps-size", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [maps:size(#{a => 1, b => 2, c => 3})]).\n", "3"),
+        ("bif-regression", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [byte_size(<<1,2,3>>)]), io:format(\"~p~n\", [tuple_size({a,b,c})]), io:format(\"~p~n\", [element(2, {a,b,c})]), io:format(\"~p~n\", [hd([300,400])]), io:format(\"~p~n\", [lists:nthtail(1, [300,400])]), io:format(\"~p~n\", [lists:append([1],[2,3])]), io:format(\"~p~n\", [lists:last([1,2,9])]), io:format(\"~p~n\", [maps:values(#{a => 5})]), io:format(\"~p~n\", [string:uppercase(\"ab\")]), io:format(\"~p~n\", [abs(-4)]), io:format(\"~p~n\", [max(3,5)]), io:format(\"~p~n\", [min(3,5)]).\n", "3\n3\nb\n300\n[400]\n[1, 2, 3]\n9\n[5]\nAB\n4\n5\n3"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
+        let strip_q = |lines: Vec<String>| -> Vec<String> { lines.into_iter().map(|x| x.replace('"', "")).collect() };
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(strip_q(mine.clone()), strip_q(exp.clone()), "eramo {tag}: interpreter");
+        if erl {
+            let dir = tmpdir("erlexp3");
+            let f = format!("{dir}/m.erl");
+            std::fs::write(&f, src).unwrap();
+            let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+            assert!(c.status.success(), "eramo {tag}: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            // Normalize Erlang's multiple-io:format-per-line / list spacing differences: split by lines,
+            // collapse spaces after commas and remove quotes.
+            let collapse = |lines: Vec<String>| -> Vec<String> { lines.into_iter().map(|x| x.replace(", ", ",").replace('"', "")).collect() };
+            assert_eq!(collapse(mine.clone()), collapse(theirs), "eramo {tag}: our output != erlc+erl");
+        }
+    }
+}

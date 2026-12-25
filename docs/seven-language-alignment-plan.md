@@ -290,6 +290,8 @@
 
 - **P3 damo `compareTo` / `isNotEmpty`**：`emit_dart_method` 新增数字/字符串 `compareTo`（返回 -1/0/1，可用于 `xs.sort((a, b) => a.compareTo(b))` 比较器排序）；`List`/`Map`/`String` 新增 `isNotEmpty`（方法与属性两种形式）。新增差分 `damo_compareto_and_isnotempty_vs_dart`（4 例 vs `dart run`）；`damo_list_set_map_collection_methods` 回归通过；`demo_syntax_diff` 总数 183 → **184**。
 
+- **P3 eramo BIF/STDLIB 扩展 3**：新增 `list_to_integer/1`、`integer_to_list/1`、`atom_to_list/1`、`list_to_atom/1`、`is_atom/1`、`lists:member/2`、`lists:all/2`、`lists:any/2`（高阶谓词循环）、`maps:size/1`。新增差分 `eramo_bif_stdlib_expansion3_vs_erlc`（9 例 vs `erlc`+`erl`，含既有 BIF 回归扫描）；`eramo_lists_maps_string_stdlib_expansion2` 回归通过；`demo_syntax_diff` 总数 184 → **185**。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

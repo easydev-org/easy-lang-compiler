@@ -219,6 +219,8 @@
 
 - **P2 语义矩阵扩充（`demo_backend_matrix7.rs::seven_language_cross_backend_semantic_matrix`）**：在核心程序矩阵之外新增字符串拼接/长度、循环求和、闭包调用（jsomo/chamo/komo/damo）与异常处理（jamo/jsomo/chamo）语义用例，同样经真实工具链逐行对照解释器；实测 27 个 (语言, 目标) 单元全部匹配。过程中修复了 `e.Message`/`e.message` 在 CLR/JS 目标的字符串句柄未重标类型（`ObjGet` 产出 i64 寄存器，串接时被当数字格式化，CLR 输出 `caught:30`）——`Expr::Field(_, "Message"|"message")` 路径补 `as_str` 重标后 chamo/jsomo 的 CLR/JS 目标输出 `caught:boom` 与解释器一致。
 
+- **P3 damo `Stream` 构造与管道**：`Stream.fromIterable(list)` / `Stream.value(v)` / `Stream.empty()` / `Stream.periodic(Duration, fn)` 构造列表化流对象 `{__elems, __listener}`；`.toList()`/`.first`/`.length`/`.map`/`.where`/`.take`/`.skip`/`.forEach`/`.listen` 与属性形式 `stream.first`。同步修复 `__promise_coerce` 把普通 list（如 `[1,2,3]`）误判为 promise box 的缺陷：改为 `__promise_is_box` 判定（列表且长度 3/5/8、slot 0 状态 1..3、slot 2 为列表）。新增差分 `damo_stream_constructors_and_pipeline_vs_dart`（6 例 vs `dart`）；`damo_async_future_microtask_vs_dart`/`damo_dart_libraries_vs_dart` 回归通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

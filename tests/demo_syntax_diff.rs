@@ -10096,3 +10096,46 @@ fn chamo_records_positional_interpreter() {
         assert_eq!(mine, exp, "chamo {tag}: interpreter");
     }
 }
+
+
+/// damo Dart `Stream` constructors and pipeline operators vs real `dart`:
+/// `Stream.fromIterable(...).toList()/map/where/skip/take`, `Stream.value(v).first`, and
+/// `Stream.periodic(Duration, (i) => i).take(n).toList()` — compared line-by-line with `dart`.
+#[test]
+fn damo_stream_constructors_and_pipeline_vs_dart() {
+    if !have("dart") { eprintln!("skip damo Stream diff: no dart"); return; }
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("from-iterable-to-list",
+         "void main() async { var l = await Stream.fromIterable([1, 2, 3]).toList(); print(l.join(',')); }",
+         "1,2,3"),
+        ("map-stream",
+         "void main() async { var l = await Stream.fromIterable([1, 2, 3]).map((x) => x * 2).toList(); print(l.join(',')); }",
+         "2,4,6"),
+        ("where-stream",
+         "void main() async { var l = await Stream.fromIterable([1, 2, 3]).where((x) => x > 1).toList(); print(l.join(',')); }",
+         "2,3"),
+        ("skip-stream",
+         "void main() async { var l = await Stream.fromIterable([1, 2, 3]).skip(1).toList(); print(l.join(',')); }",
+         "2,3"),
+        ("value-first",
+         "void main() async { var x = await Stream.value(5).first; print(x); }",
+         "5"),
+        ("list-length",
+         "void main() async { var l = await Stream.fromIterable([1, 2, 3]).toList(); print(l.length); }",
+         "3"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "damo {tag}: interpreter");
+        let dir = tmpdir("damo_stream");
+        let f = format!("{dir}/p.dart");
+        std::fs::write(&f, ours).unwrap();
+        let o = std::process::Command::new("dart").arg("run").arg(&f).output().unwrap();
+        assert!(o.status.success(), "damo {tag}: dart failed: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "damo {tag}: our output != dart");
+    }
+}

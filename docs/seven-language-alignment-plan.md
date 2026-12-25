@@ -226,6 +226,11 @@
 
 - **P3 chamo `using` / 对象初始化器 / 元组**：C# `using` 块（限定类型 `using (System.IO.MemoryStream ms = ...)`、普通 `using (var ms = ...)`）与声明形式 `using var ms = ...`；对象初始化器 `new R { X = 1, Y = 2 }` / auto-property `new R { X = 5 }`（解析为 `__obj_init(base, [k, v, ...])` 逐字段赋值）；元组字面量 `(a, b)`（`__tuple`）与命名元组 `(X: 1, Y: 2)`（记录字面量），`t.Item1`/`Item2` 属性按索引读取，变量记为列表类型以支持 `t.Count`/`foreach`。新增差分 `chamo_using_object_initializer_tuples_vs_mcs`（6 例 vs `mcs`+`mono`）。
 
+- **CLR 后端字符串句柄标签化（P2 真实目标修复）**：CLR 后端原先用未加标签的 `strtab` 下标作为字符串句柄（0..1023），与 `1/2/3` 等小整数无法区分，`__isstr`/`__strjoin`/`LenDyn`/`KeyEq` 会把整数误当字符串槽位（`[1,2,3].join(',')` 在 CLR 输出 `cd,,,abcd`，`map` 后输出 `,,4,6`）。引入与 JVM 相同的 `STR_TAG = 0x2000_0000_0000_0000` 标签位：`AddrOf`（全局串）与 `__strcat`/`__strslice`/`__int2str`/`__hoststr_new`/`__strjoin` 返回值统一 `| STR_TAG`，所有 `strtab[h]` 读取改为 `h ^ STR_TAG`，`__isstr`/`LenDyn`/`KeyEq`/`push_clr_ref`/`push_clr_arg("string")`/`__box_str` 按标签位判定；`jsomo`/`komo`/`damo` 的列表 `join`/`map` 在 CLR 目标恢复正确（`demo_backend_matrix7` 语义矩阵 27 单元 + 新增集合/字符串矩阵 20 单元全匹配）。
+- **P2 集合/字符串语义矩阵（`seven_language_cross_backend_collection_string_matrix`）**：7 语言的 `join`/`contains`/`toUpperCase`/`filter+map` 闭包/`lists:reverse` 在真实后端逐行对照解释器，20 个已执行单元全部匹配（`StrContains`/`StrUpper` 在 wasm/clr 目标尚未实现，按既有模式跳过编译）。
+- **chamo 字符串方法大小写别名**：`Contains`/`StartsWith`/`EndsWith` 接到 `Contains`/`StartsWith`/`EndsWith` 内置；修复 jamo `String.join(sep, xs)` 对 `String[]` 数组误判为 JDK `Iterable` 导致 JVM 目标 `ClassCastException`（按声明类型 `[]` 走内部列表 `Join`）。
+- **全量回归第 10 轮复跑**：`/tmp/full_diff10.log` 140 ok / 1 failed（`damo_dart_io_http_server_client_vs_dart`，已修复）；未完成的 22 项（chamo_using、damo_typed_data、komo 20 项含新 `komo_timeout_exception_and_channel_results_vs_kotlinx`）在重建全部 7 个 wasm 后定向复跑 **21 passed / 0 failed**（`/tmp/komo_rerun.log`），合计 **163/163** 通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

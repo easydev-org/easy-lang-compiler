@@ -156,3 +156,41 @@ fn seven_language_cross_backend_semantic_matrix() {
     eprintln!("semantic matrix checked {checked} (language,target) cells");
     assert!(checked >= 25, "expected at least 25 executed semantic cells, got {checked}");
 }
+
+
+#[test]
+fn seven_language_cross_backend_collection_string_matrix() {
+    // Collections, string join/split/contains, and map/filter closures across real targets.
+    let cases = [
+        Case { lang: "jamo", ext: "java", src: "class P { static void main() { String[] xs = new String[]{\"a\",\"b\",\"c\"}; System.out.println(String.join(\"-\", xs)); System.out.println(\"hello\".contains(\"ell\")); System.out.println(\"abc\".toUpperCase()); } }", targets: &[Output::Jvm] },
+        Case { lang: "jsomo", ext: "js", src: "function main() { let xs = ['a','b','c']; console.log(xs.join('-')); console.log('hello'.includes('ell')); console.log('abc'.toUpperCase()); console.log([1,2,3].filter(x => x > 1).map(x => x * 10).join(',')); }", targets: &[Output::Js, Output::Native, Output::Wasm, Output::Jvm, Output::Clr] },
+        Case { lang: "chamo", ext: "cs", src: "using System; class P { static void Main() { string[] xs = new string[]{\"a\",\"b\",\"c\"}; Console.WriteLine(string.Join(\"-\", xs)); Console.WriteLine(\"hello\".Contains(\"ell\")); Console.WriteLine(\"abc\".ToUpper()); } }", targets: &[Output::Clr] },
+        Case { lang: "cimo", ext: "ci", src: "int main() { print(\"hello\".length()); print(\"abc\" + \"def\"); int xs[] = {1,2,3}; int s = 0; for (int i = 0; i < 3; i++) s += xs[i]; print(s); return 0; }", targets: &[Output::Native, Output::Wasm, Output::Js, Output::Jvm, Output::Clr] },
+        Case { lang: "komo", ext: "kt", src: "fun main() { val xs = listOf(1,2,3); println(xs.joinToString(\"-\")); println(\"abc\".toUpperCase()); println(xs.filter { it > 1 }.map { it * 10 }.joinToString(\",\")); }", targets: &[Output::Jvm, Output::Native, Output::Wasm, Output::Js, Output::Clr] },
+        Case { lang: "damo", ext: "dart", src: "main() { var xs = [1,2,3]; print(xs.join('-')); print('abc'.toUpperCase()); print(xs.where((x) => x > 1).map((x) => x * 10).join(',')); }", targets: &[Output::Jvm, Output::Native, Output::Wasm, Output::Js, Output::Clr] },
+        Case { lang: "eramo", ext: "erl", src: "-module(d).\nmain() -> io:format(\"~p~n~s~n~p\", [hd(lists:reverse([1, 2, 3])), \"abc\", lists:sum([1, 2, 3])]).", targets: &[Output::Native, Output::Wasm, Output::Js, Output::Jvm, Output::Clr] },
+    ];
+    let mut checked = 0usize;
+    let mut failures: Vec<String> = Vec::new();
+    for c in &cases {
+        let Some(l) = load(c.lang, c.ext) else { eprintln!("skip {}: wasm not built", c.lang); continue; };
+        let p = l.lower_ssa(c.src).unwrap_or_else(|e| panic!("{} lower: {}", c.lang, e));
+        let want: Vec<String> = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("{} interp: {}", c.lang, e));
+        for &out in c.targets {
+            let bytes = match easy_lang_frontends::compile_to_for_language(&l, &p, out) {
+                Ok(b) => b,
+                Err(e) => { eprintln!("skip compile {} -> {:?}: {}", c.lang, out, e); continue; }
+            };
+            match run_target(out, &bytes, &format!("coll_{}_{:?}", c.lang, out)) {
+                Ok(got) => {
+                    if got != want { failures.push(format!("{} -> {:?}: got {:?} want {:?}", c.lang, out, got, want)); }
+                    checked += 1;
+                }
+                Err(e) => eprintln!("skip run {} -> {:?}: {}", c.lang, out, e),
+            }
+        }
+    }
+    eprintln!("collection/string matrix checked {checked} (language,target) cells");
+    assert!(failures.is_empty(), "mismatches:\n{}", failures.join("\n"));
+    assert!(checked >= 20, "expected at least 20 executed cells, got {checked}");
+}

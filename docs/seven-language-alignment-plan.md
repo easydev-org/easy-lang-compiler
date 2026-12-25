@@ -294,6 +294,8 @@
 
 - **P3 komo 集合/Flow/StateFlow 差分（含 `mutableMapOf` 索引写入修复）**：Kotlin 值模型 map（`mutableMapOf`/`mapOf`/`hashMapOf`/map 字面量）的 `m[k] = v` 原先在 `host_jvm` 下误走 JDK `java/util/HashMap.put`（内部却是 dict cell → 解释器报 receiver not host object），改为对非 JDK HashMap 类型走内部 `DictSet` 并原地更新变量；`mutableListOf`、`flow { emit }`、`flowOf().filter/map/take`、`MutableStateFlow.value`/`update`、`Channel.receiveCatching` 回归确认。新增差分 `komo_collections_flow_and_stateflow_vs_kotlinx`（8 例 vs `kotlinc`+`kotlinx.coroutines`）；`komo_mutex_is_locked`/`komo_channel_for_iteration`/`komo_produce_consume_launchin` 回归通过；`demo_syntax_diff` 总数 185 → **186**。
 
+- **全量回归第 16 轮（181/181 一次性全绿）**：在重建全部 7 个前端 wasm 后完整串行运行 `cargo test --offline --test demo_syntax_diff -- --test-threads=1`（`/tmp/full_diff16.log`），结果 `test result: ok. 181 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6998.50s`（约 117 分钟），无失败、无跳过。此后新增的 5 项（`komo_mutex_is_locked`、`komo_produce_consume_launchin`、`damo_compareto_and_isnotempty`、`eramo_bif_stdlib_expansion3`、`komo_collections_flow_and_stateflow`）均已单独通过，差分总数 186；下一轮需在重建 7 个 wasm 后做一次 186/186 完整连续全量取证。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

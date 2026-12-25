@@ -284,6 +284,8 @@
   - eramo STDLIB 第二批（`lists:usort/max/min/nthtail/keyfind/keydelete/splitwith/zipwith`、`maps:merge`、`string:split/2,3`），差分 `eramo_lists_maps_string_stdlib_expansion2_vs_erlc`。
 - **全量回归第 15 轮（`/tmp/full_diff15.log`）**：在 177 项基础上串行运行，162 项通过后于 `komo_damo_classes_defaults_consts` 触发栈溢出（Kotlin `emit_foreach` 在无 Channel 程序调用不存在的 `__kt_chan_items` helper 导致递归）；修复为仅在 helper 存在时调用并重建全部 7 个 wasm 后，该测试及所有 komo 回归（`komo_damo_extended_surface`/`komo_damo_list_and_string_library`/`komo_kotlin_syntax`/`komo_sealed_when_exhaustiveness`/`komo_timeout_exception`/`komo_sharedflow_broadcast`/`komo_deferred_completed`/`komo_delay_suspension`/`komo_dispatcher_context`/`komo_flow_operators`/`komo_java_interop`/`komo_parallel_coroutine_dispatchers`/`komo_real_os_thread_parallelism`/`komo_select_expressions`，8+6 项）全部通过；新增 4 项差分亦全部通过。合计 181 项均有通过记录（163 + 14 + 4），其中 163 项来自一次连续全量运行，其余为修复后定向复跑；下一轮需在重建 7 个 wasm 后做一次 181/181 的完整连续全量取证。
 
+- **P3 komo `Mutex.isLocked`/`lock`/`unlock`/`withLock`**：`Mutex()` 改为 identity 对象 `{locked}`（此前为整数 0），`lock`/`unlock` 设置/清除 `locked`，`withLock { }` 在块执行期间置锁、结束后解锁并返回块值；`isLocked` 属性在协程改写中降为 `__kt_mutex_is_locked(m)` helper（`__obj_get(m, "locked") != 0`），新增 `__obj_get` 表达式降级。新增差分 `komo_mutex_is_locked_vs_kotlinx`（3 例 vs `kotlinc`+`kotlinx.coroutines.sync.Mutex`）；`komo_coroutine_suspension`/`komo_coroutine_structured_concurrency` 回归通过；`demo_syntax_diff` 总数 181 → **182**。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

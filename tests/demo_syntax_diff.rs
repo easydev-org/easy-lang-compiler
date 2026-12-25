@@ -11352,3 +11352,50 @@ fn eramo_lists_maps_string_stdlib_expansion2_vs_erlc() {
         }
     }
 }
+
+
+/// komo `Mutex.isLocked` / `lock()` / `unlock()` / `withLock` vs real `kotlinc` +
+/// `kotlinx.coroutines.sync.Mutex`: a fresh mutex is unlocked; `lock()` sets `isLocked` true and
+/// `unlock()` clears it; `withLock { }` holds the lock while the block runs (visible inside via
+/// `isLocked`) and releases it afterwards, returning the block's value. Output compared
+/// line-by-line with `kotlinc` + `kotlinx.coroutines`.
+#[test]
+fn komo_mutex_is_locked_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("lock-unlock-state",
+         "fun main() { runBlocking { val m = Mutex(); println(m.isLocked); m.lock(); println(m.isLocked); m.unlock(); println(m.isLocked) } }",
+         "false\ntrue\nfalse"),
+        ("withLock-holds-and-releases",
+         "fun main() { runBlocking { val m = Mutex(); println(m.isLocked); val v = m.withLock { println(m.isLocked); 42 }; println(v); println(m.isLocked) } }",
+         "false\ntrue\n42\nfalse"),
+        ("withLock-plain",
+         "fun main() { runBlocking { val m = Mutex(); m.withLock { println(\"locked\") }; println(\"after\") } }",
+         "locked\nafter"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktmtx");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\nimport kotlinx.coroutines.sync.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java")
+                .args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"])
+                .output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinx.coroutines");
+        }
+    }
+}

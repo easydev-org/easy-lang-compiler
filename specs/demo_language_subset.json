@@ -665,6 +665,7 @@
         "`Deferred`/`Job` completion state and deferred builders: `d.isCompleted` (false before settle, true after await/complete/cancel), `CompletableDeferred<T>()` pending + `complete(v)` + `await()` (including awaited from a child coroutine), `CompletableDeferred(v)` already completed, `Job()`/`SupervisorJob()` job boxes with `isActive`/`isCompleted`/`cancel()` — verified against `kotlinc` + `kotlinx.coroutines`",
         "`Channel` suspension and backpressure: `send(v)` suspends when a bounded buffer is full (or on a rendezvous channel with no waiting receiver) and resumes when a receiver takes an item, `receive()` suspends on an empty channel until a sender sends (or a waiting sender hands off directly), capacity-1 producer/consumer pipelines interleave with kotlinx ordering, and `Channel(0)` rendezvous pairs sender and receiver — verified line-by-line against `kotlinc` + `kotlinx-coroutines-core`",
         "`for (x in channel)` iteration and `consumeEach`-style loops: a Channel is iterable (buffered items in FIFO order, ends when closed), works for capacities > 1 with pre-filled items, accumulates state in the loop body, and prints strings — verified against `kotlinc` + `kotlinx.coroutines`",
+        "`Mutex.isLocked` / `lock()` / `unlock()` / `withLock { }`: fresh mutex unlocked, `lock`/`unlock` toggle `isLocked`, `withLock` holds the lock while the block runs (observable via `isLocked`) and releases it afterwards, returning the block value — verified against `kotlinc` + `kotlinx.coroutines.sync.Mutex`",
         "`CoroutineExceptionHandler { _, e -> ... }` context element: SAM-style two-parameter handler lambda carried in the coroutine context (combined via `+` with `CoroutineName` and other elements), uncaught exceptions from a child coroutine (synchronously thrown, after `yield`, or after `delay`) are routed to the handler with `e.message` and the child job settles so `join()` returns; the handler is not called on normal completion — verified line-by-line against `kotlinc` + `kotlinx-coroutines-core`"
       ],
       "unsupported": [],
@@ -693,7 +694,8 @@
         "tests/demo_syntax_diff.rs::komo_deferred_completed_job_and_completable_deferred_vs_kotlinx",
         "tests/demo_syntax_diff.rs::komo_channel_backpressure_vs_kotlinx",
         "tests/demo_syntax_diff.rs::komo_coroutine_exception_handler_vs_kotlinx",
-        "tests/demo_syntax_diff.rs::komo_channel_for_iteration_vs_kotlinx"
+        "tests/demo_syntax_diff.rs::komo_channel_for_iteration_vs_kotlinx",
+        "tests/demo_syntax_diff.rs::komo_mutex_is_locked_vs_kotlinx"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"

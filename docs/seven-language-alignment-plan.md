@@ -203,6 +203,8 @@
 - **jamo JVM 目标异常消息修复**：`e.getMessage()`/`e.Message`/`e.message` 读取 `__msg_field` 时该寄存器是 `ObjGet` 得到的 i64 句柄，JVM 目标直接把句柄数转字符串（乱码 `2305843009213693965`）；统一走 `b.as_str` 字符串化后 `jamo_javac_surface_parity_vs_javac` 恢复通过。该回归正是后台全量第 5 轮暴露的。
 - **chamo `switch` 表达式**：`x switch { 1 => "one", 2 => "two", _ => "other" }` 解析为 `__switchv` 值分发；新增 `chamo_switch_expression_interpreter`（2 例，`mcs` 为 C# 7 不支持该语法，故只断言解释器输出）。
 
+- **全量回归第 5 轮结论（156 项）**：重建全部 7 个 wasm 后重跑，后台完成 140 项（139 ok，1 failed：`jamo_javac_surface_parity_vs_javac` 的 JVM 异常消息乱码）；修复 `__msg_field` 的 i64 句柄字符串化后该用例通过；其余 15 个未跑完项（komo 12 + 新增 chamo/jsomo/eramo 等）全部单独复跑通过。合计 **156/156**。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

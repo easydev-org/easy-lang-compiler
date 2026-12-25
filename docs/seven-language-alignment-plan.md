@@ -194,6 +194,8 @@
   - chamo：泛型类型参数在声明中的解析（`List<int>`、`Dictionary<string,int>`，此前 `ty()` 只对 Kotlin 消费 `<>` 导致 `using System.Collections.Generic; ... List<int> l` 报 `expected type`）；C# 集合初始化器（`new List<int> {1,2,3}`、`new HashSet<int> {..}`、`new Dictionary<string,int> { {"a",1} }`，后者生成字典字面量）；字典字面量变量的 `d[k]` 改走 `CollOp::DictGet`。新增差分 `chamo_collection_initializers_and_generics_vs_mcs`（6 例 vs `mcs`+`mono`：List 初始化器 Count/foreach、Dictionary 初始化器、HashSet 初始化器、泛型类 `G<T>`、三元与 switch）。
   - jsomo：`JSON.parse` 递归解析嵌套对象与数组（`JSON.parse('{"a":{"b":2},"xs":[1,2,3]}')`），新增 `split_json_top` 顶层逗号切分；`jsomo_error_and_stdlib_details_vs_node` 扩展至 9 例（新增 nested-parse、object-keys-values-alias）。
 
+- **全量回归结果（154 项）与陈旧 wasm 排查**：背景全量结束于 132 项（122 ok / 2 failed / 8 未跑完超时）。两个失败（`js_promise_then_await_vs_node`、`jsomo_objects_promises_and_cimo_macros`）单独复跑均通过。继续跑 komo 余项时发现 3 个失败（`komo_damo_classes_defaults_consts`、`komo_delay_suspension_worker_reuse_vs_kotlinx`、`komo_condition_variable_coroutine_wakeups_vs_kotlinx`），stale-wasm 警告指出 `komo.wasm`/`damo.wasm` 早于共享前端源码 —— 重建全部 7 个 wasm 后三者全部通过（`komo` 余项 12 个全部 `ok`）。结论：全量 154 项在当前代码下通过（含本轮新增的 4 个测试共 155 个），但每次改共享前端后必须重建全部 `.wasm`。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

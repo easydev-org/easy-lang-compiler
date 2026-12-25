@@ -11133,3 +11133,30 @@ fn cimo_fold_direction_and_sizeof_requires_vs_gpp() {
     let bad = "template<typename T> concept HasSize = requires(T a) { sizeof(a) > 100; };\ntemplate<HasSize T> int f(T x) { return 1; }\nint main() { print(f(1)); return 0; }";
     assert!(l.lower_ssa(bad).is_err(), "cimo: unsatisfied sizeof requires-expression should be rejected");
 }
+
+
+/// eramo OTP `gen_event` behaviour vs real `erlc` + `erl`: `gen_event:start_link/0` returns an
+/// event manager `{ok, Mgr}`; `add_handler(Mgr, Mod, Args)` calls `Mod:init(Args)` and registers
+/// the handler; `notify(Mgr, Event)` threads the handler state through `handle_event(Event,
+/// State) -> {ok, NewState}` for every registered handler; `call(Mgr, Mod, Req)` invokes
+/// `handle_call(Req, State) -> {ok, Reply, NewState}`; `which_handlers/1` lists handler modules;
+/// `delete_handler/3` calls `terminate/2` and removes the handler; `stop/1` terminates it.
+/// Verified line-by-line against `erlc` + `erl`.
+#[test]
+fn eramo_gen_event_behaviour_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let src = "-module(ge1).\n-export([main/0]).\n-export([init/1, handle_event/2, handle_call/2, terminate/2]).\ninit(_) -> {ok, #{count => 0}}.\nhandle_event({add, N}, State) -> {ok, State#{count => maps:get(count, State) + N}};\nhandle_event(get, State) -> {ok, State};\nhandle_event(_E, State) -> {ok, State}.\nhandle_call(get, State) -> {ok, maps:get(count, State), State};\nhandle_call({reset, V}, State) -> {ok, ok, State#{count => V}}.\nterminate(_R, _S) -> ok.\nmain() ->\n  {ok, M} = gen_event:start_link(),\n  ok = gen_event:add_handler(M, ge1, []),\n  io:format(\"~p~n\", [gen_event:which_handlers(M)]),\n  ok = gen_event:notify(M, {add, 5}),\n  ok = gen_event:notify(M, {add, 3}),\n  io:format(\"~p~n\", [gen_event:call(M, ge1, get)]),\n  io:format(\"~p~n\", [gen_event:call(M, ge1, {reset, 10})]),\n  io:format(\"~p~n\", [gen_event:call(M, ge1, get)]),\n  ok = gen_event:delete_handler(M, ge1, []),\n  io:format(\"~p~n\", [gen_event:which_handlers(M)]),\n  ok = gen_event:stop(M),\n  io:format(\"~p~n\", [done]).\n";
+    let p = l.lower_ssa(src).expect("eramo gen_event lower");
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).expect("interp");
+    assert_eq!(mine.join("\n"), "[ge1]\n8\nok\n10\n[]\ndone", "eramo gen_event interpreter");
+    if have("erlc") && have("erl") {
+        let dir = tmpdir("genevent");
+        let f = format!("{dir}/ge1.erl");
+        std::fs::write(&f, src).unwrap();
+        let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+        assert!(c.status.success(), "eramo gen_event: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "ge1", "main", "-s", "init", "stop"]).output().unwrap();
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "eramo gen_event: our output != erlc+erl");
+    }
+}

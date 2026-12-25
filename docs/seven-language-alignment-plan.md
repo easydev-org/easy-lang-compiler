@@ -267,6 +267,8 @@
 
 - **全量回归第 14 轮（173/173 一次性全绿）**：在重建全部 7 个前端 wasm 后完整串行运行 `cargo test --offline --test demo_syntax_diff -- --test-threads=1`（`/tmp/full_diff14.log`），结果 `test result: ok. 173 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6886.90s`（约 115 分钟），无失败、无跳过。此后新增的 4 项（`jamo_filechannel_lock`、`jamo_async_socket_channel`、`cimo_fold_concept_constraints`、`cimo_fold_direction_and_sizeof_requires`）均已单独通过，差分总数 177。
 
+- **P3 eramo OTP `gen_event`**：`gen_event:start_link/add_handler/notify/call/delete_handler/stop/which_handlers` 降为 `__gev_*`：事件管理器对象维护 `handlers`（`[mod, state]` 列表），`add_handler` 调 `init/1` 并登记，`notify` 用 `while_loop` 对每个 handler 调 `handle_event(Event, State) -> {ok, NewState}` 并 `ListSet` 写回，`call` 调 `handle_call(Req, State) -> {ok, Reply, NewState}`，`which_handlers` 列出模块，`delete_handler`/`stop` 调 `terminate/2` 并清空。新增差分 `eramo_gen_event_behaviour_vs_erlc`（1 例 vs `erlc`+`erl` 逐行一致）；`eramo_gen_statem`/`erlang_gen_server` 等回归通过；`demo_syntax_diff` 总数 177 → **178**。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

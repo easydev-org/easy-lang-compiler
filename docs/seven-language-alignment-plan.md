@@ -231,6 +231,8 @@
 - **chamo 字符串方法大小写别名**：`Contains`/`StartsWith`/`EndsWith` 接到 `Contains`/`StartsWith`/`EndsWith` 内置；修复 jamo `String.join(sep, xs)` 对 `String[]` 数组误判为 JDK `Iterable` 导致 JVM 目标 `ClassCastException`（按声明类型 `[]` 走内部列表 `Join`）。
 - **全量回归第 10 轮复跑**：`/tmp/full_diff10.log` 140 ok / 1 failed（`damo_dart_io_http_server_client_vs_dart`，已修复）；未完成的 22 项（chamo_using、damo_typed_data、komo 20 项含新 `komo_timeout_exception_and_channel_results_vs_kotlinx`）在重建全部 7 个 wasm 后定向复跑 **21 passed / 0 failed**（`/tmp/komo_rerun.log`），合计 **163/163** 通过。
 
+- **P2 最小 MIR runtime 字符串补齐**：wasm（`mir_wasm.rs` 新增 helper 8-12：`__w_upper`/`__w_contains`/`__w_starts_with`/`__w_ends_with`/`__w_split`，`str_sigs` 与 closure wrapper 基址同步 13 个 str helper）、CLR（`__str_upper`/`__str_contains`/`__str_starts`/`__str_ends`/`__str_split` + `System.String.Split`，并为只用到字符串 helper 的程序初始化 arena 字段）、JVM（`__strsplit(JJ)J` 返回内部 list block，`Rt::StrSplit` 分支）、JS（`Rt::StrSplit` 生成内部 list block；`uses_mem` 计入 `Rt::StrSplit`）。CLR 上 `String.Split(string[], valuetype StringSplitOptions)` 修复类型签名。`seven_language_cross_backend_collection_string_matrix` 扩展为 `split`/`join` 用例，已执行单元 20 → **27** 个全部匹配（`StrSplit` 在 Js/Jvm 也能编译，剩余跳过仅为 JVM/JS 旧 `StrSplit` 用例不再需要跳过——当前仅 jamo Jvm 等非 split 路径全量可编译）。三组跨后端矩阵（27+27+27 = 81 单元）全部通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

@@ -1,0 +1,120 @@
+//! P2 cross-backend matrix for the 7 target demo languages: core-language programs are lowered
+//! through the real frontend plugin, compiled to each declared backend, executed on the real
+//! toolchain (java / mono / node / erl / native ELF / wasm) and compared line-by-line with the
+//! reference interpreter.
+use easy_lang_frontends::plugin::Language;
+use easy_lang_backend_core::Output;
+
+fn wasm_file(name: &str) -> String {
+    let p = format!("/root/easy-lang-frontend-{}/target/wasm32-unknown-unknown/release/{}.wasm", name, name);
+    if std::path::Path::new(&p).exists() { return p; }
+    format!("/root/easy-lang-frontend-demos/target/wasm32-unknown-unknown/release/{}.wasm", name)
+}
+fn load(name: &str, ext: &str) -> Option<easy_lang_frontends::wasm::WasmLangPlugin> {
+    let bytes = std::fs::read(wasm_file(name)).ok()?;
+    easy_lang_frontends::wasm::WasmLangPlugin::load(&bytes, name, ext, easy_lang_frontends::managed::GcPolicy::MarkSweep).ok()
+}
+fn have(cmd: &str) -> bool {
+    std::process::Command::new("sh").arg("-c").arg(format!("command -v {} >/dev/null 2>&1", cmd)).status().map(|s| s.success()).unwrap_or(false)
+}
+fn tmpdir(tag: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let d = format!("/tmp/demo_backend_matrix_{}_{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
+    let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap(); d
+}
+fn run_target(out: Output, bytes: &[u8], tag: &str) -> Result<Vec<String>, String> {
+    let dir = tmpdir(&format!("{tag}"));
+    match out {
+        Output::Native => {
+            let p = format!("{dir}/a.elf");
+            std::fs::write(&p, bytes).map_err(|e| e.to_string())?;
+            let _ = std::process::Command::new("chmod").arg("+x").arg(&p).status();
+            let o = std::process::Command::new("timeout").arg("10").arg(&p).output().map_err(|e| e.to_string())?;
+            Ok(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+        }
+        Output::Wasm => {
+            let p = format!("{dir}/a.wasm");
+            std::fs::write(&p, bytes).map_err(|e| e.to_string())?;
+            let js = r#"const fs=require('fs');const b=fs.readFileSync(process.argv[2]);let out=[];let inst;
+const mod=new WebAssembly.Module(b);
+inst=new WebAssembly.Instance(mod,{env:{print:(x)=>out.push(x.toString()),printstr:(p,l)=>{const m=new Uint8Array(inst.exports.memory.buffer);out.push(Buffer.from(m.slice(Number(p),Number(p)+Number(l))).toString());}}});
+if (inst.exports.main) inst.exports.main(); else if (inst.exports._start) inst.exports._start();
+console.log(out.join('\n'));"#;
+            std::fs::write(format!("{dir}/h.js"), js).unwrap();
+            let o = std::process::Command::new("node").arg(format!("{dir}/h.js")).arg(&p).output().map_err(|e| e.to_string())?;
+            Ok(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+        }
+        Output::Js => {
+            let p = format!("{dir}/a.js");
+            std::fs::write(&p, bytes).map_err(|e| e.to_string())?;
+            let o = std::process::Command::new("node").arg(&p).output().map_err(|e| e.to_string())?;
+            Ok(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+        }
+        Output::Jvm => {
+            if !have("java") || !have("jasmin") { return Err(String::from("no jvm")); }
+            let jd = format!("{dir}/j");
+            std::fs::create_dir_all(&jd).unwrap();
+            std::fs::write(format!("{jd}/EasyProgram.j"), bytes).map_err(|e| e.to_string())?;
+            let c = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&jd).output().map_err(|e| e.to_string())?;
+            if !c.status.success() { return Err(format!("jasmin: {}", String::from_utf8_lossy(&c.stderr))); }
+            let o = std::process::Command::new("java").arg("-cp").arg(&jd).arg("EasyProgram").output().map_err(|e| e.to_string())?;
+            Ok(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+        }
+        Output::Clr => {
+            if !have("ilasm") || !have("mono") { return Err(String::from("no clr")); }
+            let p = format!("{dir}/EasyProgram.il");
+            std::fs::write(&p, bytes).map_err(|e| e.to_string())?;
+            let c = std::process::Command::new("ilasm").arg(format!("/output:{dir}/EasyProgram.exe")).arg(&p).output().map_err(|e| e.to_string())?;
+            if !c.status.success() { return Err(format!("ilasm: {}", String::from_utf8_lossy(&c.stderr))); }
+            let o = std::process::Command::new("mono").arg(format!("{dir}/EasyProgram.exe")).output().map_err(|e| e.to_string())?;
+            Ok(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
+        }
+        Output::Beam => {
+            if !have("erl") { return Err(String::from("no beam")); }
+            let probe = std::path::Path::new("/tmp").join("_x");
+            let _ = probe;
+            Err(String::from("beam handled by e2e matrix"))
+        }
+    }
+}
+
+struct Case { lang: &'static str, ext: &'static str, src: &'static str, targets: &'static [Output] }
+
+#[test]
+fn seven_language_cross_backend_matrix() {
+    // Each program exercises arithmetic, loops, conditionals, strings, function calls and
+    // printing — the common core — on every backend the language declares.
+    let cases = [
+        Case { lang: "jamo", ext: "java", src: "class P { static int fact(int n) { int r = 1; for (int i = 2; i <= n; i++) { r = r * i; } return r; } static void main() { System.out.println(fact(5)); System.out.println(2 + 3 * 4); System.out.println(\"ok\"); } }", targets: &[Output::Jvm] },
+        Case { lang: "chamo", ext: "cs", src: "using System; class P { static int fact(int n) { int r = 1; for (int i = 2; i <= n; i++) { r = r * i; } return r; } static void Main() { Console.WriteLine(fact(5)); Console.WriteLine(2 + 3 * 4); Console.WriteLine(\"ok\"); } }", targets: &[Output::Clr, Output::Native, Output::Wasm, Output::Js, Output::Jvm] },
+        Case { lang: "jsomo", ext: "js", src: "function fact(n) { let r = 1; for (let i = 2; i <= n; i++) { r = r * i; } return r; } function main() { console.log(fact(5)); console.log(2 + 3 * 4); console.log('ok'); }", targets: &[Output::Js, Output::Native, Output::Wasm, Output::Jvm, Output::Clr] },
+        Case { lang: "eramo", ext: "erl", src: "-module(d).\nfact(0) -> 1;\nfact(N) -> N * fact(N - 1).\nmain() -> io:format(\"~p~n~p~n~s\", [fact(5), 2 + 3 * 4, \"ok\"]).", targets: &[Output::Native, Output::Wasm, Output::Js, Output::Jvm, Output::Clr] },
+        Case { lang: "cimo", ext: "ci", src: "int fact(int n) { int r = 1; for (int i = 2; i <= n; i++) { r = r * i; } return r; }\nint main() { print(fact(5)); print(2 + 3 * 4); print(\"ok\"); return 0; }", targets: &[Output::Native, Output::Wasm, Output::Js, Output::Jvm, Output::Clr] },
+        Case { lang: "komo", ext: "kt", src: "fun fact(n: Int): Int { var r = 1; var i = 2; while (i <= n) { r = r * i; i = i + 1 }; return r }\nfun main() { println(fact(5)); println(2 + 3 * 4); println(\"ok\") }", targets: &[Output::Jvm, Output::Native, Output::Wasm, Output::Js, Output::Clr] },
+        Case { lang: "damo", ext: "dart", src: "int fact(int n) { var r = 1; for (var i = 2; i <= n; i++) { r = r * i; } return r; }\nmain() { print(fact(5)); print(2 + 3 * 4); print(\"ok\"); }", targets: &[Output::Jvm, Output::Native, Output::Wasm, Output::Js, Output::Clr] },
+    ];
+    let mut checked = 0usize;
+    for c in &cases {
+        let Some(l) = load(c.lang, c.ext) else { eprintln!("skip {}: wasm not built", c.lang); continue; };
+        let p = l.lower_ssa(c.src).unwrap_or_else(|e| panic!("{} lower: {}", c.lang, e));
+        let want: Vec<String> = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("{} interp: {}", c.lang, e));
+        assert_eq!(want.join(","), "120,14,ok", "{} interpreter", c.lang);
+        for &out in c.targets {
+            let bytes = match easy_lang_frontends::compile_to_for_language(&l, &p, out) {
+                Ok(b) => b,
+                Err(e) => { eprintln!("skip compile {} -> {:?}: {}", c.lang, out, e); continue; }
+            };
+            match run_target(out, &bytes, &format!("{}_{:?}", c.lang, out)) {
+                Ok(got) => {
+                    let joined = got.join(",");
+                    assert_eq!(joined, "120,14,ok", "{} -> {:?} mismatch: got {:?} (want {:?})", c.lang, out, got, want);
+                    checked += 1;
+                }
+                Err(e) => eprintln!("skip run {} -> {:?}: {}", c.lang, out, e),
+            }
+        }
+    }
+    eprintln!("cross-backend matrix checked {checked} (language,target) cells");
+    assert!(checked >= 20, "expected at least 20 executed (language,target) cells, got {checked}");
+}

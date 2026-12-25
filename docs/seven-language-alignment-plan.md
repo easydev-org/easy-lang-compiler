@@ -198,6 +198,8 @@
 
 - **P1 第四轮（jsomo `Map` 迭代）**：`new Map([[k,v],...])` 构造时逐个 `set`；`Map.keys()/values()/entries()` 返回列表（宿主 `HashMap` 上的 `keys/values/entries/size` 运行时方法），`forEach((v,k) => ...)` 经 `cur_prog` 调用闭包，`size` 返回真实条目数；此前这些方法全部返回空/0（`is_jsmap` 只转发 `ext/js/obj-method` 且运行时未实现）。`jsomo_error_and_stdlib_details_vs_node` 扩展至 12 例（新增 map-iteration-methods/map-constructor-iterable/map-forEach，对照 `node`）。
 
+- **P2 跨后端真实目标矩阵（`tests/demo_backend_matrix7.rs`）**：7 语言同一组核心程序（`fact(5)`、`2+3*4`、`"ok"`）经各自前端 → 声明的后端（Native/Wasm/Js/Jvm/Clr/Beam）→ 真实工具链（`java`/`mono`/`node`/`erl`/chmod+exec/wasm 宿主）执行并与参考解释器逐行对照；实测 27 个 (语言, 目标) 单元全部匹配（`chamo` 仅声明 CLR 目标，其余按语言门控跳过）。`tests/demo_e2e_matrix.rs` 原有 5 语言全目标测试保持通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

@@ -170,6 +170,12 @@
 
 - **全量 `demo_syntax_diff` 回归（150/150）**：在 H2 原生 JDBC 驱动与 LLVM 嵌套聚合写入改动之后，以 `--test-threads=1` 重跑全部 150 个差分测试：全量运行完成 134 项（0 失败，最后一项因超时截断），补跑剩余 16 个 komo 测试全部通过 —— 合计 **150/150**，7 语言无回归。
 
+- **LLVM 嵌套对象模型统一（前端 `ObjGet` 指针字 ↔ 后端按值内联 `%struct.T`）**：
+  - 前端/类型元数据：cimo 记录嵌套结构体字段类型到 `struct_field_classes`；共享 emitter 把嵌套结构体字段输出为 `TypeDef::fields` 中的 `TyRef::Named(id)`（`Outer.inner : Named(Inner)`），并把参数类型名按函数键 `__param__<fn>__<param>` 记录，避免同名参数跨函数串扰（`get(Outer o)` 与 `sum(Outer o)` 都得到 `param_types = ["Outer"]`）。
+  - MIR：隐藏运行时字段（`__class`/`__types`/`__t0..`）排到可见字段之后，使 `MProgram::fields` 的索引与 `Gep` 字偏移一致；自动字段注记按字段名把程序级字段偏移映射回当前结构体的局部字段索引。
+  - LLVM 后端：`ObjGet` 加载嵌套聚合时不再复制到临时槽，而是把**嵌套字段在父 `%struct.T` 内的地址**作为 i64 句柄字（不变量：嵌套句柄 = 父聚合内的地址，与运行时指针字模型语义一致）；句柄分析把嵌套字段 Load 的句柄及其 Cast/Copy 别名定位到 `(父聚合 root, 嵌套路径)`，后续字段访问降级为链式 GEP（`Outer.inner.v` → `%struct.Outer` field 1 → `%struct.Inner` field 0）；纯类型注记在句柄寄存器上不再产生多余的 `%agg` 槽；`Alloc` 的 LLVM SSA 名改为全局唯一（修复同块多次分配重名）。
+  - 验证：cimo 嵌套结构体程序 `struct Inner{int v;}; struct Outer{int tag; Inner inner;}; int get(Outer o){return o.inner.v+o.tag;}` + `main` 经共享前端 → MIR → LLVM IR → clang 执行输出 `7`，与解释器一致。新增单测 `llvm_nested_objget_pointer_word_unified_with_by_value_layout`（无 `alloca %struct.Inner` 副本槽、链式 GEP 形状、clang 汇编通过），llvm 后端 23 个单测全部通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

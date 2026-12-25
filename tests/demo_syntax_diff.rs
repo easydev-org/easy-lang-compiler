@@ -11758,3 +11758,57 @@ fn komo_ranges_and_list_library_surface_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo `Semaphore`, `Mutex.tryLock` and `Dispatchers.limitedParallelism` vs real `kotlinc` +
+/// `kotlinx.coroutines`: `Semaphore(n)` with `availablePermits`/`acquire`/`release`/
+/// `tryAcquire`/`withPermit` (permit accounting and block value), `Mutex.tryLock()` acquiring
+/// only when unlocked (false while held), and `Dispatchers.Default.limitedParallelism(n)`
+/// usable as a dispatcher. Output compared line-by-line with `kotlinc` +
+/// `kotlinx.coroutines`.
+#[test]
+fn komo_semaphore_mutex_trylock_limited_parallelism_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("semaphore-acquire-release",
+         "fun main() { runBlocking { val s = Semaphore(2); println(s.availablePermits); s.acquire(); println(s.availablePermits); s.release(); println(s.availablePermits) } }",
+         "2\n1\n2"),
+        ("semaphore-tryAcquire",
+         "fun main() { runBlocking { val s = Semaphore(1); println(s.tryAcquire()); println(s.tryAcquire()); s.release(); println(s.tryAcquire()) } }",
+         "true\nfalse\ntrue"),
+        ("semaphore-withPermit",
+         "fun main() { runBlocking { val s = Semaphore(2); val v = s.withPermit { println(s.availablePermits); 42 }; println(v); println(s.availablePermits) } }",
+         "1\n42\n2"),
+        ("mutex-tryLock",
+         "fun main() { runBlocking { val m = Mutex(); println(m.tryLock()); println(m.isLocked); println(m.tryLock()); m.unlock(); println(m.tryLock()) } }",
+         "true\ntrue\nfalse\ntrue"),
+        ("limitedParallelism-dispatcher",
+         "fun main() { runBlocking { println(withContext(Dispatchers.Default.limitedParallelism(2)) { 7 }) } }",
+         "7"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktsem");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\nimport kotlinx.coroutines.sync.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java")
+                .args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"])
+                .output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinx.coroutines");
+        }
+    }
+}

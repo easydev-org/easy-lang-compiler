@@ -304,6 +304,8 @@
 
 - **P3 komo Kotlin 区间与 List 库表面**：`recv_kind_of` 识别 `__range`/`__range_step`/`__down_to`/`__until` 为列表，使 `(1..5).toList()`/`(5 downTo 1).toList()`/`(1..10 step 2).toList()` 可用；`List` 新增 `sortedByDescending`、`max`/`min`/`maxOrNull`/`minOrNull`（`MaxList`/`MinList`，空列表为 0）、`joinToString(sep) { transform }`（逐元素映射后拼接）、`windowed(n[, step])`（滑窗嵌套列表）、`zip(list)` 无 transform 形式返回 `Pair` 列表（`[first, second]`）。新增差分 `komo_ranges_and_list_library_surface_vs_kotlinc`（6 例 vs `kotlinc`）；`komo_collections_flow_and_stateflow`/`komo_damo_list_and_string_library` 回归通过；`demo_syntax_diff` 总数 188 → **189**。
 
+- **P3 komo `Semaphore`/`Mutex.tryLock`/`limitedParallelism`**：新增 `Semaphore(n)` identity 对象 `{permits}`，支持 `availablePermits` 属性（`__obj_get`）与方法调用形式、`acquire`/`release`/`tryAcquire`/`withPermit`（块执行期间扣 1 许可、结束后归还并返回块值）；`Mutex.tryLock()` 仅在未锁时置锁并返回 true；`Dispatchers.*.limitedParallelism(n)` 返回同一 dispatcher。新增差分 `komo_semaphore_mutex_trylock_limited_parallelism_vs_kotlinx`（5 例 vs `kotlinc`+`kotlinx.coroutines`）；`komo_mutex_is_locked` 等回归通过；`demo_syntax_diff` 总数 189 → **190**。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

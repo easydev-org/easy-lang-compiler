@@ -263,6 +263,8 @@
 
 - **P3 cimo 折叠约束（fold constraints）**：`constraint_eval` 的 concept-pack 折叠扩展为四种形式：一元右折 `(P && ...)`/`(P || ...)`、一元左折 `(... && P)`/`(... || P)`、二元折 `(P && ... && init)`/`(init && ... && P)`/`(P || ... || init)`；空包按 C++ 规则（一元 `&&` 为 true、`||` 为 false，二元由 init 决定），且受约束包 `template<C... Ts>` 在空包时视为满足（`concept_atoms_pack` 空包短路），元素违反约束时 SFINAE 拒绝。新增差分 `cimo_fold_concept_constraints_vs_gpp`（10 个接受用例 + 4 个拒绝用例，逐行对照 `g++ -std=c++20`）；`cimo_variadic_templates_and_concepts`/`cimo_concepts_subsumption_and_requires`/`cimo_type_level_metaprogramming`/`cimo_template_metaprogramming_sfinae` 回归通过；`demo_syntax_diff` 总数 175 → **176**。
 
+- **P3 cimo 非结合 fold 方向与 `sizeof` requires 表达式**：`try_parse_fold` 支持 `-`/`/`/`%` 运算符；`expand_fold` 对一元右折 `(xs - ...)` 按右结合展开（`e0 - (e1 - e2)`），二元左折 `(init - ... - xs)` 按左结合展开，`__fold_pack_left` 保留一元左折；`requires_expr_ok` 预先把 `sizeof(param)`/`sizeof(T)` 求值为常量（`env.types` 中 requires 参数类型优先），并直接按常量比较结果判定（`sizeof(a) > 0` 成立、`> 100` 拒绝）。新增差分 `cimo_fold_direction_and_sizeof_requires_vs_gpp`（7 例 vs `g++ -std=c++20` + 1 个拒绝用例）；`cimo_variadic_templates_and_concepts`/`cimo_fold_concept_constraints` 回归通过；`demo_syntax_diff` 总数 176 → **177**。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

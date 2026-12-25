@@ -11078,3 +11078,58 @@ fn cimo_fold_concept_constraints_vs_gpp() {
         assert!(l.lower_ssa(bad).is_err(), "cimo fold-constraint violation case {i} should be rejected");
     }
 }
+
+
+/// cimo non-associative fold expressions and `sizeof(var)` requires-expressions vs `g++ -std=c++20`:
+/// binary right fold `(xs - ... - 1)`, binary left fold `(100 - ... - xs)`, unary right fold
+/// `(xs - ...)` and unary left fold `(... - xs)` (fold direction matters for `-`/`/`), plus
+/// requires-expressions that test `sizeof(param)`/`sizeof(T)` in comparisons
+/// (`requires(T a) { sizeof(a) > 0; }`, satisfied for `int` and rejected for `sizeof(a) > 100`).
+#[test]
+fn cimo_fold_direction_and_sizeof_requires_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let cases: &[(&str, &str, &str)] = &[
+        ("binary-right-sub",
+         "template<typename... Ts> int f(Ts... xs) { return (xs - ... - 1); }\nint main() { print(f(10, 3, 2)); return 0; }",
+         "8"),
+        ("binary-left-sub",
+         "template<typename... Ts> int f(Ts... xs) { return (100 - ... - xs); }\nint main() { print(f(10, 3, 2)); return 0; }",
+         "85"),
+        ("unary-right-sub",
+         "template<typename... Ts> int f(Ts... xs) { return (xs - ...); }\nint main() { print(f(10, 3, 2)); return 0; }",
+         "9"),
+        ("unary-left-sub",
+         "template<typename... Ts> int f(Ts... xs) { return (... - xs); }\nint main() { print(f(10, 3, 2)); return 0; }",
+         "5"),
+        ("requires-sizeof-param",
+         "template<typename T> concept HasSize = requires(T a) { sizeof(a) > 0; };\ntemplate<HasSize T> int f(T x) { return 1; }\nint main() { print(f(1)); return 0; }",
+         "1"),
+        ("requires-sizeof-type",
+         "template<typename T> concept IsInt = requires(T a) { sizeof(a) == 4; };\ntemplate<IsInt T> int f(T x) { return 2; }\nint main() { print(f(1)); return 0; }",
+         "2"),
+        ("requires-sizeof-expression",
+         "template<typename T> concept Big = requires(T a) { 4 > 0; };\ntemplate<Big T> int f(T x) { return 3; }\nint main() { print(f(1)); return 0; }",
+         "3"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("cfolddir");
+            let cf = format!("{dir}/a.cpp");
+            let binf = format!("{dir}/a.out");
+            let real = format!("#include <cstdio>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", src);
+            std::fs::write(&cf, &real).unwrap();
+            let c = std::process::Command::new("g++").arg("-std=c++20").arg(&cf).arg("-o").arg(&binf).output().unwrap();
+            assert!(c.status.success(), "g++ failed for {tag}: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new(&binf).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+    // An unsatisfied sizeof-based requires-expression is rejected.
+    let bad = "template<typename T> concept HasSize = requires(T a) { sizeof(a) > 100; };\ntemplate<HasSize T> int f(T x) { return 1; }\nint main() { print(f(1)); return 0; }";
+    assert!(l.lower_ssa(bad).is_err(), "cimo: unsatisfied sizeof requires-expression should be rejected");
+}

@@ -316,7 +316,8 @@
         "C# collection initializers (`new List<int> {1,2,3}` / `new HashSet<int> {...}` / `new Dictionary<string,int> { {\"a\",1}, ... }`), generic type arguments in declarations (`List<int>`, `Dictionary<string,int>`), generic class instantiation `G<T>`, and dictionary-literal indexing — verified against `mcs` + `mono`",
         "C# switch expressions (`x switch { 1 => \"one\", _ => \"other\" }`), lowered to `__switchv` value dispatch; captured exception message string coercion on the JVM target (`e.getMessage()` stringifies the `__msg` field)",
         "C# pattern matching: `o is int n` / `o is string s` / `o is double d` type patterns with variable binding (`__is_pattern`), `x is T` type tests on primitives/objects, unbraced single-statement `if` bodies — verified against `mcs` + `mono`",
-        "C# positional records (`record R(int X, int Y);`): primary-constructor fields with `r.X` accessors, auto-generated structural `Equals`, default `ToString()` (`R { X = 1, Y = 2 }`)"
+        "C# positional records (`record R(int X, int Y);`): primary-constructor fields with `r.X` accessors, auto-generated structural `Equals`, default `ToString()` (`R { X = 1, Y = 2 }`)",
+        "C# `using` statements (block form with qualified type `using (System.IO.MemoryStream ms = ...)`, plain `using (var ms = ...)`, and declaration form `using var ms = ...`), object initializers (`new R { X = 1, Y = 2 }`, auto-property `new R { X = 5 }`), and tuple literals (`(1, 2).Item1`/`Item2`, named `(X: 1, Y: 2).X`) — verified against `mcs` + `mono`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -334,7 +335,8 @@
         "tests/demo_syntax_diff.rs::chamo_collection_initializers_and_generics_vs_mcs",
         "tests/demo_syntax_diff.rs::chamo_switch_expression_interpreter",
         "tests/demo_syntax_diff.rs::chamo_pattern_matching_is_vs_mcs",
-        "tests/demo_syntax_diff.rs::chamo_records_positional_interpreter"
+        "tests/demo_syntax_diff.rs::chamo_records_positional_interpreter",
+        "tests/demo_syntax_diff.rs::chamo_using_object_initializer_tuples_vs_mcs"
       ],
       "out_of_scope": []
     },

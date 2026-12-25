@@ -10252,3 +10252,49 @@ fn damo_typed_data_uint8list_bytedata_vs_dart() {
         assert_eq!(mine, theirs, "damo {tag}: our output != dart");
     }
 }
+
+
+/// chamo C# `using` (block form with qualified type, declaration form), object initializers
+/// (`new R { X = 1, Y = 2 }`, auto-property `new R { X = 5 }`), and tuple literals
+/// (`(1, 2).Item1`, named `(X: 1, Y: 2).X`) vs real `mcs` + `mono`.
+#[test]
+fn chamo_using_object_initializer_tuples_vs_mcs() {
+    if !have("mcs") || !have("mono") { eprintln!("skip chamo using/tuple diff: no mcs/mono"); return; }
+    let Some(l) = load("chamo", "cs") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("using-block-qualified",
+         "using System; class P { static void Main() { using (System.IO.MemoryStream ms = new System.IO.MemoryStream()) { Console.WriteLine(ms.Length); } Console.WriteLine(\"after\"); } }",
+         "0\nafter"),
+        ("using-block-plain",
+         "using System; using System.IO; class P { static void Main() { using (var ms = new MemoryStream()) { Console.WriteLine(ms.Length); } Console.WriteLine(\"done\"); } }",
+         "0\ndone"),
+        ("object-initializer-fields",
+         "using System; class R { public int X; public int Y; } class P { static void Main() { var r = new R { X = 1, Y = 2 }; Console.WriteLine(r.X + r.Y); } }",
+         "3"),
+        ("object-initializer-autoprop",
+         "using System; class R { int x; public int X { get; set; } } class P { static void Main() { var r = new R { X = 5 }; Console.WriteLine(r.X); } }",
+         "5"),
+        ("tuple-positions",
+         "using System; class P { static void Main() { var t = (1, 2); Console.WriteLine(t.Item1); Console.WriteLine(t.Item2); } }",
+         "1\n2"),
+        ("tuple-named",
+         "using System; class P { static void Main() { var t = (X: 1, Y: 2); Console.WriteLine(t.X + t.Y); } }",
+         "3"),
+    ];
+    for (tag, ours, expect) in cases {
+        let real = ours.replacen("class P { static void Main() {", "class P { static void Main(string[] a) {", 1);
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("chamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("chamo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "chamo {tag}: interpreter");
+        let dir = tmpdir("chamo_using");
+        let f = format!("{dir}/P.cs");
+        std::fs::write(&f, &real).unwrap();
+        let c = std::process::Command::new("mcs").arg(format!("-out:{dir}/P.exe")).arg(&f).output().unwrap();
+        assert!(c.status.success(), "chamo {tag}: mcs failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("mono").arg(format!("{dir}/P.exe")).output().unwrap();
+        assert!(o.status.success(), "chamo {tag}: mono failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "chamo {tag}: our output != mcs+mono");
+    }
+}

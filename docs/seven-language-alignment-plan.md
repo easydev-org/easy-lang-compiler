@@ -273,6 +273,8 @@
 
 - **P3 damo Dart 集合方法**：`recv_kind_of` 识别 `__typed_set`/`__typed_list`/`__typed_map` 与 `skip`/`sublist`/`firstWhere`/`addAll`/`clear` 等列表返回方法；`RecvKind::List` 新增 `skip`（切片）、`sublist(start[,end])`、`firstWhere(pred[, orElse: () => d])`（命名参数 `__named("orElse", closure)` 识别并调用，未找到时用 orElse 或 0）、`addAll`、`clear`、Dart 两参 `insert(index, value)`（前/中/尾插入并原地更新变量）；`RecvKind::Dict` 新增 `putIfAbsent(k, () => v)`；`__named` 未消费时在 `emit_expr` 中退化为其值表达式。新增差分 `damo_list_set_map_collection_methods_vs_dart`（7 例 vs `dart run`）；`damo_typed_data`/`damo_stream` 等回归通过；`demo_syntax_diff` 总数 179 → **180**。
 
+- **P3 eramo STDLIB 扩展（第二批）**：新增 `lists:usort/1`（排序去重）、`lists:max/1`/`lists:min/1`、`lists:nthtail/2`、`lists:keyfind/3`（兼容 `__lists_keyfind` 命名）、`lists:keydelete/3`、`lists:splitwith/2`、`lists:zipwith/3`（`Fun(X,Y)` 逐对应用）、`maps:merge/2`（右侧覆盖、返回新 map）、`string:split/2`（首次分割）与 `string:split/3`（`all`）；新增差分 `eramo_lists_maps_string_stdlib_expansion2_vs_erlc`（11 例 vs `erlc`+`erl`，归一化 tuple/map/字符串显示后逐行一致）；`eramo_lists_maps_stdlib_expansion`/`eramo_stdlib_partition_zip_update`/`eramo_lists_fun_case_expansion` 回归通过；`demo_syntax_diff` 总数 180 → **181**。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

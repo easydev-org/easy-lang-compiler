@@ -11261,3 +11261,94 @@ fn damo_list_set_map_collection_methods_vs_dart() {
         }
     }
 }
+
+
+/// eramo Erlang STDLIB expansion vs real `erlc` + `erl`: `lists:usort/1` (sort + dedup),
+/// `lists:max/1`/`lists:min/1`, `lists:nthtail/2`, `lists:keyfind/3` (found tuple / `false`),
+/// `lists:keydelete/3`, `lists:splitwith/2`, `lists:zipwith/3` (fun applied to each pair),
+/// `maps:merge/2` (right-biased, returns a fresh map), and `string:split/2` (first occurrence)
+/// / `string:split/3` with `all`. Verified line-by-line against `erlc` + `erl` (list element
+/// separator normalized).
+#[test]
+fn eramo_lists_maps_string_stdlib_expansion2_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let erl = have("erlc") && have("erl");
+    let cases: &[(&str, &str, &str)] = &[
+        ("lists-usort",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:usort([3,1,2,1,3])]).\n",
+         "[1,2,3]"),
+        ("lists-max-min",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:max([1,5,2])]), io:format(\"~p~n\", [lists:min([1,5,2])]).\n",
+         "5\n1"),
+        ("lists-nthtail",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:nthtail(2, [1,2,3,4])]).\n",
+         "[3,4]"),
+        ("lists-keyfind-found",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:keyfind(b, 1, [{a, 1}, {b, 2}])]).\n",
+         "{b,2}"),
+        ("lists-keyfind-missing",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:keyfind(z, 1, [{a, 1}, {b, 2}])]).\n",
+         "false"),
+        ("lists-keydelete",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:keydelete(b, 1, [{a, 1}, {b, 2}, {c, 3}])]).\n",
+         "[{a,1},{c,3}]"),
+        ("lists-splitwith",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:splitwith(fun(X) -> X < 3 end, [1,2,3,4])]).\n",
+         "{[1,2],[3,4]}"),
+        ("lists-zipwith",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:zipwith(fun(X, Y) -> X + Y end, [1,2,3], [10,20,30])]).\n",
+         "[11,22,33]"),
+        ("maps-merge",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [maps:merge(#{a => 1, b => 2}, #{b => 9, c => 3})]).\n",
+         "#{a => 1,b => 9,c => 3}"),
+        ("string-split-first",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [string:split(\"a,b,c\", \",\")]).\n",
+         "[\"a\",\"b,c\"]"),
+        ("string-split-all",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [string:split(\"a,b,c\", \",\", all)]).\n",
+         "[\"a\",\"b\",\"c\"]"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
+        // Erlang prints tuples `{a,b}` and maps `#{k => v,...}`; the demo runtime prints tuples
+        // as lists `[a, b]` and maps as `{k: v, ...}`. Normalize both to the demo spelling.
+        let our_norm = |lines: Vec<String>| -> Vec<String> {
+            lines.into_iter().map(|l| {
+                if l.starts_with('{') && l.ends_with('}') && l.contains(": ") {
+                    let inner = &l[1..l.len() - 1];
+                    let mut pairs: Vec<String> = inner.split(',').map(|p| p.trim().to_string()).collect();
+                    pairs.sort();
+                    format!("{{{}}}", pairs.join(","))
+                } else { l.replace(", ", ",") }
+            }).collect()
+        };
+        let ref_norm = |lines: Vec<String>| -> Vec<String> {
+            lines.into_iter().map(|l| {
+                if l.starts_with("#{") && l.ends_with('}') {
+                    let inner = &l[2..l.len() - 1];
+                    let mut pairs: Vec<String> = inner.split(',').filter(|s| !s.is_empty()).map(|p| {
+                        let (k, v) = p.split_once(" => ").unwrap_or((p, ""));
+                        format!("{}: {}", k.trim(), v.trim())
+                    }).collect();
+                    pairs.sort();
+                    format!("{{{}}}", pairs.join(","))
+                } else {
+                    l.replace("{", "[").replace("}", "]").replace(", ", ",").replace("\"", "")
+                }
+            }).collect()
+        };
+        let expect_c: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(our_norm(mine.clone()), ref_norm(expect_c.clone()), "eramo {tag}: interpreter");
+        if erl {
+            let dir = tmpdir("erlexp2");
+            let f = format!("{dir}/m.erl");
+            std::fs::write(&f, src).unwrap();
+            let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+            assert!(c.status.success(), "eramo {tag}: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(our_norm(mine.clone()), ref_norm(theirs), "eramo {tag}: our output != erlc+erl");
+        }
+    }
+}

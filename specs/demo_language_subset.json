@@ -273,7 +273,8 @@
         "tests/demo_syntax_diff.rs::jamo_async_file_channel_callback_thread_vs_javac",
         "tests/demo_syntax_diff.rs::jamo_jdbc_mariadb_prepared_statement_vs_javac",
         "tests/demo_syntax_diff.rs::jamo_jdbc_transactions_savepoints_and_sql_exceptions_vs_javac",
-        "tests/demo_syntax_diff.rs::jamo_filechannel_lock_vs_javac"
+        "tests/demo_syntax_diff.rs::jamo_filechannel_lock_vs_javac",
+        "tests/demo_syntax_diff.rs::jamo_async_socket_channel_vs_javac"
       ],
       "out_of_scope": [
         "JVM edge cases beyond the supported subset (virtual threads follow JDK 21+ naming and isVirtual semantics and run on host OS threads; not modelled: structured concurrency / virtual-thread scheduler internals): `java.util.concurrent` locks/collections beyond the implemented subset, and class loading / bytecode features outside the demo subset"
@@ -586,7 +587,7 @@
         "tests/demo_syntax_diff.rs::cimo_const_expression_default_arguments_vs_gpp"
       ],
       "out_of_scope": [
-        "C++ template metaprogramming features beyond the implemented subset: arbitrary fold/concept combinations beyond the supported subset (template metaprogramming beyond the documented subset; module BMI artifacts are our own flattened-unit text rather than compiler-private `.gcm`/`.pcm` binary ABI, since only C++ standard module semantics are targeted, not any GNU/Clang private capability), and constexpr evaluation of local arrays, scalar/struct pointers, `new T()`/`new int[n]`, pointer-arithmetic writes, pointer reassignment/`q++` loops, pointer comparisons and constexpr constructors with brace initialization (supported)"
+        "C++ template metaprogramming features beyond the implemented subset: arbitrary fold/concept combinations beyond the supported subset (template metaprogramming beyond the documented subset; module BMI artifacts are our own flattened-unit text rather than compiler-private `.gcm`/`.pcm` binary ABI, since only C++ standard module semantics are targeted, not any GNU/Clang private capability), and constexpr evaluation of local arrays, scalar/struct pointers, `new T()`/`new int[n]`, pointer-arithmetic writes, pointer reassignment/`q++` loops, pointer comparisons and constexpr constructors with brace initialization (implemented and covered by differential tests; the remaining out-of-scope boundary is template/concept metaprogramming surface beyond the documented subset)"
       ]
     },
     "komo": {

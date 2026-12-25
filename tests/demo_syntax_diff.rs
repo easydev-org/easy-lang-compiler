@@ -10918,3 +10918,89 @@ class P { static void main() throws Exception {
         }
     }
 }
+
+
+/// jamo `java.nio.channels.AsynchronousServerSocketChannel`/`AsynchronousSocketChannel` vs real
+/// `javac` + `java`: `AsynchronousServerSocketChannel.open()`, `bind`, `getLocalAddress`,
+/// `accept()` returning a `Future<AsynchronousSocketChannel>`; `AsynchronousSocketChannel.open()`,
+/// `connect(addr).get()`, `write(ByteBuffer).get()`, `read(ByteBuffer).get()`; bidirectional
+/// loopback echo, plus `isOpen()`/`close()` state. Compared line-by-line with `javac` + `java`,
+/// and the JVM target must emit real `java/nio/channels/Asynchronous*Channel` references.
+#[test]
+fn jamo_async_socket_channel_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo async socket diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let dir = tmpdir("jamo_asock");
+    let cases: &[(&str, &str, &str)] = &[
+        ("async-loopback-echo",
+         r#"import java.nio.channels.*; import java.nio.*; import java.net.*; import java.util.concurrent.*;
+class P { static void main() throws Exception {
+  AsynchronousServerSocketChannel srv = AsynchronousServerSocketChannel.open();
+  srv.bind(new InetSocketAddress("127.0.0.1", 0));
+  int port = ((InetSocketAddress) srv.getLocalAddress()).getPort();
+  Future<AsynchronousSocketChannel> af = srv.accept();
+  AsynchronousSocketChannel cli = AsynchronousSocketChannel.open();
+  cli.connect(new InetSocketAddress("127.0.0.1", port)).get();
+  AsynchronousSocketChannel acc = af.get();
+  cli.write(ByteBuffer.wrap("hello".getBytes())).get();
+  ByteBuffer b = ByteBuffer.allocate(16);
+  int n = acc.read(b).get();
+  System.out.println(n);
+  b.flip(); byte[] out = new byte[n]; b.get(out); System.out.println(new String(out));
+  acc.write(ByteBuffer.wrap("world".getBytes())).get();
+  ByteBuffer b2 = ByteBuffer.allocate(16);
+  int m = cli.read(b2).get();
+  b2.flip(); byte[] out2 = new byte[m]; b2.get(out2); System.out.println(new String(out2));
+  cli.close(); acc.close(); srv.close();
+} }"#,
+         "5\nhello\nworld"),
+        ("async-open-close-state",
+         r#"import java.nio.channels.*; import java.nio.*; import java.net.*; import java.util.concurrent.*;
+class P { static void main() throws Exception {
+  AsynchronousServerSocketChannel srv = AsynchronousServerSocketChannel.open();
+  System.out.println(srv.isOpen());
+  srv.bind(new InetSocketAddress("127.0.0.1", 0));
+  int port = ((InetSocketAddress) srv.getLocalAddress()).getPort();
+  Future<AsynchronousSocketChannel> af = srv.accept();
+  AsynchronousSocketChannel cli = AsynchronousSocketChannel.open();
+  System.out.println(cli.isOpen());
+  cli.connect(new InetSocketAddress("127.0.0.1", port)).get();
+  AsynchronousSocketChannel acc = af.get();
+  cli.write(ByteBuffer.wrap("abc".getBytes())).get();
+  ByteBuffer b = ByteBuffer.allocate(8);
+  int n = acc.read(b).get();
+  System.out.println(n);
+  b.flip(); byte[] out = new byte[n]; b.get(out); System.out.println(new String(out));
+  cli.close();
+  System.out.println(cli.isOpen());
+  acc.close();
+  srv.close();
+  System.out.println(srv.isOpen());
+} }"#,
+         "true\ntrue\n3\nabc\nfalse\nfalse"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+        assert_eq!(mine, exp, "jamo {tag}: interpreter snapshot");
+        let jdir = format!("{dir}/{tag}_ref");
+        std::fs::create_dir_all(&jdir).unwrap();
+        let jf = format!("{jdir}/P.java");
+        let real = ours.replace("class P { static void main()", "class P { public static void main(String[] a)");
+        std::fs::write(&jf, &real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&jdir).arg(&jf).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").args(["-cp", &jdir, "P"]).output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "jamo {tag}: interpreter output != javac+java");
+        let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm)
+            .unwrap_or_else(|e| panic!("jamo {tag}: jvm compile: {e}"));
+        let raw: &[u8] = asm.as_ref();
+        let asm_s = String::from_utf8_lossy(raw).to_string();
+        for r in ["java/nio/channels/AsynchronousServerSocketChannel/open", "java/nio/channels/AsynchronousSocketChannel/connect", "java/nio/channels/AsynchronousSocketChannel/read", "java/nio/channels/AsynchronousSocketChannel/write"] {
+            assert!(asm_s.contains(r), "jamo {tag}: emitted bytecode lacks real JDK reference `{r}`");
+        }
+    }
+}

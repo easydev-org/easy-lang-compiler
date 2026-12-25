@@ -341,6 +341,8 @@ pub struct Interp {
     ffi_libs: Vec<crate::httplib::Lib>,
     /// Hosted JDBC: real SQLite connections, statements (with bound parameters) and result sets.
     sql_conns: Vec<Option<crate::sqllib::Db>>,
+    /// Open flags for `AsynchronousSocketChannel` instances (index into http_streams).
+    async_sock_open: Vec<bool>,
     /// Per-connection auto-commit flag (JDBC transaction control).
     sql_auto_commit: Vec<bool>,
     /// Active JDBC savepoints: (connection index, SQLite savepoint name).
@@ -550,6 +552,14 @@ pub enum HostObj {
     /// `java.nio.channels.FileLock`: (file channel index, position, size, shared, valid,
     /// original channel handle).
     JdkFileLock(usize, i64, i64, bool, bool, SVal),
+    /// `java.nio.channels.AsynchronousSocketChannel` (index into `http_streams`).
+    JdkAsyncSocketChannel(i64),
+    /// `java.nio.channels.AsynchronousServerSocketChannel` (index into `http_listeners`).
+    JdkAsyncServerSocketChannel(i64),
+    /// Lazy `Future` from an asynchronous channel operation: (kind, a, b) where
+    /// kind 1 = accept(listener), 2 = read(channel, buffer), 3 = write(channel, buffer),
+    /// 4 = connect(channel, inet addr).
+    JdkAsyncFuture(u8, SVal, SVal),
 }
 
 /// A bound UDP socket (`DatagramSocket`): OS socket + local port (inert on wasm).
@@ -669,7 +679,7 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), shared_out: None, pending_line: String::new(), budget, cells: crate::arena::SharedVec::new(Vec::new()), objs: crate::arena::SharedVec::new(Vec::new()), obj_live: crate::arena::SharedVec::new(Vec::new()), obj_rc: crate::arena::SharedVec::new(Vec::new()), obj_old: crate::arena::SharedVec::new(Vec::new()), obj_roots: crate::arena::SharedVec::new(Vec::new()), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: crate::arena::SharedVec::new(Vec::new()), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), sql_auto_commit: Vec::new(), sql_savepoints: Vec::new(), sql_sp_seq: 0, sql_urls: Vec::new(), socket_timeouts: BTreeMap::new(), socket_readbuf: BTreeMap::new(), udp_socks: Vec::new(), udp_packets: Vec::new(), file_chans: Vec::new(), mapped_paths: BTreeMap::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new(), kt_threads: crate::arena::SharedVec::new(Vec::new()), thread_name: String::from("main"), thread_is_virtual: false, worker_prog: None, pending_threads: core::cell::RefCell::new(BTreeMap::new()), worker_results: crate::arena::SharedVec::new(Vec::new()), next_ref: 1000 }
+        Interp { output: Vec::new(), shared_out: None, pending_line: String::new(), budget, cells: crate::arena::SharedVec::new(Vec::new()), objs: crate::arena::SharedVec::new(Vec::new()), obj_live: crate::arena::SharedVec::new(Vec::new()), obj_rc: crate::arena::SharedVec::new(Vec::new()), obj_old: crate::arena::SharedVec::new(Vec::new()), obj_roots: crate::arena::SharedVec::new(Vec::new()), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: crate::arena::SharedVec::new(Vec::new()), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), async_sock_open: Vec::new(), sql_auto_commit: Vec::new(), sql_savepoints: Vec::new(), sql_sp_seq: 0, sql_urls: Vec::new(), socket_timeouts: BTreeMap::new(), socket_readbuf: BTreeMap::new(), udp_socks: Vec::new(), udp_packets: Vec::new(), file_chans: Vec::new(), mapped_paths: BTreeMap::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new(), kt_threads: crate::arena::SharedVec::new(Vec::new()), thread_name: String::from("main"), thread_is_virtual: false, worker_prog: None, pending_threads: core::cell::RefCell::new(BTreeMap::new()), worker_results: crate::arena::SharedVec::new(Vec::new()), next_ref: 1000 }
     }
 
     /// Public entry used by host worker threads: call function `fi` with `args`.
@@ -741,6 +751,8 @@ impl Interp {
             Some(HostObj::JdkServerSocketChannel(_)) => Some(String::from("ServerSocketChannel")),
             Some(HostObj::JdkFileChannel(_)) => Some(String::from("FileChannel")),
             Some(HostObj::JdkFileLock(..)) => Some(String::from("FileLock")),
+            Some(HostObj::JdkAsyncSocketChannel(_)) => Some(String::from("AsynchronousSocketChannel")),
+            Some(HostObj::JdkAsyncServerSocketChannel(_)) => Some(String::from("AsynchronousServerSocketChannel")),
             Some(HostObj::JdkSelector(_, _)) => Some(String::from("Selector")),
             Some(HostObj::JdkSelectionKey(..)) => Some(String::from("SelectionKey")),
             Some(HostObj::JdkAsyncFileChannel(_)) => Some(String::from("AsynchronousFileChannel")),
@@ -2051,7 +2063,7 @@ impl Interp {
             || (short_owner == "Class" && member.starts_with("forName(")) {
             return self.jdbc_extern(&form, &short_owner, &member, vals);
         }
-        if matches!(short_owner.as_str(), "Selector" | "SocketChannel" | "ServerSocketChannel" | "FileChannel" | "SelectionKey" | "AsynchronousFileChannel" | "FileLock") {
+        if matches!(short_owner.as_str(), "Selector" | "SocketChannel" | "ServerSocketChannel" | "FileChannel" | "SelectionKey" | "AsynchronousFileChannel" | "FileLock" | "AsynchronousSocketChannel" | "AsynchronousServerSocketChannel") {
             return self.jvm_stream_channel_extern(&form, &short_owner, &member, vals);
         }
         if form == "char-str" {
@@ -2559,6 +2571,17 @@ impl Interp {
             }
             if short_owner == "Selector" && m == "open" {
                 return Ok(self.host_new(HostObj::JdkSelector(Vec::new(), Vec::new())));
+            }
+            if short_owner == "AsynchronousServerSocketChannel" && m == "open" {
+                match crate::httplib::bind(0) {
+                    Some((_p, l)) => { self.http_listeners.push(Some(l)); return Ok(self.host_new(HostObj::JdkAsyncServerSocketChannel((self.http_listeners.len() - 1) as i64))); }
+                    None => return Ok(self.host_new(HostObj::JdkAsyncServerSocketChannel(-1))),
+                }
+            }
+            if short_owner == "AsynchronousSocketChannel" && m == "open" {
+                self.http_streams.push(None);
+                self.async_sock_open.push(true);
+                return Ok(self.host_new(HostObj::JdkAsyncSocketChannel((self.http_streams.len() - 1) as i64)));
             }
             if short_owner == "ServerSocketChannel" && m == "open" {
                 match crate::httplib::bind(0) {
@@ -3910,6 +3933,17 @@ impl Interp {
                     None => return Err(SsaError::Msg(alloc::format!("NoSuchFileException: {}", path))),
                 }
             }
+            if short_owner == "AsynchronousServerSocketChannel" && m == "open" {
+                match crate::httplib::bind(0) {
+                    Some((_p, l)) => { self.http_listeners.push(Some(l)); return Ok(self.host_new(HostObj::JdkAsyncServerSocketChannel((self.http_listeners.len() - 1) as i64))); }
+                    None => return Ok(self.host_new(HostObj::JdkAsyncServerSocketChannel(-1))),
+                }
+            }
+            if short_owner == "AsynchronousSocketChannel" && m == "open" {
+                self.http_streams.push(None);
+                self.async_sock_open.push(true);
+                return Ok(self.host_new(HostObj::JdkAsyncSocketChannel((self.http_streams.len() - 1) as i64)));
+            }
             if short_owner == "ServerSocketChannel" && m == "open" {
                 match crate::httplib::bind(0) {
                     Some((_p, l)) => { self.http_listeners.push(Some(l)); return Ok(self.host_new(HostObj::JdkServerSocketChannel((self.http_listeners.len() - 1) as i64))); }
@@ -4307,6 +4341,59 @@ impl Interp {
                     if valid { self.host_objs.update(idx, |o| if let HostObj::JdkFileLock(c, p, s, sh, v, h) = o { *v = false; let _ = (c, p, s, sh, h); }); }
                     SVal::Unit
                 }
+                _ => SVal::Unit,
+            },
+            Some(HostObj::JdkAsyncServerSocketChannel(lidx)) => match m.as_str() {
+                "bind" => {
+                    let mut new_l = None;
+                    if let Some(a) = args.first().and_then(Self::host_idx) {
+                        if let Some(HostObj::JdkInetAddr(_, p)) = self.host_objs.get(a) {
+                            if let Some((_p2, l)) = crate::httplib::bind(p) { new_l = Some(l); }
+                        }
+                    }
+                    if let Some(l) = new_l {
+                        self.http_listeners.push(Some(l));
+                        self.host_objs.set(idx, HostObj::JdkAsyncServerSocketChannel((self.http_listeners.len() - 1) as i64));
+                    }
+                    SVal::Unit
+                }
+                "getLocalAddress" => {
+                    let port = self.http_listeners.get(lidx.max(0) as usize).and_then(|l| l.as_ref()).map(|l| self.listener_port(l)).unwrap_or(0);
+                    self.host_new(HostObj::JdkInetAddr(String::from("127.0.0.1"), port))
+                }
+                "accept" => {
+                    // Future form: defer the blocking accept until `get()` so a client can be
+                    // connected on the same thread after `accept()` returns.
+                    self.host_new(HostObj::JdkAsyncFuture(1, SVal::Int(lidx), SVal::Unit))
+                }
+                "isOpen" => SVal::Bool(self.http_listeners.get(lidx.max(0) as usize).map(|l| l.is_some()).unwrap_or(false)),
+                "close" => { if let Some(slot) = self.http_listeners.get_mut(lidx.max(0) as usize) { *slot = None; } SVal::Unit }
+                _ => SVal::Unit,
+            },
+            Some(HostObj::JdkAsyncSocketChannel(cid)) => match m.as_str() {
+                "connect" => {
+                    let mut host = String::from("127.0.0.1"); let mut port = 0i64;
+                    if let Some(a) = args.first().and_then(Self::host_idx) {
+                        if let Some(HostObj::JdkInetAddr(h, p)) = self.host_objs.get(a) { host = h.clone(); port = p; }
+                    }
+                    match crate::httplib::connect(&host, port) {
+                        Some(st) => {
+                            if cid >= 0 && (cid as usize) < self.http_streams.len() { self.http_streams[cid as usize] = Some(st); }
+                            else { self.http_streams.push(Some(st)); }
+                            self.host_new(HostObj::JdkFuture(SVal::Unit))
+                        }
+                        None => self.host_new(HostObj::JdkFuture(SVal::Unit)),
+                    }
+                }
+                "write" | "read" => {
+                    let bbuf = args.first().cloned().unwrap_or(SVal::Unit);
+                    let kind = if m == "read" { 2u8 } else { 3u8 };
+                    self.host_new(HostObj::JdkAsyncFuture(kind, SVal::Int(cid), bbuf))
+                }
+                "isOpen" => SVal::Bool(cid >= 0 && (cid as usize) < self.async_sock_open.len() && self.async_sock_open[cid as usize]),
+                "close" => { if cid >= 0 && (cid as usize) < self.http_streams.len() { self.http_streams[cid as usize] = None; } if cid >= 0 && (cid as usize) < self.async_sock_open.len() { self.async_sock_open[cid as usize] = false; } SVal::Unit }
+                "shutdownOutput" | "shutdownInput" => SVal::Unit,
+                "getRemoteAddress" | "getLocalAddress" => self.host_new(HostObj::JdkInetAddr(String::from("127.0.0.1"), 0)),
                 _ => SVal::Unit,
             },
             Some(HostObj::JdkSelectionKey(cid, _ops, _ready)) => match m.as_str() {
@@ -4729,6 +4816,69 @@ impl Interp {
         }
         if short_owner == "Future" && (form == "obj-method" || form == "iface-method") {
             if let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) {
+                if let Some(HostObj::JdkAsyncFuture(kind, a, b)) = self.host_objs.get(idx) {
+                    match mname.as_str() {
+                        "isDone" => return Ok(SVal::Bool(false)),
+                        "isCancelled" | "cancel" => return Ok(SVal::Bool(false)),
+                        "get" => {
+                            let out = match kind {
+                                1 => {
+                                    // accept(listener) -> AsynchronousSocketChannel
+                                    let lidx = a.as_int().unwrap_or(-1);
+                                    let mut accepted = None;
+                                    if lidx >= 0 && (lidx as usize) < self.http_listeners.len() {
+                                        if let Some(l) = self.http_listeners[lidx as usize].as_ref() { accepted = crate::httplib::accept(l); }
+                                    }
+                                    match accepted {
+                                        Some(st) => { self.http_streams.push(Some(st)); self.async_sock_open.push(true); self.host_new(HostObj::JdkAsyncSocketChannel((self.http_streams.len() - 1) as i64)) }
+                                        None => self.host_new(HostObj::JdkAsyncSocketChannel(-1)),
+                                    }
+                                }
+                                2 => {
+                                    // read(channel, buffer)
+                                    let cid = a.as_int().unwrap_or(-1);
+                                    let mut n = 0i64;
+                                    if let Some(bi) = Self::host_idx(&b) {
+                                        if let Some(HostObj::JdkByteBuffer(buf, p, l)) = self.host_objs.get(bi) {
+                                            let data = if cid >= 0 && (cid as usize) < self.http_streams.len() {
+                                                self.http_streams[cid as usize].as_mut().map(|st| crate::httplib::read_available(st, 2000)).unwrap_or_default()
+                                            } else { Vec::new() };
+                                            let cap = l.min(buf.len());
+                                            let take = data.len().min(cap.saturating_sub(p));
+                                            let mut nb = buf; for k in 0..take { nb[p + k] = data[k]; }
+                                            n = take as i64;
+                                            self.host_objs.set(bi, HostObj::JdkByteBuffer(nb, p + take, l));
+                                        }
+                                    }
+                                    SVal::Int(n)
+                                }
+                                3 => {
+                                    // write(channel, buffer)
+                                    let cid = a.as_int().unwrap_or(-1);
+                                    let mut n = 0i64;
+                                    if let Some(bi) = Self::host_idx(&b) {
+                                        if let Some(HostObj::JdkByteBuffer(buf, p, l)) = self.host_objs.get(bi) {
+                                            let end = l.min(buf.len()); let start = p.min(end);
+                                            let data = buf[start..end].to_vec();
+                                            if cid >= 0 && (cid as usize) < self.http_streams.len() {
+                                                if let Some(st) = self.http_streams[cid as usize].as_mut() { crate::httplib::send_all(st, &data); }
+                                            }
+                                            n = data.len() as i64;
+                                            self.host_objs.set(bi, HostObj::JdkByteBuffer(buf, end, l));
+                                        }
+                                    }
+                                    SVal::Int(n)
+                                }
+                                4 => SVal::Unit,
+                                _ => SVal::Unit,
+                            };
+                            // Cache the completed result on the future handle.
+                            self.host_objs.set(idx, HostObj::JdkFuture(out.clone()));
+                            return Ok(out);
+                        }
+                        _ => {}
+                    }
+                }
                 match self.host_objs.get(idx) {
                     Some(HostObj::JdkFutureSlot(slot)) => match mname.as_str() {
                         "get" => {
@@ -5393,7 +5543,7 @@ impl Interp {
                         "remove" => { self.host_objs.set(idx, HostObj::JdkThreadLocal(None, init)); Ok(SVal::Unit) }
                         _ => Ok(self.host_value(&cur.unwrap_or(SVal::Unit))),
                     },
-                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) | Some(HostObj::JdkServerSocket(_)) | Some(HostObj::JdkSocket(_)) | Some(HostObj::JdkStreamWrap(..)) | Some(HostObj::JdkByteStr(..)) | Some(HostObj::JdkInetAddr(..)) | Some(HostObj::JdkHttpUrlConn(..)) | Some(HostObj::JdkHttpConn(..)) | Some(HostObj::JdkHttpOut(..)) | Some(HostObj::JdkMemIn(..)) | Some(HostObj::JdkLocale(_)) | Some(HostObj::JdkCurrency(_)) | Some(HostObj::DoubleBox(_)) | Some(HostObj::JdkCollectorFn(..)) | Some(HostObj::JdkThread(..)) | Some(HostObj::JdkExecutor) | Some(HostObj::JdkFuture(_)) | Some(HostObj::JdkThreadHandle(..)) | Some(HostObj::JdkFutureSlot(_)) | Some(HostObj::JdkVirtualBuilder(..)) | Some(HostObj::JdkThreadSlotEx(..)) | Some(HostObj::JdkDatagramSocket(_)) | Some(HostObj::JdkDatagramPacket(_)) | Some(HostObj::JdkByteBuffer(..)) | Some(HostObj::JdkSocketChannel(_)) | Some(HostObj::JdkServerSocketChannel(_)) | Some(HostObj::JdkFileChannel(_)) | Some(HostObj::JdkSelector(..)) | Some(HostObj::JdkSelectionKey(..)) | Some(HostObj::JdkAsyncFileChannel(_)) | Some(HostObj::JdkFileLock(..)) => Ok(SVal::Unit),
+                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) | Some(HostObj::JdkServerSocket(_)) | Some(HostObj::JdkSocket(_)) | Some(HostObj::JdkStreamWrap(..)) | Some(HostObj::JdkByteStr(..)) | Some(HostObj::JdkInetAddr(..)) | Some(HostObj::JdkHttpUrlConn(..)) | Some(HostObj::JdkHttpConn(..)) | Some(HostObj::JdkHttpOut(..)) | Some(HostObj::JdkMemIn(..)) | Some(HostObj::JdkLocale(_)) | Some(HostObj::JdkCurrency(_)) | Some(HostObj::DoubleBox(_)) | Some(HostObj::JdkCollectorFn(..)) | Some(HostObj::JdkThread(..)) | Some(HostObj::JdkExecutor) | Some(HostObj::JdkFuture(_)) | Some(HostObj::JdkThreadHandle(..)) | Some(HostObj::JdkFutureSlot(_)) | Some(HostObj::JdkVirtualBuilder(..)) | Some(HostObj::JdkThreadSlotEx(..)) | Some(HostObj::JdkDatagramSocket(_)) | Some(HostObj::JdkDatagramPacket(_)) | Some(HostObj::JdkByteBuffer(..)) | Some(HostObj::JdkSocketChannel(_)) | Some(HostObj::JdkServerSocketChannel(_)) | Some(HostObj::JdkFileChannel(_)) | Some(HostObj::JdkSelector(..)) | Some(HostObj::JdkSelectionKey(..)) | Some(HostObj::JdkAsyncFileChannel(_)) | Some(HostObj::JdkFileLock(..)) | Some(HostObj::JdkAsyncSocketChannel(_)) | Some(HostObj::JdkAsyncServerSocketChannel(_)) | Some(HostObj::JdkAsyncFuture(..)) => Ok(SVal::Unit),
                     Some(HostObj::JdkSqlConn(_)) | Some(HostObj::JdkSqlStmt(_)) | Some(HostObj::JdkSqlRs(_)) | Some(HostObj::JdkSqlRsMeta(_)) | Some(HostObj::JdkSqlDbMeta(_)) | Some(HostObj::JdkSqlSavepoint(_)) | Some(HostObj::Other(_)) | None => Ok(SVal::Int(0)),
                 }
             }

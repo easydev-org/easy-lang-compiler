@@ -10612,3 +10612,57 @@ fn komo_channel_backpressure_vs_kotlinx() {
         }
     }
 }
+
+/// komo `CoroutineExceptionHandler` vs real `kotlinc` + `kotlinx.coroutines`: a child launched with
+/// a handler context routes uncaught exceptions (thrown synchronously, after `yield`, after
+/// `delay`, or combined with `CoroutineName`) to the handler with the exception message; the
+/// handler is not invoked when the child completes normally, and `join()` still returns.
+#[test]
+fn komo_coroutine_exception_handler_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("sync-throw",
+         "fun main() { runBlocking { val h = CoroutineExceptionHandler { _, e -> println(\"caught:\" + e.message) }; supervisorScope { launch(h) { println(\"start\"); throw RuntimeException(\"boom\") } }; println(\"after\") } }",
+         "start\ncaught:boom\nafter"),
+        ("delay-then-throw",
+         "fun main() { runBlocking { val h = CoroutineExceptionHandler { _, e -> println(\"caught:\" + e.message) }; supervisorScope { launch(h) { println(\"a\"); delay(5); throw RuntimeException(\"boom\") } }; println(\"after\") } }",
+         "a\ncaught:boom\nafter"),
+        ("join-after-exception",
+         "fun main() { runBlocking { val h = CoroutineExceptionHandler { _, e -> println(\"caught:\" + e.message) }; supervisorScope { val j = launch(h) { println(\"a\"); throw RuntimeException(\"boom\") }; j.join() }; println(\"after\") } }",
+         "a\ncaught:boom\nafter"),
+        ("combined-with-coroutine-name",
+         "fun main() { runBlocking { val h = CoroutineExceptionHandler { _, e -> println(\"caught:\" + e.message) }; supervisorScope { launch(h + CoroutineName(\"w\")) { delay(5); throw RuntimeException(\"boom\") } }; println(\"after\") } }",
+         "caught:boom\nafter"),
+        ("no-exception-not-called",
+         "fun main() { runBlocking { val h = CoroutineExceptionHandler { _, e -> println(\"caught:\" + e.message) }; supervisorScope { val j = launch(h) { println(\"ok\") }; j.join() }; println(\"after\") } }",
+         "ok\nafter"),
+        ("yield-then-throw",
+         "fun main() { runBlocking { val h = CoroutineExceptionHandler { _, e -> println(\"caught:\" + e.message) }; supervisorScope { launch(h) { println(\"a\"); yield(); throw RuntimeException(\"boom\") } }; println(\"after\") } }",
+         "a\ncaught:boom\nafter"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktceh");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java")
+                .args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"])
+                .output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinx.coroutines");
+        }
+    }
+}

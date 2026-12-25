@@ -296,6 +296,8 @@
 
 - **全量回归第 16 轮（181/181 一次性全绿）**：在重建全部 7 个前端 wasm 后完整串行运行 `cargo test --offline --test demo_syntax_diff -- --test-threads=1`（`/tmp/full_diff16.log`），结果 `test result: ok. 181 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6998.50s`（约 117 分钟），无失败、无跳过。此后新增的 5 项（`komo_mutex_is_locked`、`komo_produce_consume_launchin`、`damo_compareto_and_isnotempty`、`eramo_bif_stdlib_expansion3`、`komo_collections_flow_and_stateflow`）均已单独通过，差分总数 186；下一轮需在重建 7 个 wasm 后做一次 186/186 完整连续全量取证。
 
+- **P3 cimo `constexpr` 局部数组元素写入与循环填充**：`eval_stmt_const` 的 `IndexAssign` 对尚未 materialize 的局部数组直接写 `env.arrays`（必要时增长），对已 materialize 到 const heap 的数组允许越界增长后写入，修复了 `int a[4] = {0}; a[i] = v;` 在 `constexpr` 内写索引非零元素失败（`static_assert` 报 `unparsed`）的问题。新增差分 `cimo_constexpr_local_array_writes_and_loops_vs_gpp`（5 例 + 1 个失败断言拒绝用例，逐行对照 `g++ -std=c++20`）；`cimo_heap_struct_pointer_arith_and_constexpr`/`cimo_constexpr_pointer_arith_ctor_brace` 回归通过；`demo_syntax_diff` 总数 186 → **187**。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

@@ -11607,3 +11607,51 @@ fn komo_collections_flow_and_stateflow_vs_kotlinx() {
         }
     }
 }
+
+
+/// cimo `constexpr` local arrays with element writes and `while` loops vs `g++ -std=c++20`:
+/// `int a[4] = {0}; a[i] = ...` inside constexpr functions (materialized local blocks, indexed
+/// stores, loop fill and read-back), including `static_assert` verification of the folded values
+/// and the same functions run at runtime. Compared line-by-line with `g++`.
+#[test]
+fn cimo_constexpr_local_array_writes_and_loops_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let cases: &[(&str, &str, &str)] = &[
+        ("constexpr-array-while-fill",
+         "constexpr int f() { int a[4] = {0}; int i = 0; while (i < 4) { a[i] = i * 2; i = i + 1; } return a[3]; }\nstatic_assert(f() == 6, \"bad\");\nint main() { print(f()); return 0; }",
+         "6"),
+        ("constexpr-array-index-write-read",
+         "constexpr int f() { int a[4] = {0}; a[1] = 2; return a[1]; }\nstatic_assert(f() == 2, \"bad\");\nint main() { print(f()); return 0; }",
+         "2"),
+        ("constexpr-array-init-index-write",
+         "constexpr int f() { int a[4] = {1, 2}; int i = 1; a[i] = 7; return a[1] + a[0]; }\nstatic_assert(f() == 8, \"bad\");\nint main() { print(f()); return 0; }",
+         "8"),
+        ("constexpr-array-while-sum",
+         "constexpr int f() { int a[5] = {0}; int i = 0; while (i < 5) { a[i] = i + 1; i = i + 1; } int s = 0; i = 0; while (i < 5) { s = s + a[i]; i = i + 1; } return s; }\nstatic_assert(f() == 15, \"bad\");\nint main() { print(f()); return 0; }",
+         "15"),
+        ("constexpr-array-runtime-same",
+         "constexpr int f() { int a[4] = {0}; a[1] = 5; return a[1]; }\nint main() { print(f()); return 0; }",
+         "5"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("cconstarr");
+            let cf = format!("{dir}/a.cpp");
+            let binf = format!("{dir}/a.out");
+            let real = format!("#include <cstdio>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", src);
+            std::fs::write(&cf, &real).unwrap();
+            let c = std::process::Command::new("g++").arg("-std=c++20").arg(&cf).arg("-o").arg(&binf).output().unwrap();
+            assert!(c.status.success(), "g++ failed for {tag}: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new(&binf).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+    // A constexpr array index write whose static_assert fails must be rejected.
+    let bad = "constexpr int f() { int a[4] = {0}; a[1] = 2; return a[1]; }\nstatic_assert(f() == 3, \"bad\");\nint main() { print(f()); return 0; }";
+    assert!(l.lower_ssa(bad).is_err(), "cimo: failing constexpr array static_assert should be rejected");
+}

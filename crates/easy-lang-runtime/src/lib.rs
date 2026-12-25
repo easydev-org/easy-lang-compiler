@@ -5307,6 +5307,29 @@ impl Interp {
                                 return Ok(SVal::Bool(found));
                             }
                             "clear" => { self.host_objs.set(idx, HostObj::HashMap(Vec::new())); return Ok(SVal::Unit); }
+                            "size" => return Ok(SVal::Int(d.len() as i64)),
+                            "keys" => {
+                                let ks: Vec<SVal> = d.iter().map(|(k, _)| k.clone()).collect();
+                                return Ok(SVal::Cell(self.cells.push(SVal::List(ks))));
+                            }
+                            "values" => {
+                                let vs: Vec<SVal> = d.iter().map(|(_, v)| v.clone()).collect();
+                                return Ok(SVal::Cell(self.cells.push(SVal::List(vs))));
+                            }
+                            "entries" => {
+                                let vs: Vec<SVal> = d.iter().map(|(k, v)| SVal::Cell(self.cells.push(SVal::List(alloc::vec![k.clone(), v.clone()])))).collect();
+                                return Ok(SVal::Cell(self.cells.push(SVal::List(vs))));
+                            }
+                            "forEach" => {
+                                let clo = args.first().cloned().unwrap_or(SVal::Unit);
+                                let pairs = d.clone();
+                                if let Some(p) = self.cur_prog {
+                                    for (k, v) in pairs {
+                                        let _ = unsafe { self.jvm_call_closure(&*p, &clo, &[v, k]) };
+                                    }
+                                }
+                                return Ok(SVal::Unit);
+                            }
                             _ => return Ok(SVal::Unit),
                         }
                     }
@@ -6550,8 +6573,12 @@ impl Interp {
                 if name.starts_with("ext/js/") {
                     let mut vals = Vec::with_capacity(args.len());
                     for a in args { vals.push(self.get(regs, *a)?.clone()); }
-                    let out = self.js_extern(name, &vals)?;
-                    return self.set(regs, *r, out);
+                    // JS callbacks (`Map.forEach`) need the active program to invoke closures.
+                    let prev_prog = self.cur_prog;
+                    self.cur_prog = Some(prog as *const Program);
+                    let out = self.js_extern(name, &vals);
+                    self.cur_prog = prev_prog;
+                    return self.set(regs, *r, out?);
                 }
                 if name.starts_with("ext/clr/") {
                     let mut vals = Vec::with_capacity(args.len());

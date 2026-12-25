@@ -438,7 +438,8 @@
         "multi-file ES modules: recursive on-disk import resolution, named/default/namespace imports, `export { ... } from` re-exports, circular imports, default exports (functions/classes/arrow expressions), unknown-export errors",
         "JavaScript stdlib expansion: array `.concat(ys)` / `.slice(start[, end])` (negative indices from the end), `Math.floor/ceil/round/trunc` (Node `NumFloor`/`NumCeil`/`NumRound`/`ToDouble` runtime ops), `Object.keys`/`Object.values`/`Object.entries` on object literals and dictionaries, `JSON.stringify` of object literals, `Array.from({length:n}, (element, index) => ...)`, `Array.isArray`/`Array.of`, `Number(x)`; JS backend `KeyCmp` compares string handles by content so `.sort()` orders strings correctly under node — verified line-by-line against `node` (interpreter and JS backend)",
         "JS `Error`/`message`, `try/catch/finally`, variadic `Math.max`/`Math.min`, `Math.trunc`, `Math.sqrt`, `Array.isArray` (lists only), `Array.from`/`Array.of`, `JSON.stringify`/`JSON.parse`, `String`/`Number` coercion — verified against `node`",
-        "nested `JSON.parse` objects/arrays (`JSON.parse('{\"a\":{\"b\":2},\"xs\":[1,2,3]}')`), `Object.keys/values` on object-literal variable aliases — verified against `node`"
+        "nested `JSON.parse` objects/arrays (`JSON.parse('{\"a\":{\"b\":2},\"xs\":[1,2,3]}')`), `Object.keys/values` on object-literal variable aliases — verified against `node`",
+        "JS `Map` iteration: `new Map(iterable [[k,v],...])`, `map.keys()/values()/entries()` (arrays), `map.forEach((v,k) => ...)`, `map.size`, `map.has/delete/clear` — verified against `node` (via `Array.from(m.keys())` etc.)"
       ],
       "unsupported": [],
       "differential_tests": [

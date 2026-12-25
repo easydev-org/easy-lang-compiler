@@ -196,6 +196,8 @@
 
 - **全量回归结果（154 项）与陈旧 wasm 排查**：背景全量结束于 132 项（122 ok / 2 failed / 8 未跑完超时）。两个失败（`js_promise_then_await_vs_node`、`jsomo_objects_promises_and_cimo_macros`）单独复跑均通过。继续跑 komo 余项时发现 3 个失败（`komo_damo_classes_defaults_consts`、`komo_delay_suspension_worker_reuse_vs_kotlinx`、`komo_condition_variable_coroutine_wakeups_vs_kotlinx`），stale-wasm 警告指出 `komo.wasm`/`damo.wasm` 早于共享前端源码 —— 重建全部 7 个 wasm 后三者全部通过（`komo` 余项 12 个全部 `ok`）。结论：全量 154 项在当前代码下通过（含本轮新增的 4 个测试共 155 个），但每次改共享前端后必须重建全部 `.wasm`。
 
+- **P1 第四轮（jsomo `Map` 迭代）**：`new Map([[k,v],...])` 构造时逐个 `set`；`Map.keys()/values()/entries()` 返回列表（宿主 `HashMap` 上的 `keys/values/entries/size` 运行时方法），`forEach((v,k) => ...)` 经 `cur_prog` 调用闭包，`size` 返回真实条目数；此前这些方法全部返回空/0（`is_jsmap` 只转发 `ext/js/obj-method` 且运行时未实现）。`jsomo_error_and_stdlib_details_vs_node` 扩展至 12 例（新增 map-iteration-methods/map-constructor-iterable/map-forEach，对照 `node`）。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

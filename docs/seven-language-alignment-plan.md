@@ -239,6 +239,8 @@
 
 - **P3 chamo `yield return` 迭代器**：解析器识别 `yield return expr;` / `yield break;` 并降为 `__yield(expr)`；发射器把含 `__yield` 的函数记入 `Emitter::generators`，`__yield` 调用 `b.yield_val(v)`；所有用户函数调用点（`emit_user_call`，覆盖裸调用、重载解析、`Class.m()` 静态与实例) 在目标为生成器时用 `GenNew`/`GenStep` 驱动并把产出值收集成列表，`foreach (var x in F())`、`F(n).Count()`、递归 `foreach (var v in F(n-1)) yield return v` 与 `yield break` 均可用。新增差分 `chamo_yield_return_iterators_vs_mcs`（5 例 vs `mcs`+`mono`）；`demo_syntax_diff` 总数 165 → **166**。
 
+- **P3 damo `async*` / `sync*` 生成器**：解析器支持 `Stream<T> f() async*` / `Iterable<T> f() sync*` 函数头与 `yield expr;` / `yield* iterable;` 语句（降为 `__yield`/`__yield_star`，后者逐元素 `yield`）；发射器把生成器函数返回值按列表收集，生成器调用结果按 `Stream` 值处理（`recv_cls_of` 识别生成器名），Stream 方法（`toList`/`first`/`length`/`map`/`where`/`take`/`skip`/`forEach`/`listen`）统一经 `elems_of` 兼容“流对象 `__elems`”与“纯列表（生成器返回值）”，`listen(cb)` 对列表逐元素同步回调；`await for (var x in s)` 解析为同步 for-in。新增差分 `damo_async_star_generators_vs_dart`（7 例 vs `dart`），`damo_stream_constructors`/`damo_async_future_microtask`/`damo_dart_libraries`/`damo_dart_syntax` 回归通过；`demo_syntax_diff` 总数 166 → **167**。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

@@ -738,7 +738,8 @@
         "deterministic `Finalizer` GC trigger model: an explicit `gc()` call runs one collection pass that invokes every still-attached `Finalizer`/`NativeFinalizer` attachment once (in attachment order, with the attachment's token), clears it so a later shutdown pass or repeated `gc()` does not re-fire, and never fires attachments removed by `detach`; callbacks may mutate captured state (e.g. append to a list) observed after `gc()` — synchronous marker output compared with real `dart run` (Dart exposes no public explicit-GC API and its `Finalizer.detach` rejects primitive tokens, so the callback timing/firing order follows the documented deterministic model)",
         "Dart `Stream` constructors & pipelines: `Stream.fromIterable(list)`, `Stream.value(v)`, `Stream.empty()`, `Stream.periodic(Duration, fn)`, `.toList()/first/length/map/where/take/skip/forEach/listen` and `stream.first` property — list-backed streams verified against `dart`",
         "`dart:typed_data`: `Uint8List(n)`/`Uint8List.fromList`, byte-masked indexing, `ByteData` big-endian and `Endian.little` `setUint8/16/32`, `setInt8/16/32`, `setFloat64`/`getFloat64`, signed/unsigned extension, and `0x` hex literals — verified against `dart`",
-        "fixed-width typed-list indexing (`Int32List`/`Int16List`/`Int8List`/`Uint8List`/`Uint16List`/`Uint32List`/`Float32List`/`Float64List`): store masking/trimming and read sign-extension (`Int32List` 0xFFFFFFFF -> -1, `Uint16List` 70000 -> 4464, `Int16List` 70000 -> 4464, `Uint32List` -1 -> 4294967295) — verified against `dart`"
+        "fixed-width typed-list indexing (`Int32List`/`Int16List`/`Int8List`/`Uint8List`/`Uint16List`/`Uint32List`/`Float32List`/`Float64List`): store masking/trimming and read sign-extension (`Int32List` 0xFFFFFFFF -> -1, `Uint16List` 70000 -> 4464, `Int16List` 70000 -> 4464, `Uint32List` -1 -> 4294967295) — verified against `dart`",
+        "Dart generator functions: `Stream<T> f() async* { yield e; yield* other; }` and `Iterable<T> f() sync*`, `yield` inside loops, `await for (var x in stream)`, `stream.listen(cb)`, `await stream.toList()`, `stream.map(...)`, generator return values treated as streams — verified against `dart`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -773,7 +774,8 @@
         "tests/demo_syntax_diff.rs::damo_finalizer_deterministic_gc_trigger_vs_dart",
         "tests/demo_syntax_diff.rs::damo_stream_constructors_and_pipeline_vs_dart",
         "tests/demo_syntax_diff.rs::damo_typed_data_uint8list_bytedata_vs_dart",
-        "tests/demo_syntax_diff.rs::damo_typed_list_width_indexing_vs_dart"
+        "tests/demo_syntax_diff.rs::damo_typed_list_width_indexing_vs_dart",
+        "tests/demo_syntax_diff.rs::damo_async_star_generators_vs_dart"
       ],
       "out_of_scope": [
         "unrelated FFI surface outside the supported subset (e.g. `Finalizable` GC timing guarantees (the runtime models core `Finalizer` callbacks deterministically at isolate shutdown; Dart's actual GC-timing guarantees are not modelled), native-assets/`@Native` classes)"

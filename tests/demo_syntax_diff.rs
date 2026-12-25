@@ -10422,3 +10422,49 @@ fn chamo_yield_return_iterators_vs_mcs() {
         assert_eq!(mine, theirs, "chamo {tag}: our output != mcs+mono");
     }
 }
+
+
+/// damo Dart `async*` / `sync*` generators (`Stream<T> f() async* { yield ... }`, `yield* other`)
+/// vs real `dart run`: `yield` in loops, `listen` on the generator stream value, `await for`,
+/// `toList`, `map` over the stream, and `sync*` iterables.
+#[test]
+fn damo_async_star_generators_vs_dart() {
+    if !have("dart") { eprintln!("skip damo async* diff: no dart"); return; }
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("yield-sequence-listen",
+         "Stream<int> f() async* { yield 1; yield 2; yield 3; }\nFuture<void> main() async { f().listen((x) { print(x); }); await Future.delayed(Duration(milliseconds: 10)); }",
+         "1\n2\n3"),
+        ("yield-loop",
+         "Stream<int> f(int n) async* { for (var i = 0; i < n; i++) { yield i * 2; } }\nFuture<void> main() async { f(4).listen((x) { print(x); }); await Future.delayed(Duration(milliseconds: 10)); }",
+         "0\n2\n4\n6"),
+        ("await-for",
+         "Stream<int> f() async* { yield 1; yield 2; }\nFuture<void> main() async { await for (var x in f()) { print(x); } }",
+         "1\n2"),
+        ("stream-to-list",
+         "Stream<int> f() async* { yield 1; yield 2; }\nFuture<void> main() async { var l = await f().toList(); print(l); }",
+         "[1, 2]"),
+        ("yield-star",
+         "Stream<int> a() async* { yield 1; yield 2; }\nStream<int> b() async* { yield* a(); yield 3; }\nFuture<void> main() async { b().listen((x) { print(x); }); await Future.delayed(Duration(milliseconds: 10)); }",
+         "1\n2\n3"),
+        ("stream-map",
+         "Stream<int> f() async* { yield 1; yield 2; yield 3; }\nFuture<void> main() async { var l = await f().map((x) => x * 2).toList(); print(l); }",
+         "[2, 4, 6]"),
+        ("sync-star",
+         "Iterable<int> f() sync* { yield 5; yield 6; }\nvoid main() { print(f().toList()); }",
+         "[5, 6]"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "damo {tag}: interpreter");
+        let dir = tmpdir("damo_asyncstar");
+        let f = format!("{dir}/p.dart");
+        std::fs::write(&f, ours).unwrap();
+        let o = std::process::Command::new("dart").arg("run").arg(&f).output().unwrap();
+        assert!(o.status.success(), "damo {tag}: dart failed: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "damo {tag}: our output != dart");
+    }
+}

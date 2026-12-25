@@ -12022,3 +12022,44 @@ fn cimo_constexpr_local_const_and_do_while_vs_gpp() {
     let bad = "constexpr int f() { constexpr int x = 5; return x * 2; }\nstatic_assert(f() == 11, \"bad\");\nint main() { print(f()); return 0; }";
     assert!(l.lower_ssa(bad).is_err(), "cimo: failing constexpr local-static_assert should be rejected");
 }
+
+
+/// damo Dart string/list/map surface vs real `dart run`: `String.codeUnitAt`, `String.fromCharCodes`,
+/// `replaceFirst`, `trimLeft`/`trimRight`, `int.toRadixString`, `List.indexOf`-style
+/// `indexWhere`, `takeWhile`/`skipWhile`, `reversed.toList()`, `Map.containsValue`, and
+/// `Map.entries`/`keys`/`values` chained property access. Output compared line-by-line with
+/// `dart run`.
+#[test]
+fn damo_string_list_map_surface_expansion_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let dart = have("dart");
+    let cases: &[(&str, &str, &str)] = &[
+        ("string-codeunit", "void main() { print('abc'.codeUnitAt(1)); print('A'.codeUnitAt(0)); }", "98\n65"),
+        ("string-fromcharcodes", "void main() { print(String.fromCharCodes([65, 66, 67])); }", "ABC"),
+        ("string-replacefirst", "void main() { print('abc'.replaceFirst('b', 'X')); }", "aXc"),
+        ("string-trimleft-right", "void main() { print('   hi'.trimLeft()); print('hi   '.trimRight()); }", "hi\nhi"),
+        ("int-toradixstring", "void main() { print(10.toRadixString(16)); print(255.toRadixString(16)); }", "a\nff"),
+        ("list-takewhile", "void main() { final xs = [1, 2, 3, 4]; print(xs.takeWhile((x) => x < 3).toList()); }", "[1, 2]"),
+        ("list-skipwhile", "void main() { final xs = [1, 2, 3, 4]; print(xs.skipWhile((x) => x < 3).toList()); }", "[3, 4]"),
+        ("list-indexwhere", "void main() { print([1, 2, 3].indexWhere((x) => x == 2)); print([1, 2, 3].indexWhere((x) => x == 9)); }", "1\n-1"),
+        ("list-reversed-tolist", "void main() { final xs = [3, 1, 2]; print(xs.reversed.toList()); }", "[2, 1, 3]"),
+        ("map-containsvalue", "void main() { final m = {'a': 1}; print(m.containsValue(1)); print(m.containsValue(2)); }", "true\nfalse"),
+        ("map-props-chained", "void main() { final m = {'a': 1, 'b': 2}; print(m.keys.toList()); print(m.values.toList()); print(m.entries.length); }", "[a, b]\n[1, 2]\n2"),
+        ("list-take-tolist", "void main() { final xs = [1, 2, 3]; print(xs.take(2).toList()); }", "[1, 2]"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(norm(&mine.join("\n")), exp, "damo {tag}: interpreter");
+        if dart {
+            let dir = tmpdir("damostr");
+            let f = format!("{dir}/main.dart");
+            std::fs::write(&f, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&f).output().unwrap();
+            assert!(o.status.success(), "dart run failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "damo {tag}: our output != dart run");
+        }
+    }
+}

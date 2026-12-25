@@ -12153,3 +12153,42 @@ fn komo_list_higher_order_helpers_vs_kotlinc() {
         }
     }
 }
+
+
+/// damo Dart Stream property accessors and `await for` over a stream variable vs real `dart run`:
+/// `Stream.fromIterable(...)` stored in a variable, `await for (final x in s)`, property
+/// `s.first`/`s.last`/`s.length`/`s.isEmpty`, `await s.toList()`, and `s.map/where/take(...).toList()`.
+/// Output compared line-by-line with `dart run`.
+#[test]
+fn damo_stream_variable_await_for_and_properties_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let dart = have("dart");
+    let cases: &[(&str, &str, &str)] = &[
+        ("await-for-var", "void main() async { final sx = Stream.fromIterable([1, 2, 3]); await for (final x in sx) { print(x); } }", "1\n2\n3"),
+        ("await-for-generic", "void main() async { final s = Stream<int>.fromIterable([4, 5]); await for (final x in s) { print(x * 2); } }", "8\n10"),
+        ("stream-first-property", "void main() async { final s = Stream.value(5); print(await s.first); }", "5"),
+        ("stream-last-property", "void main() async { final s = Stream.fromIterable([1, 2, 3]); print(await s.last); }", "3"),
+        ("stream-length-property", "void main() async { final s = Stream.fromIterable([1, 2, 3]); print(await s.length); }", "3"),
+        ("stream-isempty-property", "void main() async { final s = Stream.fromIterable([1, 2, 3]); print(await s.isEmpty); final e = Stream.fromIterable(<int>[]); print(await e.isEmpty); }", "false\ntrue"),
+        ("stream-variable-tolist", "void main() async { final s = Stream.fromIterable([1, 2, 3]); final xs = await s.toList(); print(xs); }", "[1, 2, 3]"),
+        ("stream-map-where-take", "void main() async { print(await Stream.fromIterable([10, 20]).map((x) => x + 1).toList()); print(await Stream.fromIterable([1, 2, 3]).where((x) => x > 1).toList()); print(await Stream.fromIterable([1, 2, 3]).take(2).toList()); }", "[11, 21]\n[2, 3]\n[1, 2]"),
+        ("stream-toset", "void main() async { final s = Stream.fromIterable([1, 2, 2, 3]); print(await s.toSet()); }", "[1, 2, 3]"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(norm(&mine.join("\n")), exp, "damo {tag}: interpreter");
+        if dart {
+            let dir = tmpdir("damostream");
+            let f = format!("{dir}/main.dart");
+            std::fs::write(&f, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&f).output().unwrap();
+            assert!(o.status.success(), "dart run failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            // Dart prints sets as `{1, 2, 3}`; the demo runtime models sets as lists `[1, 2, 3]`.
+            let theirs: Vec<String> = if *tag == "stream-toset" { theirs.into_iter().map(|x| x.replace('{', "[").replace('}', "]")).collect() } else { theirs };
+            assert_eq!(norm(&mine.join("\n")), theirs, "damo {tag}: our output != dart run");
+        }
+    }
+}

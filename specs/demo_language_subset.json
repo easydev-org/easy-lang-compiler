@@ -378,7 +378,8 @@
         "Erlang language/stdlib gaps: `try Body catch Class:Var -> Handler ... end` (binding the thrown value for `throw(Value)` — atom/string and integer payloads — with the handler value returned and usable in arithmetic), `byte_size/1` and `bit_size/1` on bit strings `<<...>>`, and `string:join(List, Sep)` — verified line-by-line against `erlc` + `erl`",
         "Erlang STDLIB expansion: `lists:seq/2`, `lists:flatmap/2` (anonymous fun mapping + concatenation), `lists:sublist/2,3`, `lists:reverse/1` composition, `lists:zip/2`, `lists:droplast/1`, `lists:last/1`, `maps:to_list/1` (2-tuple pairs), `maps:is_key/2`, `maps:find/2`, `maps:remove/2` — verified line-by-line against `erlc` + `erl` (list element separators normalized)",
         "Erlang `lists:map/foldl/sort/reverse`, `case` literal patterns, anonymous `fun` application, `string:uppercase`, `maps:get` — verified against `erlc` + `erl`",
-        "Erlang stdlib: `lists:partition/2`, `lists:zip/2`, `lists:droplast/1`, `lists:duplicate/2`, `maps:update_with/3,4`, `maps:filter/2` — verified against `erlc` + `erl`"
+        "Erlang stdlib: `lists:partition/2`, `lists:zip/2`, `lists:droplast/1`, `lists:duplicate/2`, `maps:update_with/3,4`, `maps:filter/2` — verified against `erlc` + `erl`",
+        "Erlang process links/monitors & binary comprehensions: `monitor(process, P)` + `{'DOWN', Ref, process, P, Reason}` on abnormal and normal exit, `process_flag(trap_exit, true)` + `link(P)` + `{'EXIT', P, Reason}` (normal exits ignored), quoted atoms (`'EXIT'`/`'DOWN'`), `<< <<(X+1)>> || <<X>> <= <<1,2,3>> >>` with `<<A, B, C>> = Bin` unpack — verified against `erlc` + `erl`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -395,7 +396,8 @@
         "tests/demo_syntax_diff.rs::eramo_try_catch_byte_size_and_string_join_vs_erlc",
         "tests/demo_syntax_diff.rs::eramo_lists_maps_stdlib_expansion_vs_erlc",
         "tests/demo_syntax_diff.rs::eramo_lists_fun_case_expansion_vs_erlc",
-        "tests/demo_syntax_diff.rs::eramo_stdlib_partition_zip_update_vs_erlc"
+        "tests/demo_syntax_diff.rs::eramo_stdlib_partition_zip_update_vs_erlc",
+        "tests/demo_syntax_diff.rs::eramo_links_monitors_and_binary_comp_vs_erlc"
       ],
       "out_of_scope": [
         "distributed Erlang nodes / inter-node messaging and OTP behaviours beyond the implemented subset"

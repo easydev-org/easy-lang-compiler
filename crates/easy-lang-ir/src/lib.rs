@@ -2824,6 +2824,17 @@ pub enum B {
     /// `ms` milliseconds (Kotlin `delay` on a worker dispatcher releases the worker thread and
     /// resumes the continuation from the pool timer). Appended at the END for tag stability.
     KtScheduleDelayed,
+    /// `(pid) -> i64` — Erlang `link(Pid)`: link the current process with `pid`, so a non-normal
+    /// exit of either sends `{'EXIT', Pid, Reason}` to the other (or exits it if it does not trap
+    /// exits). Appended at the END for tag stability.
+    ProcLink,
+    /// `(pid) -> i64` — Erlang `monitor(process, Pid)`: monitor `pid`; returns a reference and
+    /// delivers `{'DOWN', Ref, process, Pid, Reason}` to the caller when `pid` exits.
+    /// Appended at the END for tag stability.
+    ProcMonitor,
+    /// `(flag) -> i64` — Erlang `process_flag(trap_exit, Bool)`: when true, linked exits arrive
+    /// as `{'EXIT', Pid, Reason}` messages instead of terminating the process. Appended at the END.
+    ProcTrapExit,
 }
 
 pub const CORE_STDLIB: &str = r#"

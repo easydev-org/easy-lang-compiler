@@ -209,6 +209,12 @@
   - chamo：新增 C# 类型模式 `o is int n`（解析为 `__is_pattern(x, T, name)`：按寄存器静态类型判定并绑定变量），`x is T` 对 C# 基础类型按声明类型判定（此前一律 non-null 为 true）；`if` 无花括号单语句体扩展到 CLR 语言。新增差分 `chamo_pattern_matching_is_vs_mcs`（4 例 vs `mcs`+`mono`：`is int n`、`is string s`、`is` 类型测试、`is double d`；bool/浮点打印规范化）。
   - jsomo：`Set.values()/keys()/entries()` 返回列表、`set.forEach(cb)` 遍历调用；`jsomo_error_and_stdlib_details_vs_node` 扩展至 14 例（新增 `set-values-foreach`、`template-string-expr`）。
 
+- **P1/P3 eramo 进程链接/监控与二进制推导**：
+  - IR/MIR 末尾追加 `B::ProcLink`/`B::ProcMonitor`/`B::ProcTrapExit`（保持 postcard tag 稳定，MIR `Rt` 同步追加）。
+  - 运行时：`Task` 增加 `trap_exit`/`links`/`monitors`/`exit_reason`；`notify_proc_exit(dead_pid, reason)` 在进程正常/异常退出时向链接进程投递 `{'EXIT', Pid, Reason}`（trap_exit 且非 normal 时；未 trap 的异常退出级联杀死链接进程）、向监控者投递 `{'DOWN', Ref, process, Pid, Reason}`（含监控已死进程立即投递）；`exit/1,2` 与调度器 `Step::Done` 路径都调用通知；`process_flag(trap_exit, Bool)` 记录状态。
+  - 前端：`link/1`、`monitor(process, Pid)`、`process_flag(trap_exit, Bool)` 接入内置；新增 `__bin_iter`（把 `[packed, bits]` 二进制拆成字节列表）与 `__bin_concat`（按位拼接块）用于二进制推导 `<< E || Pat <- Src >>`，解析器支持 `<=` 生成符、`<<X>>` 块模式与带引号原子 `'EXIT'`/`'DOWN'`。
+  - 新增差分 `eramo_links_monitors_and_binary_comp_vs_erlc`（6 例 vs `erlc`+`erl`：monitor DOWN 异常/normal、trap_exit link、正常退出不发 EXIT 消息、二进制推导原样与变换后用 `<<A,B,C>> = Bin` 验证）。eramo 自有差分 8 → 9。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

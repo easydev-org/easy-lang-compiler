@@ -450,6 +450,12 @@ pub enum Rt {
     NumRound,
     /// `(mode: I64, value: I64) -> I64` — query/set Erlang `schedulers_online`. Appended at END.
     ProcSchedulers,
+    /// `(pid: I64) -> I64` — link with a lightweight process. Appended at the END.
+    ProcLink,
+    /// `(pid: I64) -> I64` — monitor a lightweight process (returns a ref). Appended at END.
+    ProcMonitor,
+    /// `(flag: I64) -> I64` — set `trap_exit`. Appended at the END.
+    ProcTrapExit,
 }
 
 impl Rt {
@@ -540,6 +546,7 @@ impl Rt {
             Rt::DartPow => (&[I64, I64], Some(F64)),
             Rt::NumFloor | Rt::NumCeil | Rt::NumRound => (&[F64], Some(I64)),
             Rt::ProcSchedulers => (&[I64, I64], Some(I64)),
+            Rt::ProcLink | Rt::ProcMonitor | Rt::ProcTrapExit => (&[I64], Some(I64)),
         }
     }
 }

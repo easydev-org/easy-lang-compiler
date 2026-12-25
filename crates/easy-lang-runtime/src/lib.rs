@@ -386,6 +386,8 @@ pub struct Interp {
     pending_threads: core::cell::RefCell<BTreeMap<usize, (u16, Vec<SVal>)>>,
     /// Return values of finished host-thread workers (indexed by `kt_threads` slot).
     worker_results: crate::arena::SharedVec<Option<SVal>>,
+    /// Next monitor reference id (Erlang `monitor/2`).
+    next_ref: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -644,11 +646,19 @@ struct Task {
     /// Preemption counter (BEAM-style reductions): decremented at safe points in the process
     /// stepper; when it reaches zero the process yields to the scheduler and is recharged.
     reductions: i64,
+    /// Erlang `process_flag(trap_exit, true)`: linked exits arrive as messages instead of death.
+    trap_exit: bool,
+    /// Linked process ids (symmetric links).
+    links: alloc::vec::Vec<i64>,
+    /// Monitors established by this process: (ref, target pid, owner pid).
+    monitors: alloc::vec::Vec<(i64, i64, i64)>,
+    /// Exit reason of a finished process (atom name / "abnormal").
+    exit_reason: String,
 }
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), shared_out: None, pending_line: String::new(), budget, cells: crate::arena::SharedVec::new(Vec::new()), objs: crate::arena::SharedVec::new(Vec::new()), obj_live: crate::arena::SharedVec::new(Vec::new()), obj_rc: crate::arena::SharedVec::new(Vec::new()), obj_old: crate::arena::SharedVec::new(Vec::new()), obj_roots: crate::arena::SharedVec::new(Vec::new()), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: crate::arena::SharedVec::new(Vec::new()), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), sql_urls: Vec::new(), socket_timeouts: BTreeMap::new(), socket_readbuf: BTreeMap::new(), udp_socks: Vec::new(), udp_packets: Vec::new(), file_chans: Vec::new(), mapped_paths: BTreeMap::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new(), kt_threads: crate::arena::SharedVec::new(Vec::new()), thread_name: String::from("main"), thread_is_virtual: false, worker_prog: None, pending_threads: core::cell::RefCell::new(BTreeMap::new()), worker_results: crate::arena::SharedVec::new(Vec::new()) }
+        Interp { output: Vec::new(), shared_out: None, pending_line: String::new(), budget, cells: crate::arena::SharedVec::new(Vec::new()), objs: crate::arena::SharedVec::new(Vec::new()), obj_live: crate::arena::SharedVec::new(Vec::new()), obj_rc: crate::arena::SharedVec::new(Vec::new()), obj_old: crate::arena::SharedVec::new(Vec::new()), obj_roots: crate::arena::SharedVec::new(Vec::new()), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: crate::arena::SharedVec::new(Vec::new()), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), sql_urls: Vec::new(), socket_timeouts: BTreeMap::new(), socket_readbuf: BTreeMap::new(), udp_socks: Vec::new(), udp_packets: Vec::new(), file_chans: Vec::new(), mapped_paths: BTreeMap::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new(), kt_threads: crate::arena::SharedVec::new(Vec::new()), thread_name: String::from("main"), thread_is_virtual: false, worker_prog: None, pending_threads: core::cell::RefCell::new(BTreeMap::new()), worker_results: crate::arena::SharedVec::new(Vec::new()), next_ref: 1000 }
     }
 
     /// Public entry used by host worker threads: call function `fi` with `args`.
@@ -5972,7 +5982,7 @@ impl Interp {
             let a = args.get(i).cloned().unwrap_or(SVal::Int(0));
             self.set(&mut regs, *p, a)?;
         }
-        self.tasks.push(Task { func: fidx, regs, cur: 0, pc: 0, started: false, done: false, yielded: None, result: SVal::Unit, is_proc: false, mailbox: Vec::new(), frames: Vec::new(), blocked: false, exit_kind: 0, reductions: 2000 });
+        self.tasks.push(Task { func: fidx, regs, cur: 0, pc: 0, started: false, done: false, yielded: None, result: SVal::Unit, is_proc: false, mailbox: Vec::new(), frames: Vec::new(), blocked: false, exit_kind: 0, reductions: 2000, trap_exit: false, links: Vec::new(), monitors: Vec::new(), exit_reason: String::new() });
         Ok(self.tasks.len() - 1)
     }
 
@@ -5986,7 +5996,7 @@ impl Interp {
             let a = args.get(i).cloned().unwrap_or(SVal::Int(0));
             self.set(&mut regs, *p, a)?;
         }
-        self.tasks.push(Task { func: fidx, regs, cur: 0, pc: 0, started: false, done: false, yielded: None, result: SVal::Unit, is_proc: true, mailbox: Vec::new(), frames: Vec::new(), blocked: false, exit_kind: 0, reductions: 2000 });
+        self.tasks.push(Task { func: fidx, regs, cur: 0, pc: 0, started: false, done: false, yielded: None, result: SVal::Unit, is_proc: true, mailbox: Vec::new(), frames: Vec::new(), blocked: false, exit_kind: 0, reductions: 2000, trap_exit: false, links: Vec::new(), monitors: Vec::new(), exit_reason: String::new() });
         Ok(self.tasks.len() - 1)
     }
 
@@ -6055,6 +6065,105 @@ impl Interp {
         }
     }
 
+    /// Get the exit reason string of a finished process (atom name; "normal"/"abnormal").
+    fn proc_exit_reason(&self, pid: i64) -> String {
+        if pid >= 1 {
+            let t = (pid - 1) as usize;
+            if let Some(task) = self.tasks.get(t) {
+                if task.done {
+                    if !task.exit_reason.is_empty() { return task.exit_reason.clone(); }
+                    return if task.exit_kind == 1 { String::from("normal") } else { String::from("abnormal") };
+                }
+            }
+        }
+        String::from("normal")
+    }
+
+    /// Deliver `{'EXIT', Pid, Reason}` to linked processes and `{'DOWN', Ref, process, Pid,
+    /// Reason}` to monitors when process `dead_pid` finishes. A linked process that is not
+    /// trapping exits is terminated in turn (cascading through its own links/monitors).
+    pub fn notify_proc_exit(&mut self, dead_pid: i64, reason: &str) {
+        // Mark the dead task done (idempotent) and remember its exit reason.
+        if dead_pid >= 1 {
+            let t = (dead_pid - 1) as usize;
+            if let Some(task) = self.tasks.get_mut(t) {
+                if !task.done { task.done = true; task.blocked = false; }
+                if task.exit_kind == 0 { task.exit_kind = if matches!(reason, "normal" | "shutdown") { 1 } else { 2 }; }
+                if task.exit_reason.is_empty() { task.exit_reason = String::from(reason); }
+            }
+        }
+        // Snapshot links and monitors to avoid borrow conflicts while delivering messages.
+        let mut exit_msgs: Vec<(i64, SVal)> = Vec::new();
+        let mut down_msgs: Vec<(i64, SVal)> = Vec::new();
+        // Linked peers: reverse links (peers that linked to dead_pid) + dead_pid's own links.
+        let mut peers: Vec<(i64, bool)> = Vec::new(); // (peer pid, dead process traps exit)
+        if dead_pid >= 1 {
+            let dt = (dead_pid - 1) as usize;
+            let mut own: Vec<i64> = Vec::new();
+            if let Some(task) = self.tasks.get(dt) { own = task.links.clone(); }
+            for l in own {
+                let traps = if l >= 1 { self.tasks.get((l - 1) as usize).map(|t| t.trap_exit).unwrap_or(false) } else { false };
+                peers.push((l, traps));
+            }
+        }
+        for (ti, task) in self.tasks.iter().enumerate() {
+            if !task.is_proc || task.done && (ti + 1) != dead_pid as usize { /* keep scanning for links/monitors */ }
+            for &l in &task.links {
+                if l == dead_pid && (ti + 1) as i64 != dead_pid {
+                    peers.push(((ti + 1) as i64, task.trap_exit));
+                }
+            }
+            for &(ref_id, target, owner) in &task.monitors {
+                if target == dead_pid && owner == (ti + 1) as i64 && (ti + 1) as i64 != dead_pid {
+                    let msg = SVal::List(alloc::vec![
+                        SVal::Str(String::from("DOWN")),
+                        SVal::Int(ref_id),
+                        SVal::Str(String::from("process")),
+                        SVal::Int(dead_pid),
+                        SVal::Str(String::from(reason)),
+                    ]);
+                    down_msgs.push(((ti + 1) as i64, msg));
+                }
+            }
+        }
+        let mut cascade: Vec<i64> = Vec::new();
+        for (peer, traps) in peers {
+            if peer < 1 || peer == dead_pid { continue; }
+            let pt = (peer - 1) as usize;
+            if pt >= self.tasks.len() || self.tasks[pt].done { continue; }
+            if traps {
+                // Trapping converts abnormal exits into messages; a normal exit is ignored.
+                if reason != "normal" {
+                    let msg = SVal::List(alloc::vec![
+                        SVal::Str(String::from("EXIT")),
+                        SVal::Int(dead_pid),
+                        SVal::Str(String::from(reason)),
+                    ]);
+                    exit_msgs.push((peer, msg));
+                }
+            } else if reason != "normal" {
+                // Untrapped abnormal exit propagates to the linked process.
+                cascade.push(peer);
+            }
+        }
+        for (peer, msg) in exit_msgs {
+            let pt = (peer - 1) as usize;
+            if pt < self.tasks.len() && self.tasks[pt].is_proc {
+                self.tasks[pt].mailbox.push(msg);
+                self.tasks[pt].blocked = false;
+            }
+        }
+        for (owner, msg) in down_msgs {
+            let ot = (owner - 1) as usize;
+            if ot < self.tasks.len() && self.tasks[ot].is_proc {
+                self.tasks[ot].mailbox.push(msg);
+                self.tasks[ot].blocked = false;
+            }
+        }
+        // Cascade abnormal exits to untrapped linked processes.
+        for p in cascade { self.notify_proc_exit(p, reason); }
+    }
+
     /// Does this program use lightweight processes (spawn/send/receive)?
     pub fn prog_uses_processes(prog: &Program) -> bool {
         prog.funcs.iter().any(|f| f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i,
@@ -6082,6 +6191,8 @@ impl Interp {
                     Step::Blocked => { self.tasks[tid].blocked = true; }
                     Step::Done => {
                         if tid == main_tid { return Ok(()); }
+                        let reason = self.proc_exit_reason((tid + 1) as i64);
+                        self.notify_proc_exit((tid + 1) as i64, &reason);
                     }
                     Step::Yielded => {
                         // A preempted process (reductions exhausted) is recharged for its next slice.
@@ -6137,6 +6248,8 @@ impl Interp {
                     }
                     Err(e) => { save!(); return Err(e); }
                 }
+                // An unterapped linked process may have been killed by another process's exit.
+                if self.tasks[tid].done { save!(); return Ok(Step::Done); }
             }
             // end of block: follow terminator
             let next_term = blk.term.clone();
@@ -6466,7 +6579,9 @@ impl Interp {
                     if t < self.tasks.len() && self.tasks[t].is_proc && !self.tasks[t].done {
                         self.tasks[t].done = true;
                         self.tasks[t].blocked = false;
-                        self.tasks[t].exit_kind = if matches!(reason.as_str(), "normal" | "shutdown") { 1 } else { 2 };
+                        self.tasks[t].exit_kind = kind;
+                        self.tasks[t].exit_reason = reason.clone();
+                        self.notify_proc_exit(pid, &reason);
                     }
                 }
                 Ok(Some(SVal::Int(0)))
@@ -6482,6 +6597,57 @@ impl Interp {
                     } else { 0 }
                 } else { 0 };
                 Ok(Some(SVal::Int(k)))
+            }
+            easy_lang_ir::B::ProcTrapExit => {
+                let flag = match self.get(regs, args[0])? { SVal::Int(i) => *i != 0, SVal::Bool(v) => *v, _ => false };
+                if let Some(t) = self.cur_proc {
+                    if let Some(task) = self.tasks.get_mut(t) { task.trap_exit = flag; }
+                }
+                Ok(Some(SVal::Int(0)))
+            }
+            easy_lang_ir::B::ProcLink => {
+                let pid = pid_of(self, args[0])?;
+                let me = self.cur_proc.map(|t| (t + 1) as i64).unwrap_or(0);
+                if me >= 1 && pid >= 1 && me != pid {
+                    let mt = (me - 1) as usize;
+                    let pt = (pid - 1) as usize;
+                    if mt < self.tasks.len() && pt < self.tasks.len() && pt < self.tasks.len() {
+                        if !self.tasks[mt].links.contains(&pid) { self.tasks[mt].links.push(pid); }
+                        if !self.tasks[pt].links.contains(&me) { self.tasks[pt].links.push(me); }
+                    }
+                }
+                Ok(Some(SVal::Int(0)))
+            }
+            easy_lang_ir::B::ProcMonitor => {
+                let pid = pid_of(self, args[0])?;
+                let me = self.cur_proc.map(|t| (t + 1) as i64).unwrap_or(0);
+                self.next_ref += 1;
+                let ref_id = self.next_ref;
+                if me >= 1 {
+                    let mt = (me - 1) as usize;
+                    if mt < self.tasks.len() {
+                        // Monitor the caller's own table so notify_proc_exit scans it.
+                        self.tasks[mt].monitors.push((ref_id, pid, me));
+                    }
+                    // A monitor of an already-dead process delivers DOWN immediately.
+                    let dead = if pid >= 1 {
+                        let pt = (pid - 1) as usize;
+                        pt < self.tasks.len() && self.tasks[pt].done
+                    } else { false };
+                    if dead {
+                        let reason = self.proc_exit_reason(pid);
+                        let msg = SVal::List(alloc::vec![
+                            SVal::Str(String::from("DOWN")),
+                            SVal::Int(ref_id),
+                            SVal::Str(String::from("process")),
+                            SVal::Int(pid),
+                            SVal::Str(reason),
+                        ]);
+                        self.tasks[mt].mailbox.push(msg);
+                        self.tasks[mt].blocked = false;
+                    }
+                }
+                Ok(Some(SVal::Int(ref_id)))
             }
             _ => Ok(None),
         }

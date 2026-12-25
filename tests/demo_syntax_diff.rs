@@ -10019,3 +10019,53 @@ fn chamo_pattern_matching_is_vs_mcs() {
         assert_eq!(canon(&mine), theirs, "chamo {tag}: our output != mcs+mono");
     }
 }
+
+
+/// eramo Erlang process links/monitors and binary comprehensions vs real `erlc` + `erl`:
+/// `monitor(process, P)` + `{'DOWN', Ref, process, P, Reason}` on abnormal exit,
+/// `process_flag(trap_exit, true)` + `link(P)` + `{'EXIT', P, Reason}`, normal exits not
+/// trapping, and `<< <<X>> || <<X>> <= <<1,2,3>> >>` binary comprehension unpacked with
+/// `<<A, B, C>> = Bin`. Compared line-by-line with `erlc` + `erl`.
+#[test]
+fn eramo_links_monitors_and_binary_comp_vs_erlc() {
+    if !have("erlc") || !have("erl") { eprintln!("skip eramo link/monitor diff: no erlc"); return; }
+    let Some(l) = load("eramo", "erl") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("monitor-down-abnormal",
+         "main() -> P = spawn(fun() -> exit(boom) end), Ref = monitor(process, P), receive {'DOWN', Ref, process, P, R} -> io:format(\"~p\", [R]) end.",
+         "boom"),
+        ("trap-exit-link",
+         "main() -> process_flag(trap_exit, true), P = spawn(fun() -> exit(boom) end), link(P), receive {'EXIT', P, R} -> io:format(\"~p\", [R]) end.",
+         "boom"),
+        ("normal-exit-no-exit-msg",
+         "main() -> process_flag(trap_exit, true), P = spawn(fun() -> ok end), link(P), timer:sleep(20), io:format(\"~p\", [is_process_alive(P)]).",
+         "false"),
+        ("monitor-down-normal",
+         "main() -> P = spawn(fun() -> ok end), Ref = monitor(process, P), timer:sleep(20), receive {'DOWN', Ref, process, P, R} -> io:format(\"~p\", [R]) end.",
+         "normal"),
+        ("binary-comp-bytes",
+         "main() -> B = << <<X>> || <<X>> <= <<1, 2, 3>> >>, <<A, C, D>> = B, io:format(\"~p\", [A * 100 + C * 10 + D]).",
+         "123"),
+        ("binary-comp-transform",
+         "main() -> B = << <<(X + 1)>> || <<X>> <= <<1, 2, 3>> >>, <<A, C, D>> = B, io:format(\"~p\", [A * 100 + C * 10 + D]).",
+         "234"),
+    ];
+    for (tag, ours, expect) in cases {
+        let ours_full = format!("-module(d).\n{}", ours);
+        let real_full = format!("-module(m).\n-export([main/0]).\n{}\n", ours);
+        let p = l.lower_ssa(&ours_full).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine: Vec<String> = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}")).iter().map(|s| s.replace(", ", " ")).collect();
+        // `io:format("~p", [A, C, D])` renders each arg separated by spaces; normalize.
+        let mine_join = mine.join(" ").replace("  ", " ");
+        let exp_norm = expect.replace(' ', " ");
+        assert_eq!(mine_join.trim(), exp_norm.trim(), "eramo {tag}: interpreter");
+        let dir = tmpdir("eramo_link");
+        let f = format!("{dir}/m.erl");
+        std::fs::write(&f, &real_full).unwrap();
+        let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+        assert!(c.status.success(), "eramo {tag}: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout)).join(" ");
+        assert_eq!(mine_join.trim(), theirs.trim(), "eramo {tag}: our output != erlc+erl");
+    }
+}

@@ -257,6 +257,8 @@
 
 - **komo 条件变量唤醒差分去抖动**：`komo_condition_variable_coroutine_wakeups_vs_kotlinx` 的 `eight-delayed-coroutines` 由 8 个真实工作线程并发打印，解释器断言的输出顺序不稳定（实测曾出现 `2,1,3..8`）；解释器侧也改为按排序后的多重集合比较（与已有的参考侧排序比较一致），测试恢复稳定通过。
 
+- **P3 jamo `FileChannel.lock()`/`tryLock()` 与 `FileLock`**：前端新增 `FileLock` 类型跟踪（`jamo_time_simple`/`jamo_time_method_result`、声明类型 `FileLock`/`FileChannel`/`SelectionKey` 等），`FileChannel` 支持无参/两参/三参 `lock`/`tryLock`，`FileLock` 支持 `isValid`/`isShared`/`position`/`size`/`channel`/`release`/`close`，JVM 目标发真实 `java/nio/channels/FileChannel/lock`/`tryLock` 与 `FileLock` 调用；解释器 `HostObj::JdkFileLock(channel, pos, size, shared, valid, channel_handle)` 实现整文件/区域/共享锁语义，`release`/`close` 与通道 `close` 使锁失效，`channel()` 返回原通道句柄（`== fc` 成立）。新增差分 `jamo_filechannel_lock_vs_javac`（2 例：整文件独占锁+tryLock、共享/区域锁；解释器 + javac+java + JVM 目标字节码引用断言逐行一致）；`jamo_nio_channels_file_socket_selector`/`jamo_nio_bytebuffer_and_datagram_socket` 回归通过；`demo_syntax_diff` 总数 173 → **174**。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

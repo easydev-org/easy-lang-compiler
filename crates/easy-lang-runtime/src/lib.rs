@@ -547,6 +547,9 @@ pub enum HostObj {
     JdkAsyncFileChannel(usize),
     /// `java.sql.Savepoint` (index into `sql_savepoints`).
     JdkSqlSavepoint(usize),
+    /// `java.nio.channels.FileLock`: (file channel index, position, size, shared, valid,
+    /// original channel handle).
+    JdkFileLock(usize, i64, i64, bool, bool, SVal),
 }
 
 /// A bound UDP socket (`DatagramSocket`): OS socket + local port (inert on wasm).
@@ -737,6 +740,7 @@ impl Interp {
             Some(HostObj::JdkSocketChannel(_)) => Some(String::from("SocketChannel")),
             Some(HostObj::JdkServerSocketChannel(_)) => Some(String::from("ServerSocketChannel")),
             Some(HostObj::JdkFileChannel(_)) => Some(String::from("FileChannel")),
+            Some(HostObj::JdkFileLock(..)) => Some(String::from("FileLock")),
             Some(HostObj::JdkSelector(_, _)) => Some(String::from("Selector")),
             Some(HostObj::JdkSelectionKey(..)) => Some(String::from("SelectionKey")),
             Some(HostObj::JdkAsyncFileChannel(_)) => Some(String::from("AsynchronousFileChannel")),
@@ -2047,7 +2051,7 @@ impl Interp {
             || (short_owner == "Class" && member.starts_with("forName(")) {
             return self.jdbc_extern(&form, &short_owner, &member, vals);
         }
-        if matches!(short_owner.as_str(), "Selector" | "SocketChannel" | "ServerSocketChannel" | "FileChannel" | "SelectionKey" | "AsynchronousFileChannel") {
+        if matches!(short_owner.as_str(), "Selector" | "SocketChannel" | "ServerSocketChannel" | "FileChannel" | "SelectionKey" | "AsynchronousFileChannel" | "FileLock") {
             return self.jvm_stream_channel_extern(&form, &short_owner, &member, vals);
         }
         if form == "char-str" {
@@ -4109,7 +4113,16 @@ impl Interp {
                 "size" => SVal::Int(self.file_chans.get_mut(fidx).and_then(|c| c.as_mut()).map(|fc| fc.size()).unwrap_or(0)),
                 "truncate" => { let n = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0); SVal::Bool(self.file_chans.get_mut(fidx).and_then(|c| c.as_mut()).map(|fc| fc.truncate(n)).unwrap_or(false)) }
                 "force" => SVal::Bool(self.file_chans.get_mut(fidx).and_then(|c| c.as_mut()).map(|fc| fc.sync()).unwrap_or(false)),
-                "close" => { if let Some(slot) = self.file_chans.get_mut(fidx) { *slot = None; } SVal::Unit }
+                "close" => {
+                    if let Some(slot) = self.file_chans.get_mut(fidx) { *slot = None; }
+                    // Closing the channel releases/invalidates all locks held on it.
+                    let n = self.host_objs.len();
+                    for i in 0..n {
+                        let hit = matches!(self.host_objs.get(i), Some(HostObj::JdkFileLock(c, ..)) if c == fidx);
+                        if hit { self.host_objs.update(i, |o| if let HostObj::JdkFileLock(c, p, s, sh, v, h) = o { *v = false; let _ = (c, p, s, sh, h); }); }
+                    }
+                    SVal::Unit
+                }
                 "isOpen" => SVal::Bool(self.file_chans.get(fidx).map(|c| c.is_some()).unwrap_or(false)),
                 "register" => {
                     let sel = args.first().and_then(Self::host_idx).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSelector(c, r)) => Some((i, c, r)), _ => None });
@@ -4119,6 +4132,21 @@ impl Interp {
                         self.host_objs.set(si, HostObj::JdkSelector(chans, ready));
                     }
                     self.host_new(HostObj::JdkSelectionKey(fidx as i64, ops, 0))
+                }
+                "lock" | "tryLock" => {
+                    // JVM FileLock: (position, size, shared). Omitted args lock the whole file
+                    // (position 0, size Long.MAX_VALUE). In the single-process interpreter a
+                    // lock is always granted; it becomes invalid on release or channel close.
+                    let pos = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0).max(0);
+                    let shared = args.get(2).map(|v| v.truthy()).unwrap_or(false);
+                    let size = match args.get(1).and_then(|v| v.as_int().ok()) {
+                        Some(n) if n >= 0 => n,
+                        _ => i64::MAX,
+                    };
+                    let open = self.file_chans.get(fidx).map(|c| c.is_some()).unwrap_or(false);
+                    if !open { return Err(SsaError::Msg(String::from("ClosedChannelException"))); }
+                    let ch_handle = vals.first().cloned().unwrap_or(SVal::Unit);
+                    self.host_new(HostObj::JdkFileLock(fidx, pos, size, shared, true, ch_handle))
                 }
                 "map" if args.len() >= 3 => {
                     let pos = args.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0);
@@ -4263,6 +4291,22 @@ impl Interp {
                 "close" => { if let Some(slot) = self.file_chans.get_mut(fidx) { *slot = None; } SVal::Unit }
                 "isOpen" => SVal::Bool(self.file_chans.get(fidx).map(|c| c.is_some()).unwrap_or(false)),
                 "truncate" => { let n = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0); SVal::Bool(self.file_chans.get_mut(fidx).and_then(|c| c.as_mut()).map(|fc| fc.truncate(n)).unwrap_or(false)) }
+                _ => SVal::Unit,
+            },
+            Some(HostObj::JdkFileLock(fidx, pos, size, shared, valid, ch_handle)) => match m.as_str() {
+                "isValid" => SVal::Bool(valid),
+                "isShared" => SVal::Bool(shared),
+                "position" => SVal::Int(pos),
+                "size" => SVal::Int(size),
+                "release" => {
+                    if valid { self.host_objs.update(idx, |o| if let HostObj::JdkFileLock(c, p, s, sh, v, h) = o { *v = false; let _ = (c, p, s, sh, h); }); }
+                    SVal::Unit
+                }
+                "channel" => ch_handle,
+                "close" => {
+                    if valid { self.host_objs.update(idx, |o| if let HostObj::JdkFileLock(c, p, s, sh, v, h) = o { *v = false; let _ = (c, p, s, sh, h); }); }
+                    SVal::Unit
+                }
                 _ => SVal::Unit,
             },
             Some(HostObj::JdkSelectionKey(cid, _ops, _ready)) => match m.as_str() {
@@ -5349,7 +5393,7 @@ impl Interp {
                         "remove" => { self.host_objs.set(idx, HostObj::JdkThreadLocal(None, init)); Ok(SVal::Unit) }
                         _ => Ok(self.host_value(&cur.unwrap_or(SVal::Unit))),
                     },
-                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) | Some(HostObj::JdkServerSocket(_)) | Some(HostObj::JdkSocket(_)) | Some(HostObj::JdkStreamWrap(..)) | Some(HostObj::JdkByteStr(..)) | Some(HostObj::JdkInetAddr(..)) | Some(HostObj::JdkHttpUrlConn(..)) | Some(HostObj::JdkHttpConn(..)) | Some(HostObj::JdkHttpOut(..)) | Some(HostObj::JdkMemIn(..)) | Some(HostObj::JdkLocale(_)) | Some(HostObj::JdkCurrency(_)) | Some(HostObj::DoubleBox(_)) | Some(HostObj::JdkCollectorFn(..)) | Some(HostObj::JdkThread(..)) | Some(HostObj::JdkExecutor) | Some(HostObj::JdkFuture(_)) | Some(HostObj::JdkThreadHandle(..)) | Some(HostObj::JdkFutureSlot(_)) | Some(HostObj::JdkVirtualBuilder(..)) | Some(HostObj::JdkThreadSlotEx(..)) | Some(HostObj::JdkDatagramSocket(_)) | Some(HostObj::JdkDatagramPacket(_)) | Some(HostObj::JdkByteBuffer(..)) | Some(HostObj::JdkSocketChannel(_)) | Some(HostObj::JdkServerSocketChannel(_)) | Some(HostObj::JdkFileChannel(_)) | Some(HostObj::JdkSelector(..)) | Some(HostObj::JdkSelectionKey(..)) | Some(HostObj::JdkAsyncFileChannel(_)) => Ok(SVal::Unit),
+                    Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) | Some(HostObj::JdkServerSocket(_)) | Some(HostObj::JdkSocket(_)) | Some(HostObj::JdkStreamWrap(..)) | Some(HostObj::JdkByteStr(..)) | Some(HostObj::JdkInetAddr(..)) | Some(HostObj::JdkHttpUrlConn(..)) | Some(HostObj::JdkHttpConn(..)) | Some(HostObj::JdkHttpOut(..)) | Some(HostObj::JdkMemIn(..)) | Some(HostObj::JdkLocale(_)) | Some(HostObj::JdkCurrency(_)) | Some(HostObj::DoubleBox(_)) | Some(HostObj::JdkCollectorFn(..)) | Some(HostObj::JdkThread(..)) | Some(HostObj::JdkExecutor) | Some(HostObj::JdkFuture(_)) | Some(HostObj::JdkThreadHandle(..)) | Some(HostObj::JdkFutureSlot(_)) | Some(HostObj::JdkVirtualBuilder(..)) | Some(HostObj::JdkThreadSlotEx(..)) | Some(HostObj::JdkDatagramSocket(_)) | Some(HostObj::JdkDatagramPacket(_)) | Some(HostObj::JdkByteBuffer(..)) | Some(HostObj::JdkSocketChannel(_)) | Some(HostObj::JdkServerSocketChannel(_)) | Some(HostObj::JdkFileChannel(_)) | Some(HostObj::JdkSelector(..)) | Some(HostObj::JdkSelectionKey(..)) | Some(HostObj::JdkAsyncFileChannel(_)) | Some(HostObj::JdkFileLock(..)) => Ok(SVal::Unit),
                     Some(HostObj::JdkSqlConn(_)) | Some(HostObj::JdkSqlStmt(_)) | Some(HostObj::JdkSqlRs(_)) | Some(HostObj::JdkSqlRsMeta(_)) | Some(HostObj::JdkSqlDbMeta(_)) | Some(HostObj::JdkSqlSavepoint(_)) | Some(HostObj::Other(_)) | None => Ok(SVal::Int(0)),
                 }
             }

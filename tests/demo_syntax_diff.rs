@@ -10831,3 +10831,90 @@ fn eramo_gen_statem_behaviour_vs_erlc() {
         }
     }
 }
+
+
+/// jamo `java.nio.channels.FileChannel.lock()`/`tryLock()` and `FileLock` vs real `javac` +
+/// `java`: whole-file exclusive lock (`isValid`/`isShared`/`position`/`size`, `channel() == fc`),
+/// `release()` invalidates the lock, `tryLock()` returns a valid lock, closing the channel
+/// invalidates remaining locks, shared and ranged locks (`lock(pos, size, shared)`) report their
+/// region, and the JVM target emits real `java/nio/channels/FileChannel/lock` /
+/// `java/nio/channels/FileLock/...` calls. Compared line-by-line with `javac` + `java`.
+#[test]
+fn jamo_filechannel_lock_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo filelock diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let dir = tmpdir("jamo_flock");
+    let cases: &[(&str, &str, &str)] = &[
+        ("exclusive-lock-and-trylock",
+         r#"import java.nio.channels.*; import java.nio.*; import java.nio.file.*;
+class P { static void main() throws Exception {
+  String path = "__DBFILE__";
+  FileChannel fc = FileChannel.open(Paths.get(path), StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.READ);
+  fc.write(ByteBuffer.wrap("hello".getBytes()));
+  FileLock l = fc.lock();
+  System.out.println(l.isValid());
+  System.out.println(l.isShared());
+  System.out.println(l.position());
+  System.out.println(l.size());
+  System.out.println(l.channel() == fc);
+  l.release();
+  System.out.println(l.isValid());
+  FileLock l2 = fc.tryLock();
+  System.out.println(l2 != null);
+  System.out.println(l2.isValid());
+  l2.release();
+  System.out.println(l2.isValid());
+  fc.close();
+  System.out.println(fc.isOpen());
+} }"#,
+         "true\nfalse\n0\n9223372036854775807\ntrue\nfalse\ntrue\ntrue\nfalse\nfalse"),
+        ("shared-and-ranged-locks",
+         r#"import java.nio.channels.*; import java.nio.*; import java.nio.file.*;
+class P { static void main() throws Exception {
+  String path = "__DBFILE__";
+  FileChannel fc = FileChannel.open(Paths.get(path), StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.READ);
+  fc.write(ByteBuffer.wrap("0123456789".getBytes()));
+  FileLock l = fc.lock(2, 4, true);
+  System.out.println(l.isValid());
+  System.out.println(l.isShared());
+  System.out.println(l.position());
+  System.out.println(l.size());
+  l.release();
+  FileLock l2 = fc.tryLock(10, 5, false);
+  System.out.println(l2.isShared());
+  System.out.println(l2.position());
+  System.out.println(l2.size());
+  l2.close();
+  System.out.println(l2.isValid());
+  fc.close();
+  System.out.println(l2.isValid());
+} }"#,
+         "true\ntrue\n2\n4\nfalse\n10\n5\nfalse\nfalse"),
+    ];
+    for (tag, ours_t, expect) in cases {
+        let ours = ours_t.replace("__DBFILE__", &format!("{dir}/{tag}.dat"));
+        let p = l.lower_ssa(&ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+        assert_eq!(mine, exp, "jamo {tag}: interpreter snapshot");
+        let jdir = format!("{dir}/{tag}_ref");
+        std::fs::create_dir_all(&jdir).unwrap();
+        let jf = format!("{jdir}/P.java");
+        let real = ours.replace("class P { static void main()", "class P { public static void main(String[] a)");
+        std::fs::write(&jf, &real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&jdir).arg(&jf).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").args(["-cp", &jdir, "P"]).output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "jamo {tag}: interpreter output != javac+java");
+        // JVM target emits real java.nio.channels FileChannel/FileLock calls.
+        let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm)
+            .unwrap_or_else(|e| panic!("jamo {tag}: jvm compile: {e}"));
+        let raw: &[u8] = asm.as_ref();
+        let asm_s = String::from_utf8_lossy(raw).to_string();
+        for r in ["java/nio/channels/FileChannel/lock", "java/nio/channels/FileChannel/tryLock", "java/nio/channels/FileLock/isValid", "java/nio/channels/FileLock/release"] {
+            assert!(asm_s.contains(r), "jamo {tag}: emitted bytecode lacks real JDK reference `{r}`");
+        }
+    }
+}

@@ -10509,3 +10509,57 @@ fn chamo_relational_switch_patterns_vs_mcs() {
         assert_eq!(mine, theirs, "chamo {tag}: our output != mcs+mono");
     }
 }
+
+
+/// komo Kotlin `Deferred.isCompleted`, `CompletableDeferred` (pending/create, `complete`, `await`
+/// from a child coroutine), `Job()` / `SupervisorJob()` job boxes (`isActive`, `isCompleted`,
+/// `cancel`) vs real `kotlinc` + `kotlinx.coroutines`.
+#[test]
+fn komo_deferred_completed_job_and_completable_deferred_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("deferred-is-completed",
+         "fun main() { runBlocking { val d = async { delay(10); 7 }; println(d.isCompleted); println(d.await()); println(d.isCompleted) } }",
+         "false\n7\ntrue"),
+        ("completable-deferred-pending",
+         "fun main() { runBlocking { val d = CompletableDeferred<Int>(); println(d.isCompleted); d.complete(5); println(d.isCompleted); println(d.await()) } }",
+         "false\ntrue\n5"),
+        ("completable-deferred-value",
+         "fun main() { runBlocking { val d = CompletableDeferred(9); println(d.isCompleted); println(d.await()) } }",
+         "true\n9"),
+        ("completable-deferred-await-child",
+         "fun main() { runBlocking { val d = CompletableDeferred<Int>(); val j = launch { println(d.await()) }; d.complete(11); j.join() } }",
+         "11"),
+        ("job-active-completed-cancel",
+         "fun main() { runBlocking { val j = Job(); println(j.isActive); println(j.isCompleted); j.cancel(); println(j.isActive); println(j.isCompleted) } }",
+         "true\nfalse\nfalse\ntrue"),
+        ("supervisor-job-cancel",
+         "fun main() { runBlocking { val j = SupervisorJob(); println(j.isActive); j.cancel(); println(j.isActive) } }",
+         "true\nfalse"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktjob");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java")
+                .args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"])
+                .output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinx.coroutines");
+        }
+    }
+}

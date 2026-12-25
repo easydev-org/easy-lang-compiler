@@ -243,6 +243,8 @@
 
 - **P3 chamo 关系模式与表达式体成员**：C# switch 表达式支持关系模式 `<`/`<=`/`>`/`>=`（`x switch { > 10 => 1, 0 => 2, _ => 3 }`）、`not` 前缀与 `and`/`or` 组合（`>= 10 and <= 20`、`< 0 or > 10`）——解析器构造对 subject 的布尔条件模式，`when_chain` 对布尔模式直接作 arm guard；成员方法支持 C# 表达式体 `static int Sq(int x) => x * x;`。新增差分 `chamo_relational_switch_patterns_vs_mcs`（4 例；表达式体 vs `mcs`+`mono`，关系模式断言 C# 8/9 语义，因 mcs 为 C# 7 不支持关系模式）；`demo_syntax_diff` 总数 167 → **168**。
 
+- **P3 komo `Job`/`SupervisorJob`/`CompletableDeferred`/`isCompleted`**：新增 `__is_completed(box)` helper（state 1 settled 或 0 cancelled 为 true）；`isCompleted` 字段改写；`CompletableDeferred()` 发射 pending 3 槽 promise box、`CompletableDeferred(v)` 发射 fulfilled box；`Job()`/`SupervisorJob()` 发射 pending job box；`complete(v)`/`completeExceptionally(e)` 走 `__coro_settle` 唤醒 await 反应；`cancelAndJoin()` 走 `__cancel`。新增差分 `komo_deferred_completed_job_and_completable_deferred_vs_kotlinx`（6 例 vs `kotlinc`+`kotlinx.coroutines`）；`komo_coroutine_suspension`/`komo_timeout_exception`/`komo_select_expressions`/`komo_kotlin_syntax` 回归通过；`demo_syntax_diff` 总数 168 → **169**。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

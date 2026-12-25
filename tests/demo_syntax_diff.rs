@@ -10784,3 +10784,44 @@ class P {
         }
     }
 }
+
+
+/// eramo OTP `gen_statem` behaviour vs real `erlc` + `erl`: a state machine started with
+/// `gen_statem:start_link(Mod, Args, Opts)` runs in a spawned process holding the current state
+/// name and data; `callback_mode/0` selects either `state_functions` (`StateName/3` callbacks,
+/// with the state name also available as a function) or `handle_event_function`
+/// (`handle_event/4` callbacks). Callbacks return `{next_state, S, Data, Actions}`,
+/// `{keep_state, Data, Actions}`, `{keep_state_and_data, Actions}`, `{stop, Reason, ...}`;
+/// actions carry `{reply, From, Reply}` for `gen_statem:call/2`, casts go through
+/// `gen_statem:cast/2`, and `gen_statem:stop/1` calls `terminate/3`. Verified line-by-line
+/// against `erlc` + `erl` on the same module.
+#[test]
+fn eramo_gen_statem_behaviour_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("state-functions",
+         "-module(statem1).\n-export([main/0, init/1, callback_mode/0, locked/3, open/3, terminate/3]).\ninit(_) -> {ok, locked, #{count => 0}}.\ncallback_mode() -> state_functions.\nlocked({call, From}, {push, N}, Data) ->\n  {next_state, open, Data#{count => maps:get(count, Data) + N}, [{reply, From, maps:get(count, Data) + N}]};\nlocked(cast, toggle, Data) ->\n  {next_state, open, Data};\nlocked({call, From}, get, Data) ->\n  {keep_state_and_data, [{reply, From, locked}]};\nlocked(_E, _Ev, Data) -> {keep_state_and_data, []}.\nopen(cast, toggle, Data) ->\n  {next_state, locked, Data};\nopen({call, From}, get, Data) ->\n  {keep_state_and_data, [{reply, From, open}]};\nopen(_E, _Ev, Data) -> {keep_state_and_data, []}.\nterminate(_R, _S, _D) -> ok.\nmain() ->\n  {ok, P} = gen_statem:start_link(statem1, [], []),\n  io:format(\"~p~n\", [gen_statem:call(P, get)]),\n  io:format(\"~p~n\", [gen_statem:call(P, {push, 5})]),\n  io:format(\"~p~n\", [gen_statem:call(P, get)]),\n  gen_statem:cast(P, toggle),\n  io:format(\"~p~n\", [gen_statem:call(P, get)]),\n  io:format(\"~p~n\", [gen_statem:stop(P)]).\n",
+         "locked\n5\nopen\nlocked\nok"),
+        ("handle-event-function",
+         "-module(statem2).\n-export([main/0, init/1, callback_mode/0, handle_event/4, terminate/3]).\ninit(_) -> {ok, idle, #{n => 0}}.\ncallback_mode() -> handle_event_function.\nhandle_event({call, From}, {inc, K}, idle, Data) ->\n  N = maps:get(n, Data) + K,\n  {next_state, busy, Data#{n => N}, [{reply, From, N}]};\nhandle_event({call, From}, get, State, Data) ->\n  {keep_state_and_data, [{reply, From, State}]};\nhandle_event(cast, done, busy, Data) ->\n  {next_state, idle, Data};\nhandle_event(cast, done, idle, Data) ->\n  {keep_state, Data};\nhandle_event(_E, _Ev, _S, _D) -> {keep_state_and_data, []}.\nterminate(_R, _S, _D) -> ok.\nmain() ->\n  {ok, P} = gen_statem:start_link(statem2, [], []),\n  io:format(\"~p~n\", [gen_statem:call(P, get)]),\n  io:format(\"~p~n\", [gen_statem:call(P, {inc, 3})]),\n  io:format(\"~p~n\", [gen_statem:call(P, get)]),\n  gen_statem:cast(P, done),\n  io:format(\"~p~n\", [gen_statem:call(P, get)]),\n  io:format(\"~p~n\", [gen_statem:call(P, {inc, 4})]),\n  io:format(\"~p~n\", [gen_statem:call(P, get)]),\n  io:format(\"~p~n\", [gen_statem:stop(P)]).\n",
+         "idle\n3\nbusy\nidle\n7\nbusy\nok"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "eramo {tag}: interpreter");
+        if have("erlc") && have("erl") {
+            let dir = tmpdir("genstatem");
+            let f = format!("{dir}/statem.erl");
+            let modname = if *tag == "state-functions" { "statem1" } else { "statem2" };
+            let f = format!("{dir}/{modname}.erl");
+            std::fs::write(&f, src).unwrap();
+            let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+            assert!(c.status.success(), "eramo {tag}: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", modname, "main", "-s", "init", "stop"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "eramo {tag}: our output != erlc+erl");
+        }
+    }
+}

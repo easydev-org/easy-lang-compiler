@@ -11971,3 +11971,54 @@ fn komo_flow_and_channel_api_surface_vs_kotlinx() {
         }
     }
 }
+
+
+/// cimo `constexpr` local `constexpr` declarations and `do { } while (...)` loops vs
+/// `g++ -std=c++20`: a `constexpr int x = ...;` inside a constexpr function (folded at compile
+/// time and usable in `static_assert`), and `do { body } while (cond)` loops that execute the
+/// body at least once before testing the condition, both in constexpr evaluation and at
+/// runtime. Output compared line-by-line with `g++`.
+#[test]
+fn cimo_constexpr_local_const_and_do_while_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let cases: &[(&str, &str, &str)] = &[
+        ("constexpr-local-const",
+         "constexpr int f() { constexpr int x = 5; return x * 2; }\nstatic_assert(f() == 10, \"bad\");\nint main() { print(f()); return 0; }",
+         "10"),
+        ("constexpr-local-const-array",
+         "constexpr int f() { constexpr int n = 3; int a[3] = {1, 2, 3}; int s = 0; for (int i = 0; i < n; i++) s += a[i]; return s; }\nstatic_assert(f() == 6, \"bad\");\nint main() { print(f()); return 0; }",
+         "6"),
+        ("constexpr-do-while",
+         "constexpr int f() { int x = 0; do { x++; } while (x < 4); return x; }\nstatic_assert(f() == 4, \"bad\");\nint main() { print(f()); return 0; }",
+         "4"),
+        ("constexpr-do-while-once",
+         "constexpr int f() { int x = 9; do { x = x + 1; } while (x < 5); return x; }\nstatic_assert(f() == 10, \"bad\");\nint main() { print(f()); return 0; }",
+         "10"),
+        ("runtime-do-while",
+         "int main() { int x = 0; do { x++; } while (x < 4); print(x); int y = 7; do { y++; } while (y < 3); print(y); return 0; }",
+         "4\n8"),
+        ("constexpr-do-while-array",
+         "constexpr int f() { int a[4] = {0}; int i = 0; do { a[i] = i + 1; i = i + 1; } while (i < 4); return a[0] + a[3]; }\nstatic_assert(f() == 5, \"bad\");\nint main() { print(f()); return 0; }",
+         "5"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("cconstdow");
+            let cf = format!("{dir}/a.cpp");
+            let binf = format!("{dir}/a.out");
+            let real = format!("#include <cstdio>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", src);
+            std::fs::write(&cf, &real).unwrap();
+            let c = std::process::Command::new("g++").arg("-std=c++20").arg(&cf).arg("-o").arg(&binf).output().unwrap();
+            assert!(c.status.success(), "g++ failed for {tag}: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new(&binf).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+    let bad = "constexpr int f() { constexpr int x = 5; return x * 2; }\nstatic_assert(f() == 11, \"bad\");\nint main() { print(f()); return 0; }";
+    assert!(l.lower_ssa(bad).is_err(), "cimo: failing constexpr local-static_assert should be rejected");
+}

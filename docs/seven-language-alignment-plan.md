@@ -265,6 +265,8 @@
 
 - **P3 cimo 非结合 fold 方向与 `sizeof` requires 表达式**：`try_parse_fold` 支持 `-`/`/`/`%` 运算符；`expand_fold` 对一元右折 `(xs - ...)` 按右结合展开（`e0 - (e1 - e2)`），二元左折 `(init - ... - xs)` 按左结合展开，`__fold_pack_left` 保留一元左折；`requires_expr_ok` 预先把 `sizeof(param)`/`sizeof(T)` 求值为常量（`env.types` 中 requires 参数类型优先），并直接按常量比较结果判定（`sizeof(a) > 0` 成立、`> 100` 拒绝）。新增差分 `cimo_fold_direction_and_sizeof_requires_vs_gpp`（7 例 vs `g++ -std=c++20` + 1 个拒绝用例）；`cimo_variadic_templates_and_concepts`/`cimo_fold_concept_constraints` 回归通过；`demo_syntax_diff` 总数 176 → **177**。
 
+- **全量回归第 14 轮（173/173 一次性全绿）**：在重建全部 7 个前端 wasm 后完整串行运行 `cargo test --offline --test demo_syntax_diff -- --test-threads=1`（`/tmp/full_diff14.log`），结果 `test result: ok. 173 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6886.90s`（约 115 分钟），无失败、无跳过。此后新增的 4 项（`jamo_filechannel_lock`、`jamo_async_socket_channel`、`cimo_fold_concept_constraints`、`cimo_fold_direction_and_sizeof_requires`）均已单独通过，差分总数 177。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

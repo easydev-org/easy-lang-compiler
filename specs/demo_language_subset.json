@@ -451,7 +451,8 @@
         "JS `Error`/`message`, `try/catch/finally`, variadic `Math.max`/`Math.min`, `Math.trunc`, `Math.sqrt`, `Array.isArray` (lists only), `Array.from`/`Array.of`, `JSON.stringify`/`JSON.parse`, `String`/`Number` coercion — verified against `node`",
         "nested `JSON.parse` objects/arrays (`JSON.parse('{\"a\":{\"b\":2},\"xs\":[1,2,3]}')`), `Object.keys/values` on object-literal variable aliases — verified against `node`",
         "JS `Map` iteration: `new Map(iterable [[k,v],...])`, `map.keys()/values()/entries()` (arrays), `map.forEach((v,k) => ...)`, `map.size`, `map.has/delete/clear` — verified against `node` (via `Array.from(m.keys())` etc.)",
-        "JS `Set` iteration: `set.values()/keys()/entries()` (list), `set.forEach((v) => ...)`, template-string interpolation `${expr}` in expressions"
+        "JS `Set` iteration: `set.values()/keys()/entries()` (list), `set.forEach((v) => ...)`, template-string interpolation `${expr}` in expressions",
+        "ES6 class static members: `static` fields (`Counter.count = 0`), `static` methods (`Counter.inc()`), `A.x` read/write through the class name shared across calls, and `static { ... }` initializer blocks — verified against `node`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -465,7 +466,8 @@
         "tests/demo_syntax_diff.rs::damo_chamo_jsomo_string_element_typing",
         "tests/demo_syntax_diff.rs::jsomo_esm_multi_module_vs_node",
         "tests/demo_syntax_diff.rs::jsomo_js_stdlib_expansion_vs_node",
-        "tests/demo_syntax_diff.rs::jsomo_error_and_stdlib_details_vs_node"
+        "tests/demo_syntax_diff.rs::jsomo_error_and_stdlib_details_vs_node",
+        "tests/demo_syntax_diff.rs::jsomo_class_static_members_vs_node"
       ],
       "out_of_scope": []
     },

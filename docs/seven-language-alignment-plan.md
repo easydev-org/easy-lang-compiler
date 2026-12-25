@@ -235,6 +235,8 @@
 
 - **P3 damo typed-list 宽度语义**：`Int8List`/`Int16List`/`Int32List`/`Uint8List`/`Uint16List`/`Uint32List`/`Float32List`/`Float64List` 的索引写入按元素宽度掩码或转 float，读出时无符号宽度掩码、有符号窄宽度 `(v << (64-bits)) >> (64-bits)` 符号扩展（`Int32List` `0xFFFFFFFF` → `-1`、`Uint16List`/`Int16List` `70000` → `4464`、`Uint32List` `-1` → `4294967295`）。新增差分 `damo_typed_list_width_indexing_vs_dart`（6 例 vs `dart`）；`demo_syntax_diff` 总数 163 → **164**。
 
+- **P3 jsomo 类静态成员**：解析器将 JS 类中的 `static` 方法/字段与 `static { ... }` 块登记到 `static_fields`（`ast.static_init_classes`），发射器以每类共享对象 `__static_<Class>` 承载：`A.x` 读写走 `static_obj_of`（优先 `__static_A` / 方法内 `this`），`A.m(...)` 解析为 `A__m` 并传入共享对象，`main` 前置分配 `__static_<Class>` 并绑定 `this`；修复静态方法内 `this` 被 `NewObj` 遮蔽的问题（发射期 `static_obj_of` 统一取 `__static_<Class>`）。新增差分 `jsomo_class_static_members_vs_node`（5 例 vs `node`）；`demo_syntax_diff` 总数 164 → **165**。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

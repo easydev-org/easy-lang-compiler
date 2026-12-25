@@ -10330,3 +10330,53 @@ fn damo_typed_list_width_indexing_vs_dart() {
         assert_eq!(mine, theirs, "damo {tag}: our output != dart");
     }
 }
+
+
+/// jsomo class static members (ES6 `static` fields, methods, `this`-less access via the class
+/// name, mutation across calls, `static {}` initializer blocks) vs real `node`:
+/// `Counter.count` shared across `Counter.inc()` calls, `A.x = ...` assignment, `A.getX()`
+/// reading `A.x`, and a class with a `main` static entry method.
+#[test]
+fn jsomo_class_static_members_vs_node() {
+    if !have("node") { eprintln!("skip jsomo static members diff: no node"); return; }
+    let Some(l) = load("jsomo", "js") else { return; };
+    // (tag, class+statements inside `main`, node script without the main wrapper, expected)
+    let cases: &[(&str, &str, &str, &str)] = &[
+        ("static-counter",
+         "class Counter { static count = 0; static inc() { Counter.count += 1; return Counter.count; } } function main() { Counter.inc(); Counter.inc(); console.log(Counter.inc()); console.log(Counter.count); }",
+         "class Counter { static count = 0; static inc() { Counter.count += 1; return Counter.count; } }\nCounter.inc(); Counter.inc();\nconsole.log(Counter.inc());\nconsole.log(Counter.count);",
+         "3\n3"),
+        ("static-assign",
+         "class A { static x = 5; } function main() { console.log(A.x); A.x = 8; console.log(A.x); }",
+         "class A { static x = 5; }\nconsole.log(A.x); A.x = 8; console.log(A.x);",
+         "5\n8"),
+        ("static-method-read",
+         "class A { static x = 5; static getX() { return A.x; } } function main() { console.log(A.getX()); }",
+         "class A { static x = 5; static getX() { return A.x; } }\nconsole.log(A.getX());",
+         "5"),
+        ("static-method-mutate-arg",
+         "class A { static x = 1; static add(n) { A.x = A.x + n; return A.x; } } function main() { console.log(A.add(4)); console.log(A.add(2)); }",
+         "class A { static x = 1; static add(n) { A.x = A.x + n; return A.x; } }\nconsole.log(A.add(4)); console.log(A.add(2));",
+         "5\n7"),
+        ("static-init-block",
+         "class A { static { console.log('init'); } } function main() { console.log(1); }",
+         "class A { static { console.log('init'); } }\nconsole.log(1);",
+         "init\n1"),
+    ];
+    for (tag, ours, node_src, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jsomo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jsomo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "jsomo {tag}: interpreter");
+        let dir = tmpdir("jsomo_static");
+        let f = format!("{dir}/p.js");
+        std::fs::write(&f, node_src).unwrap();
+        let o = std::process::Command::new("node").arg(&f).output().unwrap();
+        if o.status.success() {
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "jsomo {tag}: our output != node");
+        } else if *tag != "static-init-block" {
+            panic!("jsomo {tag}: node failed: {}", String::from_utf8_lossy(&o.stderr));
+        }
+    }
+}

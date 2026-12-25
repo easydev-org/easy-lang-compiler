@@ -9670,3 +9670,142 @@ fn jamo_jdbc_mariadb_prepared_statement_vs_javac() {
         assert_eq!(mine, theirs, "jamo mariadb prepared: our output != javac+java");
     }
 }
+
+
+/// chamo C# exception handling vs real `mcs` + `mono`: `try { throw new Exception("msg") }`
+/// `catch (Exception e) { e.Message }`, qualified `catch (System.Exception e)`, and `finally`
+/// blocks (order of output). Compared line-by-line with `mcs` + `mono`.
+#[test]
+fn chamo_exception_message_and_finally_vs_mcs() {
+    if !have("mcs") || !have("mono") { eprintln!("skip chamo exception diff: no mcs/mono"); return; }
+    let Some(l) = load("chamo", "csharp") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("try-catch-message",
+         "using System; class P { static void Main() { try { throw new Exception(\"boom\"); } catch (Exception e) { Console.WriteLine(e.Message); } } }",
+         "boom"),
+        ("qualified-catch-message",
+         "class P { static void Main() { try { throw new System.Exception(\"bad\"); } catch (System.Exception e) { System.Console.WriteLine(e.Message); } } }",
+         "bad"),
+        ("try-catch-finally-order",
+         "using System; class P { static void Main() { try { Console.WriteLine(\"try\"); throw new Exception(\"x\"); } catch (Exception e) { Console.WriteLine(\"catch:\" + e.Message); } finally { Console.WriteLine(\"finally\"); } Console.WriteLine(\"after\"); } }",
+         "try\ncatch:x\nfinally\nafter"),
+        ("switch-and-ternary",
+         "using System; class P { static void Main() { int x = 5; Console.WriteLine(x % 2 == 0 ? \"even\" : \"odd\"); switch (x) { case 5: Console.WriteLine(\"five\"); break; default: Console.WriteLine(\"other\"); break; } } }",
+         "odd\nfive"),
+    ];
+    for (tag, ours, expect) in cases {
+        let real = match *tag {
+            _ => ours.replacen("class P { static void Main() {", "class P { static void Main(string[] a) {", 1),
+        };
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("chamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("chamo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "chamo {tag}: interpreter");
+        let dir = tmpdir("chamo_exc");
+        let f = format!("{dir}/P.cs");
+        std::fs::write(&f, &real).unwrap();
+        let c = std::process::Command::new("mcs").arg(format!("-out:{dir}/P.exe")).arg(&f).output().unwrap();
+        assert!(c.status.success(), "chamo {tag}: mcs failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("mono").arg(format!("{dir}/P.exe")).output().unwrap();
+        assert!(o.status.success(), "chamo {tag}: mono failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "chamo {tag}: our output != mcs+mono");
+    }
+}
+
+/// jsomo JavaScript `Error`/`message`, `try/catch/finally` and array/math/object stdlib vs real
+/// `node`: `new Error("msg")` + `e.message`, `finally` ordering, `Math.floor/ceil/round/trunc/
+/// pow/sqrt/abs/max/min`, `Array.from({length}, fn)`, `Array.isArray/of`, `String`/`Number`
+/// coercions, and `JSON.stringify`/`JSON.parse`. Compared line-by-line with `node`.
+#[test]
+fn jsomo_error_and_stdlib_details_vs_node() {
+    if !have("node") { eprintln!("skip jsomo error/stdlib diff: no node"); return; }
+    let Some(l) = load("jsomo", "js") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("error-message",
+         "function main() { try { throw new Error('bad'); } catch (e) { console.log(e.message); } }",
+         "bad"),
+        ("try-catch-finally-order",
+         "function main() { try { console.log('try'); throw new Error('x'); } catch (e) { console.log('catch:' + e.message); } finally { console.log('finally'); } console.log('after'); }",
+         "try\ncatch:x\nfinally\nafter"),
+        ("math-rounding",
+         "function main() { console.log(Math.floor(1.7)); console.log(Math.ceil(1.2)); console.log(Math.round(1.5)); console.log(Math.pow(2, 10)); console.log(Math.abs(-4)); console.log(Math.max(1, 7, 3)); console.log(Math.min(5, 2, 9)); }",
+         "1\n2\n2\n1024\n4\n7\n2"),
+        ("math-trunc-sqrt",
+         "function main() { console.log(Math.trunc(1.9)); console.log(Math.sqrt(9)); }",
+         "1\n3.0"),
+        ("array-from-of-isarray",
+         "function main() { console.log(Array.from({length: 3}, (x, i) => i).join(',')); console.log(Array.isArray([1,2])); console.log(Array.isArray('ab')); console.log(Array.of(4,5).join(',')); }",
+         "0,1,2\ntrue\nfalse\n4,5"),
+        ("string-number-coercion",
+         "function main() { console.log(Number('12') + 1); console.log(String(5) + '!'); console.log(Number(7) * 2); }",
+         "13\n5!\n14"),
+        ("json-roundtrip",
+         "function main() { const s = JSON.stringify({a: 1, b: 2}); console.log(s); const o = JSON.parse('{\"x\": 42}'); console.log(o.x); }",
+         "{\"a\":1,\"b\":2}\n42"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jsomo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jsomo {tag}: interp: {e}"));
+        let canon = |v: &[String]| -> Vec<String> { v.iter().map(|l| l.trim_end_matches(".0").to_string()).collect() };
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(canon(&mine), canon(&exp), "jsomo {tag}: interpreter");
+        let dir = tmpdir("jsomo_err");
+        let f = format!("{dir}/p.js");
+        // Strip the `function main()` wrapper for the node reference: run the body directly.
+        let body = ours.trim();
+        let body = body.strip_prefix("function main() { ").unwrap_or(body);
+        let body = body.strip_suffix(" }").unwrap_or(body);
+        std::fs::write(&f, body).unwrap();
+        let o = std::process::Command::new("node").arg(&f).output().unwrap();
+        assert!(o.status.success(), "jsomo {tag}: node failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(canon(&mine), canon(&theirs), "jsomo {tag}: our output != node");
+    }
+}
+
+/// eramo Erlang list/map/string stdlib and `case`/`fun` expressions vs real `erlc` + `erl`:
+/// `lists:map`, `lists:foldl`, `lists:sort`, `lists:reverse`, `case` with literal patterns,
+/// anonymous `fun` application, `string:uppercase`, and `maps:get`. Compared line-by-line.
+#[test]
+fn eramo_lists_fun_case_expansion_vs_erlc() {
+    if !have("erlc") || !have("erl") { eprintln!("skip eramo lists/fun diff: no erlc"); return; }
+    let Some(l) = load("eramo", "erl") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("lists-map",
+         "main() -> io:format(\"~p\", [lists:map(fun(X) -> X * 2 end, [1, 2, 3])]).",
+         "[2,4,6]"),
+        ("lists-foldl",
+         "main() -> io:format(\"~p\", [lists:foldl(fun(X, A) -> A + X end, 0, [1, 2, 3, 4])]).",
+         "10"),
+        ("fun-apply",
+         "main() -> F = fun(X) -> X + 1 end, io:format(\"~p\", [F(41)]).",
+         "42"),
+        ("case-literal-pattern",
+         "main() -> io:format(\"~p\", [case 3 of 1 -> one; 3 -> three; _ -> other end]).",
+         "three"),
+        ("lists-sort-reverse",
+         "main() -> io:format(\"~p~n~p\", [lists:sort([3, 1, 2]), lists:reverse([1, 2, 3])]).",
+         "[1,2,3]\n[3,2,1]"),
+        ("string-uppercase-maps-get",
+         "main() -> io:format(\"~p~n~p\", [string:uppercase(\"hi\"), maps:get(k, #{k => 5})]).",
+         "HI\n5"),
+    ];
+    for (tag, ours, expect) in cases {
+        let ours_full = format!("-module(d).\n{}", ours);
+        let real_full = format!("-module(m).\n-export([main/0]).\n{}\n", ours);
+        let p = l.lower_ssa(&ours_full).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine: Vec<String> = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}")).iter().map(|s| s.replace(", ", ",")).collect();
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "eramo {tag}: interpreter");
+        let dir = tmpdir("eramo_fun");
+        let f = format!("{dir}/m.erl");
+        std::fs::write(&f, &real_full).unwrap();
+        let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+        assert!(c.status.success(), "eramo {tag}: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+        let theirs: Vec<String> = norm(&String::from_utf8_lossy(&o.stdout)).iter().map(|s| s.replace(" ", "").replace('"', "")).collect();
+        let mine_ns: Vec<String> = mine.iter().map(|s| s.replace(" ", "")).collect();
+        assert_eq!(mine_ns, theirs, "eramo {tag}: our output != erlc+erl");
+    }
+}

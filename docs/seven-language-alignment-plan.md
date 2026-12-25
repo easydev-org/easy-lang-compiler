@@ -72,12 +72,12 @@
 
 ## 2. 剩余语言缺口（按优先级，已按现状刷新）
 
-1. jamo JDBC：H2 目前经 H2 的 PostgreSQL 线协议服务接入（`select version()` 识别为 H2），尚未直接加载 H2 原生 JDBC 驱动；PostgreSQL/MySQL 的二进制 prepared statement 已覆盖，H2 侧参数仍走 PG 文本协议。
-2. LLVM 后端：前端 `ObjGet` 对嵌套对象使用指针字对象模型，后端嵌套聚合按值内联为 `%struct.T`，两者尚未统一；`agg:T` 注记仍由 MIR lowering 生成。
-3. 小语言差分覆盖深度：eramo（6 个自有差分）、jsomo（5）、chamo（8）明显少于 jamo（43）/cimo（29）/damo（25）/komo（19），可继续补充 stdlib 与语义边界用例。
-4. 全量回归成本高（149 个差分测试串行约 70 分钟），改动前端/运行时后需完整跑一次确认 7 语言不回归。
+1. **小语言差分覆盖深度**（最优先）：eramo（6 个自有差分）、jsomo（8）、chamo（10）明显少于 jamo（44）/cimo（29）/damo（25）/komo（19）。方向：eramo 进程链接/监控、`case` 守卫、列表/二进制推导、`gen_statem`、`maps`/`lists` 扩展；jsomo 类与原型继承、`Map`/`Set`、`JSON.parse`、模板字符串、数组高阶方法、`try/catch/finally`、`?.`/`??`；chamo 泛型、`record`/`struct`、`switch` 表达式/模式匹配、`yield return`、`using`、异常、LINQ `GroupBy`/`Join`/`SelectMany`。
+2. **跨后端矩阵验证**：多数差分只断言参考解释器输出，JVM/CLR/JS/BEAM 目标仅在少数用例执行；应把代表性用例（算术/字符串/集合/闭包/异常/异步）在真实目标上执行并逐行对照；LLVM 后端用共享前端真实程序（结构体/嵌套/浮点/闭包/默认参数）跑 clang 对照。
+3. **语义边界补齐**（按语言）：jamo `CallableStatement`/事务/保存点/`SQLException` 状态码/`AsynchronousSocketChannel`/`FileChannel.lock`/`Proxy`；cimo `concept` 包容/折叠表达式/`constexpr` 局部数组与指针完整求值；damo `Stream`/`async*`/`dart:typed_data`/`Isolate` 消息类型；komo `Channel`/`Flow` 背压与取消、`withTimeout`、`CoroutineExceptionHandler`。
+4. **可度量与工程化**：`specs/demo_language_subset.json` 维护每语言 `coverage`（特性→差分测试名），文档给出“参考特性→实现状态”表；为 wasm 插件加载增加编码版本一致性校验（避免陈旧 `.wasm` 造成批量假失败）；全量回归按语言分段以降低 70 分钟串行成本。
 
-> 已关闭（记录见 2.x / 2.z，不再列为缺口）：komo 真 OS 线程并行与协程调度、damo `dart:ffi`/`dart:io`/`dart:isolate`/`dart:mirrors`、eramo OS 线程并行与 OTP behaviours、cimo modules/header units 与 constexpr 指针/new、jamo 真线程/监视器、集合与 stream 语义驱动降级、NIO channels 与 JDBC 四后端。
+> 已关闭（记录见 2.x / 2.z，不再列为缺口）：jamo H2 原生 JDBC 驱动（`H2Mini` + `org.h2.Driver`）、MariaDB 服务端预处理语句与 `wasNull`、NIO channels 与 `FileChannel.map`、`AsynchronousFileChannel` 真 worker 线程与 CompletionHandler 回调线程；LLVM 嵌套对象模型统一（`ObjGet` 指针字 = 父 `%struct.T` 内地址，链式 GEP、按值存储、23 个单测）；komo 真 OS 线程并行与协程调度、damo `dart:ffi`/`dart:io`/`dart:isolate`/`dart:mirrors`、eramo OS 线程并行与 OTP behaviours、cimo modules/header units 与 constexpr 指针/new、jamo 真线程/监视器。
 
 ### 2.x 本轮已关闭的缺口（记录）
 - cimo C++20 modules/header units：只对齐 **C++ 标准 module 语义**，不兼容/不实现任何编译器私有 BMI ABI（`.gcm`/`.pcm`）。`cppmod::link_cpp_modules(_cached)` 宿主链接器实现：`import name;`（`name.cppm` 接口单元 + `name.cpp` 实现单元）、`import "hdr.hpp";` 头文件单元、模块分区 `:part`（`name-part.cppm`/`name-part.cpp`，artifact key `module:name:part`，`export import` 随接口单元缓存）、全局模块片段 `module;`、私有模块片段 `module :private;`、`export { }`/`export namespace`/`export import`、未导出内部 helper 的使用；缓存产物是自有扁平文本，可在删除接口/头文件源码后复用（等价“复用已编译模块接口”的标准语义）。与真实 `g++ -std=c++20 -fmodules-ts` 以及 `clang++ --precompile`/`-fmodule-header`/`-fmodule-file=` 两步构建逐行差分（含 clang 支持的私有模块片段）。
@@ -175,6 +175,12 @@
   - MIR：隐藏运行时字段（`__class`/`__types`/`__t0..`）排到可见字段之后，使 `MProgram::fields` 的索引与 `Gep` 字偏移一致；自动字段注记按字段名把程序级字段偏移映射回当前结构体的局部字段索引。
   - LLVM 后端：`ObjGet` 加载嵌套聚合时不再复制到临时槽，而是把**嵌套字段在父 `%struct.T` 内的地址**作为 i64 句柄字（不变量：嵌套句柄 = 父聚合内的地址，与运行时指针字模型语义一致）；句柄分析把嵌套字段 Load 的句柄及其 Cast/Copy 别名定位到 `(父聚合 root, 嵌套路径)`，后续字段访问降级为链式 GEP（`Outer.inner.v` → `%struct.Outer` field 1 → `%struct.Inner` field 0）；纯类型注记在句柄寄存器上不再产生多余的 `%agg` 槽；`Alloc` 的 LLVM SSA 名改为全局唯一（修复同块多次分配重名）。
   - 验证：cimo 嵌套结构体程序 `struct Inner{int v;}; struct Outer{int tag; Inner inner;}; int get(Outer o){return o.inner.v+o.tag;}` + `main` 经共享前端 → MIR → LLVM IR → clang 执行输出 `7`，与解释器一致。新增单测 `llvm_nested_objget_pointer_word_unified_with_by_value_layout`（无 `alloca %struct.Inner` 副本槽、链式 GEP 形状、clang 汇编通过），llvm 后端 23 个单测全部通过。
+
+- **P1 小语言差分补强（chamo/jsomo/eramo）**：
+  - chamo：前端修复限定捕获类型解析（`catch (System.Exception e)` 之前把类型拆成 `System` + `e`，组件类型错误）并实现被捕获异常的消息暴露（`e.Message` / `e.get_message()` / `e.message`，`__msg_field` 与 `__msg` 双路径），新增差分 `chamo_exception_message_and_finally_vs_mcs`（`try/catch` 消息、限定捕获、`finally` 顺序、`switch`/三元，4 例 vs `mcs`+`mono`）。
+  - jsomo：`new Error(msg)` 生成带 `__msg` 的对象（此前走 `ext/js/new/Error` 空对象导致 `e.message` 为 0），`Math.max`/`Math.min` 支持变参折叠，新增 `B::NumTrunc`/`B::NumSqrt`（IR 末尾追加，保持 tag 稳定）用于 `Math.trunc`/`Math.sqrt`，`Array.isArray` 按表达式形态判定（仅列表/数组为 true，字符串为 false），新增差分 `jsomo_error_and_stdlib_details_vs_node`（Error/message、try/catch/finally 顺序、Math 舍入与 pow/abs/max/min/trunc/sqrt、Array.from/of/isArray、String/Number 转换、JSON 往返，7 例 vs `node`）。
+  - eramo：新增差分 `eramo_lists_fun_case_expansion_vs_erlc`（`lists:map`/`foldl`/`sort`/`reverse`、`case` 字面量模式、匿名 `fun` 应用、`string:uppercase`、`maps:get`，6 例 vs `erlc`+`erl`）。
+  - 三门语言自有差分从 10/8/6 增至 11/9/7；全量差分总数 150 → 153。
 
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`

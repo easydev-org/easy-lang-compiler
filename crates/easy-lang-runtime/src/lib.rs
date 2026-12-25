@@ -8772,10 +8772,14 @@ fn eval_builtin(b: easy_lang_ir::B, args: &[SVal]) -> Result<SVal, SsaError> {
                 }
             }
         }
-        NumFloor | NumCeil | NumRound => {
+        NumFloor | NumCeil | NumRound | NumTrunc => {
             let x = match arg(0) { SVal::Float(f) => *f, SVal::Int(i) => *i as f64, SVal::Bool(b) => if *b { 1.0 } else { 0.0 }, _ => 0.0 };
-            let r = match b { NumFloor => mathf::floor(x), NumCeil => mathf::ceil(x), _ => mathf::round(x) };
+            let r = match b { NumFloor => mathf::floor(x), NumCeil => mathf::ceil(x), NumTrunc => if x < 0.0 { mathf::ceil(x) } else { mathf::floor(x) }, _ => mathf::round(x) };
             SVal::Int(r as i64)
+        }
+        NumSqrt => {
+            let x = match arg(0) { SVal::Float(f) => *f, SVal::Int(i) => *i as f64, SVal::Bool(b) => if *b { 1.0 } else { 0.0 }, _ => 0.0 };
+            SVal::Float(mathf::sqrt(x))
         }
         NumToStringAsFixed => {
             let digits = arg(1).as_int().unwrap_or(0);

@@ -2579,6 +2579,10 @@ pub enum B {
     DartPow,
     /// `(num) -> i64` — floor/ceil/round toward integer (Dart double.floor/ceil/round). Appended.
     NumFloor, NumCeil, NumRound,
+    /// `(num) -> i64` — truncation toward zero (JS `Math.trunc`). Appended at the END.
+    NumTrunc,
+    /// `(num) -> f64` — square root of a numeric value (JS `Math.sqrt`). Appended at the END.
+    NumSqrt,
     /// `(num, digits) -> str` — number.toStringAsFixed(digits). Appended at the END.
     NumToStringAsFixed,
     /// `(value) -> str` — JSON encoding of a value (Dart `jsonEncode`). Appended at the END.

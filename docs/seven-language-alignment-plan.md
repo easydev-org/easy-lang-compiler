@@ -298,6 +298,8 @@
 
 - **P3 cimo `constexpr` 局部数组元素写入与循环填充**：`eval_stmt_const` 的 `IndexAssign` 对尚未 materialize 的局部数组直接写 `env.arrays`（必要时增长），对已 materialize 到 const heap 的数组允许越界增长后写入，修复了 `int a[4] = {0}; a[i] = v;` 在 `constexpr` 内写索引非零元素失败（`static_assert` 报 `unparsed`）的问题。新增差分 `cimo_constexpr_local_array_writes_and_loops_vs_gpp`（5 例 + 1 个失败断言拒绝用例，逐行对照 `g++ -std=c++20`）；`cimo_heap_struct_pointer_arith_and_constexpr`/`cimo_constexpr_pointer_arith_ctor_brace` 回归通过；`demo_syntax_diff` 总数 186 → **187**。
 
+- **P3 damo `int.parse`/`double.parse`/`List.filled`/`List.expand`/`Map.entries`**：`emit_dart_call` 新增 `int.parse`（`StrToInt`）、`double.parse`（`ToDouble`）、`List.filled(n, v)`；`List` 新增 `expand`（展平映射结果，`recv_kind_of` 将 `expand` 视为列表返回方法）；`Map.entries` 返回 `[key, value]` 对列表（字典方法形式与属性形式都支持），`for (final e in m.entries)` 的循环变量记录为列表类型使 `e.key`/`e.value` 生效；`brace.rs` 支持 Dart 的 `List<T>.filled(...)` 泛型静态调用。顺带修复上一轮新增的 `compareTo` 命中 `BigInt.compareTo`（加 `!dart_bigint_expr` 守卫）。新增差分 `damo_parse_filled_expand_and_map_entries_vs_dart`（6 例 vs `dart run`）；`damo_bigint_arithmetic`/`damo_compareto_and_isnotempty`/`damo_dart_libraries`/`damo_stream_constructors`/`damo_typed_data` 回归通过；`demo_syntax_diff` 总数 187 → **188**。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

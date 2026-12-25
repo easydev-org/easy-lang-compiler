@@ -1,4 +1,5 @@
-{
+,
+        "`int.parse`/`double.parse`, `List<T>.filled(n, v)`, `List.expand`, and `Map.entries` (entry list length and `for (final e in m.entries)` with `e.key`/`e.value`) — verified against `dart run`"{
   "schema": "easy-lang/demo-subset-spec/v1",
   "description": "Machine-readable supported-subset + interop + UB contract for the 5 demo languages. `supported` features are verified by tests/demo_syntax_parity.rs and tests/demo_subset_spec.rs; `unsupported` lists known gaps against the reference language. This is a baseline, not a claim of 100% language equivalence.",
   "ub_contract": {
@@ -810,7 +811,8 @@
         "tests/demo_syntax_diff.rs::damo_typed_list_width_indexing_vs_dart",
         "tests/demo_syntax_diff.rs::damo_async_star_generators_vs_dart",
         "tests/demo_syntax_diff.rs::damo_list_set_map_collection_methods_vs_dart",
-        "tests/demo_syntax_diff.rs::damo_compareto_and_isnotempty_vs_dart"
+        "tests/demo_syntax_diff.rs::damo_compareto_and_isnotempty_vs_dart",
+        "tests/demo_syntax_diff.rs::damo_parse_filled_expand_and_map_entries_vs_dart"
       ],
       "out_of_scope": [
         "unrelated FFI surface outside the supported subset (e.g. `Finalizable` GC timing guarantees (the runtime models core `Finalizer` callbacks deterministically at isolate shutdown; Dart's actual GC-timing guarantees are not modelled), native-assets/`@Native` classes)"

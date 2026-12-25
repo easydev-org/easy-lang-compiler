@@ -11655,3 +11655,49 @@ fn cimo_constexpr_local_array_writes_and_loops_vs_gpp() {
     let bad = "constexpr int f() { int a[4] = {0}; a[1] = 2; return a[1]; }\nstatic_assert(f() == 3, \"bad\");\nint main() { print(f()); return 0; }";
     assert!(l.lower_ssa(bad).is_err(), "cimo: failing constexpr array static_assert should be rejected");
 }
+
+
+/// damo Dart `int.parse`/`double.parse`, `List<T>.filled`, `List.expand`, and `Map.entries`
+/// vs real `dart run`: numeric parsing, filled list construction, flattening expansion with
+/// nested iterables, map entry list length and `for (final e in m.entries)` with `e.key`/
+/// `e.value` access. Output compared line-by-line with `dart run`.
+#[test]
+fn damo_parse_filled_expand_and_map_entries_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let dart = have("dart");
+    let cases: &[(&str, &str, &str)] = &[
+        ("int-double-parse",
+         "void main() { print(int.parse('42')); print(double.parse('1.5')); print(int.parse('-7') + 10); }",
+         "42\n1.5\n3"),
+        ("list-filled",
+         "void main() { final xs = List<int>.filled(3, 7); print(xs); print(xs.length); }",
+         "[7, 7, 7]\n3"),
+        ("list-expand",
+         "void main() { print([1, 2, 3].expand((x) => [x, -x]).toList()); }",
+         "[1, -1, 2, -2, 3, -3]"),
+        ("list-expand-strings",
+         "void main() { print(['a', 'b'].expand((x) => [x, x.toUpperCase()]).toList()); }",
+         "[a, A, b, B]"),
+        ("map-entries-length",
+         "void main() { final m = {'a': 1, 'b': 2, 'c': 3}; print(m.entries.length); }",
+         "3"),
+        ("map-entries-loop",
+         "void main() { final m = {'a': 1, 'b': 2}; for (final e in m.entries) { print(e.key + '=' + e.value.toString()); } }",
+         "a=1\nb=2"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "damo {tag}: interpreter");
+        if dart {
+            let dir = tmpdir("damoparse");
+            let f = format!("{dir}/main.dart");
+            std::fs::write(&f, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&f).output().unwrap();
+            assert!(o.status.success(), "dart run failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "damo {tag}: our output != dart run");
+        }
+    }
+}

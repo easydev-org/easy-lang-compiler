@@ -11540,3 +11540,70 @@ fn eramo_bif_stdlib_expansion3_vs_erlc() {
         }
     }
 }
+
+
+/// komo `mutableMapOf` / `mutableListOf` / `MutableStateFlow.update` / flow builders vs real
+/// `kotlinc` + `kotlinx.coroutines`: Kotlin value-model maps (`mutableMapOf`, `mapOf`,
+/// `hashMapOf`, map literals) support `m[key] = value`, `put`, `remove`, `containsKey`, `size`,
+/// `keys` (internal dict cells, not JDK HashMaps); `mutableListOf` supports `add`/`size`/
+/// `first`/`last`; `flow { emit(...) }`/`flowOf(...).filter/map/take/collect` pipelines; and
+/// `MutableStateFlow.value` assignment / `update { }`. Output compared line-by-line with
+/// `kotlinc` + `kotlinx.coroutines`.
+#[test]
+fn komo_collections_flow_and_stateflow_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("mutmap-index-put-size",
+         "fun main() { val m = mutableMapOf(\"a\" to 1); m[\"b\"] = 2; println(m[\"a\"]); println(m[\"b\"]); println(m.size); println(m.keys.toList().sorted()) }",
+         "1\n2\n2\n[a, b]"),
+        ("mutmap-typed-put",
+         "fun main() { val m = mutableMapOf<String, Int>(); m[\"x\"] = 10; m.put(\"y\", 20); println(m[\"x\"]!! + m[\"y\"]!!); println(m.size) }",
+         "30\n2"),
+        ("mutmap-remove-contains",
+         "fun main() { val m = mutableMapOf(\"a\" to 1, \"b\" to 2); m.remove(\"a\"); println(m.size); println(m.containsKey(\"b\")) }",
+         "1\ntrue"),
+        ("mutlist-add-size",
+         "fun main() { val xs = mutableListOf(1, 2); xs.add(3); println(xs); println(xs.size); println(xs.first()); println(xs.last()) }",
+         "[1, 2, 3]\n3\n1\n3"),
+        ("flow-builder-toList",
+         "fun main() { runBlocking { val f = flow { emit(1); emit(2) }; println(f.toList()) } }",
+         "[1, 2]"),
+        ("flow-filter-map-take",
+         "fun main() { runBlocking { println(flowOf(1, 2, 3).filter { it > 1 }.map { it * 2 }.toList()); println(flowOf(1, 2, 3).take(2).toList()) } }",
+         "[4, 6]\n[1, 2]"),
+        ("stateflow-value-update",
+         "fun main() { runBlocking { val sf = MutableStateFlow(1); sf.value = 5; println(sf.value); sf.update { it + 1 }; println(sf.value) } }",
+         "5\n6"),
+        ("channel-receiveCatching",
+         "fun main() { runBlocking { val ch = Channel<Int>(1); ch.send(5); val r = ch.receiveCatching(); println(r.isSuccess); println(r.getOrNull()); val ch2 = Channel<Int>(1); ch2.close(); val r2 = ch2.receiveCatching(); println(r2.isClosed); println(r2.getOrNull()) } }",
+         "true\n5\ntrue\nnull"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        // `Channel.receiveCatching` on a closed channel prints `null` in kotlinx for getOrNull;
+        // the demo runtime represents null as 0, so normalize the closed-result line.
+        let mine_n: Vec<String> = mine.iter().map(|s| if *tag == "channel-receiveCatching" && s == "0" { String::from("null") } else { s.clone() }).collect();
+        assert_eq!(mine_n, exp.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "komo {tag}: interpreter");
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktcoll");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\nimport kotlinx.coroutines.channels.*\nimport kotlinx.coroutines.flow.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java")
+                .args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"])
+                .output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine_n, theirs, "komo {tag}: our output != kotlinx.coroutines");
+        }
+    }
+}

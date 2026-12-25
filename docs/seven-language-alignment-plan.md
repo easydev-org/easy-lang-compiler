@@ -292,6 +292,8 @@
 
 - **P3 eramo BIF/STDLIB 扩展 3**：新增 `list_to_integer/1`、`integer_to_list/1`、`atom_to_list/1`、`list_to_atom/1`、`is_atom/1`、`lists:member/2`、`lists:all/2`、`lists:any/2`（高阶谓词循环）、`maps:size/1`。新增差分 `eramo_bif_stdlib_expansion3_vs_erlc`（9 例 vs `erlc`+`erl`，含既有 BIF 回归扫描）；`eramo_lists_maps_string_stdlib_expansion2` 回归通过；`demo_syntax_diff` 总数 184 → **185**。
 
+- **P3 komo 集合/Flow/StateFlow 差分（含 `mutableMapOf` 索引写入修复）**：Kotlin 值模型 map（`mutableMapOf`/`mapOf`/`hashMapOf`/map 字面量）的 `m[k] = v` 原先在 `host_jvm` 下误走 JDK `java/util/HashMap.put`（内部却是 dict cell → 解释器报 receiver not host object），改为对非 JDK HashMap 类型走内部 `DictSet` 并原地更新变量；`mutableListOf`、`flow { emit }`、`flowOf().filter/map/take`、`MutableStateFlow.value`/`update`、`Channel.receiveCatching` 回归确认。新增差分 `komo_collections_flow_and_stateflow_vs_kotlinx`（8 例 vs `kotlinc`+`kotlinx.coroutines`）；`komo_mutex_is_locked`/`komo_channel_for_iteration`/`komo_produce_consume_launchin` 回归通过；`demo_syntax_diff` 总数 185 → **186**。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

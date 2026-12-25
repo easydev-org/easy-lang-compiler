@@ -10468,3 +10468,44 @@ fn damo_async_star_generators_vs_dart() {
         assert_eq!(mine, theirs, "damo {tag}: our output != dart");
     }
 }
+
+
+/// chamo C# relational/`and`/`or` switch-expression patterns and expression-bodied members
+/// (`static int F(int x) => x switch { > 10 => 1, 0 => 2, _ => 3 };`). Relational patterns are
+/// C# 8/9 (mcs is C# 7 and rejects them), so those assert interpreter output against C# 8/9
+/// semantics; the C# 6 expression-bodied member case is checked against real `mcs` + `mono`.
+#[test]
+fn chamo_relational_switch_patterns_vs_mcs() {
+    let Some(l) = load("chamo", "cs") else { return; };
+    let cases: &[(&str, &str, &str, bool)] = &[
+        ("relational-basic",
+         "using System; class P { static int F(int x) => x switch { > 10 => 1, 0 => 2, _ => 3 }; static void Main() { Console.WriteLine(F(20)); Console.WriteLine(F(0)); Console.WriteLine(F(5)); } }",
+         "1\n2\n3", false),
+        ("relational-and",
+         "using System; class P { static void Main() { int x = 15; var r = x switch { >= 10 and <= 20 => \"mid\", _ => \"other\" }; Console.WriteLine(r); } }",
+         "mid", false),
+        ("relational-or",
+         "using System; class P { static void Main() { int x = 3; var r = x switch { < 0 or > 10 => \"out\", _ => \"in\" }; Console.WriteLine(r); } }",
+         "in", false),
+        ("expression-bodied",
+         "using System; class P { static int Sq(int x) => x * x; static void Main() { Console.WriteLine(Sq(7)); Console.WriteLine(Sq(4) + 1); } }",
+         "49\n17", true),
+    ];
+    for (tag, ours, expect, check_mcs) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("chamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("chamo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "chamo {tag}: interpreter");
+        if !*check_mcs { continue; }
+        if !have("mcs") || !have("mono") { continue; }
+        let dir = tmpdir("chamo_relsw");
+        let f = format!("{dir}/P.cs");
+        std::fs::write(&f, ours).unwrap();
+        let c = std::process::Command::new("mcs").arg(format!("-out:{dir}/P.exe")).arg(&f).output().unwrap();
+        assert!(c.status.success(), "chamo {tag}: mcs failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("mono").arg(format!("{dir}/P.exe")).output().unwrap();
+        assert!(o.status.success(), "chamo {tag}: mono failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "chamo {tag}: our output != mcs+mono");
+    }
+}

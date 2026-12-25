@@ -241,6 +241,8 @@
 
 - **P3 damo `async*` / `sync*` 生成器**：解析器支持 `Stream<T> f() async*` / `Iterable<T> f() sync*` 函数头与 `yield expr;` / `yield* iterable;` 语句（降为 `__yield`/`__yield_star`，后者逐元素 `yield`）；发射器把生成器函数返回值按列表收集，生成器调用结果按 `Stream` 值处理（`recv_cls_of` 识别生成器名），Stream 方法（`toList`/`first`/`length`/`map`/`where`/`take`/`skip`/`forEach`/`listen`）统一经 `elems_of` 兼容“流对象 `__elems`”与“纯列表（生成器返回值）”，`listen(cb)` 对列表逐元素同步回调；`await for (var x in s)` 解析为同步 for-in。新增差分 `damo_async_star_generators_vs_dart`（7 例 vs `dart`），`damo_stream_constructors`/`damo_async_future_microtask`/`damo_dart_libraries`/`damo_dart_syntax` 回归通过；`demo_syntax_diff` 总数 166 → **167**。
 
+- **P3 chamo 关系模式与表达式体成员**：C# switch 表达式支持关系模式 `<`/`<=`/`>`/`>=`（`x switch { > 10 => 1, 0 => 2, _ => 3 }`）、`not` 前缀与 `and`/`or` 组合（`>= 10 and <= 20`、`< 0 or > 10`）——解析器构造对 subject 的布尔条件模式，`when_chain` 对布尔模式直接作 arm guard；成员方法支持 C# 表达式体 `static int Sq(int x) => x * x;`。新增差分 `chamo_relational_switch_patterns_vs_mcs`（4 例；表达式体 vs `mcs`+`mono`，关系模式断言 C# 8/9 语义，因 mcs 为 C# 7 不支持关系模式）；`demo_syntax_diff` 总数 167 → **168**。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

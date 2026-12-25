@@ -856,7 +856,7 @@ pub struct FnBuilder {
     tries: Vec<(BlockId, Vec<(String, Ty)>)>,
     /// Active `try_pending` catch blocks: after each call instruction the builder branches here
     /// if the runtime pending-exception flag is set (cross-function exception propagation).
-    pending_checks: Vec<BlockId>,
+    pending_checks: Vec<(BlockId, Vec<(String, Ty)>)>,
     /// Indices of generator functions (callers collect yields into a list).
     pub gens: alloc::collections::BTreeSet<u16>,
     /// Type-name -> the set of concrete type names that satisfy `is <type>` (the type itself
@@ -1015,14 +1015,20 @@ impl FnBuilder {
     /// pending-exception flag is set. The catch block expects `(pre…, exc, etag)`; we snapshot the
     /// current env for the `pre` prefix and append the value (consumed) and tag.
     fn emit_pending_check(&mut self) {
-        let Some(catch_id) = self.pending_checks.last().copied() else { return; };
+        let Some((catch_id, catch_names)) = self.pending_checks.last().cloned() else { return; };
         if self.terminated { return; }
         let pre = self.snapshot_env();
         let pend = self.exc_pending();
         // Read the tag (non-consuming) BEFORE the value (consuming) so both survive.
         let tag = self.exc_take_tag();
         let val = self.exc_take_value();
-        let mut cargs: Vec<Reg> = pre.iter().map(|(_, _, r)| *r).collect();
+        // The catch block was created with the env snapshot at `try` entry; variables defined
+        // inside the try body are not part of it. Feed only the catch block's prefix params.
+        let pre_len = catch_names.len().saturating_sub(2);
+        let mut cargs: Vec<Reg> = Vec::with_capacity(catch_names.len());
+        for (n, _) in catch_names.iter().take(pre_len) {
+            cargs.push(*self.env.get(n).unwrap_or(&0));
+        }
         cargs.push(val);
         cargs.push(tag);
         let names: Vec<(String, Ty)> = pre.iter().map(|(n, t, _)| (n.clone(), *t)).collect();
@@ -1732,7 +1738,7 @@ impl FnBuilder {
         // Also treat this catch as a pending-exception target, so a raise that crosses a CALL
         // boundary inside the body (a callee throwing) branches here too — same-function `throw`
         // still uses the direct `tries` jump, but callee raises need the pending check.
-        self.pending_checks.push(catch_id);
+        self.pending_checks.push((catch_id, catch_names.clone()));
         let r = try_f(self);
         self.pending_checks.pop();
         self.tries.pop();
@@ -1932,7 +1938,7 @@ impl FnBuilder {
 
         // Attempt the body with pending-exception checks after every call.
         self.tries.push((catch_id, catch_names.clone()));
-        self.pending_checks.push(catch_id);
+        self.pending_checks.push((catch_id, catch_names.clone()));
         let r = try_f(self);
         self.pending_checks.pop();
         self.tries.pop();
@@ -2044,7 +2050,7 @@ impl FnBuilder {
     }
 
     /// The catch block id of the innermost active `try_pending`, if any.
-    fn pending_target(&self) -> Option<BlockId> { self.pending_checks.last().copied() }
+    fn pending_target(&self) -> Option<BlockId> { self.pending_checks.last().map(|(id, _)| *id) }
 
     /// `while cond { body }`.
     pub fn while_loop<FC, FB>(&mut self, mut cond_f: FC, mut body_f: FB) -> Result<(), SsaError>

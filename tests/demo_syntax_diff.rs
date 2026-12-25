@@ -10666,3 +10666,121 @@ fn komo_coroutine_exception_handler_vs_kotlinx() {
         }
     }
 }
+
+
+/// jamo JDBC transactions, savepoints, `SQLException` metadata and `prepareCall` vs real `javac` +
+/// `java` with xerial sqlite-jdbc: `SQLException` caught with `catch (SQLException e)` exposes
+/// `getMessage`/`getErrorCode` (`[SQLITE_ERROR] ...` code 1, `[SQLITE_CONSTRAINT_UNIQUE] ...` code
+/// 19) and `getClass().getSimpleName()` (`SQLiteException`); `prepareCall` on SQLite raises
+/// `SQLException("SQLite does not support Stored Procedures")` (code 0); `setAutoCommit(false)`
+/// starts a real transaction, `setSavepoint()` / `rollback(sp)` rolls back to the savepoint,
+/// `commit()` keeps the work, `rollback()` discards everything since the last begin, and
+/// `getAutoCommit()` reflects the current mode. Interpreter (host SQLite), JVM target (real
+/// `java.sql.*` calls via jasmin) and javac+java all agree line-by-line.
+#[test]
+fn jamo_jdbc_transactions_savepoints_and_sql_exceptions_vs_javac() {
+    if !have("javac") || !have("java") || !have("jasmin") { eprintln!("skip jamo jdbc tx diff: missing JDK toolchain"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let jar = find_sqlite_jdbc_jar();
+    if jar.is_none() { eprintln!("skip jamo jdbc tx diff: sqlite-jdbc jar not found"); return; }
+    let jar = jar.unwrap();
+    let dir = tmpdir("jamo_jdbctx");
+    let cases: &[(&str, &str, &str)] = &[
+        ("sql-exception-metadata",
+         r#"import java.sql.*;
+class P {
+  static void main() throws Exception {
+    Connection c = DriverManager.getConnection("jdbc:sqlite::memory:");
+    Statement st = c.createStatement();
+    try { st.executeQuery("SELECT * FROM nope"); } catch (SQLException e) {
+      System.out.println(e.getMessage());
+      System.out.println(e.getErrorCode());
+      System.out.println(e.getClass().getSimpleName());
+    }
+    st.executeUpdate("CREATE TABLE t(x int UNIQUE)");
+    st.executeUpdate("INSERT INTO t VALUES (1)");
+    try { st.executeUpdate("INSERT INTO t VALUES (1)"); } catch (SQLException e) {
+      System.out.println(e.getMessage());
+      System.out.println(e.getErrorCode());
+    }
+    try { c.prepareCall("SELECT 1"); } catch (SQLException e) {
+      System.out.println(e.getMessage());
+      System.out.println(e.getErrorCode());
+    }
+  }
+}"#,
+         "[SQLITE_ERROR] SQL error or missing database (no such table: nope)\n1\nSQLiteException\n[SQLITE_CONSTRAINT_UNIQUE] A UNIQUE constraint failed (UNIQUE constraint failed: t.x)\n19\nSQLite does not support Stored Procedures\n0"),
+        ("transactions-and-savepoints",
+         r#"import java.sql.*;
+class P {
+  static void main() throws Exception {
+    Connection c = DriverManager.getConnection("jdbc:sqlite::memory:");
+    Statement st = c.createStatement();
+    st.executeUpdate("CREATE TABLE t(x int)");
+    System.out.println(c.getAutoCommit());
+    c.setAutoCommit(false);
+    System.out.println(c.getAutoCommit());
+    st.executeUpdate("INSERT INTO t VALUES (1)");
+    Savepoint sp = c.setSavepoint();
+    st.executeUpdate("INSERT INTO t VALUES (2)");
+    c.rollback(sp);
+    st.executeUpdate("INSERT INTO t VALUES (3)");
+    c.commit();
+    ResultSet rs = st.executeQuery("SELECT x FROM t ORDER BY x");
+    while (rs.next()) System.out.println(rs.getInt(1));
+    st.executeUpdate("INSERT INTO t VALUES (4)");
+    c.rollback();
+    c.commit();
+    ResultSet rs2 = st.executeQuery("SELECT count(*) FROM t");
+    rs2.next();
+    System.out.println(rs2.getInt(1));
+    c.setAutoCommit(true);
+    System.out.println(c.getAutoCommit());
+    st.executeUpdate("INSERT INTO t VALUES (5)");
+    ResultSet rs3 = st.executeQuery("SELECT count(*) FROM t");
+    rs3.next();
+    System.out.println(rs3.getInt(1));
+  }
+}"#,
+         "true\nfalse\n1\n3\n2\ntrue\n3"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|x| x.to_string()).collect();
+        assert_eq!(mine, exp, "jamo {tag}: interpreter snapshot");
+        // Reference: javac + java with the sqlite-jdbc driver jar.
+        let jdir = format!("{dir}/{tag}_ref");
+        std::fs::create_dir_all(&jdir).unwrap();
+        let jf = format!("{jdir}/P.java");
+        std::fs::write(&jf, ours).unwrap();
+        let c = std::process::Command::new("javac").args(["-cp", &jar, "-d", &jdir, &jf]).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let cp = format!("{jdir}:{jar}");
+        let o = std::process::Command::new("java").args(["--enable-native-access=ALL-UNNAMED", "-cp", &cp, "P"]).output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "jamo {tag}: interpreter output != javac+java (sqlite-jdbc)");
+        // JVM target: transactions (no exception handling on the MIR path) emit real java.sql.*
+        // calls and run under jasmin + java with the driver jar.
+        if *tag == "transactions-and-savepoints" {
+            let asm = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Jvm)
+                .unwrap_or_else(|e| panic!("jamo {tag}: jvm compile: {e}"));
+            let raw: &[u8] = asm.as_ref();
+            let asm_s = String::from_utf8_lossy(raw).to_string();
+            let vdir = format!("{dir}/{tag}_jvm");
+            std::fs::create_dir_all(&vdir).unwrap();
+            std::fs::write(format!("{vdir}/EasyProgram.j"), raw).unwrap();
+            let jc = std::process::Command::new("jasmin").arg("EasyProgram.j").current_dir(&vdir).output().unwrap();
+            assert!(jc.status.success(), "jamo {tag}: jasmin failed: {}", String::from_utf8_lossy(&jc.stderr));
+            let vcp = format!("{vdir}:{jar}");
+            let jo = std::process::Command::new("java").args(["--enable-native-access=ALL-UNNAMED", "-cp", &vcp, "EasyProgram"]).output().unwrap();
+            assert!(jo.status.success(), "jamo {tag}: java EasyProgram failed: {}", String::from_utf8_lossy(&jo.stderr));
+            let jvm_out = norm(&String::from_utf8_lossy(&jo.stdout));
+            assert_eq!(jvm_out, theirs, "jamo {tag}: JVM target output != javac+java");
+            for r in ["java/sql/DriverManager/getConnection", "java/sql/Connection/setAutoCommit", "java/sql/Connection/getAutoCommit", "java/sql/Connection/commit", "java/sql/Connection/rollback", "java/sql/Connection/setSavepoint"] {
+                assert!(asm_s.contains(r), "jamo {tag}: emitted bytecode lacks real JDBC reference `{r}`");
+            }
+        }
+    }
+}

@@ -271,7 +271,8 @@
         "tests/demo_syntax_diff.rs::jamo_filechannel_map_mapped_byte_buffer_vs_javac",
         "tests/demo_syntax_diff.rs::jamo_jdbc_mariadb_vs_javac",
         "tests/demo_syntax_diff.rs::jamo_async_file_channel_callback_thread_vs_javac",
-        "tests/demo_syntax_diff.rs::jamo_jdbc_mariadb_prepared_statement_vs_javac"
+        "tests/demo_syntax_diff.rs::jamo_jdbc_mariadb_prepared_statement_vs_javac",
+        "tests/demo_syntax_diff.rs::jamo_jdbc_transactions_savepoints_and_sql_exceptions_vs_javac"
       ],
       "out_of_scope": [
         "JVM edge cases beyond the supported subset (virtual threads follow JDK 21+ naming and isVirtual semantics and run on host OS threads; not modelled: structured concurrency / virtual-thread scheduler internals): `java.util.concurrent` locks/collections beyond the implemented subset, and class loading / bytecode features outside the demo subset"

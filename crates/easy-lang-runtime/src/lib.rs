@@ -341,6 +341,12 @@ pub struct Interp {
     ffi_libs: Vec<crate::httplib::Lib>,
     /// Hosted JDBC: real SQLite connections, statements (with bound parameters) and result sets.
     sql_conns: Vec<Option<crate::sqllib::Db>>,
+    /// Per-connection auto-commit flag (JDBC transaction control).
+    sql_auto_commit: Vec<bool>,
+    /// Active JDBC savepoints: (connection index, SQLite savepoint name).
+    sql_savepoints: Vec<(usize, String)>,
+    /// Monotonic savepoint name counter.
+    sql_sp_seq: i64,
     /// JDBC URLs per connection (for `DatabaseMetaData.getURL`).
     sql_urls: Vec<String>,
     /// Per-host-object socket/connection timeouts (`Socket.setSoTimeout`/`getSoTimeout`).
@@ -539,6 +545,8 @@ pub enum HostObj {
     JdkSelectionKey(i64, i64, i64),
     /// `java.nio.channels.AsynchronousFileChannel` (index into `file_chans`).
     JdkAsyncFileChannel(usize),
+    /// `java.sql.Savepoint` (index into `sql_savepoints`).
+    JdkSqlSavepoint(usize),
 }
 
 /// A bound UDP socket (`DatagramSocket`): OS socket + local port (inert on wasm).
@@ -658,7 +666,7 @@ struct Task {
 
 impl Interp {
     pub fn new(budget: u64) -> Self {
-        Interp { output: Vec::new(), shared_out: None, pending_line: String::new(), budget, cells: crate::arena::SharedVec::new(Vec::new()), objs: crate::arena::SharedVec::new(Vec::new()), obj_live: crate::arena::SharedVec::new(Vec::new()), obj_rc: crate::arena::SharedVec::new(Vec::new()), obj_old: crate::arena::SharedVec::new(Vec::new()), obj_roots: crate::arena::SharedVec::new(Vec::new()), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: crate::arena::SharedVec::new(Vec::new()), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), sql_urls: Vec::new(), socket_timeouts: BTreeMap::new(), socket_readbuf: BTreeMap::new(), udp_socks: Vec::new(), udp_packets: Vec::new(), file_chans: Vec::new(), mapped_paths: BTreeMap::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new(), kt_threads: crate::arena::SharedVec::new(Vec::new()), thread_name: String::from("main"), thread_is_virtual: false, worker_prog: None, pending_threads: core::cell::RefCell::new(BTreeMap::new()), worker_results: crate::arena::SharedVec::new(Vec::new()), next_ref: 1000 }
+        Interp { output: Vec::new(), shared_out: None, pending_line: String::new(), budget, cells: crate::arena::SharedVec::new(Vec::new()), objs: crate::arena::SharedVec::new(Vec::new()), obj_live: crate::arena::SharedVec::new(Vec::new()), obj_rc: crate::arena::SharedVec::new(Vec::new()), obj_old: crate::arena::SharedVec::new(Vec::new()), obj_roots: crate::arena::SharedVec::new(Vec::new()), microtasks: Vec::new(), mailbox: Vec::new(), mem: alloc::vec::Vec::new(), domain: None, nodule: None, tasks: Vec::new(), host: None, pending_exc: None, host_objs: crate::arena::SharedVec::new(Vec::new()), cur_proc: None, debug_proc: false, cur_prog: None, http_listeners: alloc::vec::Vec::new(), http_streams: alloc::vec::Vec::new(), http_handler_for_sid: BTreeMap::new(), http_sock_objs: BTreeMap::new(), bigints: Vec::new(), ffi_libs: Vec::new(), sql_conns: Vec::new(), sql_auto_commit: Vec::new(), sql_savepoints: Vec::new(), sql_sp_seq: 0, sql_urls: Vec::new(), socket_timeouts: BTreeMap::new(), socket_readbuf: BTreeMap::new(), udp_socks: Vec::new(), udp_packets: Vec::new(), file_chans: Vec::new(), mapped_paths: BTreeMap::new(), sql_stmts: Vec::new(), sql_rs: Vec::new(), live_procs: Vec::new(), ffi_closures: Vec::new(), ffi_closure_codes: Vec::new(), par: None, par_pid: None, par_prog: None, sched_online: crate::erlang_par::default_schedulers(), dart_finalizers: BTreeMap::new(), kt_threads: crate::arena::SharedVec::new(Vec::new()), thread_name: String::from("main"), thread_is_virtual: false, worker_prog: None, pending_threads: core::cell::RefCell::new(BTreeMap::new()), worker_results: crate::arena::SharedVec::new(Vec::new()), next_ref: 1000 }
     }
 
     /// Public entry used by host worker threads: call function `fi` with `args`.
@@ -1513,6 +1521,26 @@ impl Interp {
                 crate::sqllib::SqlVal::Text(s) => SVal::Str(s.clone()),
             }
         };
+        // Build a structured JDBC error: `SQLException|<tag>|<code>|<state>|<message>`. The
+        // `CallExtern` handler turns it into a pending `SQLException` object so `catch
+        // (SQLException e)` works and `getMessage`/`getErrorCode`/`getSQLState` see real values.
+        fn sql_err(this: &Interp, conn: usize, raw: &str) -> SsaError {
+            let product = this.sql_conns.get(conn).and_then(|c| c.as_ref()).map(|d| d.product_name()).unwrap_or("SQLite");
+            if product == "SQLite" {
+                let (code, msg) = if raw.contains("UNIQUE constraint failed") {
+                    (19, alloc::format!("[SQLITE_CONSTRAINT_UNIQUE] A UNIQUE constraint failed ({})", raw))
+                } else if raw.contains("NOT NULL constraint failed") {
+                    (19, alloc::format!("[SQLITE_CONSTRAINT_NOTNULL] A NOT NULL constraint failed ({})", raw))
+                } else if raw.contains("PRIMARY KEY constraint failed") {
+                    (19, alloc::format!("[SQLITE_CONSTRAINT_PRIMARYKEY] A PRIMARY KEY constraint failed ({})", raw))
+                } else {
+                    (1, alloc::format!("[SQLITE_ERROR] SQL error or missing database ({})", raw))
+                };
+                SsaError::Msg(alloc::format!("SQLException|SQLiteException|{}|null|{}", code, msg))
+            } else {
+                SsaError::Msg(alloc::format!("SQLException|SQLException|0|null|{}", raw))
+            }
+        }
         // Statement execution helper: returns (SqlResult) or maps SQLite errors.
         fn run_stmt(this: &mut Interp, stmt_idx: usize, sql_override: Option<&str>) -> Result<crate::sqllib::SqlResult, SsaError> {
             let st = this.sql_stmts.get(stmt_idx).cloned().unwrap_or_default();
@@ -1521,15 +1549,22 @@ impl Interp {
             let params = st.params.clone();
             let db = this.sql_conns.get_mut(conn).and_then(|c| c.as_mut());
             match db {
-                Some(db) => db.exec_mut(&sql, &params).map_err(|e| SsaError::Msg(alloc::format!("SQLException: {}", e))),
-                None => Err(SsaError::Msg(String::from("SQLException: connection closed"))),
+                Some(db) => match db.exec_mut(&sql, &params) {
+                    Ok(r) => Ok(r),
+                    Err(e) => Err(sql_err(this, conn, &e)),
+                },
+                None => Err(SsaError::Msg(String::from("SQLException|SQLException|0|null|connection closed"))),
             }
         }
         match (form, owner, m) {
             ("type-method" | "static", "DriverManager", "getConnection") => {
                 let url = arg_str(self, 0);
-                let db = crate::sqllib::open_url(&url).map_err(|e| SsaError::Msg(alloc::format!("SQLException: {}", e)))?;
+                let db = match crate::sqllib::open_url(&url) {
+                    Ok(d) => d,
+                    Err(e) => return Err(SsaError::Msg(alloc::format!("SQLException|SQLException|0|null|{}", e))),
+                };
                 self.sql_conns.push(Some(db));
+                self.sql_auto_commit.push(true);
                 self.sql_urls.push(url.clone());
                 let idx = self.sql_conns.len() - 1;
                 Ok(self.host_new(HostObj::JdkSqlConn(idx)))
@@ -1547,8 +1582,20 @@ impl Interp {
                 Ok(self.host_new(HostObj::JdkSqlStmt(sidx)))
             }
             ("obj-method" | "iface-method", "Connection", "prepareStatement") => {
-                let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Err(SsaError::Msg(String::from("SQLException: bad connection"))); };
-                let cidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlConn(c)) => c, _ => return Err(SsaError::Msg(String::from("SQLException: bad connection"))) };
+                let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Err(SsaError::Msg(String::from("SQLException|SQLException|0|null|bad connection"))); };
+                let cidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlConn(c)) => c, _ => return Err(SsaError::Msg(String::from("SQLException|SQLException|0|null|bad connection"))) };
+                let sql = arg_str(self, 1);
+                self.sql_stmts.push(SqlStmtState { conn: cidx, prepared_sql: Some(sql), params: Vec::new(), closed: false, last_changes: -1, last_rs: None });
+                let sidx = self.sql_stmts.len() - 1;
+                Ok(self.host_new(HostObj::JdkSqlStmt(sidx)))
+            }
+            ("obj-method" | "iface-method", "Connection", "prepareCall") => {
+                let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Err(SsaError::Msg(String::from("SQLException|SQLException|0|null|bad connection"))); };
+                let cidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlConn(c)) => c, _ => return Err(SsaError::Msg(String::from("SQLException|SQLException|0|null|bad connection"))) };
+                let is_sqlite = self.sql_conns.get(cidx).and_then(|c| c.as_ref()).map(|d| d.product_name() == "SQLite").unwrap_or(true);
+                if is_sqlite {
+                    return Err(SsaError::Msg(String::from("SQLException|SQLiteException|0|null|SQLite does not support Stored Procedures")));
+                }
                 let sql = arg_str(self, 1);
                 self.sql_stmts.push(SqlStmtState { conn: cidx, prepared_sql: Some(sql), params: Vec::new(), closed: false, last_changes: -1, last_rs: None });
                 let sidx = self.sql_stmts.len() - 1;
@@ -1558,6 +1605,7 @@ impl Interp {
                 if let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) {
                     if let Some(HostObj::JdkSqlConn(c)) = self.host_objs.get(idx) {
                         if let Some(slot) = self.sql_conns.get_mut(c) { if let Some(db) = slot { db.close(); } *slot = None; }
+                        if let Some(a) = self.sql_auto_commit.get_mut(c) { *a = true; }
                     }
                 }
                 Ok(SVal::Unit)
@@ -1569,8 +1617,39 @@ impl Interp {
                 };
                 Ok(SVal::Bool(closed))
             }
-            ("obj-method" | "iface-method", "Connection", "setAutoCommit") => Ok(SVal::Unit),
-            ("obj-method" | "iface-method", "Connection", "getAutoCommit") => Ok(SVal::Bool(true)),
+            ("obj-method" | "iface-method", "Connection", "setAutoCommit") => {
+                let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Err(SsaError::Msg(String::from("SQLException|SQLException|0|null|bad connection"))); };
+                let cidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlConn(c)) => c, _ => return Err(SsaError::Msg(String::from("SQLException|SQLException|0|null|bad connection"))) };
+                let want = match vals.get(1) { Some(SVal::Bool(b)) => *b, Some(v) => v.truthy(), None => true };
+                let cur = self.sql_auto_commit.get(cidx).copied().unwrap_or(true);
+                if cur != want {
+                    let sql = if want { "COMMIT" } else { "BEGIN" };
+                    let db = self.sql_conns.get_mut(cidx).and_then(|c| c.as_mut());
+                    let r = match db { Some(db) => db.exec_mut(sql, &[]), None => Err(String::from("connection closed")) };
+                    if let Err(e) = r { return Err(sql_err(self, cidx, &e)); }
+                    if let Some(a) = self.sql_auto_commit.get_mut(cidx) { *a = want; }
+                }
+                Ok(SVal::Unit)
+            }
+            ("obj-method" | "iface-method", "Connection", "getAutoCommit") => {
+                let auto = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlConn(c)) => Some(c), _ => None })
+                    .and_then(|c| self.sql_auto_commit.get(c).copied()).unwrap_or(true);
+                Ok(SVal::Bool(auto))
+            }
+            ("obj-method" | "iface-method", "Connection", "setSavepoint") => {
+                let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Err(SsaError::Msg(String::from("SQLException|SQLException|0|null|bad connection"))); };
+                let cidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlConn(c)) => c, _ => return Err(SsaError::Msg(String::from("SQLException|SQLException|0|null|bad connection"))) };
+                if self.sql_auto_commit.get(cidx).copied().unwrap_or(true) {
+                    return Err(SsaError::Msg(String::from("SQLException|SQLiteException|0|null|database in auto-commit mode")));
+                }
+                self.sql_sp_seq += 1;
+                let name = alloc::format!("sp_{}", self.sql_sp_seq);
+                let db = self.sql_conns.get_mut(cidx).and_then(|c| c.as_mut());
+                let r = match db { Some(db) => db.exec_mut(&alloc::format!("SAVEPOINT {}", name), &[]), None => Err(String::from("connection closed")) };
+                if let Err(e) = r { return Err(sql_err(self, cidx, &e)); }
+                self.sql_savepoints.push((cidx, name));
+                Ok(self.host_new(HostObj::JdkSqlSavepoint(self.sql_savepoints.len() - 1)))
+            }
             ("obj-method" | "iface-method", "Connection", "getMetaData") => {
                 let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Err(SsaError::Msg(String::from("SQLException: bad connection"))); };
                 let cidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlConn(c)) => c, _ => return Err(SsaError::Msg(String::from("SQLException: bad connection"))) };
@@ -1669,8 +1748,39 @@ impl Interp {
                     .and_then(|c| self.sql_conns.get(c).and_then(|d| d.as_ref()).map(|d| d.product_name())).unwrap_or("SQLite");
                 Ok(SVal::Int(if is_pg == "PostgreSQL" { 7 } else if is_pg == "H2" { 2 } else if is_pg == "MariaDB" { 5 } else { 46 }))
             }
-            ("obj-method" | "iface-method", "Connection", "commit") | ("obj-method" | "iface-method", "Connection", "rollback") => Ok(SVal::Unit),
-            ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "close") => {
+            ("obj-method" | "iface-method", "Connection", "commit") => {
+                let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Err(SsaError::Msg(String::from("SQLException|SQLException|0|null|bad connection"))); };
+                let cidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlConn(c)) => c, _ => return Err(SsaError::Msg(String::from("SQLException|SQLException|0|null|bad connection"))) };
+                if !self.sql_auto_commit.get(cidx).copied().unwrap_or(true) {
+                    let db = self.sql_conns.get_mut(cidx).and_then(|c| c.as_mut());
+                    let r = match db { Some(db) => db.exec_mut("COMMIT", &[]).and_then(|_| db.exec_mut("BEGIN", &[])), None => Err(String::from("connection closed")) };
+                    if let Err(e) = r { return Err(sql_err(self, cidx, &e)); }
+                }
+                Ok(SVal::Unit)
+            }
+            ("obj-method" | "iface-method", "Connection", "rollback") if vals.len() == 2 => {
+                let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Err(SsaError::Msg(String::from("SQLException|SQLException|0|null|bad connection"))); };
+                let cidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlConn(c)) => c, _ => return Err(SsaError::Msg(String::from("SQLException|SQLException|0|null|bad connection"))) };
+                let sp = Self::host_idx(vals.get(1).unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlSavepoint(sp)) => Some(sp), _ => None });
+                let Some(sp) = sp else { return Err(SsaError::Msg(String::from("SQLException|SQLException|0|null|bad savepoint"))); };
+                let name = self.sql_savepoints.get(sp).map(|(_, n)| n.clone()).unwrap_or_default();
+                let db = self.sql_conns.get_mut(cidx).and_then(|c| c.as_mut());
+                let r = match db { Some(db) => db.exec_mut(&alloc::format!("ROLLBACK TO SAVEPOINT {}", name), &[]).and_then(|_| db.exec_mut(&alloc::format!("RELEASE SAVEPOINT {}", name), &[])), None => Err(String::from("connection closed")) };
+                if let Err(e) = r { return Err(sql_err(self, cidx, &e)); }
+                Ok(SVal::Unit)
+            }
+            ("obj-method" | "iface-method", "Connection", "rollback") => {
+                let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Err(SsaError::Msg(String::from("SQLException|SQLException|0|null|bad connection"))); };
+                let cidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlConn(c)) => c, _ => return Err(SsaError::Msg(String::from("SQLException|SQLException|0|null|bad connection"))) };
+                if self.sql_auto_commit.get(cidx).copied().unwrap_or(true) {
+                    return Err(SsaError::Msg(String::from("SQLException|SQLiteException|0|null|database in auto-commit mode")));
+                }
+                let db = self.sql_conns.get_mut(cidx).and_then(|c| c.as_mut());
+                let r = match db { Some(db) => db.exec_mut("ROLLBACK", &[]).and_then(|_| db.exec_mut("BEGIN", &[])), None => Err(String::from("connection closed")) };
+                if let Err(e) = r { return Err(sql_err(self, cidx, &e)); }
+                Ok(SVal::Unit)
+            }
+            ("obj-method" | "iface-method", "Statement" | "PreparedStatement" | "CallableStatement", "close") => {
                 if let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) {
                     if let Some(HostObj::JdkSqlStmt(s)) = self.host_objs.get(idx) {
                         if let Some(st) = self.sql_stmts.get_mut(s) { st.closed = true; }
@@ -1678,14 +1788,14 @@ impl Interp {
                 }
                 Ok(SVal::Unit)
             }
-            ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "isClosed") => {
+            ("obj-method" | "iface-method", "Statement" | "PreparedStatement" | "CallableStatement", "isClosed") => {
                 let closed = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlStmt(s)) => Some(s), _ => None }) {
                     Some(s) => self.sql_stmts.get(s).map(|x| x.closed).unwrap_or(true),
                     None => true,
                 };
                 Ok(SVal::Bool(closed))
             }
-            ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "setInt" | "setLong") => {
+            ("obj-method" | "iface-method", "Statement" | "PreparedStatement" | "CallableStatement", "setInt" | "setLong") => {
                 let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Ok(SVal::Unit); };
                 let p = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(1).max(1) as usize;
                 let v = vals.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0);
@@ -1697,7 +1807,7 @@ impl Interp {
                 }
                 Ok(SVal::Unit)
             }
-            ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "setDouble" | "setFloat") => {
+            ("obj-method" | "iface-method", "Statement" | "PreparedStatement" | "CallableStatement", "setDouble" | "setFloat") => {
                 let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Ok(SVal::Unit); };
                 let p = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(1).max(1) as usize;
                 let v = match vals.get(2) { Some(SVal::Float(f)) => *f, Some(v) => v.as_int().map(|i| i as f64).unwrap_or(0.0), None => 0.0 };
@@ -1709,7 +1819,7 @@ impl Interp {
                 }
                 Ok(SVal::Unit)
             }
-            ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "setString") => {
+            ("obj-method" | "iface-method", "Statement" | "PreparedStatement" | "CallableStatement", "setString") => {
                 let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Ok(SVal::Unit); };
                 let p = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(1).max(1) as usize;
                 let v = arg_str(self, 2);
@@ -1721,7 +1831,7 @@ impl Interp {
                 }
                 Ok(SVal::Unit)
             }
-            ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "setBoolean") => {
+            ("obj-method" | "iface-method", "Statement" | "PreparedStatement" | "CallableStatement", "setBoolean") => {
                 let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Ok(SVal::Unit); };
                 let p = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(1).max(1) as usize;
                 let v = vals.get(2).map(|v| match self.host_value(v) { SVal::Bool(b) => b, SVal::Int(i) => i != 0, _ => false }).unwrap_or(false);
@@ -1733,7 +1843,7 @@ impl Interp {
                 }
                 Ok(SVal::Unit)
             }
-            ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "setNull") => {
+            ("obj-method" | "iface-method", "Statement" | "PreparedStatement" | "CallableStatement", "setNull") => {
                 let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Ok(SVal::Unit); };
                 let p = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(1).max(1) as usize;
                 if let Some(HostObj::JdkSqlStmt(s)) = self.host_objs.get(idx) {
@@ -1744,7 +1854,7 @@ impl Interp {
                 }
                 Ok(SVal::Unit)
             }
-            ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "setObject") => {
+            ("obj-method" | "iface-method", "Statement" | "PreparedStatement" | "CallableStatement", "setObject") => {
                 let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Ok(SVal::Unit); };
                 let p = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(1).max(1) as usize;
                 let v = vals.get(2).map(|v| to_sqlval(v)).unwrap_or(crate::sqllib::SqlVal::Null);
@@ -1756,7 +1866,7 @@ impl Interp {
                 }
                 Ok(SVal::Unit)
             }
-            ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "clearParameters") => {
+            ("obj-method" | "iface-method", "Statement" | "PreparedStatement" | "CallableStatement", "clearParameters") => {
                 if let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) {
                     if let Some(HostObj::JdkSqlStmt(s)) = self.host_objs.get(idx) {
                         if let Some(st) = self.sql_stmts.get_mut(s) { st.params.clear(); }
@@ -1764,7 +1874,7 @@ impl Interp {
                 }
                 Ok(SVal::Unit)
             }
-            ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "executeQuery") => {
+            ("obj-method" | "iface-method", "Statement" | "PreparedStatement" | "CallableStatement", "executeQuery") => {
                 let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Err(SsaError::Msg(String::from("SQLException: bad statement"))); };
                 let sidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlStmt(s)) => s, _ => return Err(SsaError::Msg(String::from("SQLException: bad statement"))) };
                 let sql_override = if vals.len() > 1 { Some(arg_str(self, 1)) } else { None };
@@ -1775,7 +1885,7 @@ impl Interp {
                 if let Some(st) = self.sql_stmts.get_mut(sidx) { st.last_rs = Some(ridx); }
                 Ok(self.host_new(HostObj::JdkSqlRs(ridx)))
             }
-            ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "getResultSet") => {
+            ("obj-method" | "iface-method", "Statement" | "PreparedStatement" | "CallableStatement", "getResultSet") => {
                 let rs = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlStmt(s)) => Some(s), _ => None }) {
                     Some(s) => self.sql_stmts.get(s).and_then(|st| st.last_rs),
                     None => None,
@@ -1785,7 +1895,7 @@ impl Interp {
                     None => Ok(SVal::Unit),
                 }
             }
-            ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "executeUpdate") => {
+            ("obj-method" | "iface-method", "Statement" | "PreparedStatement" | "CallableStatement", "executeUpdate") => {
                 let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Err(SsaError::Msg(String::from("SQLException: bad statement"))); };
                 let sidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlStmt(s)) => s, _ => return Err(SsaError::Msg(String::from("SQLException: bad statement"))) };
                 let sql_override = if vals.len() > 1 { Some(arg_str(self, 1)) } else { None };
@@ -1795,7 +1905,7 @@ impl Interp {
                 if let Some(st) = self.sql_stmts.get_mut(sidx) { st.last_changes = -1; }
                 Ok(SVal::Int(r.changes))
             }
-            ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "execute") => {
+            ("obj-method" | "iface-method", "Statement" | "PreparedStatement" | "CallableStatement", "execute") => {
                 let Some(idx) = Self::host_idx(vals.first().unwrap_or(&SVal::Unit)) else { return Err(SsaError::Msg(String::from("SQLException: bad statement"))); };
                 let sidx = match self.host_objs.get(idx) { Some(HostObj::JdkSqlStmt(s)) => s, _ => return Err(SsaError::Msg(String::from("SQLException: bad statement"))) };
                 let sql_override = if vals.len() > 1 { Some(arg_str(self, 1)) } else { None };
@@ -1810,7 +1920,7 @@ impl Interp {
                 } else if let Some(st) = self.sql_stmts.get_mut(sidx) { st.last_rs = None; }
                 Ok(SVal::Bool(has_rows))
             }
-            ("obj-method" | "iface-method", "Statement" | "PreparedStatement", "getUpdateCount") => {
+            ("obj-method" | "iface-method", "Statement" | "PreparedStatement" | "CallableStatement", "getUpdateCount") => {
                 let n = match Self::host_idx(vals.first().unwrap_or(&SVal::Unit)).and_then(|i| match self.host_objs.get(i) { Some(HostObj::JdkSqlStmt(s)) => Some(s), _ => None }) {
                     Some(s) => self.sql_stmts.get(s).map(|st| st.last_changes).unwrap_or(-1),
                     None => -1,
@@ -1933,7 +2043,7 @@ impl Interp {
     fn jvm_stream_extern(&mut self, prog: &Program, name: &str, vals: &[SVal]) -> Result<SVal, SsaError> {
         let (form, owner, member) = Self::jvm_split_sym(name);
         let short_owner = owner.rsplit('/').next().unwrap_or(owner.as_str()).to_string();
-        if matches!(short_owner.as_str(), "DriverManager" | "Connection" | "Statement" | "PreparedStatement" | "ResultSet" | "ResultSetMetaData" | "DatabaseMetaData")
+        if matches!(short_owner.as_str(), "DriverManager" | "Connection" | "Statement" | "PreparedStatement" | "CallableStatement" | "ResultSet" | "ResultSetMetaData" | "DatabaseMetaData")
             || (short_owner == "Class" && member.starts_with("forName(")) {
             return self.jdbc_extern(&form, &short_owner, &member, vals);
         }
@@ -5240,7 +5350,7 @@ impl Interp {
                         _ => Ok(self.host_value(&cur.unwrap_or(SVal::Unit))),
                     },
                     Some(HostObj::JdkStream(_)) | Some(HostObj::JdkList(_)) | Some(HostObj::JdkFn(_)) | Some(HostObj::JdkCollector(..)) | Some(HostObj::JdkOptional(_)) | Some(HostObj::JdkOptionalInt(_)) | Some(HostObj::JdkTimeUnit(_)) | Some(HostObj::JdkUri(_)) | Some(HostObj::JdkUrl(_)) | Some(HostObj::JdkSqlDate(_)) | Some(HostObj::JdkSqlTime(_)) | Some(HostObj::JdkSqlTimestamp(..)) | Some(HostObj::JdkServerSocket(_)) | Some(HostObj::JdkSocket(_)) | Some(HostObj::JdkStreamWrap(..)) | Some(HostObj::JdkByteStr(..)) | Some(HostObj::JdkInetAddr(..)) | Some(HostObj::JdkHttpUrlConn(..)) | Some(HostObj::JdkHttpConn(..)) | Some(HostObj::JdkHttpOut(..)) | Some(HostObj::JdkMemIn(..)) | Some(HostObj::JdkLocale(_)) | Some(HostObj::JdkCurrency(_)) | Some(HostObj::DoubleBox(_)) | Some(HostObj::JdkCollectorFn(..)) | Some(HostObj::JdkThread(..)) | Some(HostObj::JdkExecutor) | Some(HostObj::JdkFuture(_)) | Some(HostObj::JdkThreadHandle(..)) | Some(HostObj::JdkFutureSlot(_)) | Some(HostObj::JdkVirtualBuilder(..)) | Some(HostObj::JdkThreadSlotEx(..)) | Some(HostObj::JdkDatagramSocket(_)) | Some(HostObj::JdkDatagramPacket(_)) | Some(HostObj::JdkByteBuffer(..)) | Some(HostObj::JdkSocketChannel(_)) | Some(HostObj::JdkServerSocketChannel(_)) | Some(HostObj::JdkFileChannel(_)) | Some(HostObj::JdkSelector(..)) | Some(HostObj::JdkSelectionKey(..)) | Some(HostObj::JdkAsyncFileChannel(_)) => Ok(SVal::Unit),
-                    Some(HostObj::JdkSqlConn(_)) | Some(HostObj::JdkSqlStmt(_)) | Some(HostObj::JdkSqlRs(_)) | Some(HostObj::JdkSqlRsMeta(_)) | Some(HostObj::JdkSqlDbMeta(_)) | Some(HostObj::Other(_)) | None => Ok(SVal::Int(0)),
+                    Some(HostObj::JdkSqlConn(_)) | Some(HostObj::JdkSqlStmt(_)) | Some(HostObj::JdkSqlRs(_)) | Some(HostObj::JdkSqlRsMeta(_)) | Some(HostObj::JdkSqlDbMeta(_)) | Some(HostObj::JdkSqlSavepoint(_)) | Some(HostObj::Other(_)) | None => Ok(SVal::Int(0)),
                 }
             }
             _ => Ok(SVal::Int(0)),
@@ -6778,6 +6888,28 @@ impl Interp {
                         self.jvm_extern(name, &vals)
                     };
                     self.cur_prog = prev_prog;
+                    if let Err(SsaError::Msg(m)) = &res {
+                        if let Some(rest) = m.strip_prefix("SQLException|") {
+                            let mut parts = rest.splitn(4, '|');
+                            let tag = parts.next().unwrap_or("SQLException").to_string();
+                            let code: i64 = parts.next().unwrap_or("0").parse().unwrap_or(0);
+                            let state = parts.next().unwrap_or("null").to_string();
+                            let msg = parts.next().unwrap_or("").to_string();
+                            let init: alloc::vec::Vec<(String, SVal)> = alloc::vec![
+                                (String::from("__msg"), SVal::Str(msg.clone())),
+                                (String::from("message"), SVal::Str(msg)),
+                                (String::from("__sqlstate"), if state == "null" { SVal::Unit } else { SVal::Str(state) }),
+                                (String::from("__errorcode"), SVal::Int(code)),
+                            ];
+                            let oi = self.objs.push(init);
+                            self.obj_live.push(true);
+                            self.obj_rc.push(1);
+                            self.obj_old.push(false);
+                            self.obj_roots.push(true);
+                            self.pending_exc = Some((SVal::Obj(oi), tag));
+                            return self.set(regs, *r, SVal::Int(0));
+                        }
+                    }
                     return self.set(regs, *r, res?);
                 }
                 let fidx = prog.find(name).ok_or_else(|| SsaError::Msg(alloc::format!("unresolved extern fn `{}`", name)))?;

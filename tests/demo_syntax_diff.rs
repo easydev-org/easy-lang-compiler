@@ -10069,3 +10069,30 @@ fn eramo_links_monitors_and_binary_comp_vs_erlc() {
         assert_eq!(mine_join.trim(), theirs.trim(), "eramo {tag}: our output != erlc+erl");
     }
 }
+
+
+/// chamo C# positional `record R(int X, int Y);` (C# 9): primary-constructor fields with
+/// `r.X`/`r.Y` accessors, value equality via `Equals`, default `ToString()` (`R { X = 1, Y = 2 }`).
+/// `mcs` is C# 7 and rejects `record`, so this asserts interpreter output against the C#
+/// language expectation.
+#[test]
+fn chamo_records_positional_interpreter() {
+    let Some(l) = load("chamo", "csharp") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("record-accessors",
+         "using System; record R(int X, int Y); class P { static void Main() { var r = new R(1, 2); Console.WriteLine(r.X + r.Y); } }",
+         "3"),
+        ("record-tostring",
+         "using System; record R(int X, int Y); class P { static void Main() { var r = new R(1, 2); Console.WriteLine(r.ToString()); } }",
+         "R { X = 1, Y = 2 }"),
+        ("record-equals",
+         "using System; record R(int X, int Y); class P { static void Main() { var r = new R(1, 2); var q = new R(1, 2); var z = new R(1, 3); Console.WriteLine(r.Equals(q)); Console.WriteLine(r.Equals(z)); } }",
+         "true\nfalse"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("chamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("chamo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "chamo {tag}: interpreter");
+    }
+}

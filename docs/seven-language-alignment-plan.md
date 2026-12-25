@@ -215,6 +215,8 @@
   - 前端：`link/1`、`monitor(process, Pid)`、`process_flag(trap_exit, Bool)` 接入内置；新增 `__bin_iter`（把 `[packed, bits]` 二进制拆成字节列表）与 `__bin_concat`（按位拼接块）用于二进制推导 `<< E || Pat <- Src >>`，解析器支持 `<=` 生成符、`<<X>>` 块模式与带引号原子 `'EXIT'`/`'DOWN'`。
   - 新增差分 `eramo_links_monitors_and_binary_comp_vs_erlc`（6 例 vs `erlc`+`erl`：monitor DOWN 异常/normal、trap_exit link、正常退出不发 EXIT 消息、二进制推导原样与变换后用 `<<A,B,C>> = Bin` 验证）。eramo 自有差分 8 → 9。
 
+- **P3 chamo `record`**：`record R(int X, int Y);`（分号结尾位置记录）解析复用 `parse_java_record`（补 `override` 修饰并可吃尾部 `;`），自动生成 `X`/`Y` 访问器、结构相等 `Equals(R o)` 与默认 `ToString()`（CLR 输出 `R { X = 1, Y = 2 }`）；`mcs` 为 C# 7 不支持 record，新增 `chamo_records_positional_interpreter`（3 例）。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

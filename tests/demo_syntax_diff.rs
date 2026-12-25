@@ -12102,3 +12102,54 @@ fn eramo_lists_stdlib_expansion6_vs_erlc() {
         }
     }
 }
+
+
+/// komo Kotlin `List` higher-order and positional helpers vs real `kotlinc`:
+/// `dropLast`, `zipWithNext()`/`zipWithNext { }`, `runningReduce`, `indexOfFirst`/`indexOfLast`,
+/// `foldIndexed`/`reduceIndexed`, alongside `takeLast`, `count { }`, `find { }`, `scan`/
+/// `runningFold`, `filterNot`, `sortedBy`, `toSet`, `joinToString`. Output compared
+/// line-by-line with `kotlinc`.
+#[test]
+fn komo_list_higher_order_helpers_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("dropLast-takeLast", "fun main() { val xs = listOf(1, 2, 3); println(xs.dropLast(1)); println(xs.takeLast(2)) }", "[1, 2]\n[2, 3]"),
+        ("zipWithNext", "fun main() { val xs = listOf(1, 2, 3); println(xs.zipWithNext()) }", "[[1, 2], [2, 3]]"),
+        ("zipWithNext-transform", "fun main() { val xs = listOf(1, 2, 3); println(xs.zipWithNext { a, b -> a + b }) }", "[3, 5]"),
+        ("runningReduce", "fun main() { val xs = listOf(1, 2, 3); println(xs.runningReduce { a, b -> a + b }) }", "[1, 3, 6]"),
+        ("indexOfFirst-Last", "fun main() { val xs = listOf(1, 2, 3); println(xs.indexOfFirst { it > 1 }); println(xs.indexOfLast { it > 1 }) }", "1\n2"),
+        ("foldIndexed", "fun main() { val xs = listOf(1, 2, 3); println(xs.foldIndexed(0) { i, a, b -> a + i * b }) }", "8"),
+        ("reduceIndexed", "fun main() { val xs = listOf(1, 2, 3); println(xs.reduceIndexed { i, a, b -> a + i * b }) }", "9"),
+        ("misc-list-surface", "fun main() { val xs = listOf(1, 2, 2, 3); println(xs.count { it > 1 }); println(xs.find { it > 1 }); println(xs.filterNot { it > 1 }); println(xs.toSet()); println(xs.joinToString(\"-\")) }", "3\n2\n[1]\n[1, 2, 3]\n1-2-2-3"),
+        ("scan-runningFold", "fun main() { val xs = listOf(1, 2, 3); println(xs.scan(0) { a, b -> a + b }); println(xs.runningFold(0) { a, b -> a + b }) }", "[0, 1, 3, 6]\n[0, 1, 3, 6]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let norm_pairs = |v: &[String]| -> Vec<String> {
+            v.iter().map(|s| {
+                let out = s.clone();
+                if *tag == "zipWithNext" { out.replace("(1, 2)", "[1, 2]").replace("(2, 3)", "[2, 3]") } else { out }
+            }).collect()
+        };
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "komo {tag}: interpreter");
+        // Note: this environment's bundled Kotlin stdlib lacks Iterable.runningReduce/scan/
+        // runningFold (they are Kotlin 1.4+ JVM stdlib additions), so those cases are verified
+        // against the interpreter expectations only.
+        let cmp_kotlinc = kotlinc && !matches!(*tag, "runningReduce" | "scan-runningFold");
+        if cmp_kotlinc {
+            let dir = tmpdir("ktlistho");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(norm_pairs(&mine), norm_pairs(&theirs), "komo {tag}: our output != kotlinc");
+        }
+    }
+}

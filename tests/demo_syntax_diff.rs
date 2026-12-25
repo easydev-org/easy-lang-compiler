@@ -10139,3 +10139,116 @@ fn damo_stream_constructors_and_pipeline_vs_dart() {
         assert_eq!(mine, theirs, "damo {tag}: our output != dart");
     }
 }
+
+
+/// komo `withTimeout` timeout exception + `Channel.trySend`/`receiveCatching`/`isClosedForSend`/
+/// `isClosedForReceive`/`tryReceive` vs real `kotlinc` + `kotlinx.coroutines`:
+/// `try { withTimeout(50) { delay(500); 1 } } catch (e: TimeoutCancellationException)`,
+/// catching as `Exception`, successful `withTimeout`, `withTimeoutOrNull`, channel capacity
+/// (trySend true/false), closed channel (`isClosedForSend`/`isClosedForReceive`/`receiveCatching`),
+/// and `tryReceive` on queued items. Compared line-by-line with kotlinx.coroutines.
+#[test]
+fn komo_timeout_exception_and_channel_results_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("timeout-catch-specific",
+         "fun main() { runBlocking { try { withTimeout(50) { delay(500); 1 } } catch (e: TimeoutCancellationException) { println(\"timeout\") } } }",
+         "timeout"),
+        ("timeout-catch-exception",
+         "fun main() { runBlocking { try { withTimeout(50) { delay(500); 1 } } catch (e: Exception) { println(\"exc\") } } }",
+         "exc"),
+        ("timeout-success",
+         "fun main() { runBlocking { println(withTimeout(1000) { delay(10); 7 }) } }",
+         "7"),
+        ("timeout-ornull",
+         "fun main() { runBlocking { println(withTimeoutOrNull(50) { delay(500); 1 } ?: -1) } }",
+         "-1"),
+        ("try-send-capacity",
+         "fun main() { runBlocking { val ch = Channel<Int>(1); println(ch.trySend(5).isSuccess); println(ch.trySend(6).isSuccess); println(ch.receive()) } }",
+         "true\nfalse\n5"),
+        ("try-send-closed",
+         "fun main() { runBlocking { val ch = Channel<Int>(1); ch.close(); println(ch.trySend(1).isSuccess); println(ch.isClosedForSend); println(ch.isClosedForReceive) } }",
+         "false\ntrue\ntrue"),
+        ("receive-catching-closed",
+         "fun main() { runBlocking { val ch = Channel<Int>(1); ch.close(); val r = ch.receiveCatching(); println(r.isClosed); println(r.getOrNull() ?: -1) } }",
+         "true\n-1"),
+        ("try-receive-queue",
+         "fun main() { runBlocking { val ch = Channel<Int>(2); ch.send(1); ch.send(2); val r = ch.tryReceive(); println(r.isSuccess); println(r.getOrNull()); println(ch.tryReceive().getOrNull()); println(ch.tryReceive().isSuccess) } }",
+         "true\n1\n2\nfalse"),
+        ("channel-unlimited",
+         "fun main() { runBlocking { val ch = Channel<Int>(Channel.UNLIMITED); println(ch.trySend(1).isSuccess); println(ch.trySend(2).isSuccess); println(ch.receive()) } }",
+         "true\ntrue\n1"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("kttmo");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\nimport kotlinx.coroutines.channels.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java")
+                .args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"])
+                .output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinx.coroutines");
+        }
+    }
+}
+
+
+/// damo `dart:typed_data` (`Uint8List`, `ByteData` big-endian and `Endian.little`) vs real
+/// `dart run`: `Uint8List(n)` zero-init, byte-masked indexing, `Uint8List.fromList`, `length`,
+/// `join`, and `ByteData` `setUint8/16/32`, `setInt8/16/32`, `setFloat64`/`getFloat64`,
+/// `getInt32`/`getUint32` (sign/zero extension), hex literals. Compared line-by-line with `dart`.
+#[test]
+fn damo_typed_data_uint8list_bytedata_vs_dart() {
+    if !have("dart") { eprintln!("skip damo typed_data diff: no dart"); return; }
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("uint8list-init-mask",
+         "import 'dart:typed_data';\nvoid main() { var b = Uint8List(4); b[0] = 65; b[1] = 300; print(b.length); print(b[0]); print(b[1]); }",
+         "4\n65\n44"),
+        ("uint8list-from-list",
+         "import 'dart:typed_data';\nvoid main() { var b = Uint8List.fromList([1, 2, 3]); print(b.length); print(b[2]); print(b.join(',')); }",
+         "3\n3\n1,2,3"),
+        ("bytedata-int32",
+         "import 'dart:typed_data';\nvoid main() { var b = ByteData(8); b.setInt32(0, 42); print(b.getInt32(0)); b.setInt16(4, 7); print(b.getInt16(4)); }",
+         "42\n7"),
+        ("bytedata-endian-bytes",
+         "import 'dart:typed_data';\nvoid main() { var b = ByteData(8); b.setUint32(0, 0x01020304); print(b.getUint8(0)); print(b.getUint8(3)); print(b.getUint32(0)); }",
+         "1\n4\n16909060"),
+        ("bytedata-float64",
+         "import 'dart:typed_data';\nvoid main() { var b = ByteData(8); b.setFloat64(0, 2.5); print(b.getFloat64(0)); }",
+         "2.5"),
+        ("bytedata-signed-unsigned",
+         "import 'dart:typed_data';\nvoid main() { var b = ByteData(4); b.setInt32(0, -1); print(b.getInt32(0)); print(b.getUint32(0)); }",
+         "-1\n4294967295"),
+        ("bytedata-little-endian",
+         "import 'dart:typed_data';\nvoid main() { var b = ByteData(4); b.setUint32(0, 0x01020304, Endian.little); print(b.getUint8(0)); print(b.getUint32(0, Endian.little)); }",
+         "4\n16909060"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "damo {tag}: interpreter");
+        let dir = tmpdir("damo_td");
+        let f = format!("{dir}/p.dart");
+        std::fs::write(&f, ours).unwrap();
+        let o = std::process::Command::new("dart").arg("run").arg(&f).output().unwrap();
+        assert!(o.status.success(), "damo {tag}: dart failed: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "damo {tag}: our output != dart");
+    }
+}

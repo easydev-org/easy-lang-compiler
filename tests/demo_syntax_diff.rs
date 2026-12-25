@@ -11812,3 +11812,61 @@ fn komo_semaphore_mutex_trylock_limited_parallelism_vs_kotlinx() {
         }
     }
 }
+
+
+/// eramo Erlang STDLIB expansion 4 vs real `erlc` + `erl`: `binary:bin_to_list/1` (and the
+/// `binary_to_list/1` alias), `string:slice/3`, `string:find/2`, `string:replace/3`,
+/// `proplists:is_defined/2`, `maps:take/2`, `maps:update/3`, `maps:from_list/1` and
+/// `lists:foldr/3` (right-to-left fold). Output compared line-by-line with `erlc` + `erl`
+/// (tuple/map display normalized).
+#[test]
+fn eramo_binary_string_maps_proplists_stdlib_expansion4_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let erl = have("erlc") && have("erl");
+    let cases: &[(&str, &str, &str)] = &[
+        ("binary-bin-to-list",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [binary:bin_to_list(<<7,8,9>>)]), io:format(\"~p~n\", [binary_to_list(<<10,20>>)]).\n",
+         "[7, 8, 9]\n[10, 20]"),
+        ("string-slice",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [string:slice(\"hello\", 1, 3)]).\n",
+         "ell"),
+        ("string-find",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [string:find(\"hello\", \"ll\")]), io:format(\"~p~n\", [string:find(\"hello\", \"zz\")]).\n",
+         "llo\nnomatch"),
+        ("string-replace",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [string:replace(\"hello\", \"l\", \"L\")]), io:format(\"~p~n\", [string:replace(\"hello\", \"ll\", \"L\", all)]).\n",
+         "[he,L,lo]\n[he,L,o]"),
+        ("proplists-is-defined",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [proplists:is_defined(a, [{a,1}])]), io:format(\"~p~n\", [proplists:is_defined(z, [{a,1}])]).\n",
+         "true\nfalse"),
+        ("maps-take",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [element(1, maps:take(a, #{a => 1, b => 2}))]), io:format(\"~p~n\", [maps:take(z, #{a => 1})]).\n",
+         "1\nerror"),
+        ("maps-update",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [maps:get(a, maps:update(a, 5, #{a => 1}))]).\n",
+         "5"),
+        ("maps-from-list",
+         "-module(m).\n-export([main/0]).\nmain() -> M = maps:from_list([{a, 1}, {b, 2}]), io:format(\"~p~n\", [maps:get(a, M)]), io:format(\"~p~n\", [maps:get(b, M)]), io:format(\"~p~n\", [maps:size(M)]).\n",
+         "1\n2\n2"),
+        ("lists-foldr",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:foldr(fun(X, A) -> A - X end, 0, [1,2,3])]), io:format(\"~p~n\", [lists:foldr(fun(X, A) -> [X | A] end, [], [1,2,3])]).\n",
+         "-6\n[1, 2, 3]"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
+        let strip = |lines: &[String]| -> Vec<String> { lines.iter().map(|x| x.replace('"', "").replace(", ", ",")).collect() };
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(strip(&mine), strip(&exp), "eramo {tag}: interpreter");
+        if erl {
+            let dir = tmpdir("erlexp4");
+            let f = format!("{dir}/m.erl");
+            std::fs::write(&f, src).unwrap();
+            let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+            assert!(c.status.success(), "eramo {tag}: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(strip(&mine), strip(&theirs), "eramo {tag}: our output != erlc+erl");
+        }
+    }
+}

@@ -395,7 +395,8 @@
         "Erlang BIF expansion 3: `list_to_integer/1`, `integer_to_list/1`, `atom_to_list/1`, `list_to_atom/1`, `is_atom/1`, `lists:member/2`, `lists:all/2`, `lists:any/2` and `maps:size/1` — verified against `erlc` + `erl`",
         "Erlang `lists:map/foldl/sort/reverse`, `case` literal patterns, anonymous `fun` application, `string:uppercase`, `maps:get` — verified against `erlc` + `erl`",
         "Erlang stdlib: `lists:partition/2`, `lists:zip/2`, `lists:droplast/1`, `lists:duplicate/2`, `maps:update_with/3,4`, `maps:filter/2` — verified against `erlc` + `erl`",
-        "Erlang process links/monitors & binary comprehensions: `monitor(process, P)` + `{'DOWN', Ref, process, P, Reason}` on abnormal and normal exit, `process_flag(trap_exit, true)` + `link(P)` + `{'EXIT', P, Reason}` (normal exits ignored), quoted atoms (`'EXIT'`/`'DOWN'`), `<< <<(X+1)>> || <<X>> <= <<1,2,3>> >>` with `<<A, B, C>> = Bin` unpack — verified against `erlc` + `erl`"
+        "Erlang process links/monitors & binary comprehensions: `monitor(process, P)` + `{'DOWN', Ref, process, P, Reason}` on abnormal and normal exit, `process_flag(trap_exit, true)` + `link(P)` + `{'EXIT', P, Reason}` (normal exits ignored), quoted atoms (`'EXIT'`/`'DOWN'`), `<< <<(X+1)>> || <<X>> <= <<1,2,3>> >>` with `<<A, B, C>> = Bin` unpack — verified against `erlc` + `erl`",
+        "Erlang STDLIB expansion 4: `binary:bin_to_list/1` (and `binary_to_list/1`), `string:slice/3`, `string:find/2` (suffix or `nomatch`), `string:replace/3` and `string:replace/4` (`all`), `proplists:is_defined/2`, `maps:take/2`, `maps:update/3`, `maps:from_list/1`, and `lists:foldr/3` — verified against `erlc` + `erl`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -417,7 +418,8 @@
         "tests/demo_syntax_diff.rs::eramo_gen_statem_behaviour_vs_erlc",
         "tests/demo_syntax_diff.rs::eramo_gen_event_behaviour_vs_erlc",
         "tests/demo_syntax_diff.rs::eramo_lists_maps_string_stdlib_expansion2_vs_erlc",
-        "tests/demo_syntax_diff.rs::eramo_bif_stdlib_expansion3_vs_erlc"
+        "tests/demo_syntax_diff.rs::eramo_bif_stdlib_expansion3_vs_erlc",
+        "tests/demo_syntax_diff.rs::eramo_binary_string_maps_proplists_stdlib_expansion4_vs_erlc"
       ],
       "out_of_scope": [
         "distributed Erlang nodes / inter-node messaging and OTP behaviours beyond the implemented subset"

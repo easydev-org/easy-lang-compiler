@@ -306,6 +306,8 @@
 
 - **P3 komo `Semaphore`/`Mutex.tryLock`/`limitedParallelism`**：新增 `Semaphore(n)` identity 对象 `{permits}`，支持 `availablePermits` 属性（`__obj_get`）与方法调用形式、`acquire`/`release`/`tryAcquire`/`withPermit`（块执行期间扣 1 许可、结束后归还并返回块值）；`Mutex.tryLock()` 仅在未锁时置锁并返回 true；`Dispatchers.*.limitedParallelism(n)` 返回同一 dispatcher。新增差分 `komo_semaphore_mutex_trylock_limited_parallelism_vs_kotlinx`（5 例 vs `kotlinc`+`kotlinx.coroutines`）；`komo_mutex_is_locked` 等回归通过；`demo_syntax_diff` 总数 189 → **190**。
 
+- **P3 eramo STDLIB 扩展 4**：新增 `binary:bin_to_list/1`（及 `binary_to_list/1` 别名，经 `__bin_iter` 生成字节列表）、`string:slice/3`、`string:find/2`（返回首次匹配后缀或 `nomatch`）、`string:replace/3`（返回 `[Before, Replacement, After]`）与 `string:replace/4`（`all` 形式在每处匹配插入替换）、`proplists:is_defined/2`、`maps:take/2`、`maps:update/3`、`maps:from_list/1` 与 `lists:foldr/3`（右侧起折）。新增差分 `eramo_binary_string_maps_proplists_stdlib_expansion4_vs_erlc`（9 例 vs `erlc`+`erl`）；`eramo_lists_maps_string_stdlib_expansion2`/`eramo_bif_stdlib_expansion3` 回归通过。顺带修复 `emit_foreach` 把已知字符串循环变量覆盖为列表类型导致 `for (String x : Deque)` 在 JVM 目标输出空列表的回归（`jamo_iterator_collections_vs_javac` 恢复通过）。`demo_syntax_diff` 总数 190 → **191**。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

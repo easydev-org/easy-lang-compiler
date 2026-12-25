@@ -217,6 +217,8 @@
 
 - **P3 chamo `record`**：`record R(int X, int Y);`（分号结尾位置记录）解析复用 `parse_java_record`（补 `override` 修饰并可吃尾部 `;`），自动生成 `X`/`Y` 访问器、结构相等 `Equals(R o)` 与默认 `ToString()`（CLR 输出 `R { X = 1, Y = 2 }`）；`mcs` 为 C# 7 不支持 record，新增 `chamo_records_positional_interpreter`（3 例）。
 
+- **P2 语义矩阵扩充（`demo_backend_matrix7.rs::seven_language_cross_backend_semantic_matrix`）**：在核心程序矩阵之外新增字符串拼接/长度、循环求和、闭包调用（jsomo/chamo/komo/damo）与异常处理（jamo/jsomo/chamo）语义用例，同样经真实工具链逐行对照解释器；实测 27 个 (语言, 目标) 单元全部匹配。过程中修复了 `e.Message`/`e.message` 在 CLR/JS 目标的字符串句柄未重标类型（`ObjGet` 产出 i64 寄存器，串接时被当数字格式化，CLR 输出 `caught:30`）——`Expr::Field(_, "Message"|"message")` 路径补 `as_str` 重标后 chamo/jsomo 的 CLR/JS 目标输出 `caught:boom` 与解释器一致。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

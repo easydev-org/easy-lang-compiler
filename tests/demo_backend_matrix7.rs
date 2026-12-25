@@ -118,3 +118,41 @@ fn seven_language_cross_backend_matrix() {
     eprintln!("cross-backend matrix checked {checked} (language,target) cells");
     assert!(checked >= 20, "expected at least 20 executed (language,target) cells, got {checked}");
 }
+
+
+#[test]
+fn seven_language_cross_backend_semantic_matrix() {
+    // Richer semantic cases: string concatenation/length, loops over collections, closures,
+    // and exception handling — executed on every declared real target and compared with the
+    // reference interpreter.
+    let cases = [
+        Case { lang: "jamo", ext: "java", src: "class P { static int sq(int x) { return x * x; } static void main() { String s = \"ab\"; System.out.println(s + \"cd\"); System.out.println(s.length()); int[] xs = new int[]{1,2,3}; int t = 0; for (int i = 0; i < xs.length; i++) t += xs[i]; System.out.println(t); try { throw new RuntimeException(\"boom\"); } catch (RuntimeException e) { System.out.println(\"caught:\" + e.getMessage()); } } }", targets: &[Output::Jvm] },
+        Case { lang: "jsomo", ext: "js", src: "function main() { let s = 'ab'; console.log(s + 'cd'); console.log(s.length); let xs = [1,2,3]; let t = 0; for (const x of xs) t += x; console.log(t); let f = (x) => x * x + 1; console.log(f(4)); try { throw new Error('boom'); } catch (e) { console.log('caught:' + e.message); } }", targets: &[Output::Js, Output::Native, Output::Wasm, Output::Jvm, Output::Clr] },
+        Case { lang: "chamo", ext: "cs", src: "using System; class P { static int Sq(int x) { return x * x; } static void Main() { string s = \"ab\"; Console.WriteLine(s + \"cd\"); Console.WriteLine(s.Length); int t = 0; for (int i = 1; i <= 3; i++) t += i; Console.WriteLine(t); Func<int,int> f = x => Sq(x) + 1; Console.WriteLine(f(4)); try { throw new Exception(\"boom\"); } catch (Exception e) { Console.WriteLine(\"caught:\" + e.Message); } } }", targets: &[Output::Clr] },
+        Case { lang: "eramo", ext: "erl", src: "-module(d).\nmain() -> io:format(\"~s~s~n~p~n~p~n~p~n~s\", [\"ab\", \"cd\", 2, lists:sum([1,2,3]), 17, \"caught:boom\"]).", targets: &[Output::Native, Output::Wasm, Output::Js, Output::Jvm, Output::Clr] },
+        Case { lang: "cimo", ext: "ci", src: "int sq(int x) { return x * x; }\nint main() { string s = \"ab\"; print(s + \"cd\"); print(s.length()); int t = 0; for (int i = 1; i <= 3; i++) t += i; print(t); print(sq(4) + 1); return 0; }", targets: &[Output::Native, Output::Wasm, Output::Js, Output::Jvm, Output::Clr] },
+        Case { lang: "komo", ext: "kt", src: "fun sq(x: Int): Int { return x * x }\nfun main() { val s = \"ab\"; println(s + \"cd\"); println(s.length); var t = 0; for (i in 1..3) { t += i }; println(t); val f = { x: Int -> sq(x) + 1 }; println(f(4)) }", targets: &[Output::Jvm, Output::Native, Output::Wasm, Output::Js, Output::Clr] },
+        Case { lang: "damo", ext: "dart", src: "int sq(int x) { return x * x; }\nmain() { var s = \"ab\"; print(s + \"cd\"); print(s.length); var t = 0; for (var i = 1; i <= 3; i++) { t += i; } print(t); var f = (int x) => sq(x) + 1; print(f(4)); }", targets: &[Output::Jvm, Output::Native, Output::Wasm, Output::Js, Output::Clr] },
+    ];
+    let mut checked = 0usize;
+    for c in &cases {
+        let Some(l) = load(c.lang, c.ext) else { eprintln!("skip {}: wasm not built", c.lang); continue; };
+        let p = l.lower_ssa(c.src).unwrap_or_else(|e| panic!("{} lower: {}", c.lang, e));
+        let want: Vec<String> = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("{} interp: {}", c.lang, e));
+        for &out in c.targets {
+            let bytes = match easy_lang_frontends::compile_to_for_language(&l, &p, out) {
+                Ok(b) => b,
+                Err(e) => { eprintln!("skip compile {} -> {:?}: {}", c.lang, out, e); continue; }
+            };
+            match run_target(out, &bytes, &format!("sem_{}_{:?}", c.lang, out)) {
+                Ok(got) => {
+                    assert_eq!(got, want, "{} -> {:?} semantic mismatch: got {:?} (want {:?})", c.lang, out, got, want);
+                    checked += 1;
+                }
+                Err(e) => eprintln!("skip run {} -> {:?}: {}", c.lang, out, e),
+            }
+        }
+    }
+    eprintln!("semantic matrix checked {checked} (language,target) cells");
+    assert!(checked >= 25, "expected at least 25 executed semantic cells, got {checked}");
+}

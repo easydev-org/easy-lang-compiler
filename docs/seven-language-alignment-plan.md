@@ -237,6 +237,8 @@
 
 - **P3 jsomo 类静态成员**：解析器将 JS 类中的 `static` 方法/字段与 `static { ... }` 块登记到 `static_fields`（`ast.static_init_classes`），发射器以每类共享对象 `__static_<Class>` 承载：`A.x` 读写走 `static_obj_of`（优先 `__static_A` / 方法内 `this`），`A.m(...)` 解析为 `A__m` 并传入共享对象，`main` 前置分配 `__static_<Class>` 并绑定 `this`；修复静态方法内 `this` 被 `NewObj` 遮蔽的问题（发射期 `static_obj_of` 统一取 `__static_<Class>`）。新增差分 `jsomo_class_static_members_vs_node`（5 例 vs `node`）；`demo_syntax_diff` 总数 164 → **165**。
 
+- **P3 chamo `yield return` 迭代器**：解析器识别 `yield return expr;` / `yield break;` 并降为 `__yield(expr)`；发射器把含 `__yield` 的函数记入 `Emitter::generators`，`__yield` 调用 `b.yield_val(v)`；所有用户函数调用点（`emit_user_call`，覆盖裸调用、重载解析、`Class.m()` 静态与实例) 在目标为生成器时用 `GenNew`/`GenStep` 驱动并把产出值收集成列表，`foreach (var x in F())`、`F(n).Count()`、递归 `foreach (var v in F(n-1)) yield return v` 与 `yield break` 均可用。新增差分 `chamo_yield_return_iterators_vs_mcs`（5 例 vs `mcs`+`mono`）；`demo_syntax_diff` 总数 165 → **166**。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

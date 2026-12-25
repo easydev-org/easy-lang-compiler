@@ -10380,3 +10380,45 @@ fn jsomo_class_static_members_vs_node() {
         }
     }
 }
+
+
+/// chamo C# `yield return` iterators vs real `mcs` + `mono`: `IEnumerable<int>` methods that
+/// yield multiple values, yield inside `for` loops, recursive iterators (`foreach (var v in F(n-1))
+/// yield return v`), `yield break`, iterating the returned sequence, and calling `.Count()`.
+#[test]
+fn chamo_yield_return_iterators_vs_mcs() {
+    if !have("mcs") || !have("mono") { eprintln!("skip chamo yield diff: no mcs/mono"); return; }
+    let Some(l) = load("chamo", "cs") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("yield-sequence",
+         "using System; using System.Collections.Generic; class P { static IEnumerable<int> F() { yield return 1; yield return 2; yield return 3; } static void Main() { foreach (var x in F()) Console.WriteLine(x); } }",
+         "1\n2\n3"),
+        ("yield-in-for",
+         "using System; using System.Collections.Generic; class P { static IEnumerable<int> F(int n) { for (int i = 0; i < n; i++) yield return i * 2; } static void Main() { foreach (var x in F(4)) Console.WriteLine(x); } }",
+         "0\n2\n4\n6"),
+        ("yield-break",
+         "using System; using System.Collections.Generic; class P { static IEnumerable<int> F() { yield return 1; yield break; yield return 2; } static void Main() { foreach (var x in F()) Console.WriteLine(x); Console.WriteLine(\"done\"); } }",
+         "1\ndone"),
+        ("yield-recursive",
+         "using System; using System.Collections.Generic; class P { static IEnumerable<int> F(int n) { yield return n; if (n > 0) { foreach (var v in F(n - 1)) yield return v; } } static void Main() { foreach (var x in F(3)) Console.WriteLine(x); } }",
+         "3\n2\n1\n0"),
+        ("yield-value-var",
+         "using System; using System.Collections.Generic; using System.Linq; class P { static IEnumerable<int> F() { yield return 10; yield return 20; } static void Main() { var xs = F(); foreach (var x in xs) Console.WriteLine(x); Console.WriteLine(xs.Count()); } }",
+         "10\n20\n2"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("chamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("chamo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "chamo {tag}: interpreter");
+        let dir = tmpdir("chamo_yield");
+        let f = format!("{dir}/P.cs");
+        std::fs::write(&f, ours).unwrap();
+        let c = std::process::Command::new("mcs").arg(format!("-out:{dir}/P.exe")).arg(&f).output().unwrap();
+        assert!(c.status.success(), "chamo {tag}: mcs failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("mono").arg(format!("{dir}/P.exe")).output().unwrap();
+        assert!(o.status.success(), "chamo {tag}: mono failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "chamo {tag}: our output != mcs+mono");
+    }
+}

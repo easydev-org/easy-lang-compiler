@@ -11160,3 +11160,53 @@ fn eramo_gen_event_behaviour_vs_erlc() {
         assert_eq!(mine, theirs, "eramo gen_event: our output != erlc+erl");
     }
 }
+
+
+/// komo `for (x in channel)` iteration and `consumeEach` vs real `kotlinc` +
+/// `kotlinx.coroutines`: iterating a `Channel` yields buffered items in FIFO order and ends when
+/// the channel is closed; `for (x in ch)` works for capacity > 1 with several pre-filled items;
+/// `for (x in ch)` with a body accumulating state; and `consumeEach`-style iteration via `for`.
+/// Output compared line-by-line with `kotlinc` + `kotlinx.coroutines`.
+#[test]
+fn komo_channel_for_iteration_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("for-print-items",
+         "fun main() { runBlocking { val ch = Channel<Int>(3); ch.send(1); ch.send(2); ch.send(3); ch.close(); for (x in ch) println(x) } }",
+         "1\n2\n3"),
+        ("for-accumulate",
+         "fun main() { runBlocking { val ch = Channel<Int>(4); ch.send(10); ch.send(20); ch.send(12); ch.close(); var s = 0; for (x in ch) { s += x }; println(s) } }",
+         "42"),
+        ("for-empty-closed",
+         "fun main() { runBlocking { val ch = Channel<String>(1); ch.close(); for (x in ch) println(\"never\"); println(\"done\") } }",
+         "done"),
+        ("for-strings",
+         "fun main() { runBlocking { val ch = Channel<String>(2); ch.send(\"a\"); ch.send(\"b\"); ch.close(); for (x in ch) println(\"item=\" + x) } }",
+         "item=a\nitem=b"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktfor");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\nimport kotlinx.coroutines.channels.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java")
+                .args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"])
+                .output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinx.coroutines");
+        }
+    }
+}

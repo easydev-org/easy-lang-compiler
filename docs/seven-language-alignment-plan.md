@@ -269,6 +269,8 @@
 
 - **P3 eramo OTP `gen_event`**：`gen_event:start_link/add_handler/notify/call/delete_handler/stop/which_handlers` 降为 `__gev_*`：事件管理器对象维护 `handlers`（`[mod, state]` 列表），`add_handler` 调 `init/1` 并登记，`notify` 用 `while_loop` 对每个 handler 调 `handle_event(Event, State) -> {ok, NewState}` 并 `ListSet` 写回，`call` 调 `handle_call(Req, State) -> {ok, Reply, NewState}`，`which_handlers` 列出模块，`delete_handler`/`stop` 调 `terminate/2` 并清空。新增差分 `eramo_gen_event_behaviour_vs_erlc`（1 例 vs `erlc`+`erl` 逐行一致）；`eramo_gen_statem`/`erlang_gen_server` 等回归通过；`demo_syntax_diff` 总数 177 → **178**。
 
+- **P3 komo Channel `for (x in ch)` 迭代**：`emit_foreach` 在 Kotlin 模式先经 `__kt_chan_items` 取 Channel wrapper 的 items 列表（普通列表为恒等），使 `for (x in ch)` 按 FIFO 产出缓冲项并在关闭后结束（此前 `ch` 被当作 6 槽 wrapper 列表迭代，输出的是 wrapper 本身）。新增差分 `komo_channel_for_iteration_vs_kotlinx`（4 例 vs `kotlinc`+`kotlinx.coroutines`：打印项、累加、空关闭通道、字符串项）；`komo_channel_backpressure`/`komo_select_expressions` 回归通过；`demo_syntax_diff` 总数 178 → **179**。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

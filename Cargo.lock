@@ -173,6 +173,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "easy-backend-llvm"
+version = "0.1.0"
+dependencies = [
+ "easy-lang-ir",
+ "easy-lang-mir",
+]
+
+[[package]]
 name = "easy-backend-wasm"
 version = "0.1.0"
 dependencies = [
@@ -238,6 +246,7 @@ dependencies = [
  "easy-backend-cranelift",
  "easy-backend-js",
  "easy-backend-jvm",
+ "easy-backend-llvm",
  "easy-backend-wasm",
  "easy-elf",
  "easy-lang-abi",

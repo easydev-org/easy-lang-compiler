@@ -40,3 +40,4 @@ easy-backend-wasm = { path = "../easy-lang-backend-wasm" }
 easy-lang-jvm-ir = { path = "../easy-lang-backend-jvm/easy-lang-jvm-ir" }
 easy-lang-clr-ir = { path = "../easy-lang-backend-clr/easy-lang-clr-ir" }
 easy-lang-beam-ir = { path = "../easy-lang-backend-beam/easy-lang-beam-ir" }
+easy-backend-llvm = { path = "../easy-lang-backend-llvm" }

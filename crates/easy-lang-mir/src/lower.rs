@@ -48,15 +48,23 @@ fn lower_program_inner(p: &hir::Program, link: bool) -> Result<MProgram, String>
     let sigs: Vec<(Vec<MTy>, MTy)> = p.funcs.iter().map(hir_sig).collect();
     // Program-wide field layout: union of all record/object field names, in first-seen order.
     let mut field_index: alloc::vec::Vec<String> = Vec::new();
-    for f in &p.funcs {
-        for b in &f.blocks {
-            for ins in &b.insts {
-                match ins {
-                    hir::Inst::NewRec(_, fs) => for (n, _) in fs { push_field(&mut field_index, n); },
-                    hir::Inst::FieldGet(_, _, n) | hir::Inst::FieldSet(_, _, n, _) => push_field(&mut field_index, n),
-                    hir::Inst::NewObj(_, fs) => for n in fs { push_field(&mut field_index, n); },
-                    hir::Inst::ObjGet(_, _, n) | hir::Inst::ObjSet(_, n, _) => push_field(&mut field_index, n),
-                    _ => {}
+    // Hidden runtime metadata fields (`__class`, `__types`, `__t0`...) are not part of the
+    // host-visible field table (`MProgram::fields`). Place them AFTER all visible fields so the
+    // visible field table's indices match the actual word offsets used by `Gep` (backends map
+    // those offsets back to field names via `MProgram::fields`).
+    let is_hidden = |n: &str| matches!(n, "__class" | "__types" | "__t0" | "__t1" | "__t2");
+    for pass in 0..2 {
+        for f in &p.funcs {
+            for b in &f.blocks {
+                for ins in &b.insts {
+                    let mut add = |n: &str| { if is_hidden(n) == (pass == 1) { push_field(&mut field_index, n); } };
+                    match ins {
+                        hir::Inst::NewRec(_, fs) => for (n, _) in fs { add(n); },
+                        hir::Inst::FieldGet(_, _, n) | hir::Inst::FieldSet(_, _, n, _) => add(n),
+                        hir::Inst::NewObj(_, fs) => for n in fs { add(n); },
+                        hir::Inst::ObjGet(_, _, n) | hir::Inst::ObjSet(_, n, _) => add(n),
+                        _ => {}
+                    }
                 }
             }
         }
@@ -199,7 +207,7 @@ fn lower_program_inner(p: &hir::Program, link: bool) -> Result<MProgram, String>
                         let (rec, field, load, val) = match ins {
                             hir::Inst::FieldGet(_, rec, n) | hir::Inst::ObjGet(_, rec, n) => (*rec, n, true, 0u32),
                             hir::Inst::FieldSet(_, rec, n, v) => (*rec, n, false, *v as u32),
-                            hir::Inst::ObjSet(_, n, v) => (0u32, n, false, *v as u32),
+                            hir::Inst::ObjSet(obj, n, v) => (*obj, n, false, *v as u32),
                             _ => continue,
                         };
                         // Find the record's aggregate type: parameter/register note or the unique

@@ -1,5 +1,4 @@
-,
-        "`int.parse`/`double.parse`, `List<T>.filled(n, v)`, `List.expand`, and `Map.entries` (entry list length and `for (final e in m.entries)` with `e.key`/`e.value`) — verified against `dart run`"{
+{
   "schema": "easy-lang/demo-subset-spec/v1",
   "description": "Machine-readable supported-subset + interop + UB contract for the 5 demo languages. `supported` features are verified by tests/demo_syntax_parity.rs and tests/demo_subset_spec.rs; `unsupported` lists known gaps against the reference language. This is a baseline, not a claim of 100% language equivalence.",
   "ub_contract": {
@@ -595,7 +594,8 @@
         "tests/demo_syntax_diff.rs::cimo_default_arguments_vs_gpp",
         "tests/demo_syntax_diff.rs::cimo_const_expression_default_arguments_vs_gpp",
         "tests/demo_syntax_diff.rs::cimo_fold_concept_constraints_vs_gpp",
-        "tests/demo_syntax_diff.rs::cimo_fold_direction_and_sizeof_requires_vs_gpp"
+        "tests/demo_syntax_diff.rs::cimo_fold_direction_and_sizeof_requires_vs_gpp",
+        "tests/demo_syntax_diff.rs::cimo_constexpr_local_array_writes_and_loops_vs_gpp"
       ],
       "out_of_scope": [
         "C++ template metaprogramming features beyond the implemented subset: arbitrary fold/concept combinations beyond the supported subset (template metaprogramming beyond the documented subset; module BMI artifacts are our own flattened-unit text rather than compiler-private `.gcm`/`.pcm` binary ABI, since only C++ standard module semantics are targeted, not any GNU/Clang private capability), and constexpr evaluation of local arrays (element writes/while-loop fills), scalar/struct pointers, `new T()`/`new int[n]`, pointer-arithmetic writes, pointer reassignment/`q++` loops, pointer comparisons and constexpr constructors with brace initialization (implemented and covered by differential tests; the remaining out-of-scope boundary is template/concept metaprogramming surface beyond the documented subset)"
@@ -773,7 +773,8 @@
         "Dart `Stream` constructors & pipelines: `Stream.fromIterable(list)`, `Stream.value(v)`, `Stream.empty()`, `Stream.periodic(Duration, fn)`, `.toList()/first/length/map/where/take/skip/forEach/listen` and `stream.first` property — list-backed streams verified against `dart`",
         "`dart:typed_data`: `Uint8List(n)`/`Uint8List.fromList`, byte-masked indexing, `ByteData` big-endian and `Endian.little` `setUint8/16/32`, `setInt8/16/32`, `setFloat64`/`getFloat64`, signed/unsigned extension, and `0x` hex literals — verified against `dart`",
         "fixed-width typed-list indexing (`Int32List`/`Int16List`/`Int8List`/`Uint8List`/`Uint16List`/`Uint32List`/`Float32List`/`Float64List`): store masking/trimming and read sign-extension (`Int32List` 0xFFFFFFFF -> -1, `Uint16List` 70000 -> 4464, `Int16List` 70000 -> 4464, `Uint32List` -1 -> 4294967295) — verified against `dart`",
-        "Dart generator functions: `Stream<T> f() async* { yield e; yield* other; }` and `Iterable<T> f() sync*`, `yield` inside loops, `await for (var x in stream)`, `stream.listen(cb)`, `await stream.toList()`, `stream.map(...)`, generator return values treated as streams — verified against `dart`"
+        "Dart generator functions: `Stream<T> f() async* { yield e; yield* other; }` and `Iterable<T> f() sync*`, `yield` inside loops, `await for (var x in stream)`, `stream.listen(cb)`, `await stream.toList()`, `stream.map(...)`, generator return values treated as streams — verified against `dart`",
+        "`int.parse`/`double.parse`, `List<T>.filled(n, v)`, `List.expand`, and `Map.entries` (entry list length and `for (final e in m.entries)` with `e.key`/`e.value`) — verified against `dart run`"
       ],
       "unsupported": [],
       "differential_tests": [

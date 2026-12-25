@@ -10563,3 +10563,52 @@ fn komo_deferred_completed_job_and_completable_deferred_vs_kotlinx() {
         }
     }
 }
+
+
+/// komo `Channel` suspension/backpressure vs real `kotlinc` + `kotlinx.coroutines`:
+/// `send` suspends when the buffer is full and resumes when a receiver takes an item, `receive`
+/// suspends on an empty channel until a sender sends, rendezvous channels (`Channel(0)`) pair a
+/// sender with a receiver, and a producer/consumer pipeline interleaves on capacity 1.
+#[test]
+fn komo_channel_backpressure_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("send-suspends-full",
+         "fun main() { runBlocking { val ch = Channel<Int>(1); ch.send(1); val j = launch { println(\"sending2\"); ch.send(2); println(\"sent2\") }; yield(); println(\"main-take=\" + ch.receive()); j.join(); println(\"end\") } }",
+         "sending2\nmain-take=1\nsent2\nend"),
+        ("receive-suspends-empty",
+         "fun main() { runBlocking { val ch = Channel<Int>(1); val j = launch { delay(5); ch.send(9) }; println(\"got=\" + ch.receive()); j.join(); println(\"end\") } }",
+         "got=9\nend"),
+        ("rendezvous-channel",
+         "fun main() { runBlocking { val ch = Channel<Int>(0); val j = launch { println(\"sending\"); ch.send(7); println(\"sent\") }; yield(); println(\"receiving\"); println(\"got=\" + ch.receive()); j.join(); println(\"end\") } }",
+         "sending\nreceiving\ngot=7\nsent\nend"),
+        ("producer-consumer-capacity",
+         "fun main() { runBlocking { val ch = Channel<Int>(1); val p = launch { for (i in 1..3) { println(\"send \" + i); ch.send(i) } }; val c = launch { for (i in 1..3) { println(\"recv \" + ch.receive()) } }; p.join(); c.join(); println(\"done\") } }",
+         "send 1\nsend 2\nrecv 1\nrecv 2\nsend 3\nrecv 3\ndone"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktbp");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\nimport kotlinx.coroutines.channels.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java")
+                .args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"])
+                .output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinx.coroutines");
+        }
+    }
+}

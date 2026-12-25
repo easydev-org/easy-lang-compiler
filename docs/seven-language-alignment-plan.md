@@ -308,6 +308,8 @@
 
 - **P3 eramo STDLIB 扩展 4**：新增 `binary:bin_to_list/1`（及 `binary_to_list/1` 别名，经 `__bin_iter` 生成字节列表）、`string:slice/3`、`string:find/2`（返回首次匹配后缀或 `nomatch`）、`string:replace/3`（返回 `[Before, Replacement, After]`）与 `string:replace/4`（`all` 形式在每处匹配插入替换）、`proplists:is_defined/2`、`maps:take/2`、`maps:update/3`、`maps:from_list/1` 与 `lists:foldr/3`（右侧起折）。新增差分 `eramo_binary_string_maps_proplists_stdlib_expansion4_vs_erlc`（9 例 vs `erlc`+`erl`）；`eramo_lists_maps_string_stdlib_expansion2`/`eramo_bif_stdlib_expansion3` 回归通过。顺带修复 `emit_foreach` 把已知字符串循环变量覆盖为列表类型导致 `for (String x : Deque)` 在 JVM 目标输出空列表的回归（`jamo_iterator_collections_vs_javac` 恢复通过）。`demo_syntax_diff` 总数 190 → **191**。
 
+- **第 18 轮全量回归发现并修复的 2 个回归**：`/tmp/full_diff18.log` 串行运行中 `jamo_iterator_collections_vs_javac`（`foreach-deque` JVM 目标输出空）与 `jamo_jdk_streams_collectors_vs_javac`（`mapToInt().max()` 被 Kotlin `max` 分支截获输出 list 而非 `OptionalInt[8]`）失败。修复：`emit_foreach` 不再无条件把循环变量标为 `RecvKind::List`（保留已声明的字符串类型）；`max`/`min`/`windowed`/`zip` 的 Kotlin 分支加 `em.kotlin` 守卫（`recv_kind_of` 也不再把 `max`/`min` 泛化为列表方法）。两项均单独复跑通过。见 `easy-lang-frontend-core` `0170a13`。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

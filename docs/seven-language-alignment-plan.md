@@ -200,6 +200,9 @@
 
 - **P2 跨后端真实目标矩阵（`tests/demo_backend_matrix7.rs`）**：7 语言同一组核心程序（`fact(5)`、`2+3*4`、`"ok"`）经各自前端 → 声明的后端（Native/Wasm/Js/Jvm/Clr/Beam）→ 真实工具链（`java`/`mono`/`node`/`erl`/chmod+exec/wasm 宿主）执行并与参考解释器逐行对照；实测 27 个 (语言, 目标) 单元全部匹配（`chamo` 仅声明 CLR 目标，其余按语言门控跳过）。`tests/demo_e2e_matrix.rs` 原有 5 语言全目标测试保持通过。
 
+- **jamo JVM 目标异常消息修复**：`e.getMessage()`/`e.Message`/`e.message` 读取 `__msg_field` 时该寄存器是 `ObjGet` 得到的 i64 句柄，JVM 目标直接把句柄数转字符串（乱码 `2305843009213693965`）；统一走 `b.as_str` 字符串化后 `jamo_javac_surface_parity_vs_javac` 恢复通过。该回归正是后台全量第 5 轮暴露的。
+- **chamo `switch` 表达式**：`x switch { 1 => "one", 2 => "two", _ => "other" }` 解析为 `__switchv` 值分发；新增 `chamo_switch_expression_interpreter`（2 例，`mcs` 为 C# 7 不支持该语法，故只断言解释器输出）。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

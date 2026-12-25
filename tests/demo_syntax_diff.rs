@@ -9950,3 +9950,26 @@ fn chamo_collection_initializers_and_generics_vs_mcs() {
         assert_eq!(mine, theirs, "chamo {tag}: our output != mcs+mono");
     }
 }
+
+
+/// chamo C# 8 switch expressions (`x switch { 1 => "one", 2 => "two", _ => "other" }`):
+/// our frontend lowers them to a `__switchv` value dispatch. `mcs` (C# 7) does not support
+/// switch expressions, so this asserts the interpreter output against the language expectation.
+#[test]
+fn chamo_switch_expression_interpreter() {
+    let Some(l) = load("chamo", "cs") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("switch-expr-basic",
+         "using System; class P { static void Main() { var s = 2 switch { 1 => \"one\", 2 => \"two\", _ => \"other\" }; Console.WriteLine(s); } }",
+         "two"),
+        ("switch-expr-loop",
+         "using System; class P { static void Main() { for (int i = 1; i <= 4; i++) Console.WriteLine(i switch { 1 => \"a\", 2 => \"b\", _ => \"x\" }); } }",
+         "a\nb\nx\nx"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("chamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("chamo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "chamo {tag}: interpreter");
+    }
+}

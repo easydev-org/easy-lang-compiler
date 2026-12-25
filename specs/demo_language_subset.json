@@ -715,6 +715,7 @@
         "string interpolation \"$x\" / \"${expr}\"",
         "lists [1,2,3] with .length, indexing, sort(), join(), map().toList()",
         "for-in loops, ternary, char literals, toString()",
+        "Dart collection methods: `List.skip(n).toList()`, `List.sublist(start[, end])`, `List.firstWhere(pred)` / `firstWhere(pred, orElse: () => d)`, `List.insert(index, value)` (front/middle/end), `List.addAll`, `List.clear`, `<T>{...}` set literals with `.toList()`, and `Map.putIfAbsent(key, () => v)` — verified against `dart run`",
         "string methods toUpperCase/toLowerCase/length",
         "typed collection literals <int>[..] / <String,int>{}",
         "list properties .first/.last/.isEmpty/.reversed and .where/.fold/.any/.every",
@@ -796,7 +797,8 @@
         "tests/demo_syntax_diff.rs::damo_stream_constructors_and_pipeline_vs_dart",
         "tests/demo_syntax_diff.rs::damo_typed_data_uint8list_bytedata_vs_dart",
         "tests/demo_syntax_diff.rs::damo_typed_list_width_indexing_vs_dart",
-        "tests/demo_syntax_diff.rs::damo_async_star_generators_vs_dart"
+        "tests/demo_syntax_diff.rs::damo_async_star_generators_vs_dart",
+        "tests/demo_syntax_diff.rs::damo_list_set_map_collection_methods_vs_dart"
       ],
       "out_of_scope": [
         "unrelated FFI surface outside the supported subset (e.g. `Finalizable` GC timing guarantees (the runtime models core `Finalizer` callbacks deterministically at isolate shutdown; Dart's actual GC-timing guarantees are not modelled), native-assets/`@Native` classes)"

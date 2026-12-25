@@ -271,6 +271,8 @@
 
 - **P3 komo Channel `for (x in ch)` 迭代**：`emit_foreach` 在 Kotlin 模式先经 `__kt_chan_items` 取 Channel wrapper 的 items 列表（普通列表为恒等），使 `for (x in ch)` 按 FIFO 产出缓冲项并在关闭后结束（此前 `ch` 被当作 6 槽 wrapper 列表迭代，输出的是 wrapper 本身）。新增差分 `komo_channel_for_iteration_vs_kotlinx`（4 例 vs `kotlinc`+`kotlinx.coroutines`：打印项、累加、空关闭通道、字符串项）；`komo_channel_backpressure`/`komo_select_expressions` 回归通过；`demo_syntax_diff` 总数 178 → **179**。
 
+- **P3 damo Dart 集合方法**：`recv_kind_of` 识别 `__typed_set`/`__typed_list`/`__typed_map` 与 `skip`/`sublist`/`firstWhere`/`addAll`/`clear` 等列表返回方法；`RecvKind::List` 新增 `skip`（切片）、`sublist(start[,end])`、`firstWhere(pred[, orElse: () => d])`（命名参数 `__named("orElse", closure)` 识别并调用，未找到时用 orElse 或 0）、`addAll`、`clear`、Dart 两参 `insert(index, value)`（前/中/尾插入并原地更新变量）；`RecvKind::Dict` 新增 `putIfAbsent(k, () => v)`；`__named` 未消费时在 `emit_expr` 中退化为其值表达式。新增差分 `damo_list_set_map_collection_methods_vs_dart`（7 例 vs `dart run`）；`damo_typed_data`/`damo_stream` 等回归通过；`demo_syntax_diff` 总数 179 → **180**。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

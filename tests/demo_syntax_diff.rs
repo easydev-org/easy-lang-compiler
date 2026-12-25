@@ -11210,3 +11210,54 @@ fn komo_channel_for_iteration_vs_kotlinx() {
         }
     }
 }
+
+
+/// damo Dart `List`/`Set`/`Map` collection surface vs real `dart run`: `List.skip(n).toList()`,
+/// `List.sublist(start, end)`, `List.firstWhere(pred)` and `firstWhere(pred, orElse: () => d)`,
+/// `List.insert(index, value)` (front/middle/end), `List.addAll`, `List.clear`, `<T>{...}` set
+/// literals with `.toList()`, and `Map.putIfAbsent(key, () => v)` (insert-if-absent only).
+/// Each case is interpreted and compared line-by-line with `dart run` when the Dart SDK is
+/// available.
+#[test]
+fn damo_list_set_map_collection_methods_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let dart = have("dart");
+    let cases: &[(&str, &str, &str)] = &[
+        ("list-skip-toList",
+         "void main() { final l = [1, 2, 3, 4]; print(l.skip(2).toList()); }",
+         "[3, 4]"),
+        ("list-sublist",
+         "void main() { final l = [10, 20, 30, 40]; print(l.sublist(1, 3)); print(l.sublist(2)); }",
+         "[20, 30]\n[30, 40]"),
+        ("list-firstWhere",
+         "void main() { print([1, 2, 3, 4].firstWhere((x) => x > 2)); print([1, 2, 3, 4].firstWhere((x) => x > 9, orElse: () => -1)); }",
+         "3\n-1"),
+        ("list-insert",
+         "void main() { final l = [1, 2, 3]; l.insert(0, 9); l.insert(2, 8); l.insert(l.length, 7); print(l); }",
+         "[9, 1, 8, 2, 3, 7]"),
+        ("list-addAll-clear",
+         "void main() { final l = [1, 2]; l.addAll([3, 4]); print(l); l.clear(); print(l.length); print(l); }",
+         "[1, 2, 3, 4]\n0\n[]"),
+        ("set-literal-toList",
+         "void main() { final s = <int>{3, 1, 2, 3}; print(s.length); print(s.toList()); }",
+         "3\n[3, 1, 2]"),
+        ("map-putIfAbsent",
+         "void main() { final m = <String, int>{}; m.putIfAbsent('a', () => 1); m.putIfAbsent('a', () => 9); m.putIfAbsent('b', () => 2); print(m['a']); print(m['b']); print(m.length); }",
+         "1\n2\n2"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "damo {tag}: interpreter");
+        if dart {
+            let dir = tmpdir("damolist");
+            let f = format!("{dir}/main.dart");
+            std::fs::write(&f, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&f).output().unwrap();
+            assert!(o.status.success(), "dart run failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "damo {tag}: our output != dart run");
+        }
+    }
+}

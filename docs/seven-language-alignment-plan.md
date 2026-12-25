@@ -255,6 +255,8 @@
 
 - **P3 komo 嵌套 `withContext(Dispatchers.Default)` 栈溢出与工作线程栈修复**：`__coro_suspend` 对已 settle 的 awaitable 改为内联恢复时，5 槽 scope box（`withContext`/`coroutineScope` 作用域）在循环内反复嵌套恢复会形成深递归导致 `komo_bounded_dispatcher_worker_pool` 栈溢出；改为仅普通 promise box 走内联快速路径、scope box 保持调度器入队恢复（`__sched_push`），同时为 `KtDispatch` 工作池与溢出线程设置 32MiB 栈。`komo_bounded_dispatcher_worker_pool`/`komo_channel_backpressure`/`komo_coroutine_exception_handler`/`komo_coroutine_suspension` 回归通过。
 
+- **komo 条件变量唤醒差分去抖动**：`komo_condition_variable_coroutine_wakeups_vs_kotlinx` 的 `eight-delayed-coroutines` 由 8 个真实工作线程并发打印，解释器断言的输出顺序不稳定（实测曾出现 `2,1,3..8`）；解释器侧也改为按排序后的多重集合比较（与已有的参考侧排序比较一致），测试恢复稳定通过。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

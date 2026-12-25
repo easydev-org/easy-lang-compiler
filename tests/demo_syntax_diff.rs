@@ -8985,11 +8985,17 @@ fn komo_condition_variable_coroutine_wakeups_vs_kotlinx() {
         let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
         let ms = t0.elapsed().as_millis();
         let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
-        assert_eq!(mine, exp, "komo {tag}: interpreter");
         if *tag == "eight-delayed-coroutines" {
+            // 8 coroutines print concurrently from worker threads: the relative order of the
+            // numbers is scheduler-dependent; compare the multiset (the reference comparison below
+            // sorts too).
+            let mut a = mine.clone(); let mut b = exp.clone(); a.sort(); b.sort();
+            assert_eq!(a, b, "komo {tag}: interpreter");
             // 8 coroutines each delaying 5ms with condition-variable wakeups: far below the 40ms
             // a polling 1ms-cadence loop would risk per stage.
             assert!(ms < 2000, "komo {tag}: condition-variable wakeups should finish quickly (elapsed {ms}ms)");
+        } else {
+            assert_eq!(mine, exp, "komo {tag}: interpreter");
         }
         if let Some((kc, st, rf, sr, cp, an)) = &kref {
             let dir = tmpdir("ktcv");

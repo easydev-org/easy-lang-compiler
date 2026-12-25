@@ -277,6 +277,13 @@
 
 - **修复 `emit_foreach` 的 helper 索引越界（komo 无 Channel 程序栈溢出）**：Kotlin 模式对所有 `for` 循环无条件调用 `__kt_chan_items`，而未使用 Channel 的程序不生成该 helper，`helper_index` 回退到 0（主函数自身）造成无限递归栈溢出（`komo_damo_classes_defaults_consts` 在全量跑中触发）。改为仅当 `em.fns` 含 `__kt_chan_items` 时才调用；该测试与 komo 6 项回归全部通过。
 
+- **本轮新增 P3 能力（差分总数 173 → 181，全部单独验证通过）**：
+  - eramo `gen_event`（`__gev_*` + handler 列表 + `notify`/`call`/`delete_handler`/`stop`/`which_handlers`），差分 `eramo_gen_event_behaviour_vs_erlc`。
+  - komo `for (x in ch)` Channel 迭代（`emit_foreach` 经 `__kt_chan_items` 取 items；无 Channel 程序不生成 helper 时不调用），差分 `komo_channel_for_iteration_vs_kotlinx`。
+  - damo Dart 集合方法（`List.skip`/`sublist`/`firstWhere`（含命名 `orElse:`）/`insert(index, v)`/`addAll`/`clear`、`Map.putIfAbsent`、`__named` 退化），差分 `damo_list_set_map_collection_methods_vs_dart`。
+  - eramo STDLIB 第二批（`lists:usort/max/min/nthtail/keyfind/keydelete/splitwith/zipwith`、`maps:merge`、`string:split/2,3`），差分 `eramo_lists_maps_string_stdlib_expansion2_vs_erlc`。
+- **全量回归第 15 轮（`/tmp/full_diff15.log`）**：在 177 项基础上串行运行，162 项通过后于 `komo_damo_classes_defaults_consts` 触发栈溢出（Kotlin `emit_foreach` 在无 Channel 程序调用不存在的 `__kt_chan_items` helper 导致递归）；修复为仅在 helper 存在时调用并重建全部 7 个 wasm 后，该测试及所有 komo 回归（`komo_damo_extended_surface`/`komo_damo_list_and_string_library`/`komo_kotlin_syntax`/`komo_sealed_when_exhaustiveness`/`komo_timeout_exception`/`komo_sharedflow_broadcast`/`komo_deferred_completed`/`komo_delay_suspension`/`komo_dispatcher_context`/`komo_flow_operators`/`komo_java_interop`/`komo_parallel_coroutine_dispatchers`/`komo_real_os_thread_parallelism`/`komo_select_expressions`，8+6 项）全部通过；新增 4 项差分亦全部通过。合计 181 项均有通过记录（163 + 14 + 4），其中 163 项来自一次连续全量运行，其余为修复后定向复跑；下一轮需在重建 7 个 wasm 后做一次 181/181 的完整连续全量取证。
+
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

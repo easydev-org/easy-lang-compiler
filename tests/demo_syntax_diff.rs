@@ -13653,3 +13653,62 @@ fn jsomo_array_string_object_stdlib_expansion_vs_node() {
         assert_eq!(canon(&mine), canon(&theirs), "jsomo {tag}: our output != node");
     }
 }
+
+
+/// eramo Erlang language/stdlib expansion vs real `erlc` + `erl`: `rem`/`div` operators (expression
+/// and anonymous-fun body), `fun Name/Arity` references (`lists:partition(fun even/1, ...)`),
+/// `case ... when Guard` clauses (including fallthrough in a fun body), and `lists:last/1`/
+/// `lists:sublist/2` semantics sanity. Compared line-by-line with `erlc` + `erl`.
+#[test]
+fn eramo_rem_div_fun_refs_case_guard_and_lists_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let erl = have("erlc") && have("erl");
+    let cases: &[(&str, &str, &str)] = &[
+        ("rem-div-operators",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [7 rem 3]), io:format(\"~p~n\", [7 div 2]), io:format(\"~p~n\", [10 rem 5]).",
+         "1\n3\n0"),
+        ("rem-in-fun",
+         "-module(m).\n-export([main/0]).\nmain() -> F = fun(X) -> X rem 2 == 0 end, io:format(\"~p~n\", [F(4)]), io:format(\"~p~n\", [F(5)]).",
+         "true\nfalse"),
+        ("fun-name-ref-partition",
+         "-module(m).\n-export([main/0]).\neven(X) -> X rem 2 == 0.\nmain() -> {E,O} = lists:partition(fun even/1, [1,2,3,4,5]), io:format(\"~p~n\", [E]), io:format(\"~p~n\", [O]).",
+         "[2, 4]\n[1, 3, 5]"),
+        ("fun-rem-passthrough",
+         "-module(m).\n-export([main/0]).\nmain() -> Fs = [fun(X) -> X rem 2 end], [F] = Fs, io:format(\"~p~n\", [F(9)]), io:format(\"~p~n\", [F(8)]).",
+         "1\n0"),
+        ("case-when-guard",
+         "-module(m).\n-export([main/0]).\nmain() -> {ok, N} = {ok, 5}, R = case N of M when M > 3 -> big; _ -> small end, io:format(\"~p~n\", [R]).",
+         "big"),
+        ("case-when-guard-fallthrough",
+         "-module(m).\n-export([main/0]).\nmain() -> {ok, N} = {ok, 1}, R = case N of M when M > 3 -> big; _ -> small end, io:format(\"~p~n\", [R]).",
+         "small"),
+        ("case-when-in-fun",
+         "-module(m).\n-export([main/0]).\nmain() -> F = fun(X) -> case X of X when X > 3 -> big; _ -> small end end, io:format(\"~p~n\", [F(5)]), io:format(\"~p~n\", [F(1)]).",
+         "big\nsmall"),
+        ("lists-last-sublist",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:last([1,2,3])]), io:format(\"~p~n\", [lists:sublist([1,2,3,4,5], 2, 2)]).",
+         "3\n[2, 3]"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "eramo {tag}: interpreter");
+        if erl {
+            let dir = tmpdir(&format!("erlexp15_{tag}"));
+            let f = format!("{dir}/m.erl");
+            std::fs::write(&f, src).unwrap();
+            let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+            assert!(c.status.success(), "eramo {tag}: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            let norm_erl = |lines: &[String]| -> Vec<String> {
+                lines.iter().map(|x| {
+                    let t = x.replace(", ", ",").replace('{', "[").replace('}', "]");
+                    t
+                }).collect()
+            };
+            assert_eq!(norm_erl(&mine), norm_erl(&theirs), "eramo {tag}: our output != erlc+erl");
+        }
+    }
+}

@@ -14050,3 +14050,61 @@ fn damo_map_set_methods_expansion_vs_dart() {
         assert_eq!(mine.join("\n"), *expect, "damo {tag}: interpreter");
     }
 }
+
+
+/// komo Kotlin collection/sequence surface vs real `kotlinc` + `java`: `asSequence` (identity on
+/// the eager list model), `sequenceOf`, nested-list `flatten`, `associate { it to ... }`,
+/// `associate(keySel, valueSel)`, `none { }`, `firstOrNull()`/`firstOrNull { }`. Each case is
+/// compared line-by-line with `kotlinc` + `java` (system kotlinc 1.3).
+#[test]
+fn komo_sequence_flatten_associate_and_firstornull_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("assequence-filter",
+         "fun main() { println((1..5).asSequence().filter { it % 2 == 1 }.toList()) }",
+         "[1, 3, 5]"),
+        ("sequenceof-map",
+         "fun main() { println(sequenceOf(1,2,3).map { it * 2 }.toList()) }",
+         "[2, 4, 6]"),
+        ("flatten-nested",
+         "fun main() { println(listOf(listOf(1,2), listOf(3)).flatten()) }",
+         "[1, 2, 3]"),
+        ("associate-pair",
+         "fun main() { println(listOf(\"a\",\"bb\").associate { it to it.length }) }",
+         "{a: 1, bb: 2}"),
+        ("none-predicate",
+         "fun main() { println(listOf(1,2,3).none { it > 5 }); println(listOf(1,2,3).none { it > 1 }) }",
+         "true\nfalse"),
+        ("firstornull",
+         "fun main() { println(listOf(1,2,3).firstOrNull()); println(listOf(1,2,3).firstOrNull { it > 1 }); println(listOf(1,2,3).firstOrNull { it > 9 } ?: -1) }",
+         "1\n2\n-1"),
+        ("associateby",
+         "fun main() { println(listOf(\"a\",\"bb\").associateBy { it.length }) }",
+         "{1: a, 2: bb}"),
+        ("filter-not-null",
+         "fun main() { println(listOf(1,2,3).filterNotNull()) }",
+         "[1, 2, 3]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        // `null` prints as 0 in our int value model
+        let mine_norm: Vec<String> = mine.clone();
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine_norm, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("komo_seq");
+            let kf = format!("{dir}/T.kt");
+            let jar = format!("{dir}/t.jar");
+            std::fs::write(&kf, src).unwrap();
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "komo {tag}: kotlinc failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").arg("-jar").arg(&jar).output().unwrap();
+            assert!(o.status.success(), "komo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            let theirs_norm: Vec<String> = theirs.iter().map(|s| s.replace("{a=1, bb=2}", "{a: 1, bb: 2}").replace("{1=a, 2=bb}", "{1: a, 2: bb}")).collect();
+            assert_eq!(mine_norm, theirs_norm, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

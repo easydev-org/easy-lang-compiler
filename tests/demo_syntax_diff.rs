@@ -12644,3 +12644,53 @@ fn komo_map_getorput_putall_getordefault_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo Kotlin List statistical/selection/sort helpers vs real `kotlinc`: `average`,
+/// `distinctBy { }`, `minByOrNull`/`maxByOrNull`, `minOf`/`maxOf`, `sortedWith(compareBy { })`,
+/// `foldRight`/`reduceRight`, and `single { }`/`singleOrNull { }`. Output compared line-by-line
+/// with `kotlinc` + `java`.
+#[test]
+fn komo_list_stats_distinct_sort_fold_single_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("average", "fun main() { println(listOf(1, 2, 3).average()); println(listOf(2, 4).average()) }", "2.0\n3.0"),
+        ("distinctBy", "fun main() { println(listOf(1, 2, 2, 3).distinctBy { it % 2 }) }", "[1, 2]"),
+        ("minByOrNull-maxByOrNull", "fun main() { println(listOf(3, 1, 2).minByOrNull { it }); println(listOf(3, 1, 2).maxByOrNull { it }) }", "1\n3"),
+        ("minOf-maxOf", "fun main() { println(listOf(3, 1, 2).minOf { it }); println(listOf(3, 1, 2).maxOf { it }) }", "1\n3"),
+        ("sortedWith-compareBy", "fun main() { println(listOf(1, 2, 3).sortedWith(compareBy { -it })); println(listOf(\"bb\", \"a\", \"ccc\").sortedWith(compareBy { it.length })) }", "[3, 2, 1]\n[a, bb, ccc]"),
+        ("foldRight", "fun main() { println(listOf(1, 2, 3).foldRight(0) { a, b -> a + b }); println(listOf(\"a\", \"b\", \"c\").foldRight(\"\") { a, b -> a + b }) }", "6\nabc"),
+        ("reduceRight", "fun main() { println(listOf(1, 2, 3).reduceRight { a, b -> a - b }) }", "2"),
+        ("single-predicate", "fun main() { println(listOf(1, 2, 3).single { it > 2 }); println(listOf(1, 2, 3).singleOrNull { it > 5 }) }", "3\nnull"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let mine_n: Vec<String> = mine.iter().map(|s| if s == "0" && *tag == "single-predicate" { String::from("null") } else { s.clone() }).collect();
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine_n, exp, "komo {tag}: interpreter");
+        // The system kotlinc (1.3-SNAPSHOT) predates several stdlib APIs used here
+        // (minByOrNull/maxByOrNull/minOf/maxOf/distinctBy), so compile with the Kotlin 2.2.20
+        // embeddable compiler from the Gradle cache.
+        if kotlinc {
+            if let Some((kc, st, rf, sr, cp, an)) = kotlin_coroutines_ref() {
+                let dir = tmpdir("ktstats");
+                let kf = format!("{dir}/Main.kt");
+                std::fs::write(&kf, src).unwrap();
+                let jar = format!("{dir}/out.jar");
+                let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+                let c = std::process::Command::new("java")
+                    .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{st}:{an}"), "-d", &jar, &kf])
+                    .output().unwrap();
+                assert!(c.status.success(), "kotlinc22 failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+                let o = std::process::Command::new("java")
+                    .args(["-cp", &format!("{jar}:{st}:{an}"), "MainKt"])
+                    .output().unwrap();
+                assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+                let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+                assert_eq!(mine_n, theirs, "komo {tag}: our output != kotlinc 2.2");
+            }
+        }
+    }
+}

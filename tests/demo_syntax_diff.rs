@@ -14145,3 +14145,61 @@ fn cimo_stl_deque_push_front_vs_gpp() {
         }
     }
 }
+
+
+/// jsomo JS `Array.findIndex` (index vs -1), `parseInt(str, radix)`, `Math.sign` and
+/// `String.padStart`/`endsWith`/`repeat`/`trimStart` vs real `node` (both interpreter and JS
+/// backend output). Each case is compared line-by-line with `node` running the program body.
+#[test]
+fn jsomo_findindex_parseint_radix_math_sign_vs_node() {
+    if !have("node") { eprintln!("skip jsomo diff: no node"); return; }
+    let Some(l) = load("jsomo", "js") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("findindex-found",
+         "function main() { let xs = [1,2,3]; console.log(xs.findIndex(x => x > 1)); }",
+         "1"),
+        ("findindex-missing",
+         "function main() { let xs = [1,2,3]; console.log(xs.findIndex(x => x > 9)); }",
+         "-1"),
+        ("findindex-first",
+         "function main() { let xs = [5,1,2]; console.log(xs.findIndex(x => x > 4)); }",
+         "0"),
+        ("parseint-radix16",
+         "function main() { console.log(parseInt('ff', 16)); console.log(parseInt('FF', 16)); }",
+         "255\n255"),
+        ("parseint-radix2",
+         "function main() { console.log(parseInt('1010', 2)); console.log(parseInt('11', 2)); }",
+         "10\n3"),
+        ("math-sign",
+         "function main() { console.log(Math.sign(-5)); console.log(Math.sign(0)); console.log(Math.sign(3)); }",
+         "-1\n0\n1"),
+        ("string-padstart-ends-repeat",
+         "function main() { console.log('5'.padStart(3, '0')); console.log('hello'.endsWith('lo')); console.log('ab'.repeat(3)); console.log(' x '.trimStart()); }",
+         "005\ntrue\nababab\nx"),
+        ("array-some-every-find",
+         "function main() { let xs = [1,2,3]; console.log(xs.find(x => x > 1)); console.log(xs.some(x => x > 2)); console.log(xs.every(x => x > 0)); }",
+         "2\ntrue\ntrue"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jsomo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jsomo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "jsomo {tag}: interpreter");
+        let js = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Js)
+            .unwrap_or_else(|e| panic!("jsomo {tag}: js compile: {e}"));
+        let dir = tmpdir("jsomo_radix");
+        let f = format!("{dir}/a.js");
+        std::fs::write(&f, &js).unwrap();
+        let o = std::process::Command::new("node").arg(&f).output().unwrap();
+        assert!(o.status.success(), "jsomo {tag}: node failed: {}", String::from_utf8_lossy(&o.stderr));
+        let mine_js = norm(&String::from_utf8_lossy(&o.stdout));
+        let rf = format!("{dir}/r.js");
+        let body = ours.trim();
+        let body = body.strip_prefix("function main() { ").unwrap_or(body);
+        let body = body.strip_suffix(" }").unwrap_or(body);
+        std::fs::write(&rf, body).unwrap();
+        let o2 = std::process::Command::new("node").arg(&rf).output().unwrap();
+        let theirs = norm(&String::from_utf8_lossy(&o2.stdout));
+        assert_eq!(mine_js, theirs, "jsomo {tag}: JS backend output != reference node");
+    }
+}

@@ -508,7 +508,10 @@
         "Array flat/flatMap/fill/includes/findLast/findLastIndex/at/reduceRight",
         "String charCodeAt/fromCharCode/at/includes",
         "parseInt/parseFloat/isNaN prefix numeric parse",
-        "Object.assign/Object.entries (object literal aliases)"
+        "Object.assign/Object.entries (object literal aliases)",
+        "Array.findIndex (index or -1)",
+        "parseInt(str, radix)",
+        "Math.sign"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -524,7 +527,8 @@
         "tests/demo_syntax_diff.rs::jsomo_js_stdlib_expansion_vs_node",
         "tests/demo_syntax_diff.rs::jsomo_error_and_stdlib_details_vs_node",
         "tests/demo_syntax_diff.rs::jsomo_class_static_members_vs_node",
-        "tests/demo_syntax_diff.rs::jsomo_array_string_object_stdlib_expansion_vs_node"
+        "tests/demo_syntax_diff.rs::jsomo_array_string_object_stdlib_expansion_vs_node",
+        "tests/demo_syntax_diff.rs::jsomo_findindex_parseint_radix_math_sign_vs_node"
       ],
       "out_of_scope": []
     },

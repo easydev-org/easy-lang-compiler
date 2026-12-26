@@ -377,6 +377,8 @@
 - **全量回归状态**：`/tmp/full_diff47.log`（覆盖 232 项）运行到 59 ok / 0 failed 时因继续实现 komo 序列扩展主动中止（无失败）；新增 `komo_sequence_flatten_associate_and_firstornull_vs_kotlinc`（总数 233）并重建全部 7 个 wasm 后启动覆盖 233 项的完整串行全量取证 `/tmp/full_diff48.log`。
 - **P3 cimo C++ `std::deque`/`std::list` 与 `push_front`**：cimo 声明解析支持 `std::deque<T>`/`std::list<T>`（与 `std::vector<T>` 同路径），共享发射器新增 `push_front`/`pushFront`/`addFirst` 前插操作（列表类分发与 Call 目标分发两处，均回写接收变量）。新增差分 `cimo_stl_deque_push_front_vs_gpp`（3 个用例，对照真实 `g++ -std=c++20`）；`demo_syntax_diff` 总数 233 → **234**。
 - **全量回归状态**：`/tmp/full_diff48.log`（覆盖 233 项）运行到 89 ok / 0 failed 时因继续实现 cimo deque 扩展主动中止（无失败）；新增 `cimo_stl_deque_push_front_vs_gpp`（总数 234）并重建全部 7 个 wasm 后启动覆盖 234 项的完整串行全量取证 `/tmp/full_diff49.log`。
+- **P3 jsomo `findIndex`/`parseInt(radix)`/`Math.sign` 扩展**：修复 `Array.findIndex` 恒返回 0 的 bug（改为扫描谓词返回首个命中下标或 -1）；`parseInt(str, radix)` 按指定进制解析（字面量基 16/2 等，JS 后端与解释器一致）；新增 `Math.sign`。顺带修正 cimo 容器声明解析只接受 `vector`/`deque`/`list`，避免截获 `std::map`/`std::set` 声明（修复 `cimo_stl_map_iteration_reverse_pair`、`cimo_stl_containers_algorithms_and_jsomo_esm_surface`、`chamo_cimo_generics_templates_and_mi` 三个回归）。新增差分 `jsomo_findindex_parseint_radix_math_sign_vs_node`（8 个用例，解释器 + JS 后端 vs 真实 `node`）；`demo_syntax_diff` 总数 234 → **235**。
+- **全量回归状态**：`/tmp/full_diff49.log`（覆盖 234 项）运行到 53 ok 时出现 3 个回归（均由 cimo map/set 声明被容器解析截获引起，已修复并单独复跑通过）；新增 `jsomo_findindex_parseint_radix_math_sign_vs_node`（总数 235）并重建全部 7 个 wasm 后启动覆盖 235 项的完整串行全量取证 `/tmp/full_diff50.log`。
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

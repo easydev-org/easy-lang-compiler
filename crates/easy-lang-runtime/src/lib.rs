@@ -9118,6 +9118,31 @@ impl Interp {
     }
 }
 
+/// JavaScript `parseInt`/`parseFloat` numeric prefix: skip leading whitespace, take the longest
+/// prefix that is an optional sign followed by digits (with an optional single decimal point and
+/// fraction digits); `None` when no numeric prefix exists.
+fn js_parse_prefix(text: &str) -> Option<f64> {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) { i += 1; }
+    let start = i;
+    if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') { i += 1; }
+    let mut saw_digit = false;
+    while i < bytes.len() && bytes[i].is_ascii_digit() { i += 1; saw_digit = true; }
+    if i < bytes.len() && bytes[i] == b'.' {
+        let mut j = i + 1;
+        let mut frac = false;
+        while j < bytes.len() && bytes[j].is_ascii_digit() { j += 1; frac = true; }
+        if saw_digit || frac { i = j; }
+    }
+    if !saw_digit {
+        // `.5` form without leading digit
+        if i <= start + 1 && i < bytes.len() && bytes[i] == b'.' { return None; }
+        return None;
+    }
+    text[start..i].parse::<f64>().ok()
+}
+
 fn eval_builtin(b: easy_lang_ir::B, args: &[SVal]) -> Result<SVal, SsaError> {
     use easy_lang_ir::B::*;
     let arg = |i: usize| -> &SVal { args.get(i).unwrap_or(&SVal::Int(0)) };
@@ -9360,6 +9385,21 @@ fn eval_builtin(b: easy_lang_ir::B, args: &[SVal]) -> Result<SVal, SsaError> {
             let text = match arg(1) { SVal::Str(s) => s.as_str(), _ => "" };
             SVal::Bool(crate::dartlib::regex_has_match_v(re, text))
         }
+        StrCharCodeAt => {
+            let text = s(arg(0));
+            let idx = arg(1).as_int().unwrap_or(0);
+            let code = if idx >= 0 { text.chars().nth(idx as usize).map(|c| c as i64).unwrap_or(0) } else { 0 };
+            SVal::Int(code)
+        }
+        StrFromCharCode => {
+            let code = arg(0).as_int().unwrap_or(0);
+            let ch = char::from_u32(code as u32).unwrap_or('\0');
+            let mut buf = String::new();
+            buf.push(ch);
+            SVal::Str(buf)
+        }
+        StrParsePrefixNum => SVal::Int(js_parse_prefix(s(arg(0)).as_str()).map(|f| f.trunc() as i64).unwrap_or(0)),
+        StrParsePrefixDouble => SVal::Float(js_parse_prefix(s(arg(0)).as_str()).unwrap_or(0.0)),
         CryptoHash => {
             let algo = arg(0).as_int().unwrap_or(0);
             let mut bytes: Vec<u8> = Vec::new();

@@ -2847,6 +2847,18 @@ pub enum B {
     /// `(algo: i64, bytes-list) -> bytes-list` — Erlang `crypto:hash`: algo 0 = md5,
     /// 1 = sha256, 2 = sha1. Appended at the END.
     CryptoHash,
+    /// `(str) -> i64` — JavaScript `parseInt`/`parseFloat` prefix numeric parse: leading
+    /// whitespace is skipped and the longest numeric prefix (optional sign, digits, decimal
+    /// point) is parsed; 0 when there is no numeric prefix. Appended at the END.
+    StrParsePrefixNum,
+    /// `(str) -> f64` — JavaScript `parseFloat`: the numeric prefix converted to double.
+    /// Appended at the END.
+    StrParsePrefixDouble,
+    /// `(str, index) -> i64` — code point of the character at `index` (0 when out of range).
+    /// Appended at the END.
+    StrCharCodeAt,
+    /// `(code: i64) -> str` — one-character string for a code point. Appended at the END.
+    StrFromCharCode,
 }
 
 pub const CORE_STDLIB: &str = r#"

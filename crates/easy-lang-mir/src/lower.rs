@@ -2532,6 +2532,31 @@ fn lower_builtin(
             out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(rt), args: alloc::vec![x] });
             store_into(func, out, r, t, MTy::F64);
         }
+        B::StrParsePrefixNum => {
+            let x = a64(func, out, args[0]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::StrParsePrefixNum), args: alloc::vec![x] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::StrCharCodeAt => {
+            let sv = a64(func, out, args[0]);
+            let iv = a64(func, out, args[1]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::StrCharCodeAt), args: alloc::vec![sv, iv] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::StrFromCharCode => {
+            let cv = a64(func, out, args[0]);
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::StrFromCharCode), args: alloc::vec![cv] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::StrParsePrefixDouble => {
+            let x = a64(func, out, args[0]);
+            let t = func.new_reg(MTy::F64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::StrParsePrefixDouble), args: alloc::vec![x] });
+            store_into(func, out, r, t, MTy::F64);
+        }
         B::ToDouble => {
             let x = a64(func, out, args[0]);
             let t = func.new_reg(MTy::F64);

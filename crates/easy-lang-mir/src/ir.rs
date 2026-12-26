@@ -460,6 +460,14 @@ pub enum Rt {
     RegexHasMatchRaw,
     /// `(algo, bytes-list) -> bytes-list` — crypto hash. Appended at the END.
     CryptoHash,
+    /// `(str) -> i64` — JS `parseInt` numeric prefix parse. Appended at the END.
+    StrParsePrefixNum,
+    /// `(str) -> f64` — JS `parseFloat` numeric prefix parse. Appended at the END.
+    StrParsePrefixDouble,
+    /// `(str, index) -> i64` — character code at index. Appended at the END.
+    StrCharCodeAt,
+    /// `(code) -> str` — one-character string for a code point. Appended at the END.
+    StrFromCharCode,
 }
 
 impl Rt {
@@ -553,6 +561,10 @@ impl Rt {
             Rt::ProcLink | Rt::ProcMonitor | Rt::ProcTrapExit => (&[I64], Some(I64)),
             Rt::RegexHasMatchRaw => (&[I64, I64], Some(I64)),
             Rt::CryptoHash => (&[I64, I64], Some(I64)),
+            Rt::StrParsePrefixNum => (&[I64], Some(I64)),
+            Rt::StrParsePrefixDouble => (&[I64], Some(F64)),
+            Rt::StrCharCodeAt => (&[I64, I64], Some(I64)),
+            Rt::StrFromCharCode => (&[I64], Some(I64)),
         }
     }
 }

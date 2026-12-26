@@ -13581,3 +13581,75 @@ fn damo_stream_operators_expansion_vs_dart() {
         }
     }
 }
+
+
+/// jsomo JavaScript array/string/object/number stdlib expansion vs real `node`: array
+/// `flat`/`flatMap`/`fill`/`includes`/`findLast`/`findLastIndex`/`at`/`reduceRight`,
+/// `String.charCodeAt`/`String.fromCharCode`/`at`/`includes`,
+/// `parseInt`/`parseFloat`/`isNaN` (prefix numeric parse, NaN sentinel), `Object.assign`/`Object.entries`
+/// (variable alias of object literal; interpreter-only for JSON.stringify since MIR lowering of
+/// JsonEncode is not in the minimal JS backend). Each case is compared line-by-line with real
+/// `node` running the program body.
+#[test]
+fn jsomo_array_string_object_stdlib_expansion_vs_node() {
+    if !have("node") { eprintln!("skip jsomo stdlib expansion diff: no node"); return; }
+    let Some(l) = load("jsomo", "js") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("array-flat",
+         "function main() { let xs = [[1,2],[3]]; console.log(xs.flat().join(',')); }",
+         "1,2,3"),
+        ("array-flatmap",
+         "function main() { console.log([1,2].flatMap(x => [x, x*10]).join(',')); }",
+         "1,10,2,20"),
+        ("array-fill",
+         "function main() { let xs = [1,2,3]; xs.fill(0); console.log(xs.join(',')); }",
+         "0,0,0"),
+        ("array-includes-last",
+         "function main() { let xs = [1,2,3,2]; console.log(xs.includes(2)); console.log(xs.includes(9)); console.log(xs.lastIndexOf(1)); }",
+         "true\nfalse\n0"),
+        ("array-findlast",
+         "function main() { let xs = [1,2,3,2]; console.log(xs.findLast(x => x > 1)); console.log(xs.findLastIndex(x => x > 1)); }",
+         "2\n3"),
+        ("array-reduceright",
+         "function main() { console.log([1,2,3].reduceRight((a,b) => a - b, 0)); }",
+         "-6"),
+        ("array-at-negative",
+         "function main() { let xs = [1,2,3]; console.log(xs.at(-1)); console.log(xs.at(1)); }",
+         "3\n2"),
+        ("string-at-includes",
+         "function main() { console.log('abc'.at(-1)); console.log('hello'.includes('ell')); console.log('hello'.includes('zz')); }",
+         "c\ntrue\nfalse"),
+        ("string-charcode",
+         "function main() { console.log('A'.charCodeAt(0)); console.log('AB'.charCodeAt(1)); console.log(String.fromCharCode(66)); }",
+         "65\n66\nB"),
+        ("parse-prefix",
+         "function main() { console.log(parseInt('42px')); console.log(parseInt('-7')); console.log(parseFloat('3.5x')); }",
+         "42\n-7\n3.5"),
+        ("isnan",
+         "function main() { console.log(isNaN(NaN)); console.log(isNaN(1)); console.log(isNaN('abc')); }",
+         "true\nfalse\ntrue"),
+        ("object-assign",
+         "function main() { const b = Object.assign({}, {x: 1}, {y: 2}); console.log(b.x + b.y); }",
+         "3"),
+        ("object-entries-json",
+         "function main() { const o = {a: 1, b: 2}; console.log(JSON.stringify(Object.entries(o))); }",
+         "[[\"a\",1],[\"b\",2]]"),
+    ];
+    let canon = |v: &[String]| -> Vec<String> { v.iter().map(|l| l.trim_end_matches(".0").to_string()).collect() };
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jsomo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jsomo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(canon(&mine), canon(&exp), "jsomo {tag}: interpreter");
+        let dir = tmpdir("jsomo_stdlib2");
+        let f = format!("{dir}/p.js");
+        let body = ours.trim();
+        let body = body.strip_prefix("function main() { ").unwrap_or(body);
+        let body = body.strip_suffix(" }").unwrap_or(body);
+        std::fs::write(&f, body).unwrap();
+        let o = std::process::Command::new("node").arg(&f).output().unwrap();
+        assert!(o.status.success(), "jsomo {tag}: node failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(canon(&mine), canon(&theirs), "jsomo {tag}: our output != node");
+    }
+}

@@ -29,6 +29,24 @@ pub enum Val {
     Float(f64),
 }
 
+fn js_parse_prefix_f64(text: &str) -> f64 {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) { i += 1; }
+    let start = i;
+    if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') { i += 1; }
+    let mut saw_digit = false;
+    while i < bytes.len() && bytes[i].is_ascii_digit() { i += 1; saw_digit = true; }
+    if i < bytes.len() && bytes[i] == b'.' {
+        let mut j = i + 1;
+        let mut frac = false;
+        while j < bytes.len() && bytes[j].is_ascii_digit() { j += 1; frac = true; }
+        if saw_digit || frac { i = j; }
+    }
+    if !saw_digit { return 0.0; }
+    text[start..i].parse::<f64>().unwrap_or(0.0)
+}
+
 impl Interp {
     pub fn new(p: &MProgram) -> Self {
         let mut mem = alloc::vec![0u8; 64];
@@ -295,6 +313,30 @@ impl Interp {
     fn rt(&mut self, rt: Rt, args: &[Val]) -> Result<Val, String> {
         let ai = |k| Self::ai(args, k);
         match rt {
+            Rt::StrParsePrefixNum => {
+                let h = self.str_bytes(ai(0));
+                let text = String::from_utf8_lossy(&h).into_owned();
+                Ok(Val::Int(js_parse_prefix_f64(&text) as i64))
+            }
+            Rt::StrCharCodeAt => {
+                let h = self.str_bytes(ai(0));
+                let text = String::from_utf8_lossy(&h).into_owned();
+                let idx = ai(1);
+                let code = if idx >= 0 { text.chars().nth(idx as usize).map(|c| c as i64).unwrap_or(0) } else { 0 };
+                Ok(Val::Int(code))
+            }
+            Rt::StrFromCharCode => {
+                let code = ai(0) as u32;
+                let h = self.new_handle();
+                let s = char::from_u32(code).map(|c| c.to_string()).unwrap_or_default();
+                self.strings.insert(h, s.into_bytes());
+                Ok(Val::Int(h))
+            }
+            Rt::StrParsePrefixDouble => {
+                let h = self.str_bytes(ai(0));
+                let text = String::from_utf8_lossy(&h).into_owned();
+                Ok(Val::Float(js_parse_prefix_f64(&text)))
+            }
             Rt::Alloc => Ok(Val::Int(self.alloc(ai(0).max(0) as usize))),
             Rt::Free | Rt::Retain | Rt::Release | Rt::GcRoot | Rt::GcUnroot | Rt::GcWriteBarrier => Ok(Val::Int(0)),
             Rt::Memcpy => {

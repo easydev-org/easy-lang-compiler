@@ -12507,3 +12507,53 @@ fn komo_list_removeif_getornull_takelastwhile_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo Kotlin list-to-map helpers `associateWith`, `associateBy`, `groupBy`, and `partition`
+/// vs real `kotlinc`: map construction from element keys/values, grouping into lists per key,
+/// and splitting into `(matching, rest)`. Output compared line-by-line with `kotlinc`
+/// (map printed as `{k=v}` and pair as `([..], [..])` normalized to the runtime's `{k: v}` /
+/// `[[..], [..]]` forms).
+#[test]
+fn komo_associate_groupby_partition_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("associateWith", "fun main() { println(listOf(1, 2, 3).associateWith { it * 2 }) }", "{1: 2, 2: 4, 3: 6}"),
+        ("associateBy", "fun main() { println(listOf(1, 2, 3).associateBy { it * 10 }) }", "{10: 1, 20: 2, 30: 3}"),
+        ("groupBy", "fun main() { println(listOf(1, 2, 3, 4).groupBy { it % 2 }) }", "{1: [1, 3], 0: [2, 4]}"),
+        ("partition", "fun main() { println(listOf(1, 2, 3).partition { it > 1 }) }", "[[2, 3], [1]]"),
+        ("associateWith-filtered", "fun main() { val xs = listOf(1, 2, 3); println(xs.filter { it > 1 }.associateWith { it * 5 }) }", "{2: 10, 3: 15}"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktassoc");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            // Normalize Kotlin's map `{k=v}` to `{k: v}` and pair `([a], [b])` to `[[a], [b]]`.
+            let theirs_n: Vec<String> = theirs.into_iter().map(|line| {
+                let mut t = line.clone();
+                if line.starts_with('{') && line.ends_with('}') {
+                    let inner = &line[1..line.len() - 1];
+                    let parts: Vec<String> = inner.split(", ").map(|kv| kv.replace("=", ": ")).collect();
+                    t = format!("{{{}}}", parts.join(", "));
+                }
+                if *tag == "partition" {
+                    t = t.replace("([", "[[").replace("], [", "], [").replace("])", "]]");
+                }
+                t
+            }).collect();
+            assert_eq!(mine, theirs_n, "komo {tag}: our output != kotlinc");
+        }
+    }
+}

@@ -13944,3 +13944,62 @@ fn komo_char_predicates_enum_properties_and_safe_let_vs_kotlinc() {
         }
     }
 }
+
+
+/// eramo Erlang `try ... after ... end` (with and without a `catch` clause) and
+/// `binary:split/2,3` (`[]` = first occurrence only, `[global]` = all occurrences) vs real
+/// `erlc` + `erl`. Output compared line-by-line after normalizing the Erlang term display.
+#[test]
+fn eramo_try_after_and_binary_split_options_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let erl = have("erlc") && have("erl");
+    let cases: &[(&str, &str, &str)] = &[
+        ("try-after-value",
+         "-module(m).\n-export([main/0]).\nmain() -> R = try 42 after io:format(\"~p~n\", [done]) end, io:format(\"~p~n\", [R]).",
+         "done\n42"),
+        ("try-catch-after",
+         "-module(m).\n-export([main/0]).\nmain() -> try throw(x) catch throw:E -> io:format(\"~p~n\", [caught]), io:format(\"~p~n\", [E]) after io:format(\"~p~n\", [done]) end.",
+         "caught\nx\ndone"),
+        ("try-after-both-print",
+         "-module(m).\n-export([main/0]).\nmain() -> try io:format(\"~p~n\", [body]) after io:format(\"~p~n\", [done]) end.",
+         "body\ndone"),
+        ("binary-split-first",
+         "-module(m).\n-export([main/0]).\nmain() -> [A, B] = binary:split(<<\"a,b,c\">>, <<\",\">>), io:format(\"~p~n\", [binary:bin_to_list(A)]), io:format(\"~p~n\", [binary:bin_to_list(B)]).",
+         "a\nb,c"),
+        ("binary-split-global",
+         "-module(m).\n-export([main/0]).\nmain() -> Parts = binary:split(<<\"a,b,c\">>, <<\",\">>, [global]), io:format(\"~p~n\", [length(Parts)]), io:format(\"~p~n\", [binary:bin_to_list(lists:last(Parts))]).",
+         "3\nc"),
+        ("binary-split-default-opts",
+         "-module(m).\n-export([main/0]).\nmain() -> Parts = binary:split(<<\"x0y0z\">>, <<\"0\">>, []), io:format(\"~p~n\", [binary:bin_to_list(lists:last(Parts))]).",
+         "y0z"),
+    ];
+    let norm_erl = |lines: &[String]| -> Vec<String> {
+        lines.iter().map(|x| {
+            let t = x.replace(", ", ",").replace('{', "[").replace('}', "]").replace("\"", "");
+            if t.starts_with('[') && t.ends_with(']') && t.len() > 2 {
+                let parts: Vec<&str> = t[1..t.len() - 1].split(',').collect();
+                let nums: Vec<u8> = parts.iter().filter_map(|p| p.parse::<u8>().ok()).collect();
+                if nums.len() == parts.len() && !nums.is_empty() && nums.iter().all(|b| *b >= 32 && *b <= 126) {
+                    return String::from_utf8_lossy(&nums).into_owned();
+                }
+            }
+            t
+        }).collect()
+    };
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(norm_erl(&mine), norm_erl(&exp), "eramo {tag}: interpreter");
+        if erl {
+            let dir = tmpdir(&format!("erlexp16_{tag}"));
+            let f = format!("{dir}/m.erl");
+            std::fs::write(&f, src).unwrap();
+            let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+            assert!(c.status.success(), "eramo {tag}: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(norm_erl(&mine), norm_erl(&theirs), "eramo {tag}: our output != erlc+erl");
+        }
+    }
+}

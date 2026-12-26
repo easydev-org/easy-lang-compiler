@@ -12742,3 +12742,48 @@ fn eramo_tuples_iolist_type_tests_expansion9_vs_erlc() {
         }
     }
 }
+
+
+/// damo Dart async surface vs real `dart run`: `Future.delayed(duration, () => value)` awaited
+/// and used as a fire-and-forget microtask (ordering `now` before `later`),
+/// `Future.error(e).catchError(...)`, and `Completer.completeError(...)` with `.catchError`.
+/// Output compared line-by-line with `dart run`.
+#[test]
+fn damo_future_delayed_and_error_catch_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let dart = have("dart");
+    let cases: &[(&str, &str, &str)] = &[
+        ("delayed-computation-await",
+         "void main() async { final f = Future.delayed(Duration(milliseconds: 5), () => 'ok'); print(await f); }\n",
+         "ok"),
+        ("delayed-inline-await",
+         "void main() async { print(await Future.delayed(Duration(milliseconds: 5), () => 'ok')); }\n",
+         "ok"),
+        ("delayed-ordering",
+         "void main() { Future.delayed(Duration(milliseconds: 1), () => print('later')); print('now'); }\n",
+         "now\nlater"),
+        ("future-error-catchError",
+         "void main() { Future.error('boom').catchError((e) => print('err ' + e.toString())); }\n",
+         "err boom"),
+        ("completer-completeError",
+         "void main() { final c = Completer<int>(); c.completeError('bad'); c.future.catchError((e) { print('err ' + e.toString()); return -1; }); }\n",
+         "err bad"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(norm(&mine.join("\n")), exp, "damo {tag}: interpreter");
+        if dart {
+            let dir = tmpdir("damoasyncext");
+            let f = format!("{dir}/main.dart");
+            // `Completer` lives in `dart:async`; the demo frontend accepts the import but does
+            // not require it, so only the Dart reference file gets it.
+            std::fs::write(&f, format!("import 'dart:async';\n{}", src)).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&f).output().unwrap();
+            assert!(o.status.success(), "dart run failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(norm(&mine.join("\n")), theirs, "damo {tag}: our output != dart run");
+        }
+    }
+}

@@ -815,7 +815,8 @@
         "`int.parse`/`double.parse`, `List<T>.filled(n, v)`, `List.expand`, and `Map.entries` (entry list length and `for (final e in m.entries)` with `e.key`/`e.value`) — verified against `dart run`",
         "Dart string/list/map surface expansion: `String.codeUnitAt`, `String.fromCharCodes`, `replaceFirst`, `trimLeft`/`trimRight`, `toRadixString`, `List.indexWhere`, `takeWhile`/`skipWhile`, `reversed.toList()`, `Map.containsValue`, and chained `Map.keys`/`values`/`entries` property access — verified against `dart run`",
         "Dart Stream variables and property accessors: `Stream.fromIterable`/`Stream.value` stored in variables (tracked as Stream objects), `await for (final x in stream)`, `s.first`/`s.last`/`s.length`/`s.isEmpty` properties, `await s.toList()`/`s.toSet()`, and `map`/`where`/`take` pipelines — verified against `dart run`",
-        "Dart `int.parse(radix: n)` / `int.tryParse` / `double.tryParse` and `Map.map((k, v) => MapEntry(nk, nv))` (with `MapEntry` as a `[k, v]` pair) — verified against `dart run`"
+        "Dart `int.parse(radix: n)` / `int.tryParse` / `double.tryParse` and `Map.map((k, v) => MapEntry(nk, nv))` (with `MapEntry` as a `[k, v]` pair) — verified against `dart run`",
+        "Dart `Future.delayed(duration, () => value)` (awaited and fire-and-forget microtask ordering), `Future.error(e).catchError(...)`, and `Completer.completeError(...)` with `.catchError` — verified against `dart run`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -857,7 +858,8 @@
         "tests/demo_syntax_diff.rs::damo_parse_filled_expand_and_map_entries_vs_dart",
         "tests/demo_syntax_diff.rs::damo_string_list_map_surface_expansion_vs_dart",
         "tests/demo_syntax_diff.rs::damo_stream_variable_await_for_and_properties_vs_dart",
-        "tests/demo_syntax_diff.rs::damo_int_parse_radix_and_map_map_vs_dart"
+        "tests/demo_syntax_diff.rs::damo_int_parse_radix_and_map_map_vs_dart",
+        "tests/demo_syntax_diff.rs::damo_future_delayed_and_error_catch_vs_dart"
       ],
       "out_of_scope": [
         "unrelated FFI surface outside the supported subset (e.g. `Finalizable` GC timing guarantees (the runtime models core `Finalizer` callbacks deterministically at isolate shutdown; Dart's actual GC-timing guarantees are not modelled), native-assets/`@Native` classes)"

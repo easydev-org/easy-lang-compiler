@@ -13429,3 +13429,88 @@ fn eramo_file_os_timer_ets_expansion14_vs_erlc() {
         }
     }
 }
+
+
+/// chamo C# LINQ operator expansion vs real `mcs` + `mono`: `Skip`/`Take`/`Distinct`/
+/// `SelectMany`/`FirstOrDefault`/`LastOrDefault`/`First`/`Last`/`ElementAt`/`ToArray`/`Any`/
+/// `All`/`Contains`/`Reverse`/`Min`/`Max`/`Sum`/`TakeWhile`/`SkipWhile`/`ToList`/
+/// `ElementAtOrDefault`/`GroupBy` (group `{Key, __items}` via field read, `Count()`, nested
+/// group iteration)/`Join`/`OrderBy` and the C# query-syntax form. Each case is compared with
+/// `mcs` + `mono`; boolean prints are normalized to lower case (mono prints `True`/`False`).
+#[test]
+fn chamo_linq_operators_expansion_vs_mcs() {
+    let Some(l) = load("chamo", "cs") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("skip-take",
+         "using System; using System.Linq; class P { static void Main() { int[] xs = {1,2,3,4}; foreach (var v in xs.Skip(1).Take(2)) Console.WriteLine(v); } }",
+         "2\n3"),
+        ("distinct",
+         "using System; using System.Linq; class P { static void Main() { int[] xs = {1,2,1,3}; foreach (var v in xs.Distinct()) Console.WriteLine(v); } }",
+         "1\n2\n3"),
+        ("selectmany",
+         "using System; using System.Linq; class P { static void Main() { int[][] xs = { new int[] {1,2}, new int[] {3} }; foreach (var v in xs.SelectMany(x => x)) Console.WriteLine(v); } }",
+         "1\n2\n3"),
+        ("first-last-default",
+         "using System; using System.Linq; class P { static void Main() { int[] xs = {1,2,3}; Console.WriteLine(xs.FirstOrDefault(x => x > 9)); Console.WriteLine(xs.FirstOrDefault(x => x > 1)); Console.WriteLine(xs.LastOrDefault(x => x < 3)); } }",
+         "0\n2\n2"),
+        ("first-last-pred",
+         "using System; using System.Linq; class P { static void Main() { int[] xs = {1,2,3}; Console.WriteLine(xs.First()); Console.WriteLine(xs.Last()); Console.WriteLine(xs.First(x => x > 1)); Console.WriteLine(xs.Last(x => x < 3)); } }",
+         "1\n3\n2\n2"),
+        ("elementat",
+         "using System; using System.Linq; class P { static void Main() { int[] xs = {1,2,3}; Console.WriteLine(xs.ElementAt(1)); Console.WriteLine(xs.ElementAtOrDefault(1)); Console.WriteLine(xs.ElementAtOrDefault(9)); } }",
+         "2\n2\n0"),
+        ("any-all-contains",
+         "using System; using System.Linq; class P { static void Main() { int[] xs = {1,2,3}; Console.WriteLine(xs.Any(x => x > 2)); Console.WriteLine(xs.All(x => x > 0)); Console.WriteLine(xs.All(x => x > 1)); Console.WriteLine(xs.Any()); Console.WriteLine(xs.Contains(2)); Console.WriteLine(xs.Contains(9)); } }",
+         "true\ntrue\nfalse\ntrue\ntrue\nfalse"),
+        ("toarray",
+         "using System; using System.Linq; class P { static void Main() { int[] xs = {1,2,3}; var ys = xs.Where(x => x > 1).ToArray(); Console.WriteLine(ys.Length); } }",
+         "2"),
+        ("reverse-first",
+         "using System; using System.Linq; class P { static void Main() { int[] xs = {1,2,3}; foreach (var v in xs.Reverse()) Console.WriteLine(v); Console.WriteLine(xs.Reverse().First()); } }",
+         "3\n2\n1\n3"),
+        ("sum-min-max",
+         "using System; using System.Linq; class P { static void Main() { int[] xs = {1,5,3}; Console.WriteLine(xs.Sum()); Console.WriteLine(xs.Min()); Console.WriteLine(xs.Max()); } }",
+         "9\n1\n5"),
+        ("takewhile-skipwhile",
+         "using System; using System.Linq; class P { static void Main() { int[] xs = {1,2,3,1}; Console.WriteLine(string.Join(\",\", xs.TakeWhile(x => x < 3))); Console.WriteLine(string.Join(\",\", xs.SkipWhile(x => x < 3))); } }",
+         "1,2\n3,1"),
+        ("tolist-mutate",
+         "using System; using System.Linq; class P { static void Main() { int[] xs = {1,2,3}; var ys = xs.ToList(); ys.Add(4); Console.WriteLine(ys.Count()); Console.WriteLine(xs.Count()); } }",
+         "4\n3"),
+        ("groupby-key-count-items",
+         "using System; using System.Linq; class P { static void Main() { int[] xs = {1,2,3,4}; var g = xs.GroupBy(x => x % 2); foreach (var e in g) { Console.WriteLine(e.Key); Console.WriteLine(e.Count()); foreach (var v in e) Console.WriteLine(v); } } }",
+         "1\n2\n1\n3\n0\n2\n2\n4"),
+        ("groupby-string-key",
+         "using System; using System.Linq; class P { static void Main() { string[] xs = {\"a\",\"bb\",\"c\"}; var g = xs.GroupBy(x => x.Length); foreach (var e in g) { Console.WriteLine(e.Key); foreach (var v in e) Console.WriteLine(v); } } }",
+         "1\na\nc\n2\nbb"),
+        ("join-result-selector",
+         "using System; using System.Linq; class P { static void Main() { int[] a = {1,2}; int[] b = {2,3}; foreach (var x in a.Join(b, x => x, y => y, (x, y) => x + y)) Console.WriteLine(x); } }",
+         "4"),
+        ("query-syntax",
+         "using System; using System.Linq; class P { static void Main() { int[] xs = {1,2,3,4}; var q = from x in xs where x % 2 == 0 select x * 10; foreach (var v in q) Console.WriteLine(v); } }",
+         "20\n40"),
+        ("chained-pipeline",
+         "using System; using System.Linq; class P { static void Main() { int[] xs = {4,1,3,2,1}; string s = string.Join(\"-\", xs.Distinct().OrderBy(x => x).Skip(1).Take(2)); Console.WriteLine(s); } }",
+         "2-3"),
+    ];
+    let mcs = have("mcs") && have("mono");
+    let canon = |v: &[String]| -> Vec<String> {
+        v.iter().map(|s| match s.as_str() { "True" => "true".to_string(), "False" => "false".to_string(), _ => s.clone() }).collect()
+    };
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("chamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("chamo {tag}: interp: {e}"));
+        assert_eq!(canon(&mine).join("\n"), *expect, "chamo {tag}: interpreter");
+        if mcs {
+            let dir = tmpdir("chamolinq2");
+            let f = format!("{dir}/P.cs");
+            std::fs::write(&f, src).unwrap();
+            let c = std::process::Command::new("mcs").arg(format!("-out:{dir}/P.exe")).arg(&f).output().unwrap();
+            assert!(c.status.success(), "chamo {tag}: mcs failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("mono").arg(format!("{dir}/P.exe")).output().unwrap();
+            assert!(o.status.success(), "chamo {tag}: mono failed: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = canon(&norm(&String::from_utf8_lossy(&o.stdout)));
+            assert_eq!(canon(&mine), theirs, "chamo {tag}: our output != mcs+mono");
+        }
+    }
+}

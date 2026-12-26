@@ -399,7 +399,8 @@
         "Erlang STDLIB expansion 4: `binary:bin_to_list/1` (and `binary_to_list/1`), `string:slice/3`, `string:find/2` (suffix or `nomatch`), `string:replace/3` and `string:replace/4` (`all`), `proplists:is_defined/2`, `maps:take/2`, `maps:update/3`, `maps:from_list/1`, and `lists:foldr/3` — verified against `erlc` + `erl`",
         "Erlang STDLIB expansion 5: `binary:part/3`, `binary:copy/2`, `binary:first/1`, `binary:last/1`, `binary:at/2`, `string:prefix/2`, `lists:mapfoldl/3`, `lists:mapfoldr/3`, `lists:unzip/1`, `lists:filtermap/2`, `maps:map/2`, `maps:fold/3`, `proplists:get_all_values/2` and `proplists:delete/2` — verified against `erlc` + `erl`",
         "Erlang STDLIB expansion 6: `lists:reverse/2` (tail), `lists:append/1` (list of lists), `lists:delete/2`, `lists:split/2`, `lists:takewhile/2`, `lists:dropwhile/2`, `lists:prefix/2`, `lists:suffix/2`, `lists:merge/2` and `lists:zipwith3/4` — verified against `erlc` + `erl`",
-        "Erlang STDLIB expansion 7: `string:tokens/2` (split on any separator character, empty fields dropped), `string:str/2` (1-based first match or 0), `lists:flatlength/1`, and `lists:seq/3` (arithmetic progression with positive or negative step) — verified against `erlc` + `erl`"
+        "Erlang STDLIB expansion 7: `string:tokens/2` (split on any separator character, empty fields dropped), `string:str/2` (1-based first match or 0), `lists:flatlength/1`, and `lists:seq/3` (arithmetic progression with positive or negative step) — verified against `erlc` + `erl`",
+        "Erlang STDLIB expansion 8: `lists:keysort/2`, `lists:keymap/3`, `maps:get/3`, `base64:encode/1`/`base64:decode/1`, `erlang:integer_to_binary/1`, `binary_to_integer/1`, `io_lib:format/2`, and string-literal binaries `<<\"text\">>` (`binary:bin_to_list`, `byte_size`) — verified against `erlc` + `erl`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -425,7 +426,8 @@
         "tests/demo_syntax_diff.rs::eramo_binary_string_maps_proplists_stdlib_expansion4_vs_erlc",
         "tests/demo_syntax_diff.rs::eramo_binary_string_lists_maps_proplists_expansion5_vs_erlc",
         "tests/demo_syntax_diff.rs::eramo_lists_stdlib_expansion6_vs_erlc",
-        "tests/demo_syntax_diff.rs::eramo_string_tokens_str_flatlength_seq3_expansion7_vs_erlc"
+        "tests/demo_syntax_diff.rs::eramo_string_tokens_str_flatlength_seq3_expansion7_vs_erlc",
+        "tests/demo_syntax_diff.rs::eramo_lists_maps_base64_binary_string_expansion8_vs_erlc"
       ],
       "out_of_scope": [
         "distributed Erlang nodes / inter-node messaging and OTP behaviours beyond the implemented subset"

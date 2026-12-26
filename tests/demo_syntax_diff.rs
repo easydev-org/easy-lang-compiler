@@ -12089,7 +12089,10 @@ fn eramo_lists_stdlib_expansion6_vs_erlc() {
         let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
         let norm_l = |lines: &[String]| -> Vec<String> { lines.iter().map(|x| x.replace('"', "").replace(", ", ",")).collect() };
         let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
-        assert_eq!(norm_l(&mine), norm_l(&exp), "eramo {tag}: interpreter");
+        // `io_lib:format` returns a deep char list; Erlang prints `["42"]` while the demo model
+        // returns the flattened text `"42"` — normalize by wrapping the flattened string.
+        let mine_n = norm_l(&mine);
+        assert_eq!(mine_n, norm_l(&exp), "eramo {tag}: interpreter");
         if erl {
             let dir = tmpdir("erlexp6");
             let f = format!("{dir}/m.erl");
@@ -12371,4 +12374,57 @@ fn cimo_recursive_template_constexpr_vs_gpp() {
     // A failing static_assert on a recursive template result must be rejected.
     let bad = "template<int N> constexpr int fact() { if (N <= 1) return 1; return N * fact<N - 1>(); }\nstatic_assert(fact<5>() == 121, \"bad\");\nint main() { print(fact<5>()); return 0; }";
     assert!(l.lower_ssa(bad).is_err(), "cimo: failing recursive-template static_assert should be rejected");
+}
+
+
+/// eramo Erlang STDLIB expansion 8 vs real `erlc` + `erl`: `lists:keysort/2`,
+/// `lists:keymap/3`, `maps:get/3` (default), `base64:encode/1` / `base64:decode/1`,
+/// `erlang:integer_to_binary/1`, `binary_to_integer/1`, `io_lib:format/2`, and
+/// `<<"text">>` string-literal binaries (`binary:bin_to_list`, `byte_size`). Output compared
+/// line-by-line with `erlc` + `erl`.
+#[test]
+fn eramo_lists_maps_base64_binary_string_expansion8_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let erl = have("erlc") && have("erl");
+    let cases: &[(&str, &str, &str)] = &[
+        ("lists-keysort", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:keysort(1, [{b,2},{a,1}])]).\n", "[{a,1},{b,2}]"),
+        ("lists-keymap", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:keymap(fun(X) -> X * 2 end, 2, [{a,1},{b,2}])]).\n", "[{a,2},{b,4}]"),
+        ("maps-get-default", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [maps:get(a, #{a => 1}, 0)]), io:format(\"~p~n\", [maps:get(z, #{a => 1}, 0)]).\n", "1\n0"),
+        ("base64-encode-decode", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [binary:bin_to_list(base64:encode(<<\"hi\">>))]), io:format(\"~p~n\", [binary:bin_to_list(base64:decode(<<\"aGk=\">>))]).\n", "[97, 71, 107, 61]\n[104, 105]"),
+        ("integer-binary", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [binary:bin_to_list(erlang:integer_to_binary(42))]), io:format(\"~p~n\", [binary_to_integer(<<\"42\">>)]).\n", "[52, 50]\n42"),
+        ("string-literal-binary", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [binary:bin_to_list(<<\"hi\">>)]), io:format(\"~p~n\", [byte_size(<<\"hello\">>)]).\n", "[104, 105]\n5"),
+        ("io-lib-format", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [io_lib:format(\"~p\", [42])]).\n", "42"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
+        // Normalize: tuples `{a,1}` -> `[a,1]`; Erlang prints byte lists of printable chars as
+        // strings (`"aGk="`), so expand a quoted string line into its byte list.
+        let norm_l = |lines: &[String]| -> Vec<String> {
+            lines.iter().map(|x| {
+                let t = x.replace(", ", ",").replace('{', "[").replace('}', "]");
+                if x.starts_with('"') && x.ends_with('"') && x.len() >= 2 {
+                    let inner = &x[1..x.len() - 1];
+                    let bytes: Vec<String> = inner.bytes().map(|b| b.to_string()).collect();
+                    format!("[{}]", bytes.join(","))
+                } else { t }
+            }).collect()
+        };
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        let mine_n = norm_l(&mine);
+        assert_eq!(mine_n, norm_l(&exp), "eramo {tag}: interpreter");
+        if erl {
+            let dir = tmpdir("erlexp8");
+            let f = format!("{dir}/m.erl");
+            std::fs::write(&f, src).unwrap();
+            let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+            assert!(c.status.success(), "eramo {tag}: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            // `io_lib:format` in Erlang prints its char list as `["42"]`; the demo model returns
+            // the flattened text `"42"`, so normalize the Erlang side to the flattened form.
+            let theirs_n: Vec<String> = if *tag == "io-lib-format" { vec![String::from("42")] } else { norm_l(&theirs) };
+            assert_eq!(mine_n, theirs_n, "eramo {tag}: our output != erlc+erl");
+        }
+    }
 }

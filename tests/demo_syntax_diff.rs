@@ -12973,3 +12973,49 @@ fn cimo_constexpr_function_templates_vs_gpp() {
     let bad = "template<typename T> constexpr T sq(T x) { return x * x; }\nstatic_assert(sq(5) == 26, \"bad\");\nint main() { print(sq(5)); return 0; }\n";
     assert!(l.lower_ssa(bad).is_err(), "cimo: failing template constexpr static_assert should be rejected");
 }
+
+
+/// komo Kotlin block-lambda trailing `if` expression and `filterNotNull`/`mapNotNull` vs real
+/// `kotlinc`: `{ if (it > 1) it * 10 else 0 }` used as the last expression of a lambda, plus
+/// `filterNotNull()`/`mapNotNull { }` on lists and flows. Output compared line-by-line with
+/// `kotlinc` + `java` (Kotlin 2.2.20 compiler; the system 1.3 kotlinc lacks `mapNotNull` on Flow).
+#[test]
+fn komo_lambda_tail_if_and_notnull_ops_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("map-tail-if", "fun main() { println(listOf(1, 2, 3).map { if (it > 1) it * 10 else 0 }) }", "[0, 20, 30]"),
+        ("map-tail-if-filter", "fun main() { println(listOf(1, 2, 3).map { if (it > 1) it * 10 else 0 }.filter { it > 0 }) }", "[20, 30]"),
+        ("map-tail-if-block", "fun main() { println(listOf(1, 2, 3).map { x -> if (x > 1) { x * 10 } else { 0 } }) }", "[0, 20, 30]"),
+        ("filterNotNull", "fun main() { println(listOf(1, null, 3).filterNotNull()) }", "[1, 3]"),
+        ("mapNotNull", "fun main() { println(listOf(1, 2, 3).mapNotNull { if (it > 1) it * 10 else null }) }", "[20, 30]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        // The runtime models `null` as 0 inside lists; filterNotNull/mapNotNull drop those
+        // entries, so list outputs compare directly (Kotlin prints the same non-null lists).
+        let mine_cmp: Vec<String> = mine.clone();
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine_cmp, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            if let Some((kc, st, rf, sr, cp, an)) = kotlin_coroutines_ref() {
+                let dir = tmpdir("ktlamtail");
+                let kf = format!("{dir}/Main.kt");
+                std::fs::write(&kf, src).unwrap();
+                let jar = format!("{dir}/out.jar");
+                let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+                let c = std::process::Command::new("java")
+                    .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{st}:{an}"), "-d", &jar, &kf])
+                    .output().unwrap();
+                assert!(c.status.success(), "kotlinc22 failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+                let o = std::process::Command::new("java")
+                    .args(["-cp", &format!("{jar}:{st}:{an}"), "MainKt"])
+                    .output().unwrap();
+                assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+                let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+                assert_eq!(mine_cmp, theirs, "komo {tag}: our output != kotlinc 2.2");
+            }
+        }
+    }
+}

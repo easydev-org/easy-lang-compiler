@@ -13514,3 +13514,70 @@ fn chamo_linq_operators_expansion_vs_mcs() {
         }
     }
 }
+
+
+/// damo Dart `Stream` operator expansion: `takeWhile`/`skipWhile`/`expand`/`fold`/`reduce`/
+/// `distinct`/`any`/`every`/`contains`/`join`/`firstWhere(pred[, orElse])` on `Stream.fromIterable`
+/// (both chained terminals and intermediate ops followed by `toList`), plus the same operators on
+/// plain lists (`List.takeWhile`/`skipWhile`/`expand`). Every case is compared with real
+/// `dart run` when the Dart SDK is installed; the interpreter expectation is asserted always.
+#[test]
+fn damo_stream_operators_expansion_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("stream-takewhile",
+         "void main() async { print(await Stream.fromIterable([1,2,3]).takeWhile((x) => x < 3).toList()); }",
+         "[1, 2]"),
+        ("stream-skipwhile",
+         "void main() async { print(await Stream.fromIterable([1,2,3]).skipWhile((x) => x < 3).toList()); }",
+         "[3]"),
+        ("stream-expand",
+         "void main() async { print(await Stream.fromIterable([1,2]).expand((x) => [x, x * 10]).toList()); }",
+         "[1, 10, 2, 20]"),
+        ("stream-fold",
+         "void main() async { print(await Stream.fromIterable([1,2,3]).fold(0, (a, b) => a + b)); }",
+         "6"),
+        ("stream-reduce",
+         "void main() async { print(await Stream.fromIterable([1,2,3]).reduce((a, b) => a + b)); }",
+         "6"),
+        ("stream-distinct",
+         "void main() async { print(await Stream.fromIterable([1,1,2]).distinct().toList()); }",
+         "[1, 2]"),
+        ("stream-any-every",
+         "void main() async { print(await Stream.fromIterable([1,2,3]).any((x) => x > 2)); print(await Stream.fromIterable([1,2,3]).any((x) => x > 9)); print(await Stream.fromIterable([1,2,3]).every((x) => x > 0)); print(await Stream.fromIterable([1,2,3]).every((x) => x > 1)); }",
+         "true\nfalse\ntrue\nfalse"),
+        ("stream-contains",
+         "void main() async { print(await Stream.fromIterable([1,2,3]).contains(2)); print(await Stream.fromIterable([1,2,3]).contains(9)); }",
+         "true\nfalse"),
+        ("stream-join",
+         "void main() async { print(await Stream.fromIterable([1,2,3]).join(\"-\")); }",
+         "1-2-3"),
+        ("stream-firstwhere",
+         "void main() async { print(await Stream.fromIterable([1,2,3]).firstWhere((x) => x > 1)); print(await Stream.fromIterable([1,2,3]).firstWhere((x) => x > 9, orElse: () => -1)); }",
+         "2\n-1"),
+        ("stream-chain-where-map",
+         "void main() async { print(await Stream.fromIterable([1,2,3,4]).where((x) => x % 2 == 0).map((x) => x * 10).toList()); }",
+         "[20, 40]"),
+        ("list-takewhile-skipwhile-expand",
+         "void main() { print([1,2,3,1].takeWhile((x) => x < 3)); print([1,2,3,1].skipWhile((x) => x < 3)); print([1,2].expand((x) => [x, x * 10])); }",
+         "[1, 2]\n[3, 1]\n[1, 10, 2, 20]"),
+        ("stream-take-skips-collect",
+         "void main() async { print(await Stream.fromIterable([5,1,4,2,3]).where((x) => x > 1).fold(0, (a, b) => a * 10 + b)); }",
+         "5423"),
+    ];
+    let dart = have("dart");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "damo {tag}: interpreter");
+        if dart {
+            let dir = tmpdir("damo_stream_ops");
+            let f = format!("{dir}/p.dart");
+            std::fs::write(&f, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&f).output().unwrap();
+            assert!(o.status.success(), "damo {tag}: dart failed: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "damo {tag}: our output != dart");
+        }
+    }
+}

@@ -12847,3 +12847,44 @@ fn eramo_math_proplists_lists_binary_string_expansion10_vs_erlc() {
         }
     }
 }
+
+
+/// komo Kotlin `Map.mapValues`, `mapKeys`, `filterKeys`, and `filterValues` vs real `kotlinc`:
+/// value/key transforms and key/value filtering producing new maps. Output compared
+/// line-by-line with `kotlinc` (map printed `{k=v}` normalized to `{k: v}`).
+#[test]
+fn komo_map_mapvalues_mapkeys_filter_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("mapValues", "fun main() { println(mapOf(\"a\" to 1, \"b\" to 2).mapValues { it.value * 2 }) }", "{a: 2, b: 4}"),
+        ("mapKeys", "fun main() { println(mapOf(\"a\" to 1, \"b\" to 2).mapKeys { it.key.toUpperCase() }) }", "{A: 1, B: 2}"),
+        ("filterKeys", "fun main() { println(mapOf(\"a\" to 1, \"b\" to 2).filterKeys { it == \"a\" }) }", "{a: 1}"),
+        ("filterValues", "fun main() { println(mapOf(\"a\" to 1, \"b\" to 2).filterValues { it > 1 }) }", "{b: 2}"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktmap3");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            let theirs_n: Vec<String> = theirs.into_iter().map(|line| {
+                if line.starts_with('{') && line.ends_with('}') {
+                    let inner = &line[1..line.len() - 1];
+                    let parts: Vec<String> = inner.split(", ").map(|kv| kv.replace("=", ": ")).collect();
+                    format!("{{{}}}", parts.join(", "))
+                } else { line }
+            }).collect();
+            assert_eq!(mine, theirs_n, "komo {tag}: our output != kotlinc");
+        }
+    }
+}

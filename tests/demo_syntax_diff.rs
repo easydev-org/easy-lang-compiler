@@ -12602,3 +12602,45 @@ fn cimo_template_function_default_arguments_vs_gpp() {
     let bad = "template<int N> constexpr int add(int a, int b = N) { return a + b; }\nstatic_assert(add<5>(3) == 9, \"bad\");\nint main() { print(add<5>(3)); return 0; }\n";
     assert!(l.lower_ssa(bad).is_err(), "cimo: failing template-default static_assert should be rejected");
 }
+
+
+/// komo Kotlin `MutableMap.getOrPut { }`, `putAll`, and `getOrDefault` vs real `kotlinc`:
+/// inserting a computed default only when the key is absent, copying all entries from another
+/// map, and reading with a fallback default. Output compared line-by-line with `kotlinc`
+/// (map printed as `{k=v}` normalized to the runtime's `{k: v}` form).
+#[test]
+fn komo_map_getorput_putall_getordefault_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("getOrPut-insert", "fun main() { val m = mutableMapOf(\"a\" to 1); println(m.getOrPut(\"b\") { 2 }); println(m) }", "2\n{a: 1, b: 2}"),
+        ("getOrPut-existing", "fun main() { val m = mutableMapOf(\"a\" to 1); println(m.getOrPut(\"a\") { 9 }); println(m) }", "1\n{a: 1}"),
+        ("putAll", "fun main() { val m = mutableMapOf(\"a\" to 1); m.putAll(mapOf(\"b\" to 2, \"c\" to 3)); println(m.size); println(m[\"b\"]) }", "3\n2"),
+        ("getOrDefault", "fun main() { val m = mutableMapOf(\"a\" to 1); println(m.getOrDefault(\"a\", 9)); println(m.getOrDefault(\"z\", 9)) }", "1\n9"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktmap2");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            let theirs_n: Vec<String> = theirs.into_iter().map(|line| {
+                if line.starts_with('{') && line.ends_with('}') {
+                    let inner = &line[1..line.len() - 1];
+                    let parts: Vec<String> = inner.split(", ").map(|kv| kv.replace("=", ": ")).collect();
+                    format!("{{{}}}", parts.join(", "))
+                } else { line }
+            }).collect();
+            assert_eq!(mine, theirs_n, "komo {tag}: our output != kotlinc");
+        }
+    }
+}

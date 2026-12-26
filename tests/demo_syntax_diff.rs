@@ -12192,3 +12192,39 @@ fn damo_stream_variable_await_for_and_properties_vs_dart() {
         }
     }
 }
+
+
+/// eramo Erlang STDLIB expansion 7 vs real `erlc` + `erl`: `string:tokens/2` (split on any
+/// separator character, dropping empty fields), `string:str/2` (1-based first match or 0),
+/// `lists:flatlength/1`, and `lists:seq/3` (arithmetic progression with positive or negative
+/// step). Output compared line-by-line with `erlc` + `erl`.
+#[test]
+fn eramo_string_tokens_str_flatlength_seq3_expansion7_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let erl = have("erlc") && have("erl");
+    let cases: &[(&str, &str, &str)] = &[
+        ("string-tokens", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [string:tokens(\"a,b,,c\", \",\")]).\n", "[a, b, c]"),
+        ("string-str-found", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [string:str(\"hello\", \"ll\")]).\n", "3"),
+        ("string-str-notfound", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [string:str(\"hello\", \"zz\")]).\n", "0"),
+        ("string-tokens-multi", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [string:tokens(\"a-b;c\", \"-;\")]).\n", "[a, b, c]"),
+        ("lists-flatlength", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:flatlength([[1],[2,3],[4,5,6]])]).\n", "6"),
+        ("lists-seq-step", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:seq(1, 5, 2)]), io:format(\"~p~n\", [lists:seq(5, 1, -2)]), io:format(\"~p~n\", [lists:seq(1, 1, 1)]).\n", "[1, 3, 5]\n[5, 3, 1]\n[1]"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
+        let norm_l = |lines: &[String]| -> Vec<String> { lines.iter().map(|x| x.replace('"', "").replace(", ", ",")).collect() };
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(norm_l(&mine), norm_l(&exp), "eramo {tag}: interpreter");
+        if erl {
+            let dir = tmpdir("erlexp7");
+            let f = format!("{dir}/m.erl");
+            std::fs::write(&f, src).unwrap();
+            let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+            assert!(c.status.success(), "eramo {tag}: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(norm_l(&mine), norm_l(&theirs), "eramo {tag}: our output != erlc+erl");
+        }
+    }
+}

@@ -7,3 +7,6 @@
 # SDK crates have their own build dirs
 sdk/*/target/
 sdk/*/Cargo.lock
+
+erl_crash.dump
+core.*

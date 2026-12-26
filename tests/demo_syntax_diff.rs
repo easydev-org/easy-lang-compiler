@@ -12557,3 +12557,48 @@ fn komo_associate_groupby_partition_vs_kotlinc() {
         }
     }
 }
+
+
+/// cimo template-function default arguments vs real `g++ -std=c++20`: a template parameter
+/// default that depends on the template argument (`template<int N> constexpr int add(int a,
+/// int b = N)`), multiple defaults, defaults referencing other template params/expressions,
+/// and omitted arguments both in `static_assert` constexpr evaluation and at runtime. Output
+/// compared line-by-line with `g++`.
+#[test]
+fn cimo_template_function_default_arguments_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let cases: &[(&str, &str, &str)] = &[
+        ("tmpl-default-static-assert",
+         "template<int N> constexpr int add(int a, int b = N) { return a + b; }\nstatic_assert(add<5>(3) == 8, \"bad\");\nint main() { print(add<5>(3)); print(add<5>(3, 4)); return 0; }\n",
+         "8\n7"),
+        ("tmpl-default-runtime",
+         "template<int N> int add(int a, int b = N) { return a + b; }\nint main() { print(add<5>(3)); return 0; }\n",
+         "8"),
+        ("tmpl-default-expression",
+         "template<int N> constexpr int add(int a, int b = N * 2) { return a + b; }\nstatic_assert(add<5>(3) == 13, \"bad\");\nint main() { print(add<5>(3)); return 0; }\n",
+         "13"),
+        ("tmpl-default-multi",
+         "template<int A, int B> constexpr int f(int x, int y = A, int z = B) { return x * 100 + y * 10 + z; }\nstatic_assert(f<2, 3>(1) == 123, \"bad\");\nstatic_assert(f<2, 3>(1, 4) == 143, \"bad\");\nint main() { print(f<2, 3>(1)); print(f<2, 3>(1, 4)); print(f<2, 3>(1, 4, 5)); return 0; }\n",
+         "123\n143\n145"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("ctmpldef");
+            let cf = format!("{dir}/a.cpp");
+            let binf = format!("{dir}/a.out");
+            let real = format!("#include <cstdio>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", src);
+            std::fs::write(&cf, &real).unwrap();
+            let c = std::process::Command::new("g++").arg("-std=c++20").arg(&cf).arg("-o").arg(&binf).output().unwrap();
+            assert!(c.status.success(), "g++ failed for {tag}: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new(&binf).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+    let bad = "template<int N> constexpr int add(int a, int b = N) { return a + b; }\nstatic_assert(add<5>(3) == 9, \"bad\");\nint main() { print(add<5>(3)); return 0; }\n";
+    assert!(l.lower_ssa(bad).is_err(), "cimo: failing template-default static_assert should be rejected");
+}

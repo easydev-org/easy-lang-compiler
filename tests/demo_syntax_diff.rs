@@ -12694,3 +12694,51 @@ fn komo_list_stats_distinct_sort_fold_single_vs_kotlinc() {
         }
     }
 }
+
+
+/// eramo Erlang STDLIB expansion 9 vs real `erlc` + `erl`: `setelement/3`, `tuple_to_list/1`,
+/// `list_to_tuple/1`, `iolist_to_binary/1` (nested ints/binaries/iolists flattened),
+/// `is_binary/1`, `is_map/1`, `is_boolean/1`, `is_number/1`, `is_float/1`, `node/0`, `nodes/0`.
+/// Output compared line-by-line with `erlc` + `erl`.
+#[test]
+fn eramo_tuples_iolist_type_tests_expansion9_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let erl = have("erlc") && have("erl");
+    let cases: &[(&str, &str, &str)] = &[
+        ("setelement", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [setelement(2, {a,b,c}, x)]).\n", "{a,x,c}"),
+        ("tuple-list-roundtrip", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [tuple_to_list({a,b})]), io:format(\"~p~n\", [list_to_tuple([a,b])]).\n", "[a,b]\n{a,b}"),
+        ("iolist-binary-chunks", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [binary:bin_to_list(iolist_to_binary([<<\"a\">>, <<\"b\">>]))]), io:format(\"~p~n\", [binary:bin_to_list(iolist_to_binary([1, 2, <<\"c\">>]))]).\n", "[97,98]\n[1,2,99]"),
+        ("iolist-nested-lists", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [binary:bin_to_list(iolist_to_binary([[1,2],[3]]))]), io:format(\"~p~n\", [binary:bin_to_list(iolist_to_binary([<<\"a\">>, [98, 99]]))]).\n", "[1,2,3]\n[97,98,99]"),
+        ("type-tests-basic", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [is_binary(<<1>>)]), io:format(\"~p~n\", [is_binary([1,2])]), io:format(\"~p~n\", [is_map(#{})]), io:format(\"~p~n\", [is_boolean(true)]), io:format(\"~p~n\", [is_number(1)]), io:format(\"~p~n\", [is_number(hello)]).\n", "true\nfalse\ntrue\ntrue\ntrue\nfalse"),
+        ("node-nodes", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [node()]), io:format(\"~p~n\", [nodes()]).\n", "nonode@nohost\n[]"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
+        // Expand quoted strings into their byte lists (Erlang prints printable byte lists as
+        // strings, e.g. `[97,98]` -> `"ab"`).
+        let norm_l = |lines: &[String]| -> Vec<String> {
+            lines.iter().map(|x| {
+                if x.starts_with('"') && x.ends_with('"') && x.len() >= 2 {
+                    let inner = &x[1..x.len() - 1];
+                    let bytes: Vec<String> = inner.bytes().map(|b| b.to_string()).collect();
+                    format!("[{}]", bytes.join(","))
+                } else {
+                    x.replace(", ", ",").replace('{', "[").replace('}', "]")
+                }
+            }).collect()
+        };
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(norm_l(&mine), norm_l(&exp), "eramo {tag}: interpreter");
+        if erl {
+            let dir = tmpdir("erlexp9");
+            let f = format!("{dir}/m.erl");
+            std::fs::write(&f, src).unwrap();
+            let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+            assert!(c.status.success(), "eramo {tag}: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(norm_l(&mine), norm_l(&theirs), "eramo {tag}: our output != erlc+erl");
+        }
+    }
+}

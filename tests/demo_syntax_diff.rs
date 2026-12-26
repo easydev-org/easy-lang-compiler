@@ -12926,3 +12926,50 @@ fn komo_list_mutable_insert_set_tolist_surface_vs_kotlinc() {
         }
     }
 }
+
+
+/// cimo `constexpr` function templates with type parameters vs real `g++ -std=c++20`:
+/// `template<typename T> constexpr T sq(T x)` evaluated in `static_assert` with explicit
+/// `sq<int>(5)` and deduced `sq(5)` calls, multi-parameter templates, and use at runtime.
+/// Output compared line-by-line with `g++`.
+#[test]
+fn cimo_constexpr_function_templates_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let cases: &[(&str, &str, &str)] = &[
+        ("explicit-static-assert",
+         "template<typename T> constexpr T sq(T x) { return x * x; }\nstatic_assert(sq<int>(5) == 25, \"bad\");\nint main() { print(sq<int>(5)); return 0; }\n",
+         "25"),
+        ("deduced-static-assert",
+         "template<typename T> constexpr T sq(T x) { return x * x; }\nstatic_assert(sq(6) == 36, \"bad\");\nint main() { print(sq(6)); return 0; }\n",
+         "36"),
+        ("two-args",
+         "template<typename T> constexpr T add(T a, T b) { return a + b; }\nstatic_assert(add(2, 3) == 5, \"bad\");\nstatic_assert(add<int>(10, 20) == 30, \"bad\");\nint main() { print(add(2, 3)); print(add<int>(10, 20)); return 0; }\n",
+         "5\n30"),
+        ("abs-value",
+         "template<typename T> constexpr T absv(T x) { return x < 0 ? -x : x; }\nstatic_assert(absv(-5) == 5, \"bad\");\nint main() { print(absv(-7)); return 0; }\n",
+         "7"),
+        ("runtime-and-constexpr",
+         "template<typename T> constexpr T sq(T x) { return x * x; }\nint main() { print(sq(5)); print(sq<int>(5)); return 0; }\n",
+         "25\n25"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("cctmplce");
+            let cf = format!("{dir}/a.cpp");
+            let binf = format!("{dir}/a.out");
+            let real = format!("#include <cstdio>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", src);
+            std::fs::write(&cf, &real).unwrap();
+            let c = std::process::Command::new("g++").arg("-std=c++20").arg(&cf).arg("-o").arg(&binf).output().unwrap();
+            assert!(c.status.success(), "g++ failed for {tag}: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new(&binf).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+    let bad = "template<typename T> constexpr T sq(T x) { return x * x; }\nstatic_assert(sq(5) == 26, \"bad\");\nint main() { print(sq(5)); return 0; }\n";
+    assert!(l.lower_ssa(bad).is_err(), "cimo: failing template constexpr static_assert should be rejected");
+}

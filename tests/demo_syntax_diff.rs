@@ -14108,3 +14108,40 @@ fn komo_sequence_flatten_associate_and_firstornull_vs_kotlinc() {
         }
     }
 }
+
+
+/// cimo C++ STL `std::deque`/`std::list` container declarations and `push_front` against real
+/// `g++ -std=c++20`: the container declaration parses like `std::vector`, `push_back` appends,
+/// `push_front` prepends, and `front()`/`back()` read the ends.
+#[test]
+fn cimo_stl_deque_push_front_vs_gpp() {
+    let Some(l) = load("cimo", "cpp") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("deque-front-back",
+         "#include <iostream>\n#include <deque>\nint main() { std::deque<int> d; d.push_back(1); d.push_back(3); d.push_front(2); std::cout << d.front() << std::endl; std::cout << d.back() << std::endl; return 0; }",
+         "2\n3"),
+        ("deque-push-front-order",
+         "#include <iostream>\n#include <deque>\nint main() { std::deque<int> d; d.push_back(10); d.push_front(1); std::cout << d.front() + d.back() << std::endl; return 0; }",
+         "11"),
+        ("list-push-front",
+         "#include <iostream>\n#include <list>\nint main() { std::list<int> l; l.push_back(2); l.push_front(1); std::cout << l.front() << std::endl; return 0; }",
+         "1"),
+    ];
+    let gpp = have("g++");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("cimo_deque");
+            let f = format!("{dir}/main.cpp");
+            std::fs::write(&f, src).unwrap();
+            let exe = format!("{dir}/a.out");
+            let c = std::process::Command::new("g++").args(["-std=c++20", "-O0", "-o", &exe, &f]).output().unwrap();
+            assert!(c.status.success(), "cimo {tag}: g++ failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new(&exe).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+}

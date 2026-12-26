@@ -609,7 +609,9 @@
         "C++20 concept/requires edge cases: negated requires-expressions (`!requires(T a) { a.x; }`), requires-expression conjunction/disjunction, nested type aliases inside nested structs (`typename T::Inner::t`), nested class default construction (`Outer::Inner x`), and local alias construction (`using Q = P; Q q;`) — verified against `g++ -std=c++20`",
         "lambda capture lists ([x]/[&x]/[=]/[&])",
         "std::count_if/transform/for_each/find_if/any_of/all_of/none_of/remove_if",
-        "vector erase(iterator)/erase(first,last)"
+        "vector erase(iterator)/erase(first,last)",
+        "std::deque/std::list declarations",
+        "push_front/prepend"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -653,7 +655,8 @@
         "tests/demo_syntax_diff.rs::cimo_template_function_default_arguments_vs_gpp",
         "tests/demo_syntax_diff.rs::cimo_constexpr_function_templates_vs_gpp",
         "tests/demo_syntax_diff.rs::cimo_concept_requires_negation_and_nested_types_vs_gpp",
-        "tests/demo_syntax_diff.rs::cimo_lambda_captures_and_algorithm_predicates_vs_gpp"
+        "tests/demo_syntax_diff.rs::cimo_lambda_captures_and_algorithm_predicates_vs_gpp",
+        "tests/demo_syntax_diff.rs::cimo_stl_deque_push_front_vs_gpp"
       ],
       "out_of_scope": [
         "C++ template metaprogramming features beyond the implemented subset: arbitrary fold/concept combinations beyond the supported subset (template metaprogramming beyond the documented subset; module BMI artifacts are our own flattened-unit text rather than compiler-private `.gcm`/`.pcm` binary ABI, since only C++ standard module semantics are targeted, not any GNU/Clang private capability), and constexpr evaluation of local arrays (element writes/while-loop fills), scalar/struct pointers, `new T()`/`new int[n]`, pointer-arithmetic writes, pointer reassignment/`q++` loops, pointer comparisons and constexpr constructors with brace initialization (implemented and covered by differential tests; the remaining out-of-scope boundary is template/concept metaprogramming surface beyond the documented subset)"

@@ -375,6 +375,8 @@
 - **全量回归状态**：`/tmp/full_diff46.log`（覆盖 231 项）运行到 53 ok / 0 failed 时因继续实现 damo 集合扩展主动中止（无失败）；新增 `damo_map_set_methods_expansion_vs_dart`（总数 232）并重建全部 7 个 wasm 后启动覆盖 232 项的完整串行全量取证 `/tmp/full_diff47.log`。
 - **P3 komo Kotlin 序列/扁平化/associate/首元素扩展**：新增 `asSequence()`（eager 列表模型上恒等）、`sequenceOf(...)`、列表 `flatten()`（按元素拼接子列表）、`associate { it to ... }`（`Pair` 记录的 `first`/`second` 与 `[k,v]` 列表两种形态）与 `associate(k, v)`、`none { }`、`firstOrNull()`/`firstOrNull { }`（未命中返回 0，nil 以 `?:` 处理）。新增差分 `komo_sequence_flatten_associate_and_firstornull_vs_kotlinc`（8 个用例，对照真实 `kotlinc`+`java`，Kotlin 映射打印 `{k: v}` 归一化）；`demo_syntax_diff` 总数 232 → **233**。
 - **全量回归状态**：`/tmp/full_diff47.log`（覆盖 232 项）运行到 59 ok / 0 failed 时因继续实现 komo 序列扩展主动中止（无失败）；新增 `komo_sequence_flatten_associate_and_firstornull_vs_kotlinc`（总数 233）并重建全部 7 个 wasm 后启动覆盖 233 项的完整串行全量取证 `/tmp/full_diff48.log`。
+- **P3 cimo C++ `std::deque`/`std::list` 与 `push_front`**：cimo 声明解析支持 `std::deque<T>`/`std::list<T>`（与 `std::vector<T>` 同路径），共享发射器新增 `push_front`/`pushFront`/`addFirst` 前插操作（列表类分发与 Call 目标分发两处，均回写接收变量）。新增差分 `cimo_stl_deque_push_front_vs_gpp`（3 个用例，对照真实 `g++ -std=c++20`）；`demo_syntax_diff` 总数 233 → **234**。
+- **全量回归状态**：`/tmp/full_diff48.log`（覆盖 233 项）运行到 89 ok / 0 failed 时因继续实现 cimo deque 扩展主动中止（无失败）；新增 `cimo_stl_deque_push_front_vs_gpp`（总数 234）并重建全部 7 个 wasm 后启动覆盖 234 项的完整串行全量取证 `/tmp/full_diff49.log`。
 ## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）

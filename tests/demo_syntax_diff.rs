@@ -13367,3 +13367,65 @@ fn eramo_time_introspection_uri_regex_string_crypto_expansion13_vs_erlc() {
         }
     }
 }
+
+
+/// eramo Erlang STDLIB expansion 14 vs real `erlc` + `erl`: `file:write_file`/`read_file`/
+/// `delete`/`rename`/`make_dir`/`del_dir`/`list_dir`/`read_file_info`/`get_cwd`, `os:type`/
+/// `os:getenv`/`os:cmd`, `timer:tc`/`timer:now_diff`, `ets:new`/`insert`/`lookup`/
+/// `lookup_element`/`delete`/`info`/`tab2list`/`delete_all_objects`. Output compared
+/// line-by-line with `erlc` + `erl` after normalizing tuple/map/string rendering; the file
+/// write/read case uses `binary:bin_to_list` over the content (both sides yield the byte
+/// list). `file:get_cwd` path prefix differs, so only its `ok` tag is checked.
+#[test]
+fn eramo_file_os_timer_ets_expansion14_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let erl = have("erlc") && have("erl");
+    let dir = tmpdir("erlexp14");
+    let p1 = format!("{dir}/p1.txt");
+    let p2 = format!("{dir}/p2.txt");
+    let sub = format!("{dir}/sub");
+    let cases: &[(&str, &str, &str)] = &[
+        ("file-io", &format!("-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [file:write_file(\"{}\", <<\"hello\">>)]), io:format(\"~p~n\", [binary:bin_to_list(element(2, file:read_file(\"{}\")))]), io:format(\"~p~n\", [element(1, file:read_file_info(\"{}\"))]), io:format(\"~p~n\", [file:rename(\"{}\", \"{}\")]), io:format(\"~p~n\", [file:delete(\"{}\")]), io:format(\"~p~n\", [file:delete(\"{}\")]), io:format(\"~p~n\", [element(1, file:read_file(\"{}\"))]).\n", p1, p1, p1, p1, p2, p2, p1, p2),
+         "ok\n[104,101,108,108,111]\nok\nok\nok\n[error,enoent]\nerror"),
+        ("file-dirs", &format!("-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [file:make_dir(\"{}\")]), io:format(\"~p~n\", [file:del_dir(\"{}\")]), io:format(\"~p~n\", [element(1, file:list_dir(\".\"))]), io:format(\"~p~n\", [element(1, file:get_cwd())]).\n", sub, sub),
+         "ok\nok\nok\nok"),
+        ("os", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [element(1, os:type())]), io:format(\"~p~n\", [os:getenv(\"ERAMO_SURELY_UNSET_ENV\")]), io:format(\"~p~n\", [length(os:cmd(\"echo hi\"))]).\n",
+         "unix\nfalse\n3"),
+        ("timer", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [element(2, timer:tc(fun() -> 42 end))]), io:format(\"~p~n\", [timer:now_diff({1, 2, 3}, {1, 2, 1})]).\n",
+         "42\n2"),
+        ("ets", "-module(m).\n-export([main/0]).\nmain() -> T = ets:new(t, [set]), ets:insert(T, [{a, 1}, {b, 2}]), io:format(\"~p~n\", [lists:sort(ets:tab2list(T))]), io:format(\"~p~n\", [ets:lookup(T, a)]), io:format(\"~p~n\", [ets:lookup_element(T, a, 2)]), ets:delete(T, a), io:format(\"~p~n\", [ets:info(T, size)]), io:format(\"~p~n\", [ets:lookup(T, a)]), ets:delete_all_objects(T), io:format(\"~p~n\", [ets:info(T, size)]).\n",
+         "[[a,1],[b,2]]\n[[a,1]]\n1\n1\n[]\n0"),
+    ];
+    let norm_erl = |lines: &[String]| -> Vec<String> {
+        lines.iter().map(|x| {
+            // Erlang prints a printable byte list as a string (`"hello"` -> `hello`), while the
+            // demo model returns the explicit byte list `[104,101,108,108,111]`; normalize a
+            // byte list of printable ASCII to the same plain text.
+            let t = x.replace(", ", ",").replace('{', "[").replace('}', "]").replace('"', "");
+            if t.starts_with('[') && t.ends_with(']') && t.len() > 2 {
+                let parts: Vec<&str> = t[1..t.len() - 1].split(',').collect();
+                let nums: Vec<u8> = parts.iter().filter_map(|p| p.parse::<u8>().ok()).collect();
+                if nums.len() == parts.len() && !nums.is_empty() && nums.iter().all(|b| *b >= 32 && *b <= 126) {
+                    return String::from_utf8_lossy(&nums).into_owned();
+                }
+            }
+            t
+        }).collect()
+    };
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(norm_erl(&mine), norm_erl(&exp), "eramo {tag}: interpreter");
+        if erl {
+            let d2 = tmpdir(&format!("erlexp14_{tag}"));
+            let f = format!("{d2}/m.erl");
+            std::fs::write(&f, src).unwrap();
+            let c = std::process::Command::new("erlc").arg("-o").arg(&d2).arg(&f).output().unwrap();
+            assert!(c.status.success(), "eramo {tag}: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("erl").args(["-noshell", "-pa", &d2, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(norm_erl(&mine), norm_erl(&theirs), "eramo {tag}: our output != erlc+erl");
+        }
+    }
+}

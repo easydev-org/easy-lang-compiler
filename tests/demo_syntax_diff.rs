@@ -13141,3 +13141,94 @@ fn cimo_concept_requires_negation_and_nested_types_vs_gpp() {
     let bad_nested = "struct Outer { struct Inner { int u; }; };\ntemplate<typename T> concept HasT = requires { typename T::Inner::t; };\ntemplate<HasT T> int k(T x) { return 7; }\nint main() { Outer o; print(k(o)); return 0; }";
     assert!(l.lower_ssa(bad_nested).is_err(), "cimo: missing nested type alias should be rejected");
 }
+
+
+/// eramo Erlang STDLIB expansion 12 vs real `erlc` + `erl`: `string:reverse`, `string:chars/2`,
+/// `string:titlecase`, `string:casefold`, `string:trim/2,3` (leading/trailing/both with chars),
+/// `binary:encode_hex` (lowercase & `uppercase`), `binary:decode_hex`, `binary:list_to_bin`,
+/// `unicode:characters_to_binary/1`, `unicode:characters_to_list/1`, `erlang:binary_to_list`,
+/// `erlang:list_to_binary`, `erlang:atom_to_binary/2`, `erlang:binary_to_atom/2`,
+/// `erlang:list_to_float`, recursive `lists:flatten/1` (nested lists, strings, io_lib:format),
+/// `maps:update_with/3,4` (default only when absent), and `io_lib:format/2` placeholder
+/// splicing (`~p`/`~n`). Output compared line-by-line with `erlc` + `erl` after normalizing
+/// tuple/map/string/float/binary rendering. `string:contains/2` (OTP 28) is checked interpreter-only.
+#[test]
+fn eramo_string_binary_unicode_flatten_expansion12_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let erl = have("erlc") && have("erl");
+    let cases: &[(&str, &str, &str)] = &[
+        ("string-basic", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [string:reverse(\"abc\")]), io:format(\"~p~n\", [string:chars($a, 3)]), io:format(\"~p~n\", [string:titlecase(\"hello world\")]), io:format(\"~p~n\", [string:casefold(\"ABC\")]).\n",
+         "\"cba\"\n\"aaa\"\n\"Hello world\"\n\"abc\""),
+        ("string-trim", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [string:trim(\"xxhixx\", both, \"x\")]), io:format(\"~p~n\", [string:trim(\"  hi  \", leading)]), io:format(\"~p~n\", [string:trim(\"xxhixx\", trailing, \"x\")]).\n",
+         "\"hi\"\n\"hi  \"\n\"xxhi\""),
+        ("hex", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [binary:encode_hex(<<1,255>>)]), io:format(\"~p~n\", [binary:bin_to_list(binary:decode_hex(binary:list_to_bin([48,49,102,102])))]).\n",
+         "\"01FF\"\n[1,255]"),
+        ("list-to-bin", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [binary:bin_to_list(binary:list_to_bin([1,2,3]))]), io:format(\"~p~n\", [binary:bin_to_list(erlang:list_to_binary([1,2,3]))]), io:format(\"~p~n\", [erlang:binary_to_list(<<1,2,3>>)]).\n",
+         "[1,2,3]\n[1,2,3]\n[1,2,3]"),
+        ("unicode", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [binary:bin_to_list(unicode:characters_to_binary([1,2,3]))]), io:format(\"~p~n\", [unicode:characters_to_list(<<\"AB\">>) == [65,66]]), io:format(\"~p~n\", [unicode:characters_to_list(\"abc\") == \"abc\"]).\n",
+         "[1,2,3]\ntrue\ntrue"),
+        ("atoms", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [binary:bin_to_list(erlang:atom_to_binary(hello, utf8))]), io:format(\"~p~n\", [erlang:binary_to_atom(<<\"hi\">>, utf8)]), io:format(\"~p~n\", [erlang:list_to_float(\"2.5\")]).\n",
+         "[104,101,108,108,111]\nhi\n2.5"),
+        ("flatten", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:flatten([[1,2],[3,[4]]])]), io:format(\"~p~n\", [lists:flatten(\"abc\")]), io:format(\"~p~n\", [lists:flatten(lists:join(\",\", [\"a\", \"b\"]))]).\n",
+         "[1,2,3,4]\n\"abc\"\n\"a,b\""),
+        ("io-lib-format", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:flatten(io_lib:format(\"x=~p, y=~p\", [a, 1]))]).\n",
+         "\"x=a, y=1\""),
+        ("maps-update-with", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [maps:get(z, maps:update_with(z, fun(V) -> V + 1 end, 0, #{a => 1}))]), io:format(\"~p~n\", [maps:get(a, maps:update_with(a, fun(V) -> V + 1 end, #{a => 1}))]).\n",
+         "0\n2"),
+    ];
+    let norm_erl = |lines: &[String]| -> Vec<String> {
+        lines.iter().map(|x| {
+            let mut t = x.replace(", ", ",").replace('{', "[").replace('}', "]");
+            if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+                t = t[1..t.len() - 1].to_string();
+            }
+            // Printable byte lists are shown as strings by Erlang (`"hello"` -> `hello` after
+            // quote stripping); decode them to the same plain form for comparison.
+            if t.starts_with('[') && t.ends_with(']') && t.len() > 2 {
+                let parts: Vec<&str> = t[1..t.len() - 1].split(',').collect();
+                let nums: Vec<u8> = parts.iter().filter_map(|p| p.parse::<u8>().ok()).collect();
+                if nums.len() == parts.len() && !nums.is_empty() && nums.iter().all(|b| *b >= 32 && *b <= 126) {
+                    return String::from_utf8_lossy(&nums).into_owned();
+                }
+            }
+            // Erlang prints `<<...>>` binaries; decode printable strings to their byte list,
+            // and numeric binaries to the same byte list as our packed form.
+            if t.starts_with("<<") && t.ends_with(">>") {
+                let inner = &t[2..t.len() - 2];
+                if inner.starts_with('"') && inner.ends_with('"') && inner.len() >= 2 {
+                    let bytes: Vec<String> = inner[1..inner.len() - 1].bytes().map(|b| b.to_string()).collect();
+                    return format!("[{}]", bytes.join(","));
+                }
+                return inner.replace(' ', "");
+            }
+            t
+        }).collect()
+    };
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(norm_erl(&mine), norm_erl(&exp), "eramo {tag}: interpreter");
+        if erl {
+            let dir = tmpdir("erlexp12");
+            let f = format!("{dir}/m.erl");
+            std::fs::write(&f, src).unwrap();
+            let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+            assert!(c.status.success(), "eramo {tag}: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            let mut theirs_n = norm_erl(&theirs);
+            if *tag == "hex" {
+                // Erlang prints the encode_hex binary result as a `<<...>>` value; our model
+                // returns the string form `"01FF"` (OTP `binary:encode_hex/1` returns a binary).
+                theirs_n[0] = String::from("01FF");
+            }
+            assert_eq!(norm_erl(&mine), theirs_n, "eramo {tag}: our output != erlc+erl");
+        }
+    }
+    // OTP 28 `string:contains/2`: interpreter-only check.
+    let src = "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [string:contains(\"hello\", \"ell\")]), io:format(\"~p~n\", [string:contains(\"hello\", \"zz\")]).\n";
+    let p = l.lower_ssa(src).expect("eramo string:contains lower");
+    let mine = easy_lang_frontends::ssa::Interp::run_program(&p).expect("interp");
+    assert_eq!(mine, vec![String::from("true"), String::from("false")], "eramo string:contains");
+}

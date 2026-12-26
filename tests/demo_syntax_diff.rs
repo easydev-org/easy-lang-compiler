@@ -12228,3 +12228,35 @@ fn eramo_string_tokens_str_flatlength_seq3_expansion7_vs_erlc() {
         }
     }
 }
+
+
+/// damo Dart `int.parse(radix:)` / `tryParse`, `double.tryParse`, and `Map.map(MapEntry)`
+/// vs real `dart run`: non-decimal integer parsing, `int.tryParse`/`double.tryParse`, and
+/// transforming a map through `m.map((k, v) => MapEntry(nk, nv))`. Output compared line-by-line
+/// with `dart run`.
+#[test]
+fn damo_int_parse_radix_and_map_map_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let dart = have("dart");
+    let cases: &[(&str, &str, &str)] = &[
+        ("int-parse-radix", "void main() { print(int.parse('ff', radix: 16)); print(int.parse('10', radix: 2)); print(int.parse('777', radix: 8)); }", "255\n2\n511"),
+        ("int-tryparse", "void main() { print(int.tryParse('42')); print(double.tryParse('2.5')); }", "42\n2.5"),
+        ("map-map-entry", "void main() { final m = {'a': 1, 'b': 2}; final r = m.map((k, v) => MapEntry(k, v * 10)); print(r['a']); print(r['b']); print(r.length); }", "10\n20\n2"),
+        ("map-map-key-transform", "void main() { final m = {'a': 1}; print(m.map((k, v) => MapEntry(k.toUpperCase(), v + 1))); }", "{A: 2}"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(norm(&mine.join("\n")), exp, "damo {tag}: interpreter");
+        if dart {
+            let dir = tmpdir("damoparse2");
+            let f = format!("{dir}/main.dart");
+            std::fs::write(&f, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&f).output().unwrap();
+            assert!(o.status.success(), "dart run failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(norm(&mine.join("\n")), theirs, "damo {tag}: our output != dart run");
+        }
+    }
+}

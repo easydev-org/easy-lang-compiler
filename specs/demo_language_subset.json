@@ -579,7 +579,8 @@
         "`constexpr` function default parameter values (omitted trailing arguments filled from the declared defaults, including inside `static_assert` constexpr evaluation and at runtime) — verified against `g++ -std=c++20`",
         "Recursive `constexpr` template functions (`fact<N>`/`sum<N>`/`fib<N>`) with constant-branch folding for `if constexpr`, plain `if (...)` guards and `? :` ternaries (dead recursive branches are not instantiated), evaluated in `static_assert` as well as at runtime — `if constexpr` forms verified against `g++ -std=c++20`, plain-if/ternary folding is a frontend extension (interpreter-verified)",
         "Template-function default arguments (including defaults that reference template parameters such as `template<int N> constexpr int add(int a, int b = N)`), filled at template instantiation in both `static_assert` constexpr evaluation and runtime calls — verified against `g++ -std=c++20`",
-        "`constexpr` function templates with type parameters (`template<typename T> constexpr T sq(T x)`) evaluated in `static_assert` (explicit `sq<int>(5)` and deduced `sq(6)` calls) and at runtime — verified against `g++ -std=c++20`"
+        "`constexpr` function templates with type parameters (`template<typename T> constexpr T sq(T x)`) evaluated in `static_assert` (explicit `sq<int>(5)` and deduced `sq(6)` calls) and at runtime — verified against `g++ -std=c++20`",
+        "C++20 concept/requires edge cases: negated requires-expressions (`!requires(T a) { a.x; }`), requires-expression conjunction/disjunction, nested type aliases inside nested structs (`typename T::Inner::t`), nested class default construction (`Outer::Inner x`), and local alias construction (`using Q = P; Q q;`) — verified against `g++ -std=c++20`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -621,7 +622,8 @@
         "tests/demo_syntax_diff.rs::cimo_constexpr_default_arguments_vs_gpp",
         "tests/demo_syntax_diff.rs::cimo_recursive_template_constexpr_vs_gpp",
         "tests/demo_syntax_diff.rs::cimo_template_function_default_arguments_vs_gpp",
-        "tests/demo_syntax_diff.rs::cimo_constexpr_function_templates_vs_gpp"
+        "tests/demo_syntax_diff.rs::cimo_constexpr_function_templates_vs_gpp",
+        "tests/demo_syntax_diff.rs::cimo_concept_requires_negation_and_nested_types_vs_gpp"
       ],
       "out_of_scope": [
         "C++ template metaprogramming features beyond the implemented subset: arbitrary fold/concept combinations beyond the supported subset (template metaprogramming beyond the documented subset; module BMI artifacts are our own flattened-unit text rather than compiler-private `.gcm`/`.pcm` binary ABI, since only C++ standard module semantics are targeted, not any GNU/Clang private capability), and constexpr evaluation of local arrays (element writes/while-loop fills), scalar/struct pointers, `new T()`/`new int[n]`, pointer-arithmetic writes, pointer reassignment/`q++` loops, pointer comparisons and constexpr constructors with brace initialization (implemented and covered by differential tests; the remaining out-of-scope boundary is template/concept metaprogramming surface beyond the documented subset)"

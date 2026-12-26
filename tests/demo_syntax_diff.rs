@@ -13078,3 +13078,66 @@ fn eramo_queue_sets_dict_array_proplists_lists_maps_expansion11_vs_erlc() {
         }
     }
 }
+
+
+/// cimo C++20 concept/requires edge cases vs real `g++ -std=c++20`: negated requires-expressions
+/// (`concept NoX = !requires(T a) { a.x; }`), requires-expression conjunction/disjunction,
+/// nested type aliases inside nested structs (`typename T::Inner::t`), nested class default
+/// construction (`Outer::Inner x`), and local alias construction (`using Q = P; Q q;`). Every
+/// case is lowered, interpreted, and compared line-by-line with g++.
+#[test]
+fn cimo_concept_requires_negation_and_nested_types_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let cases: &[(&str, &str, &str)] = &[
+        ("neg-requires-inline",
+         "template<typename T> concept NoX = !requires(T a) { a.x; };\nstruct Q { int y; };\ntemplate<NoX T> int f(T a) { return 1; }\nint main() { Q q; print(f(q)); return 0; }",
+         "1"),
+        ("neg-requires-named",
+         "template<typename T> concept HasX = requires(T a) { a.x; };\ntemplate<typename T> concept NoX = !HasX<T>;\nstruct Q { int y; };\ntemplate<NoX T> int f(T a) { return 1; }\nint main() { Q q; print(f(q)); return 0; }",
+         "1"),
+        ("neg-requires-constexpr",
+         "template<typename T> concept NoX = !requires(T a) { a.x; };\nstruct P { int x; };\nstruct Q { int y; };\nint main() { print(NoX<Q> ? 1 : 0); print(NoX<P> ? 1 : 0); return 0; }",
+         "1\n0"),
+        ("requires-or-exprs",
+         "template<typename T> concept C = requires(T a) { a.x; } || requires(T a) { a.y; };\nstruct P { int x; };\nstruct Q { int y; };\ntemplate<C T> int f(T a) { return 1; }\nint main() { P p; Q q; print(f(p)); print(f(q)); return 0; }",
+         "1\n1"),
+        ("neg-requires-and-expr",
+         "template<typename T> concept C = !requires(T a) { a.x; } && requires(T a) { a.y; };\nstruct Q { int y; };\nstruct R { int z; };\ntemplate<C T> int f(T a) { return 1; }\nint main() { Q q; print(f(q)); return 0; }",
+         "1"),
+        ("requires-arithmetic-expr",
+         "template<typename T> concept HasPlus = requires(T a, T b) { a + b; };\nstruct Q { int y; };\nint main() { print(HasPlus<int> ? 1 : 0); return 0; }",
+         "1"),
+        ("nested-type-alias-requires",
+         "struct Outer { struct Inner { typedef int t; }; };\ntemplate<typename T> concept HasT = requires { typename T::Inner::t; };\ntemplate<HasT T> int k(T x) { return 7; }\nint main() { Outer o; print(k(o)); return 0; }",
+         "7"),
+        ("nested-class-construct",
+         "struct Outer { struct Inner { int v; int get() { return v; } }; };\nint main() { Outer::Inner x; x.v = 9; print(x.get()); return 0; }",
+         "9"),
+        ("local-alias-construct",
+         "struct P { int x; };\nusing Q = P;\nint main() { Q q; q.x = 3; print(q.x); return 0; }",
+         "3"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("ccedge");
+            let cf = format!("{dir}/a.cpp");
+            let binf = format!("{dir}/a.out");
+            let real = format!("#include <cstdio>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", ours);
+            std::fs::write(&cf, &real).unwrap();
+            let c = std::process::Command::new("g++").arg("-std=c++20").arg(&cf).arg("-o").arg(&binf).output().unwrap();
+            assert!(c.status.success(), "g++ failed for {tag}: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new(&binf).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+    // Negated requires-expression must reject a type that DOES have the member.
+    let bad = "template<typename T> concept NoX = !requires(T a) { a.x; };\nstruct P { int x; };\ntemplate<NoX T> int f(T a) { return 1; }\nint main() { P p; print(f(p)); return 0; }";
+    assert!(l.lower_ssa(bad).is_err(), "cimo: negated requires satisfied type should be rejected");
+    let bad_nested = "struct Outer { struct Inner { int u; }; };\ntemplate<typename T> concept HasT = requires { typename T::Inner::t; };\ntemplate<HasT T> int k(T x) { return 7; }\nint main() { Outer o; print(k(o)); return 0; }";
+    assert!(l.lower_ssa(bad_nested).is_err(), "cimo: missing nested type alias should be rejected");
+}

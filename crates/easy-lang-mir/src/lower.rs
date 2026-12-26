@@ -2517,6 +2517,14 @@ fn lower_builtin(
             out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(rt), args: alloc::vec![p] });
             store_into(func, out, r, t, MTy::I64);
         }
+        B::RegexHasMatchRaw | B::CryptoHash => {
+            let p = a64(func, out, args[0]);
+            let tx = a64(func, out, args[1]);
+            let rt = if b == B::RegexHasMatchRaw { Rt::RegexHasMatchRaw } else { Rt::CryptoHash };
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(rt), args: alloc::vec![p, tx] });
+            store_into(func, out, r, t, MTy::I64);
+        }
         B::FloatSqrt | B::FloatExp | B::FloatLog | B::FloatSin | B::FloatCos => {
             let x = af64(func, out, args[0]);
             let rt = match b { B::FloatSqrt => Rt::FloatSqrt, B::FloatExp => Rt::FloatExp, B::FloatLog => Rt::FloatLog, B::FloatSin => Rt::FloatSin, _ => Rt::FloatCos };

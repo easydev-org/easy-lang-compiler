@@ -2841,6 +2841,12 @@ pub enum B {
     /// `(flag) -> i64` — Erlang `process_flag(trap_exit, Bool)`: when true, linked exits arrive
     /// as `{'EXIT', Pid, Reason}` messages instead of terminating the process. Appended at the END.
     ProcTrapExit,
+    /// `(pattern, text) -> bool` — raw regex has-match where the first arg is a plain pattern
+    /// and the second the subject (Erlang `re:run` predication). Appended at the END.
+    RegexHasMatchRaw,
+    /// `(algo: i64, bytes-list) -> bytes-list` — Erlang `crypto:hash`: algo 0 = md5,
+    /// 1 = sha256, 2 = sha1. Appended at the END.
+    CryptoHash,
 }
 
 pub const CORE_STDLIB: &str = r#"

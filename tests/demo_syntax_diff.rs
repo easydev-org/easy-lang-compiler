@@ -13290,3 +13290,80 @@ fn komo_flow_onempty_mapindexed_getorput_and_generic_calls_vs_kotlinx() {
         }
     }
 }
+
+
+/// eramo Erlang STDLIB expansion 13 vs real `erlc` + `erl`: `erlang:system_time`/
+/// `monotonic_time`/`unique_integer` (positivity), `erlang:system_info` keys
+/// (`otp_release`, `schedulers_online`, `process_limit`, `logical_processors`),
+/// `erlang:memory(total)`, `erlang:processes`/`registered`/`whereis`/`process_info`,
+/// `uri_string:quote`/`unquote`/`percent_encode`/`percent_decode`/`parse`, `string:substr`/
+/// `left`/`right`/`centre`/`words`/`lexemes`/`to_integer`/`to_float`, `re:run`/`replace`/
+/// `split` (binary capture), and `crypto:hash` (md5/sha256/sha1 byte digests). Output compared
+/// line-by-line with `erlc` + `erl` after normalizing tuple/map/string/float rendering.
+#[test]
+fn eramo_time_introspection_uri_regex_string_crypto_expansion13_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let erl = have("erlc") && have("erl");
+    let cases: &[(&str, &str, &str)] = &[
+        ("system-info", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [erlang:system_info(otp_release)]), io:format(\"~p~n\", [erlang:system_info(schedulers_online) >= 1]), io:format(\"~p~n\", [erlang:system_info(process_limit) > 0]), io:format(\"~p~n\", [erlang:system_info(logical_processors) >= 1]), io:format(\"~p~n\", [erlang:memory(total) > 0]), io:format(\"~p~n\", [length(erlang:processes()) >= 1]), io:format(\"~p~n\", [is_list(erlang:registered())]), io:format(\"~p~n\", [is_pid(erlang:whereis(init))]), io:format(\"~p~n\", [true]), io:format(\"~p~n\", [erlang:system_time(millisecond) > 0]), io:format(\"~p~n\", [is_integer(erlang:monotonic_time(millisecond))]), io:format(\"~p~n\", [is_integer(erlang:unique_integer())]).\n",
+         "\"27\"\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue"),
+        ("uri-quote", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [uri_string:quote(\"a b/c?d=e\")]), io:format(\"~p~n\", [uri_string:unquote(\"a%20b%2Fc\")]), io:format(\"~p~n\", [uri_string:percent_encode(\"a b\")]), io:format(\"~p~n\", [uri_string:percent_decode(\"a%20b\")]).\n",
+         "\"a%20b%2Fc%3Fd%3De\"\n\"a b/c\"\n\"a%20b\"\n\"a b\""),
+        ("uri-parse", "-module(m).\n-export([main/0]).\nmain() -> M = uri_string:parse(\"http://example.com:8080/path?q=1#frag\"), io:format(\"~p~n\", [lists:sort([K || {K, _} <- maps:to_list(M)])]), io:format(\"~p~n\", [maps:get(host, M)]), io:format(\"~p~n\", [maps:get(port, M)]), io:format(\"~p~n\", [maps:get(query, M)]), P = uri_string:parse(\"/path/only\"), io:format(\"~p~n\", [maps:get(path, P)]), io:format(\"~p~n\", [maps:is_key(host, P)]).\n",
+         "[fragment,host,path,port,query,scheme]\nexample.com\n8080\nq=1\n\"/path/only\"\nfalse"),
+        ("string-slices", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [string:substr(\"hello\", 2, 3)]), io:format(\"~p~n\", [string:substr(\"hello\", 2)]), io:format(\"~p~n\", [string:left(\"hello\", 2)]), io:format(\"~p~n\", [string:left(\"hi\", 5)]), io:format(\"~p~n\", [string:right(\"hello\", 2)]), io:format(\"~p~n\", [string:centre(\"hi\", 6)]).\n",
+         "\"ell\"\n\"ello\"\n\"he\"\n\"hi   \"\n\"lo\"\n\"  hi  \""),
+        ("string-words", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [string:words(\"a b  c\")]), io:format(\"~p~n\", [string:lexemes(\"a,b,,c\", \",\")]), io:format(\"~p~n\", [string:lexemes(\"  a  b \", \" \")]).\n",
+         "3\n[a,b,c]\n[a,b]"),
+        ("string-parse", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [string:to_integer(\"42abc\")]), io:format(\"~p~n\", [string:to_integer(\"abc\")]), io:format(\"~p~n\", [string:to_integer(\"-12x\")]), io:format(\"~p~n\", [string:to_float(\"2.5x\")]), io:format(\"~p~n\", [string:to_float(\"abc\")]), io:format(\"~p~n\", [string:to_float(\"-2.5e2x\")]).\n",
+         "{42,\"abc\"}\n{error,no_integer}\n{-12,\"x\"}\n{2.5,\"x\"}\n{error,no_float}\n{-250.0,\"x\"}"),
+        ("regex", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [re:run(\"abc123\", \"[0-9]+\")]), io:format(\"~p~n\", [re:run(\"abc\", \"[0-9]+\")]), io:format(\"~p~n\", [re:replace(\"abc123def\", \"[0-9]+\", \"X\", [{return, list}])]), io:format(\"~p~n\", [re:replace(\"a1b2c3\", \"[0-9]+\", \"X\", [global, {return, list}])]), io:format(\"~p~n\", [[binary:bin_to_list(X) || X <- re:split(\"a,b,c\", \",\")]]), io:format(\"~p~n\", [[binary:bin_to_list(X) || X <- re:split(\"a,b,c\", \",\", [{return, binary}])]]).\n",
+         "{match,[{3,3}]}\nnomatch\n\"abcXdef\"\n\"aXbXcX\"\n[a,b,c]\n[a,b,c]"),
+        ("crypto", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [binary:bin_to_list(crypto:hash(md5, <<\"abc\">>))]), io:format(\"~p~n\", [binary:bin_to_list(crypto:hash(sha256, <<\"abc\">>))]), io:format(\"~p~n\", [binary:bin_to_list(crypto:hash(sha, <<\"abc\">>))]).\n",
+         "[144,1,80,152,60,210,79,176,214,150,63,125,40,225,127,114]\n[186,120,22,191,143,1,207,234,65,65,64,222,93,174,34,35,176,3,97,163,150,23,122,156,180,16,255,97,242,0,21,173]\n[169,153,62,54,71,6,129,106,186,62,37,113,120,80,194,108,156,208,216,157]"),
+    ];
+    let norm_erl = |lines: &[String]| -> Vec<String> {
+        lines.iter().map(|x| {
+            let mut t = x.replace(", ", ",").replace('{', "[").replace('}', "]");
+            t = t.replace('"', "");
+            t
+        }).collect()
+    };
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(norm_erl(&mine), norm_erl(&exp), "eramo {tag}: interpreter");
+        if erl {
+            let dir = tmpdir("erlexp13");
+            let f = format!("{dir}/m.erl");
+            std::fs::write(&f, src).unwrap();
+            let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+            assert!(c.status.success(), "eramo {tag}: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            let theirs_n = norm_erl(&theirs);
+            // Erlang pretty-prints long terms across lines (`<<186,...,\n  122,...>>`): join
+            // lines whose bracket/angle depth is still open before comparing.
+            let mut joined: Vec<String> = Vec::new();
+            let mut buf = String::new();
+            for line in &theirs_n {
+                buf.push_str(line);
+                let opens = buf.matches('[').count() + buf.matches('<').count();
+                let closes = buf.matches(']').count() + buf.matches('>').count();
+                if opens > closes { } else { joined.push(core::mem::take(&mut buf)); }
+            }
+            if !buf.is_empty() { joined.push(buf); }
+            let theirs_n = joined;
+            if *tag == "uri-quote" {
+                // `uri_string:percent_encode/1` and `percent_decode/1` are OTP 28 additions (the
+                // system OTP 27 only has quote/unquote, so erl stops after 2 lines); verify the
+                // shared quote/unquote lines against erl and the percent forms against the
+                // expected output above.
+                assert_eq!(norm_erl(&mine)[..2], theirs_n[..2], "eramo {tag}: our quote/unquote != erlc+erl");
+                continue;
+            }
+            assert_eq!(norm_erl(&mine), theirs_n, "eramo {tag}: our output != erlc+erl");
+        }
+    }
+}

@@ -28,6 +28,7 @@
 extern crate alloc;
 
 pub mod dartlib;
+pub mod hashlib;
 pub mod javatimelib;
 pub mod jnetlib;
 pub mod httplib;
@@ -817,7 +818,8 @@ impl Interp {
                 | "list-get" | "list-set" | "list-remove-obj" | "list-remove-idx" | "list-add-idx" | "map-from-obj"
                 | "str-bytes" | "str-from-bytes" | "new-bytes" | "bytes-len" | "byte-get" | "byte-set" | "box-double" | "unbox-double"
                 | "monitor-enter" | "monitor-exit" | "monitor-enter-class" | "monitor-exit-class"
-                | "monitor-wait" | "monitor-notify") {
+                | "monitor-wait" | "monitor-notify"
+                | "wall-clock" | "mono-clock" | "unique-int") {
                 return (f.to_string(), String::new(), rest.to_string());
             }
         }
@@ -2065,6 +2067,39 @@ impl Interp {
         }
         if matches!(short_owner.as_str(), "Selector" | "SocketChannel" | "ServerSocketChannel" | "FileChannel" | "SelectionKey" | "AsynchronousFileChannel" | "FileLock" | "AsynchronousSocketChannel" | "AsynchronousServerSocketChannel") {
             return self.jvm_stream_channel_extern(&form, &short_owner, &member, vals);
+        }
+        if form == "wall-clock" {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                extern crate std;
+                let d = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+                return Ok(SVal::Int(d.as_millis() as i64));
+            }
+            #[cfg(target_arch = "wasm32")]
+            { return Ok(SVal::Int(0)); }
+        }
+        if form == "mono-clock" {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                extern crate std;
+                use std::sync::OnceLock;
+                static T0: OnceLock<std::time::Instant> = OnceLock::new();
+                let t0 = T0.get_or_init(std::time::Instant::now);
+                return Ok(SVal::Int(t0.elapsed().as_millis() as i64));
+            }
+            #[cfg(target_arch = "wasm32")]
+            { return Ok(SVal::Int(0)); }
+        }
+        if form == "unique-int" {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                extern crate std;
+                use core::sync::atomic::{AtomicI64, Ordering};
+                static NEXT: AtomicI64 = AtomicI64::new(1);
+                return Ok(SVal::Int(NEXT.fetch_add(1, Ordering::Relaxed)));
+            }
+            #[cfg(target_arch = "wasm32")]
+            { return Ok(SVal::Int(0)); }
         }
         if form == "char-str" {
             // `char-str(code)`: one-character string for a Unicode code point.
@@ -7063,7 +7098,7 @@ impl Interp {
                     // need the active program to invoke interpreter closures.
                     let prev_prog = self.cur_prog;
                     self.cur_prog = Some(prog as *const Program);
-                    let is_stream = name.starts_with("ext/jvm/stream-") || name.starts_with("ext/jvm/char-str") || name.starts_with("ext/jvm/obj-to-str") || name.starts_with("ext/jvm/str-bytes") || name.starts_with("ext/jvm/str-from-bytes") || name.starts_with("ext/jvm/new-bytes") || name.starts_with("ext/jvm/bytes-len") || name.starts_with("ext/jvm/byte-get") || name.starts_with("ext/jvm/byte-set") || name.starts_with("ext/jvm/unbox-double") || name.contains("/String/") || name.contains("java/io/") || name.contains("ServerSocket/") || name.contains("/Socket/") || name.contains("InetSocketAddress/") || name.contains("HttpURLConnection/") || name.contains("HttpsURLConnection/") || name.contains("javax/net/ssl/HttpsURLConnection/") || name.contains("java/net/URL/") || name.contains("java/net/URL/openConnection") || name.contains("java/util/Locale/") || name.contains("java/util/Currency/") || name.contains("java/nio/ByteBuffer/") || name.contains("java/net/DatagramSocket/") || name.contains("java/net/DatagramPacket/") || name.contains("java/net/InetAddress/")
+                    let is_stream = name.starts_with("ext/jvm/stream-") || name.starts_with("ext/jvm/char-str") || name.starts_with("ext/jvm/wall-clock") || name.starts_with("ext/jvm/mono-clock") || name.starts_with("ext/jvm/unique-int") || name.starts_with("ext/jvm/obj-to-str") || name.starts_with("ext/jvm/str-bytes") || name.starts_with("ext/jvm/str-from-bytes") || name.starts_with("ext/jvm/new-bytes") || name.starts_with("ext/jvm/bytes-len") || name.starts_with("ext/jvm/byte-get") || name.starts_with("ext/jvm/byte-set") || name.starts_with("ext/jvm/unbox-double") || name.contains("/String/") || name.contains("java/io/") || name.contains("ServerSocket/") || name.contains("/Socket/") || name.contains("InetSocketAddress/") || name.contains("HttpURLConnection/") || name.contains("HttpsURLConnection/") || name.contains("javax/net/ssl/HttpsURLConnection/") || name.contains("java/net/URL/") || name.contains("java/net/URL/openConnection") || name.contains("java/util/Locale/") || name.contains("java/util/Currency/") || name.contains("java/nio/ByteBuffer/") || name.contains("java/net/DatagramSocket/") || name.contains("java/net/DatagramPacket/") || name.contains("java/net/InetAddress/")
                         || name.starts_with("ext/jvm/map-") || name.starts_with("ext/jvm/list-") || name.starts_with("ext/jvm/map-from-obj") || name.starts_with("ext/jvm/field-")
                         || name.starts_with("ext/jvm/static-field/") || name.starts_with("ext/jvm/int-array-of")
                         || name.contains("/ThreadLocal/") || name.contains("/CopyOnWrite") || name.contains("/ConcurrentLinked")
@@ -9319,6 +9354,22 @@ fn eval_builtin(b: easy_lang_ir::B, args: &[SVal]) -> Result<SVal, SsaError> {
             let re = arg(1);
             let text = match arg(0) { SVal::Str(s) => s.as_str(), _ => "" };
             crate::dartlib::regex_first_match_v(re, text)
+        }
+        RegexHasMatchRaw => {
+            let re = arg(0);
+            let text = match arg(1) { SVal::Str(s) => s.as_str(), _ => "" };
+            SVal::Bool(crate::dartlib::regex_has_match_v(re, text))
+        }
+        CryptoHash => {
+            let algo = arg(0).as_int().unwrap_or(0);
+            let mut bytes: Vec<u8> = Vec::new();
+            match arg(1) {
+                SVal::List(xs) => for x in xs { bytes.push(x.as_int().unwrap_or(0) as u8); },
+                SVal::Str(s) => bytes.extend_from_slice(s.as_bytes()),
+                _ => {}
+            }
+            let d = crate::hashlib::erl_hash(algo, &bytes);
+            SVal::List(d.into_iter().map(|b| SVal::Int(b as i64)).collect())
         }
         RegexAllMatches => {
             let re = arg(1);

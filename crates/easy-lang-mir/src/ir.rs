@@ -456,6 +456,10 @@ pub enum Rt {
     ProcMonitor,
     /// `(flag: I64) -> I64` — set `trap_exit`. Appended at the END.
     ProcTrapExit,
+    /// `(pattern, text) -> bool` — raw regex match. Appended at the END.
+    RegexHasMatchRaw,
+    /// `(algo, bytes-list) -> bytes-list` — crypto hash. Appended at the END.
+    CryptoHash,
 }
 
 impl Rt {
@@ -547,6 +551,8 @@ impl Rt {
             Rt::NumFloor | Rt::NumCeil | Rt::NumRound => (&[F64], Some(I64)),
             Rt::ProcSchedulers => (&[I64, I64], Some(I64)),
             Rt::ProcLink | Rt::ProcMonitor | Rt::ProcTrapExit => (&[I64], Some(I64)),
+            Rt::RegexHasMatchRaw => (&[I64, I64], Some(I64)),
+            Rt::CryptoHash => (&[I64, I64], Some(I64)),
         }
     }
 }

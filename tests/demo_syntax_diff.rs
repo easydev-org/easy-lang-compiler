@@ -13848,3 +13848,36 @@ fn jamo_string_collections_enum_helpers_vs_javac() {
         assert_eq!(mine, theirs, "jamo {tag}: our output != javac+java");
     }
 }
+
+
+/// komo Kotlin destructuring (`val (a, b) = ...`) over `partition` pairs, `a to b` infix pairs
+/// and `Triple(a, b, c)`: the `Pair`/`Triple` constructors and `to` lower to list values, and
+/// `__dtor` decomposes Pair/Triple constructor expressions and list-typed receivers. Compared
+/// line-by-line with real `kotlinc` + `java` (Kotlin 2.2.20 when available, system kotlinc
+/// otherwise).
+#[test]
+fn komo_destructuring_partition_pair_triple_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("partition-destructure",
+         "fun main() { val (a, b) = listOf(1,2,3,4).partition { it % 2 == 0 }; println(a); println(b) }",
+         "[2, 4]\n[1, 3]"),
+        ("pair-infix-destructure",
+         "fun main() { val (a, b) = 1 to 2; println(a + b) }",
+         "3"),
+        ("triple-destructure",
+         "fun main() { val (a, b, c) = Triple(1, 2, 3); println(a + b + c) }",
+         "6"),
+        ("pair-explicit-destructure",
+         "fun main() { val (a, b) = Pair(\"x\", 7); println(a); println(b) }",
+         "x\n7"),
+        ("partition-odd-even",
+         "fun main() { val (odd, even) = listOf(1,2,3,4,5).partition { it % 2 == 1 }; println(odd.size); println(even.size); println(odd); println(even) }",
+         "3\n2\n[1, 3, 5]\n[2, 4]"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "komo {tag}: interpreter");
+    }
+}

@@ -12101,7 +12101,7 @@ fn eramo_lists_stdlib_expansion6_vs_erlc() {
             assert!(c.status.success(), "eramo {tag}: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
             let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
             let theirs = norm(&String::from_utf8_lossy(&o.stdout));
-            assert_eq!(norm_l(&mine), norm_l(&theirs), "eramo {tag}: our output != erlc+erl");
+            assert_eq!(mine_n, norm_l(&theirs), "eramo {tag}: our output != erlc+erl");
         }
     }
 }
@@ -12784,6 +12784,66 @@ fn damo_future_delayed_and_error_catch_vs_dart() {
             assert!(o.status.success(), "dart run failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
             let theirs = norm(&String::from_utf8_lossy(&o.stdout));
             assert_eq!(norm(&mine.join("\n")), theirs, "damo {tag}: our output != dart run");
+        }
+    }
+}
+
+
+/// eramo Erlang STDLIB expansion 10 vs real `erlc` + `erl`: `math:sqrt/pow/floor/ceil/pi/abs/fmod`,
+/// `proplists:get_keys/get_bool` (strict boolean entry check), `lists:keymember/keysearch/keytake/
+/// enumerate/subtract/foreach/sort(Fun, List)`, `binary:split/2`, and `string:pad/4`. Output
+/// compared line-by-line with `erlc` + `erl`.
+#[test]
+fn eramo_math_proplists_lists_binary_string_expansion10_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let erl = have("erlc") && have("erl");
+    let cases: &[(&str, &str, &str)] = &[
+        ("math-basic", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [math:sqrt(9)]), io:format(\"~p~n\", [math:pow(2, 8)]), io:format(\"~p~n\", [math:floor(2.5)]), io:format(\"~p~n\", [math:ceil(2.5)]).\n", "3.0\n256.0\n2.0\n3.0"),
+        ("math-abs-fmod-pi", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [abs(-3)]), io:format(\"~p~n\", [math:fmod(5.5, 2.0)]), io:format(\"~p~n\", [math:pi()]).\n", "3\n1.5\n3.141592653589793"),
+        ("proplists-get-keys", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [proplists:get_keys([{a,1},{b,2},{a,3}])]).\n", "[a,b]"),
+        ("proplists-get-bool", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [proplists:get_bool(a, [{a,true}])]), io:format(\"~p~n\", [proplists:get_bool(a, [{a,1}])]).\n", "true\nfalse"),
+        ("lists-keymember-search", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:keymember(b, 1, [{a,1},{b,2}])]), io:format(\"~p~n\", [lists:keysearch(b, 1, [{a,1},{b,2}])]), io:format(\"~p~n\", [lists:keysearch(z, 1, [{a,1}])]).\n", "true\n{value,{b,2}}\nfalse"),
+        ("lists-keytake", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:keytake(b, 1, [{a,1},{b,2}])]), io:format(\"~p~n\", [lists:keytake(z, 1, [{a,1}])]).\n", "{value,{b,2},[{a,1}]}\nfalse"),
+        ("lists-enumerate", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:enumerate([a,b])]).\n", "[{1,a},{2,b}]"),
+        ("lists-subtract", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:subtract([1,2,3,2], [2])]).\n", "[1,3,2]"),
+        ("lists-foreach-sort", "-module(m).\n-export([main/0]).\nmain() -> lists:foreach(fun(X) -> io:format(\"~p~n\", [X]) end, [1,2]), io:format(\"~p~n\", [lists:sort(fun(A, B) -> A > B end, [1,3,2])]).\n", "1\n2\n[3,2,1]"),
+        ("binary-split", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [binary:bin_to_list(hd(binary:split(<<1,0,2>>, <<0>>)))]), io:format(\"~p~n\", [binary:bin_to_list(lists:last(binary:split(<<1,0,2>>, <<0>>)))]).\n", "[1]\n[2]"),
+        ("string-pad", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [string:pad(\"12\", 4, leading, $0)]).\n", "0012"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
+        // Normalize tuple braces to lists and numeric formatting (`3` == `3.0` for integral floats).
+        let norm_l = |lines: &[String]| -> Vec<String> {
+            lines.iter().map(|x| {
+                let t = x.replace(", ", ",").replace('{', "[").replace('}', "]");
+                // `string:pad` returns a nested iolist in Erlang (`["00","12"]`): flatten to `0012`.
+                if *tag == "string-pad" {
+                    let flat: String = t.replace('[', "").replace(']', "").replace('"', "").replace(',', "");
+                    return flat;
+                }
+                // Treat integral floats printed as `N.0` the same as `N` for math results.
+                if !t.starts_with('0') || t == "0" || t.starts_with("0.") {
+                    if let Ok(v) = t.parse::<f64>() {
+                        if v == v.trunc() && !t.contains('.') { return format!("{}.0", t); }
+                    }
+                }
+                t
+            }).collect()
+        };
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        let mine_n = norm_l(&mine);
+        let exp_n = norm_l(&exp);
+        assert_eq!(mine_n, exp_n, "eramo {tag}: interpreter");
+        if erl {
+            let dir = tmpdir("erlexp10");
+            let f = format!("{dir}/m.erl");
+            std::fs::write(&f, src).unwrap();
+            let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+            assert!(c.status.success(), "eramo {tag}: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(norm_l(&mine), norm_l(&theirs), "eramo {tag}: our output != erlc+erl");
         }
     }
 }

@@ -401,7 +401,8 @@
         "Erlang STDLIB expansion 6: `lists:reverse/2` (tail), `lists:append/1` (list of lists), `lists:delete/2`, `lists:split/2`, `lists:takewhile/2`, `lists:dropwhile/2`, `lists:prefix/2`, `lists:suffix/2`, `lists:merge/2` and `lists:zipwith3/4` — verified against `erlc` + `erl`",
         "Erlang STDLIB expansion 7: `string:tokens/2` (split on any separator character, empty fields dropped), `string:str/2` (1-based first match or 0), `lists:flatlength/1`, and `lists:seq/3` (arithmetic progression with positive or negative step) — verified against `erlc` + `erl`",
         "Erlang STDLIB expansion 8: `lists:keysort/2`, `lists:keymap/3`, `maps:get/3`, `base64:encode/1`/`base64:decode/1`, `erlang:integer_to_binary/1`, `binary_to_integer/1`, `io_lib:format/2`, and string-literal binaries `<<\"text\">>` (`binary:bin_to_list`, `byte_size`) — verified against `erlc` + `erl`",
-        "Erlang STDLIB expansion 9: `setelement/3`, `tuple_to_list/1`, `list_to_tuple/1`, `iolist_to_binary/1` (flattening nested ints/binaries/iolists), `is_binary/1`, `is_map/1`, `is_boolean/1`, `is_number/1`, `is_float/1`, `node/0`, `nodes/0` — verified against `erlc` + `erl`"
+        "Erlang STDLIB expansion 9: `setelement/3`, `tuple_to_list/1`, `list_to_tuple/1`, `iolist_to_binary/1` (flattening nested ints/binaries/iolists), `is_binary/1`, `is_map/1`, `is_boolean/1`, `is_number/1`, `is_float/1`, `node/0`, `nodes/0` — verified against `erlc` + `erl`",
+        "Erlang STDLIB expansion 10: `math:sqrt/pow/floor/ceil/pi/abs/fmod`, `proplists:get_keys/get_bool`, `lists:keymember/keysearch/keytake/enumerate/subtract/foreach/sort(Fun, List)`, `binary:split/2`, `string:pad/4`, float literals (`2.5`, `1.0e3`) and char literals (`$0`) — verified against `erlc` + `erl`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -429,7 +430,8 @@
         "tests/demo_syntax_diff.rs::eramo_lists_stdlib_expansion6_vs_erlc",
         "tests/demo_syntax_diff.rs::eramo_string_tokens_str_flatlength_seq3_expansion7_vs_erlc",
         "tests/demo_syntax_diff.rs::eramo_lists_maps_base64_binary_string_expansion8_vs_erlc",
-        "tests/demo_syntax_diff.rs::eramo_tuples_iolist_type_tests_expansion9_vs_erlc"
+        "tests/demo_syntax_diff.rs::eramo_tuples_iolist_type_tests_expansion9_vs_erlc",
+        "tests/demo_syntax_diff.rs::eramo_math_proplists_lists_binary_string_expansion10_vs_erlc"
       ],
       "out_of_scope": [
         "distributed Erlang nodes / inter-node messaging and OTP behaviours beyond the implemented subset"

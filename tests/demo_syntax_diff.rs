@@ -13019,3 +13019,62 @@ fn komo_lambda_tail_if_and_notnull_ops_vs_kotlinc() {
         }
     }
 }
+
+
+/// eramo Erlang STDLIB expansion 11 vs real `erlc` + `erl`: `queue:*` (new/from_list/to_list/in/
+/// in_r/out/out_r/is_empty/len/head/last), `sets:*` and `gb_sets:*` (from_list/to_list/is_element/
+/// add_element/del_element/union/intersection/size), `dict:*` (new/store/fetch/find/size/from_list/
+/// to_list), `array:*` (from_list/get/set), `proplists` extras (get_value/3, compact, lookup,
+/// lookup_all), and `lists`/`maps` extras (merge3, umerge, concat, enumerate/2, keystore, keyreplace,
+/// keymerge, maps:with/without/intersect/merge_with). Output compared line-by-line
+/// with `erlc` + `erl` after normalizing tuple braces and list spacing.
+#[test]
+fn eramo_queue_sets_dict_array_proplists_lists_maps_expansion11_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let erl = have("erlc") && have("erl");
+    let cases: &[(&str, &str, &str)] = &[
+        ("queue", "-module(m).\n-export([main/0]).\nmain() -> Q0 = queue:new(), Q1 = queue:in(a, queue:in(b, Q0)), io:format(\"~p~n\", [queue:to_list(Q1)]), io:format(\"~p~n\", [queue:head(Q1)]), io:format(\"~p~n\", [queue:last(Q1)]), io:format(\"~p~n\", [queue:len(Q1)]), io:format(\"~p~n\", [queue:is_empty(Q0)]), Q2 = queue:in_r(z, Q1), io:format(\"~p~n\", [queue:to_list(Q2)]), Q3 = queue:from_list([1,2,3]), io:format(\"~p~n\", [queue:to_list(queue:in(4, Q3))]).\n",
+         "[b,a]\nb\na\n2\ntrue\n[z,b,a]\n[1,2,3,4]"),
+        ("queue-out", "-module(m).\n-export([main/0]).\nmain() -> Q = queue:from_list([a,b,c]), R1 = queue:out(Q), io:format(\"~p~n\", [element(2, element(1, R1))]), R2 = queue:out_r(Q), io:format(\"~p~n\", [element(2, element(1, R2))]).\n",
+         "a\nc"),
+        ("sets", "-module(m).\n-export([main/0]).\nmain() -> S = sets:from_list([3,1,2,1]), io:format(\"~p~n\", [lists:sort(sets:to_list(S))]), io:format(\"~p~n\", [sets:is_element(2, S)]), io:format(\"~p~n\", [sets:size(S)]), S1 = sets:add_element(4, sets:del_element(1, S)), io:format(\"~p~n\", [lists:sort(sets:to_list(S1))]), U = sets:union(sets:from_list([1,2]), sets:from_list([2,3])), io:format(\"~p~n\", [lists:sort(sets:to_list(U))]), I = sets:intersection(sets:from_list([1,2,3]), sets:from_list([2,3,4])), io:format(\"~p~n\", [lists:sort(sets:to_list(I))]).\n",
+         "[1,2,3]\ntrue\n3\n[2,3,4]\n[1,2,3]\n[2,3]"),
+        ("gb-sets", "-module(m).\n-export([main/0]).\nmain() -> G = gb_sets:from_list([3,1,2,1]), io:format(\"~p~n\", [lists:sort(gb_sets:to_list(G))]), io:format(\"~p~n\", [gb_sets:is_element(2, G)]), io:format(\"~p~n\", [lists:sort(gb_sets:to_list(gb_sets:add_element(5, gb_sets:del_element(1, G))))]).\n",
+         "[1,2,3]\ntrue\n[2,3,5]"),
+        ("dict", "-module(m).\n-export([main/0]).\nmain() -> D0 = dict:new(), D1 = dict:store(a, 1, D0), D2 = dict:store(b, 2, D1), D3 = dict:store(a, 9, D2), io:format(\"~p~n\", [dict:size(D3)]), io:format(\"~p~n\", [lists:keysort(1, dict:to_list(D3))]), io:format(\"~p~n\", [dict:fetch(b, D3)]), io:format(\"~p~n\", [dict:find(a, D3)]), io:format(\"~p~n\", [dict:find(z, D3)]), D4 = dict:from_list([{x, 10}]), io:format(\"~p~n\", [lists:keysort(1, dict:to_list(dict:store(y, 20, D4)))]).\n",
+         "2\n[[a,9],[b,2]]\n2\n[ok,9]\nerror\n[[x,10],[y,20]]"),
+        ("array", "-module(m).\n-export([main/0]).\nmain() -> A0 = array:from_list([1,2,3]), A1 = array:set(1, 9, A0), io:format(\"~p~n\", [array:get(0, A1)]), io:format(\"~p~n\", [array:get(1, A1)]), io:format(\"~p~n\", [array:get(2, A1)]), A2 = array:set(0, 7, A1), io:format(\"~p~n\", [array:get(0, A2)]), io:format(\"~p~n\", [array:get(1, A2)]).\n",
+         "1\n9\n3\n7\n9"),
+        ("proplists", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [proplists:get_value(b, [{a,1},{b,2}], 0)]), io:format(\"~p~n\", [proplists:get_value(z, [{a,1}], 9)]), io:format(\"~p~n\", [proplists:compact([a,{b,true},c,{d,true},{e,false},undefined])]), io:format(\"~p~n\", [proplists:lookup(b, [{a,1},{b,2},{b,3}])]), io:format(\"~p~n\", [proplists:lookup(z, [{a,1}])]), io:format(\"~p~n\", [proplists:lookup_all(b, [{a,1},{b,2},{b,3}])]).\n",
+         "2\n9\n[a,b,c,d,[e,false],undefined]\n[b,2]\nnone\n[[b,2],[b,3]]"),
+        ("lists-extra", "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:merge3([1,4],[2,5],[3,6])]), io:format(\"~p~n\", [lists:umerge([1,2],[2,3])]), io:format(\"~p~n\", [lists:concat([a, 1, b])]), io:format(\"~p~n\", [lists:enumerate(10, [a,b])]), io:format(\"~p~n\", [lists:keystore(a, 1, [{a,1},{b,2}], {a,9})]), io:format(\"~p~n\", [lists:keystore(c, 1, [{a,1},{b,2}], {c,9})]), io:format(\"~p~n\", [lists:keyreplace(a, 1, [{a,1},{b,2}], {a,8})]), io:format(\"~p~n\", [lists:keysort(1, lists:keymerge(1, [{a,1},{c,3}], [{b,2},{d,4}]))]).\n",
+         "[1,2,3,4,5,6]\n[1,2,3]\na1b\n[[10,a],[11,b]]\n[[a,9],[b,2]]\n[[a,1],[b,2],[c,9]]\n[[a,8],[b,2]]\n[[a,1],[b,2],[c,3],[d,4]]"),
+        ("maps-extra", "-module(m).\n-export([main/0]).\nmain() -> M = #{a => 1, b => 2}, io:format(\"~p~n\", [maps:is_key(a, M)]), io:format(\"~p~n\", [lists:keysort(1, maps:to_list(maps:with([a], M)))]), io:format(\"~p~n\", [lists:keysort(1, maps:to_list(maps:without([a], M)))]), io:format(\"~p~n\", [lists:keysort(1, maps:to_list(maps:intersect(M, #{b => 2, c => 3})))]), io:format(\"~p~n\", [lists:keysort(1, maps:to_list(maps:merge_with(fun(K, V1, V2) -> V1 + V2 end, M, #{b => 3, c => 4})))]).\n",
+         "true\n[[a,1]]\n[[b,2]]\n[[b,2]]\n[[a,1],[b,5],[c,4]]"),
+    ];
+    let norm_erl = |lines: &[String]| -> Vec<String> {
+        lines.iter().map(|x| {
+            let mut t = x.replace(", ", ",").replace('{', "[").replace('}', "]");
+            if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+                t = t[1..t.len() - 1].to_string();
+            }
+            t
+        }).collect()
+    };
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(norm_erl(&mine), norm_erl(&exp), "eramo {tag}: interpreter");
+        if erl {
+            let dir = tmpdir("erlexp11");
+            let f = format!("{dir}/m.erl");
+            std::fs::write(&f, src).unwrap();
+            let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+            assert!(c.status.success(), "eramo {tag}: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(norm_erl(&mine), norm_erl(&theirs), "eramo {tag}: our output != erlc+erl");
+        }
+    }
+}

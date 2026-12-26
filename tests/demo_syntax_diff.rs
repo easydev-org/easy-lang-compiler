@@ -13773,3 +13773,78 @@ fn cimo_lambda_captures_and_algorithm_predicates_vs_gpp() {
         }
     }
 }
+
+
+/// jamo Java stdlib/language surface vs real `javac` + `java`: `String.formatted`, Java 11
+/// `String.isBlank`/`stripLeading`/`stripTrailing`/`strip`, `StringBuilder.insert`/
+/// `deleteCharAt`/`delete`, `Collections.max`/`min`/`frequency`/`reverse`/`swap`, Java 21
+/// `Math.clamp`, enum `Color.values()` iteration printing/`toString()`/`name()`, and
+/// `Color.valueOf(name).ordinal()`. Each case is compared line-by-line with `javac` + `java`
+/// (the interpreter uses internal list values for `System.out.println(list)` which prints the
+/// same `[a, b]` text as Java's `List.toString`).
+#[test]
+fn jamo_string_collections_enum_helpers_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo stdlib helpers diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("string-formatted",
+         "class P { static void main() { System.out.println(\"x=%d y=%s\".formatted(5, \"hi\")); } }",
+         "x=5 y=hi"),
+        ("string-isblank",
+         "class P { static void main() { System.out.println(\"  \".isBlank()); System.out.println(\" x \".isBlank()); } }",
+         "true\nfalse"),
+        ("string-strip-family",
+         "class P { static void main() { String s = \"  x  \"; System.out.println(\"[\" + s.stripLeading() + \"]\"); System.out.println(\"[\" + s.stripTrailing() + \"]\"); System.out.println(\"[\" + s.strip() + \"]\"); } }",
+         "[x  ]\n[  x]\n[x]"),
+        ("stringbuilder-insert",
+         "class P { static void main() { StringBuilder sb = new StringBuilder(\"ac\"); sb.insert(1, \"b\"); System.out.println(sb.toString()); } }",
+         "abc"),
+        ("stringbuilder-delete-charat",
+         "class P { static void main() { StringBuilder sb = new StringBuilder(\"abc\"); sb.deleteCharAt(1); System.out.println(sb.toString()); } }",
+         "ac"),
+        ("stringbuilder-delete-range",
+         "class P { static void main() { StringBuilder sb = new StringBuilder(\"abcd\"); sb.delete(1, 3); System.out.println(sb.toString()); } }",
+         "ad"),
+        ("collections-max-min",
+         "import java.util.*; class P { static void main() { List<Integer> xs = new ArrayList<>(); xs.add(1); xs.add(3); System.out.println(Collections.max(xs)); System.out.println(Collections.min(xs)); } }",
+         "3\n1"),
+        ("collections-frequency",
+         "import java.util.*; class P { static void main() { List<Integer> xs = new ArrayList<>(); xs.add(1); xs.add(1); System.out.println(Collections.frequency(xs, 1)); } }",
+         "2"),
+        ("collections-reverse",
+         "import java.util.*; class P { static void main() { List<Integer> xs = new ArrayList<>(); xs.add(1); xs.add(2); Collections.reverse(xs); System.out.println(xs); } }",
+         "[2, 1]"),
+        ("collections-swap",
+         "import java.util.*; class P { static void main() { List<Integer> xs = new ArrayList<>(); xs.add(1); xs.add(2); Collections.swap(xs, 0, 1); System.out.println(xs); } }",
+         "[2, 1]"),
+        ("math-clamp",
+         "class P { static void main() { System.out.println(Math.clamp(15, 0, 10)); System.out.println(Math.clamp(-5, 0, 10)); } }",
+         "10\n0"),
+        ("enum-values-print",
+         "enum Color { RED, GREEN } class P { static void main() { for (Color c : Color.values()) System.out.println(c); } }",
+         "RED\nGREEN"),
+        ("enum-values-tostring-name",
+         "enum Color { RED, GREEN } class P { static void main() { for (Color c : Color.values()) { System.out.println(c.toString()); System.out.println(c.name()); } } }",
+         "RED\nRED\nGREEN\nGREEN"),
+        ("enum-valueof-ordinal",
+         "enum Color { RED, GREEN } class P { static void main() { System.out.println(Color.valueOf(\"RED\").ordinal()); System.out.println(Color.valueOf(\"GREEN\").ordinal()); } }",
+         "0\n1"),
+    ];
+    for (tag, ours, expect) in cases {
+        let real = ours.replacen("class P { static void main() {", "class P { public static void main(String[] a) {", 1);
+        // enum declarations must appear at top level in Java: ours already does.
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "jamo {tag}: interpreter");
+        let dir = tmpdir("jamo_stdlib2");
+        let f = format!("{dir}/P.java");
+        std::fs::write(&f, &real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&f).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}", String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "jamo {tag}: our output != javac+java");
+    }
+}

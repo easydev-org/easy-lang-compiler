@@ -3506,6 +3506,10 @@ impl Interp {
                     "startsWith" => SVal::Bool(vals.get(1).map(|v| s0.starts_with(&self.val_to_string(v))).unwrap_or(false)),
                     "endsWith" => SVal::Bool(vals.get(1).map(|v| s0.ends_with(&self.val_to_string(v))).unwrap_or(false)),
                     "contains" => SVal::Bool(vals.get(1).map(|v| s0.contains(&self.val_to_string(v))).unwrap_or(false)),
+                    "isBlank" => SVal::Bool(s0.chars().all(|c| c.is_whitespace())),
+                    "strip" => SVal::Str(s0.trim().to_string()),
+                    "stripLeading" => SVal::Str(s0.trim_start().to_string()),
+                    "stripTrailing" => SVal::Str(s0.trim_end().to_string()),
                     "indexOf" => SVal::Int(vals.get(1).map(|v| { let pat = self.val_to_string(v); s0.find(&pat).map(|i| s0[..i].chars().count() as i64).unwrap_or(-1) }).unwrap_or(-1)),
                     "substring" => {
                         let ch: alloc::vec::Vec<char> = s0.chars().collect();
@@ -3532,6 +3536,10 @@ impl Interp {
                     "startsWith" => SVal::Bool(vals.get(1).map(|v| s0.starts_with(&self.val_to_string(v))).unwrap_or(false)),
                     "endsWith" => SVal::Bool(vals.get(1).map(|v| s0.ends_with(&self.val_to_string(v))).unwrap_or(false)),
                     "contains" => SVal::Bool(vals.get(1).map(|v| s0.contains(&self.val_to_string(v))).unwrap_or(false)),
+                    "isBlank" => SVal::Bool(s0.chars().all(|c| c.is_whitespace())),
+                    "strip" => SVal::Str(s0.trim().to_string()),
+                    "stripLeading" => SVal::Str(s0.trim_start().to_string()),
+                    "stripTrailing" => SVal::Str(s0.trim_end().to_string()),
                     "indexOf" => SVal::Int(vals.get(1).map(|v| { let pat = self.val_to_string(v); s0.find(&pat).map(|i| s0[..i].chars().count() as i64).unwrap_or(-1) }).unwrap_or(-1)),
                     "substring" => {
                         let ch: alloc::vec::Vec<char> = s0.chars().collect();
@@ -5090,6 +5098,40 @@ impl Interp {
                         let items: Vec<String> = if vals.len() == 2 { match &vals[1] { SVal::List(l) => l.iter().map(|x| self.val_to_string(x)).collect(), other => alloc::vec![self.val_to_string(other)] } } else { vals[1..].iter().map(|v| self.val_to_string(v)).collect() };
                         Ok(SVal::Str(items.join(&sep)))
                     }
+                    ("Collections", "max") | ("Collections", "min") => {
+                        let items = match vals.first() { Some(SVal::Cell(i)) => match self.cells.get(*i) { Some(SVal::List(l)) => l.clone(), _ => Vec::new() }, Some(SVal::List(l)) => l.clone(), _ => Vec::new() };
+                        let is_max = mname == "max";
+                        let mut best: Option<SVal> = None;
+                        for x in &items {
+                            best = Some(match best { None => x.clone(), Some(b) => { let ord = crate::cmp_vals(x, &b); if (is_max && ord == core::cmp::Ordering::Greater) || (!is_max && ord == core::cmp::Ordering::Less) { x.clone() } else { b } } });
+                        }
+                        Ok(best.unwrap_or(SVal::Unit))
+                    }
+                    ("Collections", "frequency") => {
+                        let items = match vals.first() { Some(SVal::Cell(i)) => match self.cells.get(*i) { Some(SVal::List(l)) => l.clone(), _ => Vec::new() }, Some(SVal::List(l)) => l.clone(), _ => Vec::new() };
+                        let target = vals.get(1).map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
+                        Ok(SVal::Int(items.iter().filter(|x| crate::cmp_vals(&self.host_value(x), &target) == core::cmp::Ordering::Equal).count() as i64))
+                    }
+                    ("Collections", "swap") => {
+                        let i = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                        let j = vals.get(2).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                        if let Some(SVal::Cell(ci)) = vals.first() {
+                            self.cells.update(*ci, |slot| if let SVal::List(l) = slot { if i < l.len() && j < l.len() { l.swap(i, j); } });
+                        }
+                        Ok(SVal::Unit)
+                    }
+                    ("Collections", "reverse") => {
+                        if let Some(SVal::Cell(ci)) = vals.first() {
+                            self.cells.update(*ci, |slot| if let SVal::List(l) = slot { l.reverse(); });
+                        }
+                        Ok(SVal::Unit)
+                    }
+                    ("Math", "clamp") => {
+                        let x = vals.first().and_then(|v| v.as_int().ok()).unwrap_or(0);
+                        let lo = vals.get(1).and_then(|v| v.as_int().ok()).unwrap_or(i64::MIN);
+                        let hi = vals.get(2).and_then(|v| v.as_int().ok()).unwrap_or(i64::MAX);
+                        Ok(SVal::Int(x.max(lo).min(hi)))
+                    }
                     ("Optional", "of") => {
                         let v = vals.first().map(|v| self.host_value(v)).unwrap_or(SVal::Unit);
                         Ok(self.host_new(HostObj::Optional(Some(v))))
@@ -5204,6 +5246,35 @@ impl Interp {
                                 if i < cs.len() { if let Some(ch) = c.chars().next() { cs[i] = ch; } }
                                 self.host_objs.set(idx, HostObj::StrBuilder(cs.into_iter().collect()));
                                 Ok(SVal::Unit)
+                            }
+                            "insert" => {
+                                let off = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                                let text = args.get(1).map(|v| self.val_to_string(v)).unwrap_or_default();
+                                let cs: Vec<char> = s.chars().collect();
+                                let off = off.min(cs.len());
+                                let mut ns: String = cs[..off].iter().collect();
+                                ns.push_str(&text);
+                                ns.extend(cs[off..].iter());
+                                self.host_objs.set(idx, HostObj::StrBuilder(ns));
+                                Ok(recv.clone())
+                            }
+                            "deleteCharAt" => {
+                                let i = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                                let mut cs: Vec<char> = s.chars().collect();
+                                if i < cs.len() { cs.remove(i); }
+                                self.host_objs.set(idx, HostObj::StrBuilder(cs.into_iter().collect()));
+                                Ok(recv.clone())
+                            }
+                            "delete" => {
+                                let a = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                                let b = args.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                                let cs: Vec<char> = s.chars().collect();
+                                let a = a.min(cs.len());
+                                let b = b.min(cs.len()).max(a);
+                                let mut ns: String = cs[..a].iter().collect();
+                                ns.extend(cs[b..].iter());
+                                self.host_objs.set(idx, HostObj::StrBuilder(ns));
+                                Ok(recv.clone())
                             }
                             _ => Ok(SVal::Int(0)),
                         }

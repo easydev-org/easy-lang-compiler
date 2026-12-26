@@ -222,7 +222,12 @@
         "H2 **native** JDBC backend: `jdbc:h2:...` URLs (`mem:`/`file:`/`tcp:` with optional `;USER=..;PASSWORD=..`) execute through the real H2 JDBC driver (`org.h2.Driver`) loaded from the cached `h2-*.jar` via a compiled `H2Mini` helper process (compiled once into `~/.cache/easy-jdbc/h2mini/`), exchanging SQL + typed parameters (`?` as long/double/string/null) and result rows/update counts over stdin/stdout; rows match `javac`+`java` with the H2 driver and `DatabaseMetaData` returns H2's own metadata (`H2`, `2.2.224 (2023-09-17)`, `H2 JDBC Driver`, major/minor `2`/`2`)",
         "`FileChannel.map(MapMode, position, size)` -> `MappedByteBuffer` with absolute-index `get(int)`/`getInt(int)`/`getLong(int)`/`getShort(int)`/`put(int, byte)`/`putInt(int, int)`/`putLong(int, long)`/`putShort(int, short)` plus relative `get`/`getInt`/`put`/`flip`/`position`/`limit`/`remaining`/`capacity`, `isLoaded`/`load`/`force` (writes flushed back to the file via `httplib::file_write_at`)/`asReadOnlyBuffer`/`duplicate`/`slice`, `FileChannel.MapMode.READ_ONLY`/`READ_WRITE`/`PRIVATE` — verified against `javac`+`java` (mapped read/write, force flush, reopen read, read-only map)",
         "MariaDB/MySQL JDBC backend via `libmariadb` (`jdbc:mariadb://host:port/db?user=..&password=..` / `jdbc:mysql:...`): `mysql_init`/`mysql_real_connect`/`mysql_real_query` with `?` parameters inlined as bulletproof SQL literals, `mysql_store_result`/`mysql_fetch_row` for rows, `mysql_affected_rows` for update counts, and MariaDB `DatabaseMetaData` (`MariaDB`, server version via `select version()`, `MariaDB Connector/J` 3.5.1, major/minor parsed from the version) — verified against `javac`+`java` with the MariaDB Connector/J jar; `AsynchronousFileChannel` `CompletionHandler.completed(result, attachment)` now runs on a separate worker OS thread (not the caller's thread), with live `CountDownLatch.getCount()` — verified against `javac`+`java` including `Thread.currentThread().getName().equals(\"main\")` == false and latch count 1→0",
-        "MariaDB/MySQL server-side prepared statements: parameterized SQL (`?` with `setInt`/`setDouble`/`setString`/`setNull`) executes via `mysql_stmt_init`/`mysql_stmt_prepare`/`mysql_stmt_bind_param`/`mysql_stmt_execute` with typed binary `MYSQL_BIND` parameters (not inline literals); result sets use `mysql_stmt_bind_result`/`mysql_stmt_fetch` with `mysql_stmt_fetch_column` for values exceeding the bound buffer, and column metadata via `mysql_stmt_result_metadata`; `ResultSet.wasNull()` reflects the most recent column read's SQL NULL — verified against `javac`+`java` with the MariaDB Connector/J jar"
+        "MariaDB/MySQL server-side prepared statements: parameterized SQL (`?` with `setInt`/`setDouble`/`setString`/`setNull`) executes via `mysql_stmt_init`/`mysql_stmt_prepare`/`mysql_stmt_bind_param`/`mysql_stmt_execute` with typed binary `MYSQL_BIND` parameters (not inline literals); result sets use `mysql_stmt_bind_result`/`mysql_stmt_fetch` with `mysql_stmt_fetch_column` for values exceeding the bound buffer, and column metadata via `mysql_stmt_result_metadata`; `ResultSet.wasNull()` reflects the most recent column read's SQL NULL — verified against `javac`+`java` with the MariaDB Connector/J jar",
+        "String.formatted/isBlank/stripLeading/stripTrailing/strip",
+        "StringBuilder.insert/deleteCharAt/delete",
+        "Collections.max/min/frequency/reverse/swap",
+        "Math.clamp",
+        "enum values()/valueOf()"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -274,7 +279,8 @@
         "tests/demo_syntax_diff.rs::jamo_jdbc_mariadb_prepared_statement_vs_javac",
         "tests/demo_syntax_diff.rs::jamo_jdbc_transactions_savepoints_and_sql_exceptions_vs_javac",
         "tests/demo_syntax_diff.rs::jamo_filechannel_lock_vs_javac",
-        "tests/demo_syntax_diff.rs::jamo_async_socket_channel_vs_javac"
+        "tests/demo_syntax_diff.rs::jamo_async_socket_channel_vs_javac",
+        "tests/demo_syntax_diff.rs::jamo_string_collections_enum_helpers_vs_javac"
       ],
       "out_of_scope": [
         "JVM edge cases beyond the supported subset (virtual threads follow JDK 21+ naming and isVirtual semantics and run on host OS threads; not modelled: structured concurrency / virtual-thread scheduler internals): `java.util.concurrent` locks/collections beyond the implemented subset, and class loading / bytecode features outside the demo subset"

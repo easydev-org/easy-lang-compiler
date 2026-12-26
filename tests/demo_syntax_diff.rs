@@ -12274,3 +12274,45 @@ fn damo_int_parse_radix_and_map_map_vs_dart() {
         }
     }
 }
+
+
+/// cimo `constexpr` function default parameter values vs real `g++ -std=c++20`:
+/// `constexpr int add(int a, int b = 10)` called with an omitted argument inside
+/// `static_assert` (folded at compile time) and at runtime. Output compared line-by-line
+/// with `g++`.
+#[test]
+fn cimo_constexpr_default_arguments_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let cases: &[(&str, &str, &str)] = &[
+        ("constexpr-default-static-assert",
+         "constexpr int add(int a, int b = 10) { return a + b; }\nstatic_assert(add(5) == 15, \"bad\");\nint main() { print(add(5)); print(add(5, 1)); return 0; }",
+         "15\n6"),
+        ("constexpr-default-multi",
+         "constexpr int f(int a, int b = 2, int c = 3) { return a * 100 + b * 10 + c; }\nstatic_assert(f(1) == 123, \"bad\");\nstatic_assert(f(1, 4) == 143, \"bad\");\nint main() { print(f(1)); print(f(1, 4)); print(f(1, 4, 5)); return 0; }",
+         "123\n143\n145"),
+        ("constexpr-default-expression",
+         "constexpr int base() { return 7; }\nconstexpr int g(int a, int b = base()) { return a + b; }\nstatic_assert(g(1) == 8, \"bad\");\nint main() { print(g(1)); return 0; }",
+         "8"),
+        ("runtime-default",
+         "constexpr int h(int a, int b = 5) { return a - b; }\nint main() { print(h(10)); print(h(10, 3)); return 0; }",
+         "5\n7"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("cconstdef");
+            let cf = format!("{dir}/a.cpp");
+            let binf = format!("{dir}/a.out");
+            let real = format!("#include <cstdio>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", src);
+            std::fs::write(&cf, &real).unwrap();
+            let c = std::process::Command::new("g++").arg("-std=c++20").arg(&cf).arg("-o").arg(&binf).output().unwrap();
+            assert!(c.status.success(), "g++ failed for {tag}: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new(&binf).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+}

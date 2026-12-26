@@ -567,7 +567,8 @@
         "C++11 trailing return types (`template<typename T> auto f(T x) -> T`, `auto f(T x) -> decltype(x + x)`): the `-> R` return type after the parameter list is parsed and resolved per template instantiation against parameter types (trailing `decltype` uses the shared expression type deduction, including arithmetic conversions), with trailing `requires` clauses still recognized; non-template `auto f(params) -> decltype(expr)` resolves against the parameter types too; verified against `g++ -std=c++20` and `clang++ -std=c++20`",
         "C++ default arguments on function parameters (`int b = 5`, multiple trailing defaults): parsed into the shared IR `Func::defaults` and filled at the call site when omitted; also exposed to backends via descriptive `MProgram::default_args` (function index -> parameter index -> literal default) at call sites where the callee's defaults are known; verified line-by-line against `g++ -std=c++20` and `clang++ -std=c++20`",
         "constant-expression default arguments: arithmetic (`2 * 3 + 1`), shifts, division/subtraction, unary minus and ternary/boolean defaults are constant-folded by the frontend into IR `Func::defaults` (floats as IEEE-754 bit patterns) and filled at call sites; MIR propagates them into `MProgram::default_args` and the LLVM backend pads int and `double` call sites from folded values — verified against `g++ -std=c++20` and `clang++ -std=c++20`",
-        "`constexpr` local `const`/`constexpr` declarations and `do { } while (cond)` loops (body executes at least once), in both `constexpr`/`static_assert` evaluation and runtime — verified against `g++ -std=c++20`"
+        "`constexpr` local `const`/`constexpr` declarations and `do { } while (cond)` loops (body executes at least once), in both `constexpr`/`static_assert` evaluation and runtime — verified against `g++ -std=c++20`",
+        "`constexpr` function default parameter values (omitted trailing arguments filled from the declared defaults, including inside `static_assert` constexpr evaluation and at runtime) — verified against `g++ -std=c++20`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -605,7 +606,8 @@
         "tests/demo_syntax_diff.rs::cimo_fold_concept_constraints_vs_gpp",
         "tests/demo_syntax_diff.rs::cimo_fold_direction_and_sizeof_requires_vs_gpp",
         "tests/demo_syntax_diff.rs::cimo_constexpr_local_array_writes_and_loops_vs_gpp",
-        "tests/demo_syntax_diff.rs::cimo_constexpr_local_const_and_do_while_vs_gpp"
+        "tests/demo_syntax_diff.rs::cimo_constexpr_local_const_and_do_while_vs_gpp",
+        "tests/demo_syntax_diff.rs::cimo_constexpr_default_arguments_vs_gpp"
       ],
       "out_of_scope": [
         "C++ template metaprogramming features beyond the implemented subset: arbitrary fold/concept combinations beyond the supported subset (template metaprogramming beyond the documented subset; module BMI artifacts are our own flattened-unit text rather than compiler-private `.gcm`/`.pcm` binary ABI, since only C++ standard module semantics are targeted, not any GNU/Clang private capability), and constexpr evaluation of local arrays (element writes/while-loop fills), scalar/struct pointers, `new T()`/`new int[n]`, pointer-arithmetic writes, pointer reassignment/`q++` loops, pointer comparisons and constexpr constructors with brace initialization (implemented and covered by differential tests; the remaining out-of-scope boundary is template/concept metaprogramming surface beyond the documented subset)"

@@ -691,7 +691,8 @@
         "Kotlin ranges and List library surface: `(1..5).toList()`, `(5 downTo 1).toList()`, `(1..10 step 2).toList()`, `sortedByDescending`, `max`/`min`/`maxOrNull`/`minOrNull`, `joinToString(sep) { transform }`, `windowed(n)`, and `zip(list)` to `Pair` lists — verified against `kotlinc`",
         "`Semaphore(n)` (`availablePermits` property, `acquire`/`release`/`tryAcquire`/`withPermit`), `Mutex.tryLock()` (acquires only when unlocked) and `Dispatchers.*.limitedParallelism(n)` — verified against `kotlinc` + `kotlinx.coroutines.sync`",
         "Flow and Channel API surface: `flowOf(...)` with `reduce`/`count`/`first`/`first { }`/`single`/`fold`/`toSet`/`last`/`drop`/`distinctUntilChanged`/`collectIndexed`/`flatMapConcat`/`transform { emit(...) }`/`toList()`; `toList().sorted()`/`reversed()`/`chunked`; `listOf(...).asFlow()`; `channelFlow { send(...) }.toList()` and `Channel.toList()` — verified against `kotlinc` + `kotlinx.coroutines`",
-        "Kotlin `List` higher-order/positional helpers: `dropLast`, `zipWithNext()`/`zipWithNext { }`, `runningReduce`, `indexOfFirst`/`indexOfLast`, `foldIndexed`/`reduceIndexed`, plus `takeLast`/`count { }`/`find { }`/`scan`/`runningFold`/`filterNot`/`sortedBy`/`toSet`/`joinToString` — verified against `kotlinc` (running*/scan via Kotlin 2.2.20 compiler)"
+        "Kotlin `List` higher-order/positional helpers: `dropLast`, `zipWithNext()`/`zipWithNext { }`, `runningReduce`, `indexOfFirst`/`indexOfLast`, `foldIndexed`/`reduceIndexed`, plus `takeLast`/`count { }`/`find { }`/`scan`/`runningFold`/`filterNot`/`sortedBy`/`toSet`/`joinToString` — verified against `kotlinc` (running*/scan via Kotlin 2.2.20 compiler)",
+        "`MutableSharedFlow.tryEmit(v)` (emits into the replay cache, returns `true`) and `replayCache` (keeps the latest `replay = n` values), interoperating with `emit(v)` — verified against `kotlinc` + `kotlinx.coroutines.flow`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -726,7 +727,8 @@
         "tests/demo_syntax_diff.rs::komo_ranges_and_list_library_surface_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_semaphore_mutex_trylock_limited_parallelism_vs_kotlinx",
         "tests/demo_syntax_diff.rs::komo_flow_and_channel_api_surface_vs_kotlinx",
-        "tests/demo_syntax_diff.rs::komo_list_higher_order_helpers_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_list_higher_order_helpers_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_sharedflow_tryemit_and_replaycache_vs_kotlinx"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"

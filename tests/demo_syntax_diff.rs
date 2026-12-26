@@ -12428,3 +12428,45 @@ fn eramo_lists_maps_base64_binary_string_expansion8_vs_erlc() {
         }
     }
 }
+
+
+/// komo `MutableSharedFlow.tryEmit` and `replayCache` vs real `kotlinc` +
+/// `kotlinx.coroutines.flow`: `tryEmit(v)` appends into the replay cache and returns `true`,
+/// `replayCache` reflects the buffered replay values (`replay = n` keeps the latest n), and
+/// `emit(v)` / `tryEmit(v)` interoperate. Output compared line-by-line with `kotlinc` +
+/// `kotlinx.coroutines`.
+#[test]
+fn komo_sharedflow_tryemit_and_replaycache_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("tryEmit-returns-true", "fun main() { runBlocking { val m = MutableSharedFlow<Int>(replay = 1); println(m.tryEmit(1)); println(m.replayCache) } }", "true\n[1]"),
+        ("tryEmit-replay2", "fun main() { runBlocking { val m = MutableSharedFlow<Int>(replay = 2); m.tryEmit(1); m.tryEmit(2); println(m.replayCache) } }", "[1, 2]"),
+        ("emit-and-replayCache", "fun main() { runBlocking { val m = MutableSharedFlow<Int>(replay = 1); m.emit(7); println(m.replayCache) } }", "[7]"),
+        ("tryEmit-overflow-replay1", "fun main() { runBlocking { val m = MutableSharedFlow<Int>(replay = 1); m.tryEmit(1); m.tryEmit(2); m.tryEmit(3); println(m.replayCache) } }", "[3]"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktshf");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\nimport kotlinx.coroutines.flow.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java")
+                .args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"])
+                .output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinx.coroutines");
+        }
+    }
+}

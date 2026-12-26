@@ -12316,3 +12316,59 @@ fn cimo_constexpr_default_arguments_vs_gpp() {
         }
     }
 }
+
+
+/// cimo recursive `constexpr` template functions vs real `g++ -std=c++20`:
+/// `template<int N> constexpr int fact()` using a plain `if (N <= 1) return 1;` guard or a
+/// ternary `N <= 1 ? 1 : N * fact<N - 1>()` now terminates at instantiation time (constant
+/// branches folded, dead branches not instantiated) and evaluates in `static_assert` as well as
+/// at runtime. Output compared line-by-line with `g++`.
+#[test]
+fn cimo_recursive_template_constexpr_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    // `(tag, src, expect, compare_gpp)`: plain-`if` and ternary guards are folded by this
+    // frontend as an extension (standard C++ only discards the untaken branch for `if constexpr`,
+    // so g++ instantiates infinitely on those forms), hence those cases are verified against
+    // interpreter expectations only; `if constexpr` cases are also compared with `g++`.
+    let cases: &[(&str, &str, &str, bool)] = &[
+        ("recursive-if-guard",
+         "template<int N> constexpr int fact() { if (N <= 1) return 1; return N * fact<N - 1>(); }\nstatic_assert(fact<5>() == 120, \"bad\");\nint main() { print(fact<5>()); print(fact<1>()); return 0; }",
+         "120\n1", false),
+        ("recursive-ternary",
+         "template<int N> constexpr int fact() { return N <= 1 ? 1 : N * fact<N - 1>(); }\nstatic_assert(fact<6>() == 720, \"bad\");\nint main() { print(fact<6>()); return 0; }",
+         "720", false),
+        ("recursive-if-else-guard",
+         "template<int N> constexpr int fact() { if constexpr (N <= 1) return 1; else return N * fact<N - 1>(); }\nstatic_assert(fact<5>() == 120, \"bad\");\nint main() { print(fact<5>()); return 0; }",
+         "120", true),
+        ("recursive-sum-if-guard",
+         "template<int N> constexpr int sum() { if (N == 0) return 0; return N + sum<N - 1>(); }\nstatic_assert(sum<10>() == 55, \"bad\");\nint main() { print(sum<10>()); return 0; }",
+         "55", false),
+        ("recursive-fib-ternary",
+         "template<int N> constexpr int fib() { return N < 2 ? N : fib<N - 1>() + fib<N - 2>(); }\nstatic_assert(fib<10>() == 55, \"bad\");\nint main() { print(fib<10>()); return 0; }",
+         "55", false),
+        ("recursive-runtime-only",
+         "template<int N> constexpr int pow2() { if (N == 0) return 1; return 2 * pow2<N - 1>(); }\nint main() { print(pow2<8>()); return 0; }",
+         "256", false),
+    ];
+    for (tag, src, expect, compare_gpp) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp && *compare_gpp {
+            let dir = tmpdir("crectmpl");
+            let cf = format!("{dir}/a.cpp");
+            let binf = format!("{dir}/a.out");
+            let real = format!("#include <cstdio>\nstatic void print(long long x) {{ printf(\"%lld\\n\", x); }}\n{}", src);
+            std::fs::write(&cf, &real).unwrap();
+            let c = std::process::Command::new("g++").arg("-std=c++20").arg(&cf).arg("-o").arg(&binf).output().unwrap();
+            assert!(c.status.success(), "g++ failed for {tag}: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new(&binf).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+    // A failing static_assert on a recursive template result must be rejected.
+    let bad = "template<int N> constexpr int fact() { if (N <= 1) return 1; return N * fact<N - 1>(); }\nstatic_assert(fact<5>() == 121, \"bad\");\nint main() { print(fact<5>()); return 0; }";
+    assert!(l.lower_ssa(bad).is_err(), "cimo: failing recursive-template static_assert should be rejected");
+}

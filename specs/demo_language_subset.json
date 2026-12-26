@@ -685,7 +685,7 @@
         "Kotlin ranges and List library surface: `(1..5).toList()`, `(5 downTo 1).toList()`, `(1..10 step 2).toList()`, `sortedByDescending`, `max`/`min`/`maxOrNull`/`minOrNull`, `joinToString(sep) { transform }`, `windowed(n)`, and `zip(list)` to `Pair` lists — verified against `kotlinc`",
         "`Semaphore(n)` (`availablePermits` property, `acquire`/`release`/`tryAcquire`/`withPermit`), `Mutex.tryLock()` (acquires only when unlocked) and `Dispatchers.*.limitedParallelism(n)` — verified against `kotlinc` + `kotlinx.coroutines.sync`",
         "Flow and Channel API surface: `flowOf(...)` with `reduce`/`count`/`first`/`first { }`/`single`/`fold`/`toSet`/`last`/`drop`/`distinctUntilChanged`/`collectIndexed`/`flatMapConcat`/`transform { emit(...) }`/`toList()`; `toList().sorted()`/`reversed()`/`chunked`; `listOf(...).asFlow()`; `channelFlow { send(...) }.toList()` and `Channel.toList()` — verified against `kotlinc` + `kotlinx.coroutines`",
-        "Kotlin `List` higher-order/positional helpers: `dropLast`, `zipWithNext()`/`zipWithNext { }`, `runningReduce`, `indexOfFirst`/`indexOfLast`, `foldIndexed`/`reduceIndexed`, plus `takeLast`/`count { }`/`find { }`/`scan`/`runningFold`/`filterNot`/`sortedBy`/`toSet`/`joinToString` — verified against `kotlinc` (and interpreter for stdlib-version-specific running* helpers)"
+        "Kotlin `List` higher-order/positional helpers: `dropLast`, `zipWithNext()`/`zipWithNext { }`, `runningReduce`, `indexOfFirst`/`indexOfLast`, `foldIndexed`/`reduceIndexed`, plus `takeLast`/`count { }`/`find { }`/`scan`/`runningFold`/`filterNot`/`sortedBy`/`toSet`/`joinToString` — verified against `kotlinc` (running*/scan via Kotlin 2.2.20 compiler)"
       ],
       "unsupported": [],
       "differential_tests": [

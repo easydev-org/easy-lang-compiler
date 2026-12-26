@@ -12135,15 +12135,29 @@ fn komo_list_higher_order_helpers_vs_kotlinc() {
         };
         let exp: Vec<&str> = expect.split('\n').collect();
         assert_eq!(mine, exp.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "komo {tag}: interpreter");
-        // Note: this environment's bundled Kotlin stdlib lacks Iterable.runningReduce/scan/
-        // runningFold (they are Kotlin 1.4+ JVM stdlib additions), so those cases are verified
-        // against the interpreter expectations only.
-        let cmp_kotlinc = kotlinc && !matches!(*tag, "runningReduce" | "scan-runningFold");
-        if cmp_kotlinc {
-            let dir = tmpdir("ktlistho");
-            let kf = format!("{dir}/Main.kt");
-            std::fs::write(&kf, src).unwrap();
-            let jar = format!("{dir}/out.jar");
+        // Note: the system `kotlinc` wrapper is Kotlin 1.3-SNAPSHOT and lacks
+        // Iterable.runningReduce/scan/runningFold (Kotlin 1.4+ stdlib); those two cases are
+        // compiled with the Kotlin 2.2.20 embeddable compiler from the Gradle cache instead.
+        let need_modern = matches!(*tag, "runningReduce" | "scan-runningFold");
+        let dir = tmpdir("ktlistho");
+        let kf = format!("{dir}/Main.kt");
+        std::fs::write(&kf, src).unwrap();
+        let jar = format!("{dir}/out.jar");
+        if need_modern {
+            if let Some((kc, st, rf, sr, cp, an)) = kotlin_coroutines_ref() {
+                let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+                let c = std::process::Command::new("java")
+                    .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{st}:{an}"), "-d", &jar, &kf])
+                    .output().unwrap();
+                assert!(c.status.success(), "kotlinc22 failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+                let o = std::process::Command::new("java")
+                    .args(["-cp", &format!("{jar}:{st}:{an}"), "MainKt"])
+                    .output().unwrap();
+                assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+                let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+                assert_eq!(norm_pairs(&mine), norm_pairs(&theirs), "komo {tag}: our output != kotlinc 2.2");
+            }
+        } else if kotlinc {
             let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
             assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
             let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();

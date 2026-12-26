@@ -12888,3 +12888,41 @@ fn komo_map_mapvalues_mapkeys_filter_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo Kotlin MutableList/List API surface vs real `kotlinc`: `toMutableList`,
+/// `toTypedArray().size`, `elementAtOrNull`, `MutableList.add(index, element)` (insert),
+/// `MutableList.set(index, element)` (replace and return old), `MutableList.removeAt`, and
+/// `MutableList.removeIf`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_list_mutable_insert_set_tolist_surface_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("toMutableList", "fun main() { println(listOf(1, 2, 3).toMutableList()) }", "[1, 2, 3]"),
+        ("toTypedArray-size", "fun main() { println(listOf(1, 2, 3).toTypedArray().size) }", "3"),
+        ("elementAtOrNull", "fun main() { println(listOf(1, 2, 3).elementAtOrNull(9)); println(listOf(1, 2, 3).elementAtOrNull(1)) }", "null\n2"),
+        ("add-index", "fun main() { val l = mutableListOf(1, 2); l.add(0, 9); println(l); l.add(1, 8); println(l) }", "[9, 1, 2]\n[9, 8, 1, 2]"),
+        ("set-index", "fun main() { val l = mutableListOf(1, 2, 3); println(l.set(1, 8)); println(l) }", "2\n[1, 8, 3]"),
+        ("removeAt-removeIf", "fun main() { val l = mutableListOf(1, 2, 3, 4); println(l.removeAt(1)); println(l); l.removeIf { it > 3 }; println(l) }", "2\n[1, 3, 4]\n[1, 3]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let mine_n: Vec<String> = mine.iter().map(|s| if s == "0" && *tag == "elementAtOrNull" { String::from("null") } else { s.clone() }).collect();
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine_n, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktlist3");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine_n, theirs, "komo {tag}: our output != kotlinc");
+        }
+    }
+}

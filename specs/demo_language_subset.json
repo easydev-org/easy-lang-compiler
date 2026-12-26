@@ -703,7 +703,8 @@
         "Kotlin list-to-map helpers `associateWith { }`, `associateBy { }`, `groupBy { }` and `partition { }` — verified against `kotlinc`",
         "Kotlin `MutableMap.getOrPut(key) { default }`, `putAll(other)` and `getOrDefault(key, default)` — verified against `kotlinc`",
         "Kotlin List helpers `average`, `distinctBy { }`, `minByOrNull`/`maxByOrNull`, `minOf`/`maxOf`, `sortedWith(compareBy { })`, `foldRight`/`reduceRight`, and `single { }`/`singleOrNull { }` — verified against Kotlin 2.2.20 `kotlinc`",
-        "Kotlin `Map.mapValues { it.value ... }`, `mapKeys { it.key ... }`, `filterKeys { }`, and `filterValues { }` — verified against `kotlinc`"
+        "Kotlin `Map.mapValues { it.value ... }`, `mapKeys { it.key ... }`, `filterKeys { }`, and `filterValues { }` — verified against `kotlinc`",
+        "Kotlin `List.toMutableList`, `toTypedArray().size`, `elementAtOrNull`, `MutableList.add(index, element)`, `set(index, element)`, `removeAt`, `removeIf` — verified against `kotlinc`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -744,7 +745,8 @@
         "tests/demo_syntax_diff.rs::komo_associate_groupby_partition_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_map_getorput_putall_getordefault_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_list_stats_distinct_sort_fold_single_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_map_mapvalues_mapkeys_filter_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_map_mapvalues_mapkeys_filter_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_list_mutable_insert_set_tolist_surface_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"

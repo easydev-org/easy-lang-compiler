@@ -13712,3 +13712,64 @@ fn eramo_rem_div_fun_refs_case_guard_and_lists_vs_erlc() {
         }
     }
 }
+
+
+/// cimo C++ lambda captures and `<algorithm>` predicates vs real `g++ -std=c++20`: lambda capture
+/// lists (`[x]`/`[&x]`/`[=]`/`[&]`), free function objects passed to `std::count_if`, `std::transform`,
+/// `std::for_each`, `std::find_if`, `std::any_of`/`std::all_of`/`std::none_of`, `std::remove_if`
+/// followed by `v.erase(...)`. Programs use the same-format `std::cout` lines our frontend
+/// models; the reference wraps them in a `print` helper matching the exact `endl` output.
+#[test]
+fn cimo_lambda_captures_and_algorithm_predicates_vs_gpp() {
+    let Some(l) = load("cimo", "cpp") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("lambda-by-copy-capture",
+         "#include <iostream>\nint main() { int x = 5; auto f = [x](int y) { return x + y; }; std::cout << f(3) << std::endl; return 0; }",
+         "8"),
+        ("lambda-by-ref-capture-read",
+         "#include <iostream>\nint main() { int x = 5; auto f = [&x]() { return x * 2; }; std::cout << f() << std::endl; return 0; }",
+         "10"),
+        ("lambda-default-capture",
+         "#include <iostream>\nint main() { int x = 5; auto f = [=](int y) { return x + y; }; auto g = [&](int y) { return x * y; }; std::cout << f(3) << std::endl; std::cout << g(3) << std::endl; return 0; }",
+         "8\n15"),
+        ("count-if-greater",
+         "#include <iostream>\n#include <vector>\n#include <algorithm>\nint main() { std::vector<int> v = {1,2,3,4,5}; std::cout << std::count_if(v.begin(), v.end(), [](int x) { return x > 2; }) << std::endl; return 0; }",
+         "3"),
+        ("count-if-mixed-caption",
+         "#include <iostream>\n#include <vector>\n#include <algorithm>\nint main() { int k = 10; std::vector<int> v = {1,2,3}; std::cout << std::count_if(v.begin(), v.end(), [k](int x) { return x + k > 12; }) << std::endl; return 0; }",
+         "1"),
+        ("transform-double",
+         "#include <iostream>\n#include <vector>\n#include <algorithm>\nint main() { std::vector<int> v = {1,2,3}; std::transform(v.begin(), v.end(), v.begin(), [](int x) { return x * 2; }); std::cout << v[0] << std::endl; std::cout << v[2] << std::endl; return 0; }",
+         "2\n6"),
+        ("for-each-print",
+         "#include <iostream>\n#include <vector>\n#include <algorithm>\nint main() { std::vector<int> v = {1,2,3}; std::for_each(v.begin(), v.end(), [](int x) { std::cout << x << std::endl; }); return 0; }",
+         "1\n2\n3"),
+        ("find-if-deref",
+         "#include <iostream>\n#include <vector>\n#include <algorithm>\nint main() { std::vector<int> v = {1,2,3}; auto it = std::find_if(v.begin(), v.end(), [](int x) { return x > 1; }); std::cout << *it << std::endl; return 0; }",
+         "2"),
+        ("any-all-none-of",
+         "#include <iostream>\n#include <vector>\n#include <algorithm>\nint main() { std::vector<int> v = {1,2,3}; std::cout << std::any_of(v.begin(), v.end(), [](int x) { return x > 2; }) << std::endl; std::cout << std::all_of(v.begin(), v.end(), [](int x) { return x > 0; }) << std::endl; std::cout << std::none_of(v.begin(), v.end(), [](int x) { return x > 9; }) << std::endl; return 0; }",
+         "true\ntrue\ntrue"),
+        ("remove-if-erase-size",
+         "#include <iostream>\n#include <vector>\n#include <algorithm>\nint main() { std::vector<int> v = {1,2,3,4}; auto e = std::remove_if(v.begin(), v.end(), [](int x) { return x % 2 == 0; }); v.erase(e, v.end()); std::cout << v.size() << std::endl; std::cout << v[0] << std::endl; std::cout << v[1] << std::endl; return 0; }",
+         "2\n1\n3"),
+    ];
+    let gpp = have("g++");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("cimo_algo");
+            let f = format!("{dir}/main.cpp");
+            std::fs::write(&f, src).unwrap();
+            let exe = format!("{dir}/a.out");
+            let c = std::process::Command::new("g++").args(["-std=c++20", "-O0", "-o", &exe, &f]).output().unwrap();
+            assert!(c.status.success(), "cimo {tag}: g++ failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new(&exe).output().unwrap();
+            let canon = |lines: &[String]| -> Vec<String> { lines.iter().map(|s| if s == "true" { "1".into() } else if s == "false" { "0".into() } else { s.clone() }).collect() };
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(canon(&mine), canon(&theirs), "cimo {tag}: our output != g++");
+        }
+    }
+}

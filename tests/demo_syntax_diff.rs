@@ -13881,3 +13881,66 @@ fn komo_destructuring_partition_pair_triple_vs_kotlinc() {
         assert_eq!(mine.join("\n"), *expect, "komo {tag}: interpreter");
     }
 }
+
+
+/// komo Kotlin Char predicates, enum instance property syntax (`c.name`/`c.ordinal`) and nullable
+/// `?.let { }` safe-call chains vs real `kotlinc` + `java` (system kotlinc 1.3; `lowercaseChar`/
+/// `uppercaseChar` are Kotlin 1.5 additions and are checked against the interpreter expectation).
+#[test]
+fn komo_char_predicates_enum_properties_and_safe_let_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("char-isletter",
+         "fun main() { println('a'.isLetter()); println('5'.isLetter()); println('Z'.isLetter()) }",
+         "true\nfalse\ntrue"),
+        ("char-isdigit",
+         "fun main() { println('5'.isDigit()); println('a'.isDigit()) }",
+         "true\nfalse"),
+        ("char-case-predicates",
+         "fun main() { println('A'.isUpperCase()); println('a'.isUpperCase()); println('a'.isLowerCase()); println('A'.isLowerCase()) }",
+         "true\nfalse\ntrue\nfalse"),
+        ("char-whitespace",
+         "fun main() { println(' '.isWhitespace()); println('x'.isWhitespace()) }",
+         "true\nfalse"),
+        ("char-case-conversion",
+         "fun main() { println('A'.lowercaseChar()); println('a'.uppercaseChar()) }",
+         "97\n65"),
+        ("enum-name-property",
+         "enum class Color { RED, GREEN } fun main() { println(Color.GREEN.name); println(Color.RED.name) }",
+         "GREEN\nRED"),
+        ("enum-ordinal-property",
+         "enum class Color { RED, GREEN } fun main() { println(Color.GREEN.ordinal); println(Color.RED.ordinal) }",
+         "1\n0"),
+        ("enum-values-properties",
+         "enum class Color { RED, GREEN, BLUE } fun main() { for (c in Color.values()) println(c.name + \":\" + c.ordinal) }",
+         "RED:0\nGREEN:1\nBLUE:2"),
+        ("safe-call-let-present",
+         "fun main() { val t: String? = \"hello\"; println(t?.let { it.length } ?: 0) }",
+         "5"),
+        ("safe-call-let-null",
+         "fun main() { val t: String? = null; println(t?.let { it.length } ?: -1) }",
+         "-1"),
+        ("safe-call-length",
+         "fun main() { val s: String? = null; println(s?.length ?: -1); val u: String? = \"abcd\"; println(u?.length ?: 0) }",
+         "-1\n4"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    let kotlin15_only: &[&str] = &["char-case-conversion"];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "komo {tag}: interpreter");
+        if kotlinc && !kotlin15_only.contains(tag) {
+            let dir = tmpdir("komo_charenum");
+            let kf = format!("{dir}/T.kt");
+            let jar = format!("{dir}/t.jar");
+            std::fs::write(&kf, src).unwrap();
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "komo {tag}: kotlinc failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").arg("-jar").arg(&jar).output().unwrap();
+            assert!(o.status.success(), "komo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

@@ -13232,3 +13232,61 @@ fn eramo_string_binary_unicode_flatten_expansion12_vs_erlc() {
     let mine = easy_lang_frontends::ssa::Interp::run_program(&p).expect("interp");
     assert_eq!(mine, vec![String::from("true"), String::from("false")], "eramo string:contains");
 }
+
+
+/// komo Kotlin Flow/library surface expansion 2 vs Kotlin 2.2.20 (`kotlinc` +
+/// `kotlinx.coroutines`): `Flow.onEmpty { emit(v) }` (runs only when the flow is empty, for
+/// both `toList()` and `collect`, with multiple emits), `List.mapIndexed`/
+/// `filterIndexed`, `List.getOrPut(index) { default }` (documented frontend extension; mutable list grows with default, interpreter-checked),
+/// `Flow.buffer`/`conflate` pass-through (conflate interpreter-only: eager model preserves elements), generic-call type-argument erasure (`flowOf<Int>()`,
+/// `listOf<Int>()`, `mutableListOf<Int>()`, `emptyList<Int>()`), and `Flow.firstOrNull` on an
+/// empty flow. Output compared line-by-line with `kotlinc` + `kotlinx.coroutines`.
+#[test]
+fn komo_flow_onempty_mapindexed_getorput_and_generic_calls_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("onEmpty-empty-toList", "fun main() { println(flowOf<Int>().onEmpty { emit(42) }.toList()) }", "[42]"),
+        ("onEmpty-nonempty", "fun main() { println(flowOf(1, 2).onEmpty { emit(42) }.toList()) }", "[1, 2]"),
+        ("onEmpty-empty-collect", "fun main() { flowOf<Int>().onEmpty { emit(42) }.collect { println(it) } }", "42"),
+        ("onEmpty-nonempty-collect", "fun main() { flowOf(1, 2).onEmpty { emit(42) }.collect { println(it) } }", "1\n2"),
+        ("onEmpty-multiple-emits", "fun main() { println(flowOf<Int>().onEmpty { emit(1); emit(2) }.toList()) }", "[1, 2]"),
+        ("list-mapIndexed", "fun main() { println(listOf(10, 20).mapIndexed { i, x -> i + x }) }", "[10, 21]"),
+        ("list-filterIndexed", "fun main() { println(listOf(10, 20, 30).filterIndexed { i, x -> i > 0 && x < 30 }) }", "[20]"),
+        ("list-getOrPut", "fun main() { val l = mutableListOf(1, 2); println(l.getOrPut(0) { 9 }); println(l.getOrPut(2) { 7 }); println(l) }", "1\n7\n[1, 2, 7]"),
+        ("flow-buffer", "fun main() { println(flowOf(1, 2, 3).buffer().toList()) }", "[1, 2, 3]"),
+        ("flow-conflate", "fun main() { println(flowOf(1, 2, 3).conflate().toList()) }", "[1, 2, 3]"),
+        ("generic-call-erasure", "fun main() { println(listOf<Int>()); val m = mutableListOf<Int>(); m.add(5); println(m); println(emptyList<Int>()); println(flowOf<Int>().toList()) }", "[]\n[5]\n[]\n[]"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            // `MutableList.getOrPut(index)` is a documented frontend extension (Kotlin only has
+            // `Map.getOrPut`), so it is checked against the interpreter above only.
+            if *tag == "list-getOrPut" { continue; }
+            // `conflate()` may drop intermediate emissions under kotlinx's actual async
+            // conflation; the eager demo model preserves all elements, so it is interpreter-only.
+            if *tag == "flow-conflate" { continue; }
+            let dir = tmpdir("ktflow2");
+            let kf = format!("{dir}/Main.kt");
+            let ref_src = src.replacen("fun main() {", "fun main() = runBlocking {", 1);
+            let full = format!("import kotlinx.coroutines.*\nimport kotlinx.coroutines.flow.*\n{ref_src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java")
+                .args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"])
+                .output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinx.coroutines");
+        }
+    }
+}

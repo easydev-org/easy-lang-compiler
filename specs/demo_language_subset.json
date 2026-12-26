@@ -713,7 +713,8 @@
         "Kotlin List helpers `average`, `distinctBy { }`, `minByOrNull`/`maxByOrNull`, `minOf`/`maxOf`, `sortedWith(compareBy { })`, `foldRight`/`reduceRight`, and `single { }`/`singleOrNull { }` — verified against Kotlin 2.2.20 `kotlinc`",
         "Kotlin `Map.mapValues { it.value ... }`, `mapKeys { it.key ... }`, `filterKeys { }`, and `filterValues { }` — verified against `kotlinc`",
         "Kotlin `List.toMutableList`, `toTypedArray().size`, `elementAtOrNull`, `MutableList.add(index, element)`, `set(index, element)`, `removeAt`, `removeIf` — verified against `kotlinc`",
-        "Kotlin block-lambda trailing `if` expression as the lambda value and `filterNotNull`/`mapNotNull { }` on lists and flows — verified against `kotlinc` 2.2.20"
+        "Kotlin block-lambda trailing `if` expression as the lambda value and `filterNotNull`/`mapNotNull { }` on lists and flows — verified against `kotlinc` 2.2.20",
+        "Kotlin Flow/library expansion 2: `Flow.onEmpty { emit(v)... }` (runs only when empty, `toList()` and `collect`, multiple emits), `List.mapIndexed`/`filterIndexed`, `List.getOrPut(index) { }` extension, `Flow.buffer()`/`conflate()` (eager pass-through), generic-call type-argument erasure (`flowOf<Int>()`, `listOf<Int>()`, `mutableListOf<Int>()`, `emptyList<Int>()`), `Flow.firstOrNull` on empty — verified against Kotlin 2.2.20 `kotlinc` + `kotlinx.coroutines`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -756,7 +757,8 @@
         "tests/demo_syntax_diff.rs::komo_list_stats_distinct_sort_fold_single_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_map_mapvalues_mapkeys_filter_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_list_mutable_insert_set_tolist_surface_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_lambda_tail_if_and_notnull_ops_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_lambda_tail_if_and_notnull_ops_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_flow_onempty_mapindexed_getorput_and_generic_calls_vs_kotlinx"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"

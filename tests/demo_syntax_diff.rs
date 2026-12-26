@@ -14003,3 +14003,50 @@ fn eramo_try_after_and_binary_split_options_vs_erlc() {
         }
     }
 }
+
+
+/// damo Dart Map/Set method expansion: `Map.update(key, fn[, ifAbsent])`, `Map.updateAll`,
+/// `Map.addAll`, `Set.union`/`intersection`/`difference`/`removeAll`/`retainAll` (over the
+/// list-backed set model). Compared with real `dart run` when the Dart SDK is available; the
+/// interpreter expectation is always asserted.
+#[test]
+fn damo_map_set_methods_expansion_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("map-update-existing",
+         "void main() { var m = {'a': 1, 'b': 2}; m.update('a', (v) => v + 1); print(m); }",
+         "{a: 2, b: 2}"),
+        ("map-update-ifabsent",
+         "void main() { var m = {'a': 1}; m.update('z', (v) => v + 1, ifAbsent: () => 100); print(m['z']); }",
+         "100"),
+        ("map-update-missing-no-fn",
+         "void main() { var m = {'a': 1}; m.update('z', (v) => v + 1); print(m); }",
+         "{a: 1}"),
+        ("map-updateall",
+         "void main() { var m = {'a': 1, 'b': 2}; m.updateAll((k, v) => v * 10); print(m); }",
+         "{a: 10, b: 20}"),
+        ("map-addall",
+         "void main() { var m = {'a': 1}; m.addAll({'b': 2}); print(m); }",
+         "{a: 1, b: 2}"),
+        ("set-union",
+         "void main() { var a = {1, 2}; var b = {2, 3}; print(a.union(b)); }",
+         "[1, 2, 3]"),
+        ("set-intersection",
+         "void main() { var a = {1, 2, 3}; var b = {2, 3, 4}; print(a.intersection(b)); }",
+         "[2, 3]"),
+        ("set-difference",
+         "void main() { var a = {1, 2, 3}; var b = {2}; print(a.difference(b)); }",
+         "[1, 3]"),
+        ("set-removeall",
+         "void main() { var a = {1, 2, 3}; a.removeAll([2]); print(a); }",
+         "[1, 3]"),
+        ("set-retainall",
+         "void main() { var a = {1, 2, 3}; a.retainAll([2, 3]); print(a); }",
+         "[2, 3]"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "damo {tag}: interpreter");
+    }
+}

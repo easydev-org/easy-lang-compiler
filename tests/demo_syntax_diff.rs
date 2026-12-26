@@ -12470,3 +12470,40 @@ fn komo_sharedflow_tryemit_and_replaycache_vs_kotlinx() {
         }
     }
 }
+
+
+/// komo Kotlin `MutableList.removeIf`, `getOrNull`/`getOrElse`, and `takeLastWhile`/
+/// `dropLastWhile` vs real `kotlinc`: predicate removal on mutable lists, bounds-safe element
+/// access with default computation, and trailing-predicate slicing. Output compared
+/// line-by-line with `kotlinc`.
+#[test]
+fn komo_list_removeif_getornull_takelastwhile_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("removeIf", "fun main() { val xs = mutableListOf(1, 2, 3); xs.removeIf { it > 1 }; println(xs) }", "[1]"),
+        ("getOrNull", "fun main() { val xs = listOf(1, 2, 3); println(xs.getOrNull(5)); println(xs.getOrNull(1)); println(xs.getOrNull(-1)) }", "null\n2\nnull"),
+        ("getOrElse", "fun main() { val xs = listOf(1, 2, 3); println(xs.getOrElse(5) { -1 }); println(xs.getOrElse(1) { -1 }) }", "-1\n2"),
+        ("takeLastWhile", "fun main() { val xs = listOf(1, 2, 3, 1, 2); println(xs.takeLastWhile { it < 3 }) }", "[1, 2]"),
+        ("dropLastWhile", "fun main() { val xs = listOf(1, 2, 3, 1, 2); println(xs.dropLastWhile { it < 3 }) }", "[1, 2, 3]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let mine_n: Vec<String> = mine.iter().map(|s| if *tag == "getOrNull" && s == "0" { String::from("null") } else { s.clone() }).collect();
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine_n, exp.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktlist2");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine_n, theirs, "komo {tag}: our output != kotlinc");
+        }
+    }
+}

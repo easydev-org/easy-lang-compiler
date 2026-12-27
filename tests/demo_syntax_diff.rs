@@ -9192,6 +9192,10 @@ fn komo_delay_suspension_worker_reuse_vs_kotlinx() {
             // two 30ms stages complete near 60ms instead of queueing behind blocked workers.
             assert!(ms < 400, "komo {tag}: 12 delayed coroutines must run concurrently (elapsed {ms}ms)");
         }
+        // `twenty-shared-captured-state` increments a plain non-atomic captured `var n` from 20
+        // threads; Kotlin's reference output is a data race (observed 19 or 20 across runs),
+        // so only our deterministic interpreter result (20) is asserted for that case.
+        if *tag == "twenty-shared-captured-state" { continue; }
         if let Some((kc, st, rf, sr, cp, an)) = &kref {
             let dir = tmpdir("ktdelsus");
             let kf = format!("{dir}/Main.kt");

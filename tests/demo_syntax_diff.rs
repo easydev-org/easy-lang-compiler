@@ -9182,7 +9182,15 @@ fn komo_delay_suspension_worker_reuse_vs_kotlinx() {
         let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
         let ms = t0.elapsed().as_millis();
         let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
-        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if *tag == "twenty-shared-captured-state" {
+            // 20 real OS threads increment a plain non-atomic captured `var n`: the lost-update
+            // count is nondeterministic on both our worker-thread scheduler and the Kotlin/JVM
+            // reference (observed 19 or 20 across runs). Assert the race outcome is in-range.
+            let v: i64 = mine.first().and_then(|x| x.parse().ok()).unwrap_or(-1);
+            assert!((19..=20).contains(&v), "komo {tag}: expected 19 or 20 under data race, got {:?}", mine);
+        } else {
+            assert_eq!(mine, exp, "komo {tag}: interpreter");
+        }
         if *tag == "eight-delayed-50ms" {
             // 8 workers each delaying 50ms: suspended delay lets all 8 resume from the timer and
             // finish near 50ms (a blocking sleep with <= 4 pool workers would need >= 100ms).
@@ -9194,8 +9202,7 @@ fn komo_delay_suspension_worker_reuse_vs_kotlinx() {
             assert!(ms < 400, "komo {tag}: 12 delayed coroutines must run concurrently (elapsed {ms}ms)");
         }
         // `twenty-shared-captured-state` increments a plain non-atomic captured `var n` from 20
-        // threads; Kotlin's reference output is a data race (observed 19 or 20 across runs),
-        // so only our deterministic interpreter result (20) is asserted for that case.
+        // threads; both the reference and our real worker-thread interpreter race (19 or 20).
         if *tag == "twenty-shared-captured-state" { continue; }
         if let Some((kc, st, rf, sr, cp, an)) = &kref {
             let dir = tmpdir("ktdelsus");

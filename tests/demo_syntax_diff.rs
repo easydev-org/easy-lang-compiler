@@ -14379,3 +14379,61 @@ fn jsomo_splice_tofixed_vs_node() {
         assert_eq!(mine_js, theirs, "jsomo {tag}: JS backend output != node reference");
     }
 }
+
+
+/// jamo Java `String.compareTo`/`compareToIgnoreCase` and `Comparator.comparing`/`comparingInt`/
+/// `comparingLong` chains (method reference or lambda key selector, `.reversed()`,
+/// `.thenComparing(...)`) over `List.sort` vs real `javac` + `java`.
+#[test]
+fn jamo_string_compareto_and_comparator_chains_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo comparator diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("string-compareto",
+         "class P { static void main() { System.out.println(\"a\".compareTo(\"b\")); System.out.println(\"b\".compareTo(\"a\")); System.out.println(\"a\".compareTo(\"a\")); } }",
+         "-1\n1\n0"),
+        ("string-compareto-ignorecase",
+         "class P { static void main() { System.out.println(\"A\".compareToIgnoreCase(\"a\")); System.out.println(\"a\".compareToIgnoreCase(\"B\")); } }",
+         "0\n-1"),
+        ("string-compareto-vars",
+         "class P { static void main() { String a = \"abc\"; String b = \"abd\"; System.out.println(a.compareTo(b)); System.out.println(b.compareTo(a)); } }",
+         "-1\n1"),
+        ("comparing-methodref",
+         "import java.util.*; class P { static void main() { List<String> xs = new ArrayList<>(); xs.add(\"bb\"); xs.add(\"a\"); xs.add(\"ccc\"); xs.sort(Comparator.comparing(String::length)); System.out.println(xs); } }",
+         "[a, bb, ccc]"),
+        ("comparingint-methodref",
+         "import java.util.*; class P { static void main() { List<String> xs = new ArrayList<>(); xs.add(\"bb\"); xs.add(\"a\"); xs.add(\"ccc\"); xs.sort(Comparator.comparingInt(String::length)); System.out.println(xs); } }",
+         "[a, bb, ccc]"),
+        ("comparing-lambda",
+         "import java.util.*; class P { static void main() { List<String> xs = new ArrayList<>(); xs.add(\"bb\"); xs.add(\"a\"); xs.add(\"ccc\"); xs.sort(Comparator.comparing(s -> s.length())); System.out.println(xs); } }",
+         "[a, bb, ccc]"),
+        ("comparing-reversed",
+         "import java.util.*; class P { static void main() { List<String> xs = new ArrayList<>(); xs.add(\"bb\"); xs.add(\"a\"); xs.add(\"ccc\"); xs.sort(Comparator.comparing(String::length).reversed()); System.out.println(xs); } }",
+         "[ccc, bb, a]"),
+        ("comparing-thencomparing",
+         "import java.util.*; class P { static void main() { List<String> xs = new ArrayList<>(); xs.add(\"bb\"); xs.add(\"a\"); xs.add(\"aa\"); xs.sort(Comparator.comparing(String::length).thenComparing(s -> s)); System.out.println(xs); } }",
+         "[a, aa, bb]"),
+        ("comparing-thencomparing-reversed",
+         "import java.util.*; class P { static void main() { List<String> xs = new ArrayList<>(); xs.add(\"bb\"); xs.add(\"a\"); xs.add(\"aa\"); xs.sort(Comparator.comparing(String::length).thenComparing(s -> s).reversed()); System.out.println(xs); } }",
+         "[bb, aa, a]"),
+        ("comparingint-reversed",
+         "import java.util.*; class P { static void main() { List<String> xs = new ArrayList<>(); xs.add(\"bb\"); xs.add(\"a\"); xs.add(\"ccc\"); xs.sort(Comparator.comparingInt(String::length).reversed()); System.out.println(xs); } }",
+         "[ccc, bb, a]"),
+    ];
+    for (tag, ours, expect) in cases {
+        let real = ours.replacen("class P { static void main() {", "class P { public static void main(String[] args) {", 1);
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "jamo {tag}: interpreter");
+        let dir = tmpdir("jamo_cmp");
+        let f = format!("{dir}/P.java");
+        std::fs::write(&f, &real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&f).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}", String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "jamo {tag}: our output != javac+java");
+    }
+}

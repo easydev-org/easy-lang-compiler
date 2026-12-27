@@ -14492,3 +14492,57 @@ fn eramo_lists_search_rmerge_and_string_substring_span_vs_erlc() {
         }
     }
 }
+
+
+/// komo Kotlin `MutableList` in-place sort/filter surface vs real `kotlinc` + `java`:
+/// `sortBy { }` / `sortByDescending { }` / `sortWith(compareBy { })` (in-place, receiver rebound)
+/// and `retainAll { }` (keep matching elements), alongside `removeAll`/`removeIf`/`addAll`/`clear`.
+#[test]
+fn komo_mutablelist_sortby_sortwith_retainall_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("sortby-int",
+         "fun main() { val xs = mutableListOf(3,1,2); xs.sortBy { it }; println(xs) }",
+         "[1, 2, 3]"),
+        ("sortby-key",
+         "fun main() { val xs = mutableListOf(\"bb\",\"a\",\"ccc\"); xs.sortBy { it.length }; println(xs) }",
+         "[a, bb, ccc]"),
+        ("sortbydesc",
+         "fun main() { val xs = mutableListOf(3,1,2); xs.sortByDescending { it }; println(xs) }",
+         "[3, 2, 1]"),
+        ("sortwith-compareby",
+         "fun main() { val xs = mutableListOf(3,1,2); xs.sortWith(compareBy { it }); println(xs) }",
+         "[1, 2, 3]"),
+        ("retainall-predicate",
+         "fun main() { val xs = mutableListOf(1,2,3,4); xs.retainAll { it % 2 == 0 }; println(xs) }",
+         "[2, 4]"),
+        ("removeall-predicate",
+         "fun main() { val xs = mutableListOf(1,2,3,4); xs.removeAll { it > 2 }; println(xs) }",
+         "[1, 2]"),
+        ("removeif-predicate",
+         "fun main() { val xs = mutableListOf(1,2,3); xs.removeIf { it == 2 }; println(xs) }",
+         "[1, 3]"),
+        ("addall-clear",
+         "fun main() { val xs = mutableListOf(1); xs.addAll(listOf(2,3)); println(xs); xs.clear(); println(xs.size) }",
+         "[1, 2, 3]\n0"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("komo_mutsort");
+            let kf = format!("{dir}/T.kt");
+            let jar = format!("{dir}/t.jar");
+            std::fs::write(&kf, src).unwrap();
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "komo {tag}: kotlinc failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").arg("-jar").arg(&jar).output().unwrap();
+            assert!(o.status.success(), "komo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

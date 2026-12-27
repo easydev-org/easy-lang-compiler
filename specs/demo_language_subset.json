@@ -773,7 +773,8 @@
         "Char isLetter/isDigit/isUpperCase/isLowerCase/isWhitespace/isLetterOrDigit/lowercaseChar/uppercaseChar",
         "enum instance .name/.ordinal properties",
         "nullable safe-call ?.let { } chains",
-        "List/Sequence asSequence/sequenceOf/flatten/associate/none/firstOrNull"
+        "List/Sequence asSequence/sequenceOf/flatten/associate/none/firstOrNull",
+        "MutableList sortBy/sortByDescending/sortWith/retainAll/removeAll/removeIf"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -820,7 +821,8 @@
         "tests/demo_syntax_diff.rs::komo_flow_onempty_mapindexed_getorput_and_generic_calls_vs_kotlinx",
         "tests/demo_syntax_diff.rs::komo_destructuring_partition_pair_triple_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_char_predicates_enum_properties_and_safe_let_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_sequence_flatten_associate_and_firstornull_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_sequence_flatten_associate_and_firstornull_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_mutablelist_sortby_sortwith_retainall_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"

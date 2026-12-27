@@ -14437,3 +14437,58 @@ fn jamo_string_compareto_and_comparator_chains_vs_javac() {
         assert_eq!(mine, theirs, "jamo {tag}: our output != javac+java");
     }
 }
+
+
+/// eramo Erlang stdlib expansion vs real `erlc` + `erl`: `lists:search/2`, `lists:rmerge/2`
+/// (reverse merge of descending lists), `string:sub_string/2,3` (1-based inclusive End),
+/// `string:span/2`, `string:cspan/2`, `string:rstr/2` and `string:substr/2,3`.
+#[test]
+fn eramo_lists_search_rmerge_and_string_substring_span_vs_erlc() {
+    let Some(l) = load("eramo", "erl") else { return; };
+    let erl = have("erlc") && have("erl");
+    let cases: &[(&str, &str, &str)] = &[
+        ("lists-search-found",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:search(fun(X) -> X > 1 end, [1,2,3])]).",
+         "[value, 2]"),
+        ("lists-search-not-found",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:search(fun(X) -> X > 9 end, [1,2,3])]).",
+         "false"),
+        ("lists-rmerge-descending",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [lists:rmerge([1,3],[2,4])]), io:format(\"~p~n\", [lists:rmerge([1,2],[3])]), io:format(\"~p~n\", [lists:rmerge([1,2,3],[4,5])]).",
+         "[2, 4, 1, 3]\n[3, 1, 2]\n[4, 5, 1, 2, 3]"),
+        ("string-sub-string",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [string:sub_string(\"hello\", 2, 3)]), io:format(\"~p~n\", [string:sub_string(\"hello\", 2)]).",
+         "el\nello"),
+        ("string-substr",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [string:substr(\"hello\", 2, 3)]), io:format(\"~p~n\", [string:substr(\"hello\", 2)]).",
+         "ell\nello"),
+        ("string-span-cspan",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [string:span(\"aab\", \"a\")]), io:format(\"~p~n\", [string:cspan(\"aab\", \"a\")]), io:format(\"~p~n\", [string:span(\"aaab\", \"a\")]), io:format(\"~p~n\", [string:span(\"xyz\", \"a\")]).",
+         "2\n0\n3\n0"),
+        ("string-rstr",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [string:rstr(\"ababa\", \"ba\")]), io:format(\"~p~n\", [string:rstr(\"abc\", \"z\")]).",
+         "4\n0"),
+        ("string-str-and-tokens",
+         "-module(m).\n-export([main/0]).\nmain() -> io:format(\"~p~n\", [string:str(\"hello\", \"ll\")]), io:format(\"~p~n\", [string:tokens(\"a,b,c\", \",\")]).",
+         "3\n[a, b, c]"),
+    ];
+    let norm_erl = |lines: &[String]| -> Vec<String> {
+        lines.iter().map(|x| x.replace(", ", ",").replace('{', "[").replace('}', "]").replace("\"", "")).collect()
+    };
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("eramo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("eramo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(norm_erl(&mine), norm_erl(&exp), "eramo {tag}: interpreter");
+        if erl {
+            let dir = tmpdir(&format!("erlexp17_{tag}"));
+            let f = format!("{dir}/m.erl");
+            std::fs::write(&f, src).unwrap();
+            let c = std::process::Command::new("erlc").arg("-o").arg(&dir).arg(&f).output().unwrap();
+            assert!(c.status.success(), "eramo {tag}: erlc failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("erl").args(["-noshell", "-pa", &dir, "-s", "m", "main", "-s", "init", "stop"]).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(norm_erl(&mine), norm_erl(&theirs), "eramo {tag}: our output != erlc+erl");
+        }
+    }
+}

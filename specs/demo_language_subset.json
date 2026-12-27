@@ -422,7 +422,9 @@
         "fun Name/Arity references",
         "case when Guard clauses",
         "try ... after ... end",
-        "binary:split/3 with [] (first) and [global] (all) options"
+        "binary:split/3 with [] (first) and [global] (all) options",
+        "lists:search/2 and lists:rmerge/2",
+        "string:sub_string/2,3, string:span/2, string:cspan/2, string:rstr/2"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -457,7 +459,8 @@
         "tests/demo_syntax_diff.rs::eramo_time_introspection_uri_regex_string_crypto_expansion13_vs_erlc",
         "tests/demo_syntax_diff.rs::eramo_file_os_timer_ets_expansion14_vs_erlc",
         "tests/demo_syntax_diff.rs::eramo_rem_div_fun_refs_case_guard_and_lists_vs_erlc",
-        "tests/demo_syntax_diff.rs::eramo_try_after_and_binary_split_options_vs_erlc"
+        "tests/demo_syntax_diff.rs::eramo_try_after_and_binary_split_options_vs_erlc",
+        "tests/demo_syntax_diff.rs::eramo_lists_search_rmerge_and_string_substring_span_vs_erlc"
       ],
       "out_of_scope": [
         "distributed Erlang nodes / inter-node messaging and OTP behaviours beyond the implemented subset"

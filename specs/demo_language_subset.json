@@ -618,7 +618,11 @@
         "push_front/prepend",
         "try/throw/catch (std::exception& e), e.what()",
         "std::runtime_error/std::logic_error/std::invalid_argument",
-        "catch (...) and scalar throws"
+        "catch (...) and scalar throws",
+        "std::optional<T> value/has_value/value_or",
+        "std::tuple/make_tuple/get<N>",
+        "std::ostringstream/std::istringstream (<<, str, >>)",
+        "uninitialized scalar declarations"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -664,7 +668,8 @@
         "tests/demo_syntax_diff.rs::cimo_concept_requires_negation_and_nested_types_vs_gpp",
         "tests/demo_syntax_diff.rs::cimo_lambda_captures_and_algorithm_predicates_vs_gpp",
         "tests/demo_syntax_diff.rs::cimo_stl_deque_push_front_vs_gpp",
-        "tests/demo_syntax_diff.rs::cimo_exceptions_try_throw_catch_what_vs_gpp"
+        "tests/demo_syntax_diff.rs::cimo_exceptions_try_throw_catch_what_vs_gpp",
+        "tests/demo_syntax_diff.rs::cimo_optional_tuple_stringstream_vs_gpp"
       ],
       "out_of_scope": [
         "C++ template metaprogramming features beyond the implemented subset: arbitrary fold/concept combinations beyond the supported subset (template metaprogramming beyond the documented subset; module BMI artifacts are our own flattened-unit text rather than compiler-private `.gcm`/`.pcm` binary ABI, since only C++ standard module semantics are targeted, not any GNU/Clang private capability), and constexpr evaluation of local arrays (element writes/while-loop fills), scalar/struct pointers, `new T()`/`new int[n]`, pointer-arithmetic writes, pointer reassignment/`q++` loops, pointer comparisons and constexpr constructors with brace initialization (implemented and covered by differential tests; the remaining out-of-scope boundary is template/concept metaprogramming surface beyond the documented subset)"

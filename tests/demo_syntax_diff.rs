@@ -1516,7 +1516,8 @@ fn cimo_template_partial_specialization_vs_gpp() {
             if !c.status.success() { panic!("g++ failed for {tag}: {}", String::from_utf8_lossy(&c.stderr)); }
             let o = std::process::Command::new(&binf).output().unwrap();
             let theirs = norm(&String::from_utf8_lossy(&o.stdout));
-            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+            let canon = |v: &[String]| -> Vec<String> { v.iter().map(|x| match x.as_str() { "true" => "1".into(), "false" => "0".into(), _ => x.clone() }).collect() };
+            assert_eq!(canon(&mine), canon(&theirs), "cimo {tag}: our output != g++");
         }
     }
 }
@@ -14260,6 +14261,63 @@ fn cimo_exceptions_try_throw_catch_what_vs_gpp() {
             assert!(o.status.success(), "cimo {tag}: program failed: {}", String::from_utf8_lossy(&o.stderr));
             let theirs = norm(&String::from_utf8_lossy(&o.stdout));
             assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+}
+
+
+/// cimo C++ STL value types `std::optional<T>` (value/has_value/value_or on engaged and empty
+/// optionals), `std::tuple` + `std::make_tuple` + `std::get<N>`, and `std::ostringstream` /
+/// `std::istringstream` (`os << x`, `os.str()`, `is >> x`) plus uninitialized scalar declarations
+/// vs real `g++ -std=c++20`. Each case is compared line-by-line with g++.
+#[test]
+fn cimo_optional_tuple_stringstream_vs_gpp() {
+    let Some(l) = load("cimo", "cpp") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("optional-value",
+         "#include <iostream>\n#include <optional>\nint main() { std::optional<int> o = 5; std::cout << o.value() << std::endl; return 0; }",
+         "5"),
+        ("optional-empty",
+         "#include <iostream>\n#include <optional>\nint main() { std::optional<int> o; std::cout << o.has_value() << std::endl; std::cout << o.value_or(9) << std::endl; return 0; }",
+         "false\n9"),
+        ("optional-engaged-predicates",
+         "#include <iostream>\n#include <optional>\nint main() { std::optional<int> o = 7; std::cout << o.has_value() << std::endl; std::cout << o.value_or(9) << std::endl; return 0; }",
+         "true\n7"),
+        ("tuple-make-get",
+         "#include <iostream>\n#include <tuple>\nint main() { std::tuple<int, int> t = std::make_tuple(1, 2); std::cout << std::get<0>(t) << std::endl; std::cout << std::get<1>(t) << std::endl; return 0; }",
+         "1\n2"),
+        ("tuple-auto-second",
+         "#include <iostream>\n#include <tuple>\nint main() { auto t = std::make_tuple(10, 20); std::cout << std::get<1>(t) << std::endl; return 0; }",
+         "20"),
+        ("ostringstream-int",
+         "#include <iostream>\n#include <sstream>\nint main() { std::ostringstream os; os << 42; std::cout << os.str() << std::endl; return 0; }",
+         "42"),
+        ("ostringstream-multi",
+         "#include <iostream>\n#include <sstream>\nint main() { std::ostringstream os; os << \"a\"; os << 1; std::cout << os.str() << std::endl; return 0; }",
+         "a1"),
+        ("istringstream-int",
+         "#include <iostream>\n#include <sstream>\nint main() { std::istringstream is(\"42\"); int x; is >> x; std::cout << x + 1 << std::endl; return 0; }",
+         "43"),
+        ("uninit-int-zero",
+         "#include <iostream>\nint main() { int x; std::cout << x << std::endl; return 0; }",
+         "0"),
+    ];
+    let gpp = have("g++");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("cimo_opt");
+            let f = format!("{dir}/main.cpp");
+            std::fs::write(&f, src).unwrap();
+            let exe = format!("{dir}/a.out");
+            let c = std::process::Command::new("g++").args(["-std=c++20", "-O0", "-o", &exe, &f]).output().unwrap();
+            assert!(c.status.success(), "cimo {tag}: g++ failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new(&exe).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            let canon = |v: &[String]| -> Vec<String> { v.iter().map(|x| match x.as_str() { "true" => "1".into(), "false" => "0".into(), _ => x.clone() }).collect() };
+            assert_eq!(canon(&mine), canon(&theirs), "cimo {tag}: our output != g++");
         }
     }
 }

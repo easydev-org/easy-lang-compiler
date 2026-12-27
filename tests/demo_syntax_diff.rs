@@ -14207,3 +14207,59 @@ fn jsomo_findindex_parseint_radix_math_sign_vs_node() {
         assert_eq!(mine_js, theirs, "jsomo {tag}: JS backend output != reference node");
     }
 }
+
+
+/// cimo C++ exception handling (`try`/`throw`/`catch (std::exception& e)`/`catch (...)`/
+/// `e.what()`, `std::runtime_error`/`std::invalid_argument`/`std::logic_error`, scalar throws and
+/// non-throwing paths) vs real `g++ -std=c++20`. Each case is compared line-by-line with g++.
+#[test]
+fn cimo_exceptions_try_throw_catch_what_vs_gpp() {
+    let Some(l) = load("cimo", "cpp") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("runtime-error-what",
+         "#include <iostream>\n#include <stdexcept>\nint main() { try { throw std::runtime_error(\"bad\"); } catch (std::exception& e) { std::cout << e.what() << std::endl; } return 0; }",
+         "bad"),
+        ("invalid-argument-as-exception",
+         "#include <iostream>\n#include <stdexcept>\nint main() { try { throw std::invalid_argument(\"x\"); } catch (std::exception& e) { std::cout << e.what() << std::endl; } return 0; }",
+         "x"),
+        ("logic-error-what",
+         "#include <iostream>\n#include <stdexcept>\nint main() { try { throw std::logic_error(\"l\"); } catch (std::exception& e) { std::cout << e.what() << std::endl; } return 0; }",
+         "l"),
+        ("catch-exact-type",
+         "#include <iostream>\n#include <stdexcept>\nint main() { try { throw std::runtime_error(\"r\"); } catch (std::runtime_error& e) { std::cout << e.what() << std::endl; } return 0; }",
+         "r"),
+        ("scalar-throw-catch-int",
+         "#include <iostream>\nint main() { try { throw 42; } catch (int e) { std::cout << e << std::endl; } return 0; }",
+         "42"),
+        ("catch-all",
+         "#include <iostream>\n#include <stdexcept>\nint main() { try { throw std::runtime_error(\"z\"); } catch (...) { std::cout << \"any\" << std::endl; } return 0; }",
+         "any"),
+        ("no-throw-path",
+         "#include <iostream>\nint main() { try { std::cout << \"ok\" << std::endl; } catch (std::exception& e) { std::cout << \"no\" << std::endl; } return 0; }",
+         "ok"),
+        ("uncaught-by-type-skips",
+         "#include <iostream>\n#include <stdexcept>\nint main() { try { try { throw std::runtime_error(\"bad\"); } catch (std::invalid_argument& e) { std::cout << \"wrong\" << std::endl; } } catch (std::exception& e) { std::cout << \"outer:\" << e.what() << std::endl; } return 0; }",
+         "outer:bad"),
+        ("nested-try-after-catch",
+         "#include <iostream>\n#include <stdexcept>\nint main() { try { throw std::runtime_error(\"a\"); } catch (std::exception& e) { std::cout << e.what() << std::endl; } std::cout << \"after\" << std::endl; return 0; }",
+         "a\nafter"),
+    ];
+    let gpp = have("g++");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("cimo_exc");
+            let f = format!("{dir}/main.cpp");
+            std::fs::write(&f, src).unwrap();
+            let exe = format!("{dir}/a.out");
+            let c = std::process::Command::new("g++").args(["-std=c++20", "-O0", "-o", &exe, &f]).output().unwrap();
+            assert!(c.status.success(), "cimo {tag}: g++ failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new(&exe).output().unwrap();
+            assert!(o.status.success(), "cimo {tag}: program failed: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+}

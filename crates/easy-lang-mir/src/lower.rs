@@ -1035,7 +1035,7 @@ fn lower_inst(
         }
 
         // ---- collections / arrays / objects ----
-        I::CollOp(r, op, args) => lower_collop(func, out, *r as VReg, *op, args, f, str_set)?,
+        I::CollOp(r, op, args) => lower_collop(func, out, *r as VReg, *op, args, f, str_set, list_set)?,
         I::MapOp(r, op, args) => lower_mapop(func, out, *r as VReg, *op, args, f)?,
         I::VecOp(r, op, args) => lower_vecop(func, out, *r as VReg, *op, args, f)?,
         I::ArrOp(r, op, args) => lower_arrop(func, out, *r as VReg, op.clone(), args, f)?,
@@ -1750,6 +1750,7 @@ fn lower_collop(
     args: &[hir::Reg],
     f: &hir::Func,
     str_set: &alloc::collections::BTreeSet<u32>,
+    list_set: &alloc::collections::BTreeSet<hir::Reg>,
 ) -> Result<(), String> {
     use hir::CollOp as C;
     let a64 = |func: &mut MFunc, out: &mut Vec<MInst>, x: hir::Reg| -> VReg {
@@ -1874,7 +1875,9 @@ fn lower_collop(
             let a = a64(func, out, args[1]);
             let b = a64(func, out, args[2]);
             let d = a64(func, out, r);
-            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(Rt::StrSlice), args: alloc::vec![s, a, b] });
+            let is_list = list_set.contains(&args[0]) || matches!(f.types.get(args[0] as usize), Some(hir::Ty::Unit));
+            let rt = if is_list && !str_set.contains(&(args[0] as u32)) { Rt::ListSlice } else { Rt::StrSlice };
+            out.push(MInst::Call { dst: Some(d), callee: Callee::Runtime(rt), args: alloc::vec![s, a, b] });
         }
     }
     Ok(())
@@ -2578,11 +2581,10 @@ fn lower_builtin(
             store_into(func, out, r, t, MTy::I64);
         }
         B::NumToStringAsFixed => {
-            let v = a64(func, out, args[0]);
+            let v = af64(func, out, args[0]);
             let d = a64(func, out, args[1]);
             let t = func.new_reg(MTy::I64);
-            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::ValToStr), args: alloc::vec![v] });
-            let _ = d;
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::NumToStringAsFixed), args: alloc::vec![v, d] });
             store_into(func, out, r, t, MTy::I64);
         }
         B::KtMonitorWait | B::KtMonitorNotify => {

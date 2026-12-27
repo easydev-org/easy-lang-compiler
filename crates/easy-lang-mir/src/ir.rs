@@ -468,6 +468,12 @@ pub enum Rt {
     StrCharCodeAt,
     /// `(code) -> str` — one-character string for a code point. Appended at the END.
     StrFromCharCode,
+    /// `(value: f64, digits: i64) -> str` — fixed-point formatting with `digits` fraction digits
+    /// (`Number.prototype.toFixed` / Dart `toStringAsFixed`). Appended at the END.
+    NumToStringAsFixed,
+    /// `(list: Ptr, start: I64, end: I64) -> Ptr` — a new list with elements in `[start, end)`
+    /// (clamped to the list bounds). Appended at the END.
+    ListSlice,
 }
 
 impl Rt {
@@ -565,6 +571,8 @@ impl Rt {
             Rt::StrParsePrefixDouble => (&[I64], Some(F64)),
             Rt::StrCharCodeAt => (&[I64, I64], Some(I64)),
             Rt::StrFromCharCode => (&[I64], Some(I64)),
+            Rt::NumToStringAsFixed => (&[F64, I64], Some(I64)),
+            Rt::ListSlice => (&[I64, I64, I64], Some(I64)),
         }
     }
 }

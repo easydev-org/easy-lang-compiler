@@ -325,6 +325,25 @@ impl Interp {
                 let code = if idx >= 0 { text.chars().nth(idx as usize).map(|c| c as i64).unwrap_or(0) } else { 0 };
                 Ok(Val::Int(code))
             }
+            Rt::ListSlice => {
+                let lh = ai(0);
+                let items = self.lists.get(&lh).cloned().unwrap_or_default();
+                let n = items.len() as i64;
+                let st = ai(1).clamp(0, n) as usize;
+                let en = ai(2).clamp(0, n) as usize;
+                let sub = if st <= en { items[st..en].to_vec() } else { Vec::new() };
+                let h = self.new_handle();
+                self.lists.insert(h, sub);
+                Ok(Val::Int(h))
+            }
+            Rt::NumToStringAsFixed => {
+                let f = match args.get(0) { Some(Val::Float(x)) => *x, Some(Val::Int(i)) => *i as f64, _ => 0.0 };
+                let digits = ai(1).max(0).min(20) as usize;
+                let h = self.new_handle();
+                let s = alloc::format!("{:.*}", digits, f);
+                self.strings.insert(h, s.into_bytes());
+                Ok(Val::Int(h))
+            }
             Rt::StrFromCharCode => {
                 let code = ai(0) as u32;
                 let h = self.new_handle();

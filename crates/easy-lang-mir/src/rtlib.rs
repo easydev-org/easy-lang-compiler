@@ -24,6 +24,7 @@ pub const LIST_GET: &str = "__rt_list_get";
 pub const LIST_SET: &str = "__rt_list_set";
 pub const LIST_LEN: &str = "__rt_list_len";
 pub const LIST_CONCAT: &str = "__rt_list_concat";
+pub const LIST_SLICE: &str = "__rt_list_slice";
 pub const DICT_NEW: &str = "__rt_dict_new";
 pub const DICT_SET: &str = "__rt_dict_set";
 pub const DICT_GET: &str = "__rt_dict_get";
@@ -196,7 +197,7 @@ pub fn link_rtlib(p: &mut MProgram) {
         (LIST_DISTINCT, list_distinct), (LIST_SET_ADD, list_set_add), (LIST_SET_UNION, list_set_union),
         (LIST_SET_INTER, list_set_inter), (LIST_SET_DIFF, list_set_diff), (LIST_COUNT, list_count),
         (LIST_ANY, list_any), (LIST_ALL, list_all), (LIST_MIN, list_min), (LIST_MAX, list_max),
-        (RES_NEW, res_new),
+        (RES_NEW, res_new), (LIST_SLICE, list_slice),
     ];
     // Fixpoint: append any helper whose name is referenced by the user program or by an already
     // appended helper.
@@ -262,6 +263,7 @@ fn rt_name(rt: Rt) -> Option<&'static str> {
         Rt::ListSet => LIST_SET,
         Rt::ListLen => LIST_LEN,
         Rt::ListConcat => LIST_CONCAT,
+        Rt::ListSlice => LIST_SLICE,
         Rt::DictNew => DICT_NEW,
         Rt::DictSet => DICT_SET,
         Rt::DictGet => DICT_GET,
@@ -682,6 +684,48 @@ fn list_concat() -> MFunc {
     let out1 = push_all(&mut b, out0, a, 1); // fid 1 = list_push (index within rtlib funcs)
     let out2 = push_all(&mut b, out1, bb, 1);
     b.ret(out2);
+    b.finish()
+}
+
+/// `(list, start, end) -> new list` with elements in `[start, end)` clamped to bounds.
+fn list_slice() -> MFunc {
+    let mut b = B::new(LIST_SLICE, &[MTy::I64, MTy::I64, MTy::I64], MTy::I64);
+    let (list, a, e) = (0, 1, 2);
+    let n = b.load(list, 0);
+    let zero = b.c64(0);
+    let one = b.c64(1);
+    // clamp a to [0, n]
+    let a_lt0 = b.cmp(MCmp::LtS, a, zero);
+    let a1 = b.select64(a_lt0, zero, a);
+    let a_gtn = b.cmp(MCmp::GtS, a1, n);
+    let a2 = b.select64(a_gtn, n, a1);
+    // clamp e to [0, n], then at least a2
+    let e_lt0 = b.cmp(MCmp::LtS, e, zero);
+    let e1 = b.select64(e_lt0, zero, e);
+    let e_gtn = b.cmp(MCmp::GtS, e1, n);
+    let e2 = b.select64(e_gtn, n, e1);
+    let e_lt_a = b.cmp(MCmp::LtS, e2, a2);
+    let e3 = b.select64(e_lt_a, a2, e2);
+    let out = b.reg(MTy::I64);
+    b.emit(MInst::Call { dst: Some(out), callee: Callee::Direct(0), args: alloc::vec![] });
+    let hl_ps = b.block(&[MTy::I64, MTy::I64]);
+    let hl = hl_ps.0; let cur = hl_ps.1[0]; let i = hl_ps.1[1];
+    let done_ps = b.block(&[MTy::I64]);
+    let done = done_ps.0; let res = done_ps.1[0];
+    b.jmp_arg(hl, vec![out, a2]);
+    b.switch(hl);
+    let cond = b.cmp(MCmp::LtS, i, e3);
+    let body = b.block(&[]).0;
+    b.br_arg(cond, body, vec![], done, vec![cur]);
+    b.switch(body);
+    let data = b.load(list, 2);
+    let v = b.load_idx(data, i);
+    let d = b.reg(MTy::I64);
+    b.emit(MInst::Call { dst: Some(d), callee: Callee::Direct(1), args: vec![cur, v] });
+    let i1 = b.bin(MBin::Add, i, one);
+    b.jmp_arg(hl, vec![d, i1]);
+    b.switch(done);
+    b.ret(res);
     b.finish()
 }
 

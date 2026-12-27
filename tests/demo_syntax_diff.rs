@@ -14321,3 +14321,61 @@ fn cimo_optional_tuple_stringstream_vs_gpp() {
         }
     }
 }
+
+
+/// jsomo JavaScript `Array.splice` (delete/insert/replace/negative start with receiver writeback
+/// and returned removed elements) and `Number.toFixed` vs real `node`: interpreter output and the
+/// JS backend output are both compared line-by-line with `node` running the reference body.
+#[test]
+fn jsomo_splice_tofixed_vs_node() {
+    if !have("node") { eprintln!("skip jsomo splice/toFixed diff: no node"); return; }
+    let Some(l) = load("jsomo", "js") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("splice-delete",
+         "function main() { let xs = [1,2,3,4]; let r = xs.splice(1, 2); console.log(r.join(',')); console.log(xs.join(',')); }",
+         "2,3\n1,4"),
+        ("splice-insert",
+         "function main() { let xs = [1,4]; xs.splice(1, 0, 2, 3); console.log(xs.join(',')); }",
+         "1,2,3,4"),
+        ("splice-replace",
+         "function main() { let xs = [1,2,3]; let r = xs.splice(1, 1, 9); console.log(r.join(',')); console.log(xs.join(',')); }",
+         "2\n1,9,3"),
+        ("splice-negative-start",
+         "function main() { let xs = [1,2,3,4]; let r = xs.splice(-2, 1); console.log(r.join(',')); console.log(xs.join(',')); }",
+         "3\n1,2,4"),
+        ("splice-delete-rest",
+         "function main() { let xs = [1,2,3,4]; let r = xs.splice(2, 9); console.log(r.join(',')); console.log(xs.join(',')); }",
+         "3,4\n1,2"),
+        ("tofixed-two-digits",
+         "function main() { console.log((1.2345).toFixed(2)); console.log((5).toFixed(1)); }",
+         "1.23\n5.0"),
+        ("tofixed-zero-and-more",
+         "function main() { console.log((1.6).toFixed(0)); console.log((2.5).toFixed(3)); }",
+         "2\n2.500"),
+        ("slice-negative-unchanged",
+         "function main() { let xs = [1,2,3,4]; console.log(xs.slice(-2).join(',')); console.log(xs.join(',')); }",
+         "3,4\n1,2,3,4"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jsomo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jsomo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "jsomo {tag}: interpreter");
+        let js = easy_lang_backends::compile_to(&p, easy_lang_backend_core::Output::Js)
+            .unwrap_or_else(|e| panic!("jsomo {tag}: js compile: {e}"));
+        let dir = tmpdir("jsomo_splice");
+        let f = format!("{dir}/a.js");
+        std::fs::write(&f, &js).unwrap();
+        let o = std::process::Command::new("node").arg(&f).output().unwrap();
+        assert!(o.status.success(), "jsomo {tag}: node failed: {}", String::from_utf8_lossy(&o.stderr));
+        let mine_js = norm(&String::from_utf8_lossy(&o.stdout));
+        let rf = format!("{dir}/r.js");
+        let body = ours.trim();
+        let body = body.strip_prefix("function main() { ").unwrap_or(body);
+        let body = body.strip_suffix(" }").unwrap_or(body);
+        std::fs::write(&rf, body).unwrap();
+        let o2 = std::process::Command::new("node").arg(&rf).output().unwrap();
+        let theirs = norm(&String::from_utf8_lossy(&o2.stdout));
+        assert_eq!(mine_js, theirs, "jsomo {tag}: JS backend output != node reference");
+    }
+}

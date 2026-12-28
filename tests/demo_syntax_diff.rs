@@ -14553,3 +14553,66 @@ fn komo_mutablelist_sortby_sortwith_retainall_vs_kotlinc() {
         }
     }
 }
+
+
+/// chamo C# `System.Collections.Generic` surface vs real `mcs` + `mono`: `HashSet<T>`
+/// (Add dedups, Count, Contains), `Queue<T>` (Enqueue/Dequeue/Peek/Count), `Stack<T>`
+/// (Push/Pop/Peek/Count, LIFO), and `List<T>.Find/Exists/FindIndex/FindAll/TrueForAll/ForEach`
+/// with lambda predicates. Each case is compared line-by-line with `mcs` + `mono` (boolean
+/// prints normalized to lower case).
+#[test]
+fn chamo_generic_collections_hashset_queue_stack_list_methods_vs_mcs() {
+    let Some(l) = load("chamo", "cs") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("hashset-add-dedup",
+         "using System; using System.Collections.Generic; class P { static void Main() { var s = new HashSet<int>(); s.Add(1); s.Add(1); s.Add(2); Console.WriteLine(s.Count); Console.WriteLine(s.Contains(2)); Console.WriteLine(s.Contains(9)); } }",
+         "2\ntrue\nfalse"),
+        ("hashset-remove",
+         "using System; using System.Collections.Generic; class P { static void Main() { var s = new HashSet<int>(); s.Add(1); s.Add(2); s.Remove(1); Console.WriteLine(s.Count); } }",
+         "1"),
+        ("queue-fifo",
+         "using System; using System.Collections.Generic; class P { static void Main() { var q = new Queue<int>(); q.Enqueue(1); q.Enqueue(2); q.Enqueue(3); Console.WriteLine(q.Dequeue()); Console.WriteLine(q.Count); Console.WriteLine(q.Peek()); } }",
+         "1\n2\n2"),
+        ("stack-lifo",
+         "using System; using System.Collections.Generic; class P { static void Main() { var s = new Stack<int>(); s.Push(1); s.Push(2); s.Push(3); Console.WriteLine(s.Pop()); Console.WriteLine(s.Count); Console.WriteLine(s.Peek()); } }",
+         "3\n2\n2"),
+        ("stack-typed-decl",
+         "using System; using System.Collections.Generic; class P { static void Main() { Stack<int> s = new Stack<int>(); s.Push(10); s.Push(20); Console.WriteLine(s.Pop()); Console.WriteLine(s.Peek()); } }",
+         "20\n10"),
+        ("list-find-exists",
+         "using System; using System.Collections.Generic; class P { static void Main() { var xs = new List<int>(); xs.Add(1); xs.Add(2); xs.Add(3); Console.WriteLine(xs.Find(x => x > 1)); Console.WriteLine(xs.Exists(x => x > 2)); Console.WriteLine(xs.Exists(x => x > 9)); } }",
+         "2\ntrue\nfalse"),
+        ("list-findindex-findall",
+         "using System; using System.Collections.Generic; class P { static void Main() { var xs = new List<int>(); xs.Add(1); xs.Add(2); xs.Add(3); Console.WriteLine(xs.FindIndex(x => x > 1)); Console.WriteLine(xs.FindIndex(x => x > 9)); Console.WriteLine(xs.FindAll(x => x > 1).Count); } }",
+         "1\n-1\n2"),
+        ("list-foreach",
+         "using System; using System.Collections.Generic; class P { static void Main() { var xs = new List<int>(); xs.Add(1); xs.Add(2); xs.Add(3); xs.ForEach(x => Console.WriteLine(x)); } }",
+         "1\n2\n3"),
+        ("list-trueforall",
+         "using System; using System.Collections.Generic; class P { static void Main() { var xs = new List<int>(); xs.Add(1); xs.Add(2); Console.WriteLine(xs.TrueForAll(x => x > 0)); Console.WriteLine(xs.TrueForAll(x => x > 1)); } }",
+         "true\nfalse"),
+        ("list-sort-count",
+         "using System; using System.Collections.Generic; class P { static void Main() { var xs = new List<int>(); xs.Add(3); xs.Add(1); xs.Add(2); xs.Sort(); Console.WriteLine(xs[0]); Console.WriteLine(xs.Count); } }",
+         "1\n3"),
+    ];
+    let mcs = have("mcs") && have("mono");
+    let canon = |v: &[String]| -> Vec<String> {
+        v.iter().map(|s| match s.as_str() { "True" => "true".to_string(), "False" => "false".to_string(), _ => s.clone() }).collect()
+    };
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("chamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("chamo {tag}: interp: {e}"));
+        assert_eq!(canon(&mine).join("\n"), *expect, "chamo {tag}: interpreter");
+        if mcs {
+            let dir = tmpdir("chamocoll");
+            let f = format!("{dir}/P.cs");
+            std::fs::write(&f, src).unwrap();
+            let c = std::process::Command::new("mcs").arg(format!("-out:{dir}/P.exe")).arg(&f).output().unwrap();
+            assert!(c.status.success(), "chamo {tag}: mcs failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("mono").arg(format!("{dir}/P.exe")).output().unwrap();
+            assert!(o.status.success(), "chamo {tag}: mono failed: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = canon(&norm(&String::from_utf8_lossy(&o.stdout)));
+            assert_eq!(canon(&mine), theirs, "chamo {tag}: our output != mcs+mono");
+        }
+    }
+}

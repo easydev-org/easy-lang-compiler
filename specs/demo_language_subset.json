@@ -229,7 +229,10 @@
         "Math.clamp",
         "enum values()/valueOf()",
         "String.compareTo/compareToIgnoreCase",
-        "Comparator.comparing/comparingInt/comparingLong with reversed()/thenComparing()"
+        "Comparator.comparing/comparingInt/comparingLong with reversed()/thenComparing()",
+        "Scanner next/nextInt/nextLine/hasNextInt/nextDouble",
+        "StringReader/BufferedReader read/readLine/close and try-with-resources",
+        "StringWriter write/append/toString"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -283,7 +286,8 @@
         "tests/demo_syntax_diff.rs::jamo_filechannel_lock_vs_javac",
         "tests/demo_syntax_diff.rs::jamo_async_socket_channel_vs_javac",
         "tests/demo_syntax_diff.rs::jamo_string_collections_enum_helpers_vs_javac",
-        "tests/demo_syntax_diff.rs::jamo_string_compareto_and_comparator_chains_vs_javac"
+        "tests/demo_syntax_diff.rs::jamo_string_compareto_and_comparator_chains_vs_javac",
+        "tests/demo_syntax_diff.rs::jamo_scanner_stringreader_bufferedreader_twr_vs_javac"
       ],
       "out_of_scope": [
         "JVM edge cases beyond the supported subset (virtual threads follow JDK 21+ naming and isVirtual semantics and run on host OS threads; not modelled: structured concurrency / virtual-thread scheduler internals): `java.util.concurrent` locks/collections beyond the implemented subset, and class loading / bytecode features outside the demo subset"

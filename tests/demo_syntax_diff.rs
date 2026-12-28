@@ -14616,3 +14616,60 @@ fn chamo_generic_collections_hashset_queue_stack_list_methods_vs_mcs() {
         }
     }
 }
+
+
+/// jamo Java `Scanner` / `StringReader` / `BufferedReader` / `StringWriter` and try-with-resources
+/// over a reader, compared line-by-line with real `javac` + `java`.
+#[test]
+fn jamo_scanner_stringreader_bufferedreader_twr_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo io diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("scanner-int-sum",
+         "import java.util.*; class P { static void main() { Scanner sc = new Scanner(\"10 20\"); System.out.println(sc.nextInt() + sc.nextInt()); } }",
+         "30"),
+        ("scanner-hasnextint-loop",
+         "import java.util.*; class P { static void main() { Scanner sc = new Scanner(\"1 2 3\"); int s = 0; while (sc.hasNextInt()) s += sc.nextInt(); System.out.println(s); } }",
+         "6"),
+        ("scanner-hasnextint-trailing-space",
+         "import java.util.*; class P { static void main() { Scanner sc = new Scanner(\"1 2 \"); int s = 0; while (sc.hasNextInt()) s += sc.nextInt(); System.out.println(s); } }",
+         "3"),
+        ("scanner-next-tokens",
+         "import java.util.*; class P { static void main() { Scanner sc = new Scanner(\"a b\"); System.out.println(sc.next()); System.out.println(sc.next()); } }",
+         "a\nb"),
+        ("scanner-nextline",
+         "import java.util.*; class P { static void main() { Scanner sc = new Scanner(\"hi\\nthere\"); System.out.println(sc.nextLine()); System.out.println(sc.nextLine()); } }",
+         "hi\nthere"),
+        ("stringreader-read-eof",
+         "import java.io.*; class P { static void main() throws Exception { StringReader r = new StringReader(\"hi\"); System.out.println(r.read()); System.out.println((char) r.read()); System.out.println(r.read()); } }",
+         "104\ni\n-1"),
+        ("stringreader-char-cast",
+         "import java.io.*; class P { static void main() throws Exception { StringReader r = new StringReader(\"hi\"); System.out.println((char) r.read()); } }",
+         "h"),
+        ("bufferedreader-readline",
+         "import java.io.*; class P { static void main() throws Exception { BufferedReader r = new BufferedReader(new StringReader(\"a\\nb\")); System.out.println(r.readLine()); System.out.println(r.readLine()); } }",
+         "a\nb"),
+        ("twr-stringreader",
+         "import java.io.*; class P { static void main() throws Exception { try (StringReader r = new StringReader(\"hi\")) { System.out.println((char) r.read()); } } }",
+         "h"),
+        ("stringwriter-write-tostring",
+         "import java.io.*; class P { static void main() throws Exception { StringWriter w = new StringWriter(); w.write(\"ab\"); w.write(\"cd\"); System.out.println(w.toString()); } }",
+         "abcd"),
+    ];
+    for (tag, ours, expect) in cases {
+        let real = ours.replacen("class P { static void main() {", "class P { public static void main(String[] args) {", 1);
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "jamo {tag}: interpreter");
+        let dir = tmpdir(&format!("jamo_io_{tag}"));
+        let f = format!("{dir}/P.java");
+        std::fs::write(&f, &real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&f).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}", String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "jamo {tag}: our output != javac+java");
+    }
+}

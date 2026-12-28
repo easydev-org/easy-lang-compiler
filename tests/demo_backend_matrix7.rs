@@ -286,10 +286,10 @@ fn seven_language_cross_backend_exceptions_matrix() {
         Case { lang: "jamo", ext: "java", src: "class P { static void main() { try { throw new RuntimeException(\"boom\"); } catch (RuntimeException e) { System.out.println(\"caught:\" + e.getMessage()); } finally { System.out.println(\"fin\"); } } }", targets: &[Output::Jvm] },
         Case { lang: "chamo", ext: "cs", src: "using System; class P { static void Main() { try { throw new Exception(\"boom\"); } catch (Exception e) { Console.WriteLine(\"caught:\" + e.Message); } finally { Console.WriteLine(\"fin\"); } } }", targets: &[Output::Clr] },
         Case { lang: "jsomo", ext: "js", src: "function main() { try { throw new Error('boom'); } catch (e) { console.log('caught:' + e.message); } finally { console.log('fin'); } }", targets: &[Output::Js, Output::Native, Output::Wasm, Output::Jvm, Output::Clr] },
-        Case { lang: "eramo", ext: "erl", src: "-module(d).\nmain() -> X = try throw(42) catch throw:E -> E end, io:format(\"caught:~p\", [X]).", targets: &[Output::Native, Output::Wasm, Output::Js, Output::Jvm, Output::Clr] },
+        Case { lang: "eramo", ext: "erl", src: "-module(d).\nmain() -> X = try throw(boom) catch throw:E -> E end, io:format(\"~p\", [X]).", targets: &[Output::Native, Output::Wasm, Output::Js, Output::Jvm, Output::Clr] },
         Case { lang: "cimo", ext: "ci", src: "int main() { try { throw 1; } catch (int e) { print(2); } return 0; }", targets: &[Output::Native, Output::Wasm, Output::Js, Output::Jvm, Output::Clr] },
         Case { lang: "komo", ext: "kt", src: "fun main() { try { throw RuntimeException(\"boom\") } catch (e: RuntimeException) { println(\"caught:\" + e.message) } finally { println(\"fin\") } }", targets: &[Output::Jvm, Output::Native, Output::Wasm, Output::Js, Output::Clr] },
-        Case { lang: "damo", ext: "dart", src: "void main() { try { throw Exception('boom'); } catch (e) { print('caught'); } finally { print('fin'); } }", targets: &[Output::Jvm, Output::Native, Output::Wasm, Output::Js, Output::Clr] },
+        Case { lang: "damo", ext: "dart", src: "void main() { try { throw Exception('boom'); } catch (e) { print('caught:' + e.toString()); } finally { print('fin'); } }", targets: &[Output::Jvm, Output::Native, Output::Js, Output::Wasm, Output::Clr] },
     ];
     let mut checked = 0usize;
     let mut failures: Vec<String> = Vec::new();

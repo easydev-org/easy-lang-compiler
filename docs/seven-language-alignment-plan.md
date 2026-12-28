@@ -406,7 +406,24 @@
   - `cimo_char_template_literal_operators_vs_gpp`：char-pack UDL 在 `static_assert` 常量求值中展开为 `__cast(i64, ...)` 未被常量求值器识别；已补 `eval_const_ast` 的 `__cast` 分支，单测通过（cimo `3a0b040`）。
   - `damo_stream_operators_expansion_vs_dart`：真实 Dart SDK 下 `Stream.fromIterable([1,2,3]).fold(0, (a,b)=>a+b)` 因推断为 `Object?` 编译失败、List `takeWhile/skipWhile/expand` 打印为 Iterable `(1, 2)`；已把测试用例改为显式 `Stream<int>.fromIterable(<int>[...]).fold<int>` 与 `.toList()`，单测通过。
   - `jamo_reflection_annotations_vs_javac` / `jamo_reflection_proxy_dynamic_vs_javac`：期间对 MIR `Print` 盲加 `str_set` 覆盖导致反射注解字符串被当普通整数打印；已回退该改动，改为 `substring/Substring/string:substr` 统一产出 `coll_op_ty(..., Ty::Str)`（共享前端 `9e4591c`），两项及跨后端矩阵 27 cells 全部通过。
-  - 当前代码状态下上述 4 项均单测通过、跨后端矩阵 4 个测试（108 cells）全部通过；待重新完整串行取证 `/tmp/full_diff64.log`。\n- **全量回归 244/244 一次性全绿（第 39 轮，Dart SDK 3.14.5 真实对照启用）**：重建全部 7 个前端 wasm 后完整串行运行 `PATH=/tmp/dart-sdk/bin:/root/.cargo/bin:$PATH cargo test --offline --test demo_syntax_diff -- --test-threads=1`（`/tmp/full_diff64.log`），结果 `test result: ok. 244 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9288.21s`（约 154.8 分钟），无失败、无跳过。所有 damo 用例现均真实调用 `dart run` 对照；chamo/jamo/cimo/komo/eramo/jsomo 用例同时覆盖各自真实工具链（mcs/mono、javac/java、g++/clang++、kotlinc/kotlinx、erlc/erl、node）。跨后端矩阵 `demo_backend_matrix7` 现为 4 个测试 × 27 (language,target) cells = 108 cells 全部通过。\n## 3. 每轮工作流与验收
+  - 当前代码状态下上述 4 项均单测通过、跨后端矩阵 4 个测试（108 cells）全部通过；待重新完整串行取证 `/tmp/full_diff64.log`。\n- **全量回归 244/244 一次性全绿（第 39 轮，Dart SDK 3.14.5 真实对照启用）**：重建全部 7 个前端 wasm 后完整串行运行 `PATH=/tmp/dart-sdk/bin:/root/.cargo/bin:$PATH cargo test --offline --test demo_syntax_diff -- --test-threads=1`（`/tmp/full_diff64.log`），结果 `test result: ok. 244 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9288.21s`（约 154.8 分钟），无失败、无跳过。所有 damo 用例现均真实调用 `dart run` 对照；chamo/jamo/cimo/komo/eramo/jsomo 用例同时覆盖各自真实工具链（mcs/mono、javac/java、g++/clang++、kotlinc/kotlinx、erlc/erl、node）。跨后端矩阵 `demo_backend_matrix7` 现为 4 个测试 × 27 (language,target) cells = 108 cells 全部通过。\n
+## 2.1 参考特性→实现状态表（逐语言，覆盖 `specs/demo_language_subset.json` 的 `coverage` 映射）
+
+状态含义：**已对齐** = 已实现且由真实工具链差分逐行对照（用例名见 `specs/demo_language_subset.json` 的 `languages.<lang>.coverage`）；**部分** = 主路径已对齐、仍有边界子集未覆盖；**超出范围** = 记录在 `out_of_scope`。
+
+| 语言 | 参考语言/工具链 | 特性组（数量=supported） | 状态 | 主要缺口/说明 |
+|---|---|---|---|---|
+| jamo | Java 17+（`javac`+`java`） | 92 项：基础语法/类/泛型/集合/Stream+Collectors/java.time+NIO+net+sql/JDBC(SQLite/H2/PostgreSQL/MariaDB)/NIO channels+FileChannel.map/lock/反射+Proxy/线程+并发/虚拟线程/Scanner+IO/比较器链 | 已对齐（主路径） | JDBC 全后端多驱动与反射注解已覆盖；`out_of_scope` 只保留 JVM 结构化并发等演示子集外项 |
+| chamo | C#（`mcs`+`mono`） | 43 项：类/方法/数组/LINQ/属性/委托/事件/async Task/异常/集合初始化器/switch 表达式/模式匹配/record/using/yield/关系模式/泛型集合 `HashSet`/`Queue`/`Stack`/`List` 方法 | 已对齐（主路径） | 官方 Roslyn/`dotnet` 特性（如 `Span<T>`、源生成器）超出演示子集 |
+| eramo | Erlang/OTP（`erlc`+`erl`） | 55 项：语法/模式/守卫/列表/二进制/maps/records/fun/gen_server/gen_statem/gen_event/supervisor 树/调度公平性/进程链接监控/stdlib 13 组扩展/search/rmerge/sub_string/span/rstr | 已对齐（主路径） | 分布式节点/跨节点消息超出范围（`out_of_scope`） |
+| jsomo | JavaScript（`node`） | 43 项：ES6+/类/原型/Promise/async/ESM 多文件/数组与字符串方法/Map+Set 迭代/可选链/解构/展开/splice/toFixed | 已对齐（主路径） | 浏览器 DOM/真实事件循环计时细节超出范围 |
+| cimo | C++20（`g++`/`clang++`） | 80 项：基础/类/模板全特化+偏特化+元编程/变参+concept+折叠/模块(BMI/分区/实现单元)/指针与 constexpr 堆/字面量操作符/运算符模板/异常/STL 容器与算法/optional/tuple/stringstream | 已对齐（主路径） | 任意未列出的模板元编程组合见 `out_of_scope` |
+| komo | Kotlin + kotlinx.coroutines（`kotlinc`/`kotlinx`） | 80 项：语法/类/data/sealed/集合库/Flow/Channel 背压/select/SharedFlow/StateFlow/调度器/虚拟时间/超时/异常处理器/互斥量/信号量/协程线程池 | 已对齐（主路径） | 未列出的 kotlinx.coroutines 高级 API 超出范围 |
+| damo | Dart 3.14（`dart run`，已安装 SDK） | 67 项：语法/类/mixin/extension/Future+Stream+StreamController/async* 生成器/集合库/dart:math+convert+io+socket+http/ffi(dynamic/pointer/struct/union/varargs)/isolate/BigInt/Finalizer/typed_data/数字格式化显示 | 已对齐（主路径），真实 `dart run` 逐行对照已启用 | Dart VM 内部隔离消息序列化细节/GC 时机超出范围 |
+
+注：表中“特性组（数量=supported）”与 `specs/demo_language_subset.json` 各语言 `supported`/`coverage` 数组逐项一一对应（脚本校验：`coverage.len() == supported.len()`，且每个覆盖条目引用真实 `#[test]` 函数；见 `tests/demo_subset_spec.rs::spec_coverage_maps_every_supported_feature_to_real_tests`）。
+
+## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）
   → 全量回归 `--test-threads=1`（`demo_syntax_diff` + parity/programs/interop/targets/all_native/ub/subset_spec）

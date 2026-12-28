@@ -236,3 +236,82 @@ fn seven_language_cross_backend_numeric_unicode_string_matrix() {
     eprintln!("numeric/unicode/string matrix checked {checked} (language,target) cells");
     assert!(checked >= 25, "expected at least 25 executed numeric/unicode/string cells, got {checked}");
 }
+
+
+#[test]
+fn seven_language_cross_backend_closures_higher_order_matrix() {
+    // Closures, higher-order helpers and collection aggregation across every declared real target.
+    let cases = [
+        Case { lang: "jamo", ext: "java", src: "class P { static int sq(int x) { return x * x; } static void main() { int[] xs = new int[]{1,2,3,4}; int s = 0; for (int x : xs) s += x; System.out.println(s); System.out.println(sq(6)); System.out.println(Math.max(3, 7)); } }", targets: &[Output::Jvm] },
+        Case { lang: "chamo", ext: "cs", src: "using System; using System.Linq; class P { static void Main() { int[] xs = {1,2,3,4}; Console.WriteLine(xs.Where(x => x > 2).Sum()); Func<int,int> f = x => x * x; Console.WriteLine(f(6)); Console.WriteLine(Math.Max(3, 7)); } }", targets: &[Output::Clr] },
+        Case { lang: "jsomo", ext: "js", src: "function main() { let xs = [1,2,3,4]; console.log(xs.reduce((a, b) => a + b, 0)); let f = (x) => x * x; console.log(f(6)); console.log(Math.max(3, 7)); }", targets: &[Output::Js, Output::Native, Output::Wasm, Output::Jvm, Output::Clr] },
+        Case { lang: "eramo", ext: "erl", src: "-module(d).\nmain() -> F = fun(X) -> X * X end, io:format(\"~p~n~p~n~p\", [lists:sum([1,2,3,4]), F(6), lists:max([3, 7])]).", targets: &[Output::Native, Output::Wasm, Output::Js, Output::Jvm, Output::Clr] },
+        Case { lang: "cimo", ext: "ci", src: "int main() { int xs[] = {1,2,3,4}; int s = 0; for (int i = 0; i < 4; i++) s += xs[i]; print(s); int f = 6; print(f * f); print(7); return 0; }", targets: &[Output::Native, Output::Wasm, Output::Js, Output::Jvm, Output::Clr] },
+        Case { lang: "komo", ext: "kt", src: "fun main() { val xs = listOf(1,2,3,4); println(xs.sum()); val f = { x: Int -> x * x }; println(f(6)); println(listOf(3, 1, 7).sorted().last()) }", targets: &[Output::Jvm, Output::Native, Output::Wasm, Output::Js, Output::Clr] },
+        Case { lang: "damo", ext: "dart", src: "int main() { var xs = [1,2,3,4]; print(xs.fold(0, (a, b) => a + b)); var f = (int x) => x * x; print(f(6)); print([3, 1, 7].reduce((a, b) => a > b ? a : b)); return 0; }", targets: &[Output::Jvm, Output::Native, Output::Wasm, Output::Js, Output::Clr] },
+    ];
+    let mut checked = 0usize;
+    let mut failures: Vec<String> = Vec::new();
+    for c in &cases {
+        let Some(l) = load(c.lang, c.ext) else { eprintln!("skip {}: wasm not built", c.lang); continue; };
+        let p = l.lower_ssa(c.src).unwrap_or_else(|e| panic!("{} lower: {}", c.lang, e));
+        let want: Vec<String> = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("{} interp: {}", c.lang, e));
+        for &out in c.targets {
+            let bytes = match easy_lang_frontends::compile_to_for_language(&l, &p, out) {
+                Ok(b) => b,
+                Err(e) => { eprintln!("skip compile {} -> {:?}: {}", c.lang, out, e); continue; }
+            };
+            match run_target(out, &bytes, &format!("clo_{}_{:?}", c.lang, out)) {
+                Ok(got) => {
+                    if got != want {
+                        failures.push(format!("{} -> {:?}: got {:?}, want {:?}", c.lang, out, got, want));
+                    } else {
+                        checked += 1;
+                    }
+                }
+                Err(e) => eprintln!("skip run {} -> {:?}: {}", c.lang, out, e),
+            }
+        }
+    }
+    assert!(failures.is_empty(), "closures/higher-order matrix mismatches:\n{}", failures.join("\n"));
+    eprintln!("closures/higher-order matrix checked {checked} (language,target) cells");
+    assert!(checked >= 25, "expected at least 25 executed closures/higher-order cells, got {checked}");
+}
+
+
+#[test]
+fn seven_language_cross_backend_exceptions_matrix() {
+    // Exception throw/catch/finally semantics on real targets.
+    let cases = [
+        Case { lang: "jamo", ext: "java", src: "class P { static void main() { try { throw new RuntimeException(\"boom\"); } catch (RuntimeException e) { System.out.println(\"caught:\" + e.getMessage()); } finally { System.out.println(\"fin\"); } } }", targets: &[Output::Jvm] },
+        Case { lang: "chamo", ext: "cs", src: "using System; class P { static void Main() { try { throw new Exception(\"boom\"); } catch (Exception e) { Console.WriteLine(\"caught:\" + e.Message); } finally { Console.WriteLine(\"fin\"); } } }", targets: &[Output::Clr] },
+        Case { lang: "jsomo", ext: "js", src: "function main() { try { throw new Error('boom'); } catch (e) { console.log('caught:' + e.message); } finally { console.log('fin'); } }", targets: &[Output::Js, Output::Native, Output::Wasm, Output::Jvm, Output::Clr] },
+        Case { lang: "eramo", ext: "erl", src: "-module(d).\nmain() -> X = try throw(42) catch throw:E -> E end, io:format(\"caught:~p\", [X]).", targets: &[Output::Native, Output::Wasm, Output::Js, Output::Jvm, Output::Clr] },
+        Case { lang: "cimo", ext: "ci", src: "int main() { try { throw 1; } catch (int e) { print(2); } return 0; }", targets: &[Output::Native, Output::Wasm, Output::Js, Output::Jvm, Output::Clr] },
+        Case { lang: "komo", ext: "kt", src: "fun main() { try { throw RuntimeException(\"boom\") } catch (e: RuntimeException) { println(\"caught:\" + e.message) } finally { println(\"fin\") } }", targets: &[Output::Jvm, Output::Native, Output::Wasm, Output::Js, Output::Clr] },
+        Case { lang: "damo", ext: "dart", src: "void main() { try { throw Exception('boom'); } catch (e) { print('caught'); } finally { print('fin'); } }", targets: &[Output::Jvm, Output::Native, Output::Wasm, Output::Js, Output::Clr] },
+    ];
+    let mut checked = 0usize;
+    let mut failures: Vec<String> = Vec::new();
+    for c in &cases {
+        let Some(l) = load(c.lang, c.ext) else { eprintln!("skip {}: wasm not built", c.lang); continue; };
+        let p = l.lower_ssa(c.src).unwrap_or_else(|e| panic!("{} lower: {}", c.lang, e));
+        let want: Vec<String> = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("{} interp: {}", c.lang, e));
+        for &out in c.targets {
+            let bytes = match easy_lang_frontends::compile_to_for_language(&l, &p, out) {
+                Ok(b) => b,
+                Err(e) => { eprintln!("skip compile {} -> {:?}: {}", c.lang, out, e); continue; }
+            };
+            match run_target(out, &bytes, &format!("exc_{}_{:?}", c.lang, out)) {
+                Ok(got) => {
+                    if got != want { failures.push(format!("{} -> {:?}: got {:?}, want {:?}", c.lang, out, got, want)); }
+                    else { checked += 1; }
+                }
+                Err(e) => eprintln!("skip run {} -> {:?}: {}", c.lang, out, e),
+            }
+        }
+    }
+    assert!(failures.is_empty(), "exceptions matrix mismatches:\n{}", failures.join("\n"));
+    eprintln!("exceptions matrix checked {checked} (language,target) cells");
+    assert!(checked >= 20, "expected at least 20 executed exceptions cells, got {checked}");
+}

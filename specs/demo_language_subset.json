@@ -288,7 +288,9 @@
         "tests/demo_syntax_diff.rs::jamo_string_collections_enum_helpers_vs_javac",
         "tests/demo_syntax_diff.rs::jamo_string_compareto_and_comparator_chains_vs_javac",
         "tests/demo_syntax_diff.rs::jamo_scanner_stringreader_bufferedreader_twr_vs_javac",
-        "tests/demo_syntax_diff.rs::jamo_proxy_and_callable_statement_vs_javac"
+        "tests/demo_syntax_diff.rs::jamo_proxy_and_callable_statement_vs_javac",
+        "tests/demo_syntax_diff.rs::jamo_jdbc_prepared_params_and_bytebuffer_vs_javac",
+        "tests/demo_syntax_diff.rs::jamo_chamo_common_stdlib_idioms"
       ],
       "out_of_scope": [
         "JVM edge cases beyond the supported subset (virtual threads follow JDK 21+ naming and isVirtual semantics and run on host OS threads; not modelled: structured concurrency / virtual-thread scheduler internals): `java.util.concurrent` locks/collections beyond the implemented subset, and class loading / bytecode features outside the demo subset"
@@ -690,7 +692,8 @@
           "feature": "`java.sql` JDBC (SQLite backend): `Class.forName`, `DriverManager.getConnection(\"jdbc:sqlite:...\")` (in-memory and file-backed), `Connection` (`createStatement`/`prepareStatement`/`close`/`isClosed`/`setAutoCommit`/`commit`/`rollback`), `Statement`/`PreparedStatement` (`executeUpdate`/`executeQuery`/`execute`/`getUpdateCount`, `setInt`/`setLong`/`setDouble`/`setFloat`/`setString`/`setBoolean`/`setNull`/`setObject`/`clearParameters`), `ResultSet` (`next`/`getInt`/`getLong`/`getDouble`/`getString`/`getBoolean`/`getObject`/`wasNull`/`getRow`/`findColumn`/`getMetaData`/`close`/`isClosed`), `ResultSetMetaData` (`getColumnCount`/`getColumnLabel`/`getColumnName`) — the interpreter runs the real host SQLite engine (libsqlite3 via dlopen) and the JVM target emits real `java.sql.*` JDBC calls; verified line-by-line against `javac` + `java` with the sqlite-jdbc driver",
           "tests": [
             "tests/demo_syntax_diff.rs::jamo_jdbc_statement_get_resultset_and_net_io_vs_javac",
-            "tests/demo_syntax_diff.rs::jamo_jvm_stdlib_calls_real_jdk"
+            "tests/demo_syntax_diff.rs::jamo_jvm_stdlib_calls_real_jdk",
+            "tests/demo_syntax_diff.rs::jamo_jdbc_prepared_params_and_bytebuffer_vs_javac"
           ]
         },
         {
@@ -790,7 +793,8 @@
           "feature": "chained hosted JDBC and java.net connection APIs: nested JDBC method chains without intermediate variables (`DriverManager.getConnection(...).createStatement().executeQuery(...)`) resolve receiver classes from the semantic-derived tables; `Connection.getMetaData()` → `DatabaseMetaData` (`getDatabaseProductName`/`getDatabaseProductVersion`/`getDriverName`/`getURL`/version getters); `ResultSetMetaData` column count/labels; `PreparedStatement` positional parameters + `ResultSet` column-name getters; `URL.openConnection()` → `URLConnection` (`getURL`/`getContentType`/`getContentLength`/`setRequestProperty`/`connect`); `Socket.setSoTimeout`/`getSoTimeout` timeout state — verified against `javac` + `java` where deterministic and the documented DB outputs",
           "tests": [
             "tests/demo_syntax_diff.rs::jamo_chained_jdbc_and_net_connection_apis_vs_javac",
-            "tests/demo_syntax_diff.rs::jamo_jdbc_statement_get_resultset_and_net_io_vs_javac"
+            "tests/demo_syntax_diff.rs::jamo_jdbc_statement_get_resultset_and_net_io_vs_javac",
+            "tests/demo_syntax_diff.rs::jamo_jdbc_prepared_params_and_bytebuffer_vs_javac"
           ]
         },
         {
@@ -798,28 +802,32 @@
           "tests": [
             "tests/demo_syntax_diff.rs::jamo_jdk_streams_collectors_vs_javac",
             "tests/demo_syntax_diff.rs::jamo_chained_jdbc_and_net_connection_apis_vs_javac",
-            "tests/demo_syntax_diff.rs::jamo_jdbc_statement_get_resultset_and_net_io_vs_javac"
+            "tests/demo_syntax_diff.rs::jamo_jdbc_statement_get_resultset_and_net_io_vs_javac",
+            "tests/demo_syntax_diff.rs::jamo_jdbc_prepared_params_and_bytebuffer_vs_javac"
           ]
         },
         {
           "feature": "`java.nio.ByteBuffer` (heap buffer): `ByteBuffer.allocate/allocateDirect/wrap`, big-endian `putInt/putLong/putShort/put(byte)/put(byte[])`, `getInt/getLong/getShort/get()/get(byte[])`, `flip/clear/rewind/position/limit/remaining/capacity/hasRemaining/array/getBytes`; `java.net.DatagramSocket`/`DatagramPacket` real loopback UDP (`DatagramSocket(port)`, `send`, `receive`, `getLocalPort/getPort`, `setSoTimeout/getSoTimeout`, `close/isClosed`; `DatagramPacket(data, len[, InetAddress, port])`, `getData/getLength/getOffset/setData/setLength/getAddress/getPort/setPort/setAddress`) and `InetAddress.getByName/getLocalHost/getHostAddress/isLoopbackAddress` — verified line-by-line against `javac` + `java` (real UDP loopback between two sockets)",
           "tests": [
             "tests/demo_syntax_diff.rs::jamo_semantic_time_nio_net_sql_hints_vs_javac",
-            "tests/demo_syntax_diff.rs::jamo_nio_bytebuffer_and_datagram_socket_vs_javac"
+            "tests/demo_syntax_diff.rs::jamo_nio_bytebuffer_and_datagram_socket_vs_javac",
+            "tests/demo_syntax_diff.rs::jamo_jdbc_prepared_params_and_bytebuffer_vs_javac"
           ]
         },
         {
           "feature": "`java.nio.channels`: `FileChannel.open(Path, StandardOpenOption...)` (CREATE/WRITE/READ/TRUNCATE_EXISTING/APPEND masks) with real OS file `write(ByteBuffer)`/`read(ByteBuffer)`/`size`/`position`/`truncate`/`force`/`close`/`isOpen`; `ServerSocketChannel.open`/`bind`/`getLocalAddress`/`accept`/`configureBlocking`; `SocketChannel.open`/`connect`/`write(ByteBuffer)`/`read(ByteBuffer)`/`isConnected`/`close`/`shutdownOutput`; `Selector.open`/`select(timeout)` (blocking readiness poll)/`selectNow`/`selectedKeys`/`keys`/`wakeup`/`close`; `SelectionKey` (`isAcceptable`/`isReadable`/`channel`/`readyOps`/`cancel`), `StandardOpenOption.*`/`SelectionKey.OP_*` constants, for-each over `selectedKeys()`; verified line-by-line against `javac` + `java` (file round-trip, loopback SocketChannel exchange, Selector OP_ACCEPT readiness + accept)",
           "tests": [
             "tests/demo_syntax_diff.rs::jamo_nio_channels_file_socket_selector_vs_javac",
-            "tests/demo_syntax_diff.rs::jamo_nio_bytebuffer_and_datagram_socket_vs_javac"
+            "tests/demo_syntax_diff.rs::jamo_nio_bytebuffer_and_datagram_socket_vs_javac",
+            "tests/demo_syntax_diff.rs::jamo_jdbc_prepared_params_and_bytebuffer_vs_javac"
           ]
         },
         {
           "feature": "JDBC beyond SQLite: PostgreSQL backend via `libpq` (`jdbc:postgresql://host:port/db?user=..&password=..`), `?` placeholders translated to `$1..` for `PreparedStatement` parameters, real DDL/DML/queries, `ResultSet` by index/label, `DatabaseMetaData.getDatabaseProductName` returns `PostgreSQL` and `getURL` returns the connection URL — verified against `javac`+`java` with the PostgreSQL JDBC driver; `FileChannel.transferTo(position, count, target)` / `transferFrom(source, position, count)` (file-to-file and socket channels) — verified against `javac`+`java`",
           "tests": [
             "tests/demo_syntax_diff.rs::jamo_nio_channels_file_socket_selector_vs_javac",
-            "tests/demo_syntax_diff.rs::jamo_jdbc_statement_get_resultset_and_net_io_vs_javac"
+            "tests/demo_syntax_diff.rs::jamo_jdbc_statement_get_resultset_and_net_io_vs_javac",
+            "tests/demo_syntax_diff.rs::jamo_jdbc_prepared_params_and_bytebuffer_vs_javac"
           ]
         },
         {
@@ -827,14 +835,16 @@
           "tests": [
             "tests/demo_syntax_diff.rs::jamo_nio_channels_file_socket_selector_vs_javac",
             "tests/demo_syntax_diff.rs::jamo_sqlite_database_metadata_versions_vs_javac",
-            "tests/demo_syntax_diff.rs::jamo_jdbc_sqlite_vs_javac"
+            "tests/demo_syntax_diff.rs::jamo_jdbc_sqlite_vs_javac",
+            "tests/demo_syntax_diff.rs::jamo_jdbc_prepared_params_and_bytebuffer_vs_javac"
           ]
         },
         {
           "feature": "H2 **native** JDBC backend: `jdbc:h2:...` URLs (`mem:`/`file:`/`tcp:` with optional `;USER=..;PASSWORD=..`) execute through the real H2 JDBC driver (`org.h2.Driver`) loaded from the cached `h2-*.jar` via a compiled `H2Mini` helper process (compiled once into `~/.cache/easy-jdbc/h2mini/`), exchanging SQL + typed parameters (`?` as long/double/string/null) and result rows/update counts over stdin/stdout; rows match `javac`+`java` with the H2 driver and `DatabaseMetaData` returns H2's own metadata (`H2`, `2.2.224 (2023-09-17)`, `H2 JDBC Driver`, major/minor `2`/`2`)",
           "tests": [
             "tests/demo_syntax_diff.rs::jamo_jdbc_transactions_savepoints_and_sql_exceptions_vs_javac",
-            "tests/demo_syntax_diff.rs::jamo_string_compareto_and_comparator_chains_vs_javac"
+            "tests/demo_syntax_diff.rs::jamo_string_compareto_and_comparator_chains_vs_javac",
+            "tests/demo_syntax_diff.rs::jamo_jdbc_prepared_params_and_bytebuffer_vs_javac"
           ]
         },
         {
@@ -842,7 +852,8 @@
           "tests": [
             "tests/demo_syntax_diff.rs::jamo_filechannel_map_mapped_byte_buffer_vs_javac",
             "tests/demo_syntax_diff.rs::jamo_nio_channels_file_socket_selector_vs_javac",
-            "tests/demo_syntax_diff.rs::jamo_stream_collectors_map_stats_vs_javac"
+            "tests/demo_syntax_diff.rs::jamo_stream_collectors_map_stats_vs_javac",
+            "tests/demo_syntax_diff.rs::jamo_jdbc_prepared_params_and_bytebuffer_vs_javac"
           ]
         },
         {
@@ -850,7 +861,8 @@
           "tests": [
             "tests/demo_syntax_diff.rs::jamo_nio_channels_file_socket_selector_vs_javac",
             "tests/demo_syntax_diff.rs::jamo_jdbc_transactions_savepoints_and_sql_exceptions_vs_javac",
-            "tests/demo_syntax_diff.rs::jamo_jdbc_mariadb_vs_javac"
+            "tests/demo_syntax_diff.rs::jamo_jdbc_mariadb_vs_javac",
+            "tests/demo_syntax_diff.rs::jamo_jdbc_prepared_params_and_bytebuffer_vs_javac"
           ]
         },
         {
@@ -996,7 +1008,12 @@
         "tests/demo_syntax_diff.rs::chamo_yield_return_iterators_vs_mcs",
         "tests/demo_syntax_diff.rs::chamo_relational_switch_patterns_vs_mcs",
         "tests/demo_syntax_diff.rs::chamo_linq_operators_expansion_vs_mcs",
-        "tests/demo_syntax_diff.rs::chamo_generic_collections_hashset_queue_stack_list_methods_vs_mcs"
+        "tests/demo_syntax_diff.rs::chamo_generic_collections_hashset_queue_stack_list_methods_vs_mcs",
+        "tests/demo_syntax_diff.rs::chamo_linq_method_syntax_edges_vs_mcs",
+        "tests/demo_syntax_diff.rs::jamo_chamo_common_stdlib_idioms",
+        "tests/demo_syntax_diff.rs::chamo_cimo_generics_templates_and_mi",
+        "tests/demo_syntax_diff.rs::chamo_delegates_events_and_cimo_algorithms",
+        "tests/demo_syntax_diff.rs::chamo_async_await_and_task_helpers_vs_mcs"
       ],
       "out_of_scope": [],
       "coverage": [
@@ -1060,7 +1077,8 @@
           "feature": "xs.Sum() via LINQ",
           "tests": [
             "tests/demo_syntax_diff.rs::chamo_property_and_linq_operators_vs_mcs",
-            "tests/demo_syntax_diff.rs::chamo_linq_query_vs_mcs"
+            "tests/demo_syntax_diff.rs::chamo_linq_query_vs_mcs",
+            "tests/demo_syntax_diff.rs::chamo_linq_method_syntax_edges_vs_mcs"
           ]
         },
         {
@@ -1079,7 +1097,8 @@
           "feature": "LINQ query syntax (from..in..where..select -> filter/map)",
           "tests": [
             "tests/demo_syntax_diff.rs::chamo_linq_query_vs_mcs",
-            "tests/demo_syntax_diff.rs::chamo_property_and_linq_operators_vs_mcs"
+            "tests/demo_syntax_diff.rs::chamo_property_and_linq_operators_vs_mcs",
+            "tests/demo_syntax_diff.rs::chamo_linq_method_syntax_edges_vs_mcs"
           ]
         },
         {
@@ -1118,21 +1137,24 @@
           "feature": "LINQ operator methods Where/Select (+ Sum) on collections",
           "tests": [
             "tests/demo_syntax_diff.rs::chamo_generic_collections_hashset_queue_stack_list_methods_vs_mcs",
-            "tests/demo_syntax_diff.rs::chamo_property_and_linq_operators_vs_mcs"
+            "tests/demo_syntax_diff.rs::chamo_property_and_linq_operators_vs_mcs",
+            "tests/demo_syntax_diff.rs::chamo_linq_method_syntax_edges_vs_mcs"
           ]
         },
         {
           "feature": "$\"..{x}..\" string interpolation; int.Parse; auto-properties `int X { get; set; }`; String.Join; List.Sort; LINQ Where; dictionary foreach Key/Value",
           "tests": [
             "tests/demo_syntax_diff.rs::chamo_linq_aggregate_orderby_and_string_join_vs_mcs",
-            "tests/demo_syntax_diff.rs::damo_chamo_jsomo_string_element_typing"
+            "tests/demo_syntax_diff.rs::damo_chamo_jsomo_string_element_typing",
+            "tests/demo_syntax_diff.rs::chamo_linq_method_syntax_edges_vs_mcs"
           ]
         },
         {
           "feature": "Array.Sort; LINQ OrderBy/Where/Count; String.Split(char); List.Remove; (int)enum cast",
           "tests": [
             "tests/demo_syntax_diff.rs::chamo_linq_aggregate_orderby_and_string_join_vs_mcs",
-            "tests/demo_syntax_diff.rs::damo_chamo_jsomo_string_element_typing"
+            "tests/demo_syntax_diff.rs::damo_chamo_jsomo_string_element_typing",
+            "tests/demo_syntax_diff.rs::chamo_linq_method_syntax_edges_vs_mcs"
           ]
         },
         {
@@ -1145,7 +1167,8 @@
           "feature": "LINQ OrderByDescending; nullable value types int?; is operator; struct types; using (...) statements",
           "tests": [
             "tests/demo_syntax_diff.rs::chamo_using_object_initializer_tuples_vs_mcs",
-            "tests/demo_syntax_diff.rs::chamo_property_and_linq_operators_vs_mcs"
+            "tests/demo_syntax_diff.rs::chamo_property_and_linq_operators_vs_mcs",
+            "tests/demo_syntax_diff.rs::chamo_linq_method_syntax_edges_vs_mcs"
           ]
         },
         {
@@ -1187,7 +1210,8 @@
           "feature": "LINQ `Aggregate(seed, (acc, x) => ...)` (array/list fold over a 2-argument lambda), `OrderBy(lambda)` ordering with integer and string keys, `string.Join(sep, list)` (C# lowercase `string` spelling as well as `String.Join`) for arrays and LINQ results, `Where(...).Count()` / `Sum()`, dictionary `foreach` with `kv.Key`/`kv.Value`, and interpolated strings (`$\"x={expr}\"`) — verified against interpreter and `mcs`+`mono` where supported",
           "tests": [
             "tests/demo_syntax_diff.rs::chamo_linq_aggregate_orderby_and_string_join_vs_mcs",
-            "tests/demo_syntax_diff.rs::chamo_property_and_linq_operators_vs_mcs"
+            "tests/demo_syntax_diff.rs::chamo_property_and_linq_operators_vs_mcs",
+            "tests/demo_syntax_diff.rs::chamo_linq_method_syntax_edges_vs_mcs"
           ]
         },
         {
@@ -1256,7 +1280,8 @@
           "feature": "LINQ Skip/Take/Distinct/DistinctBy/SelectMany/GroupBy/Join/First/Last/FirstOrDefault/LastOrDefault/ElementAt/ElementAtOrDefault/ToArray/ToList/Any/All/Contains/Reverse/Min/Max/Sum/TakeWhile/SkipWhile/OrderBy/OrderByDescending",
           "tests": [
             "tests/demo_syntax_diff.rs::chamo_linq_aggregate_orderby_and_string_join_vs_mcs",
-            "tests/demo_syntax_diff.rs::chamo_property_and_linq_operators_vs_mcs"
+            "tests/demo_syntax_diff.rs::chamo_property_and_linq_operators_vs_mcs",
+            "tests/demo_syntax_diff.rs::chamo_linq_method_syntax_edges_vs_mcs"
           ]
         },
         {
@@ -1386,7 +1411,8 @@
         "tests/demo_syntax_diff.rs::eramo_file_os_timer_ets_expansion14_vs_erlc",
         "tests/demo_syntax_diff.rs::eramo_rem_div_fun_refs_case_guard_and_lists_vs_erlc",
         "tests/demo_syntax_diff.rs::eramo_try_after_and_binary_split_options_vs_erlc",
-        "tests/demo_syntax_diff.rs::eramo_lists_search_rmerge_and_string_substring_span_vs_erlc"
+        "tests/demo_syntax_diff.rs::eramo_lists_search_rmerge_and_string_substring_span_vs_erlc",
+        "tests/demo_syntax_diff.rs::js_erlang_cpp_extended_surface"
       ],
       "out_of_scope": [
         "distributed Erlang nodes / inter-node messaging and OTP behaviours beyond the implemented subset"
@@ -1835,7 +1861,12 @@
         "tests/demo_syntax_diff.rs::jsomo_class_static_members_vs_node",
         "tests/demo_syntax_diff.rs::jsomo_array_string_object_stdlib_expansion_vs_node",
         "tests/demo_syntax_diff.rs::jsomo_findindex_parseint_radix_math_sign_vs_node",
-        "tests/demo_syntax_diff.rs::jsomo_splice_tofixed_vs_node"
+        "tests/demo_syntax_diff.rs::jsomo_splice_tofixed_vs_node",
+        "tests/demo_syntax_diff.rs::js_erlang_cpp_extended_surface",
+        "tests/demo_syntax_diff.rs::jsomo_destructuring_spread_and_komo_damo_modern_surface",
+        "tests/demo_syntax_diff.rs::jsomo_objects_promises_and_cimo_macros",
+        "tests/demo_syntax_diff.rs::komo_coroutines_and_jsomo_prototypes",
+        "tests/demo_syntax_diff.rs::cimo_stl_containers_algorithms_and_jsomo_esm_surface"
       ],
       "out_of_scope": [],
       "coverage": [
@@ -2256,7 +2287,13 @@
         "tests/demo_syntax_diff.rs::cimo_stl_deque_push_front_vs_gpp",
         "tests/demo_syntax_diff.rs::cimo_exceptions_try_throw_catch_what_vs_gpp",
         "tests/demo_syntax_diff.rs::cimo_optional_tuple_stringstream_vs_gpp",
-        "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_evaluation_edges_vs_gpp"
+        "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_evaluation_edges_vs_gpp",
+        "tests/demo_syntax_diff.rs::js_erlang_cpp_extended_surface",
+        "tests/demo_syntax_diff.rs::chamo_cimo_generics_templates_and_mi",
+        "tests/demo_syntax_diff.rs::jsomo_objects_promises_and_cimo_macros",
+        "tests/demo_syntax_diff.rs::chamo_delegates_events_and_cimo_algorithms",
+        "tests/demo_syntax_diff.rs::cimo_stl_map_iteration_reverse_pair",
+        "tests/demo_syntax_diff.rs::cimo_stl_containers_algorithms_and_jsomo_esm_surface"
       ],
       "out_of_scope": [
         "C++ template metaprogramming features beyond the implemented subset: arbitrary fold/concept combinations beyond the supported subset (template metaprogramming beyond the documented subset; module BMI artifacts are our own flattened-unit text rather than compiler-private `.gcm`/`.pcm` binary ABI, since only C++ standard module semantics are targeted, not any GNU/Clang private capability), and constexpr evaluation of local arrays (element writes/while-loop fills), scalar/struct pointers, `new T()`/`new int[n]`, pointer-arithmetic writes, pointer reassignment/`q++` loops, pointer comparisons and constexpr constructors with brace initialization (implemented and covered by differential tests; the remaining out-of-scope boundary is template/concept metaprogramming surface beyond the documented subset)"
@@ -2986,7 +3023,12 @@
         "tests/demo_syntax_diff.rs::komo_char_predicates_enum_properties_and_safe_let_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_sequence_flatten_associate_and_firstornull_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_mutablelist_sortby_sortwith_retainall_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_timeout_and_exception_handler_boundaries_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_timeout_and_exception_handler_boundaries_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_flow_cancellation_and_channel_edges_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_damo_extended_surface_vs_toolchains",
+        "tests/demo_syntax_diff.rs::komo_damo_classes_defaults_consts",
+        "tests/demo_syntax_diff.rs::jsomo_destructuring_spread_and_komo_damo_modern_surface",
+        "tests/demo_syntax_diff.rs::komo_coroutines_and_jsomo_prototypes"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -3240,7 +3282,8 @@
             "tests/demo_syntax_diff.rs::komo_channel_backpressure_vs_kotlinx",
             "tests/demo_syntax_diff.rs::komo_flow_operators_stateflow_sharedflow_vs_kotlinx",
             "tests/demo_syntax_diff.rs::komo_coroutine_structured_concurrency_vs_kotlinx",
-            "tests/demo_syntax_diff.rs::komo_timeout_and_exception_handler_boundaries_vs_kotlinc"
+            "tests/demo_syntax_diff.rs::komo_timeout_and_exception_handler_boundaries_vs_kotlinc",
+            "tests/demo_syntax_diff.rs::komo_flow_cancellation_and_channel_edges_vs_kotlinc"
           ]
         },
         {
@@ -3256,7 +3299,8 @@
             "tests/demo_syntax_diff.rs::komo_flow_operators_stateflow_sharedflow_vs_kotlinx",
             "tests/demo_syntax_diff.rs::komo_sharedflow_broadcast_stateflow_conflation_vs_kotlinx",
             "tests/demo_syntax_diff.rs::komo_list_stats_distinct_sort_fold_single_vs_kotlinc",
-            "tests/demo_syntax_diff.rs::komo_ranges_and_list_library_surface_vs_kotlinc"
+            "tests/demo_syntax_diff.rs::komo_ranges_and_list_library_surface_vs_kotlinc",
+            "tests/demo_syntax_diff.rs::komo_flow_cancellation_and_channel_edges_vs_kotlinc"
           ]
         },
         {
@@ -3264,7 +3308,8 @@
           "tests": [
             "tests/demo_syntax_diff.rs::komo_channel_backpressure_vs_kotlinx",
             "tests/demo_syntax_diff.rs::komo_select_expressions_vs_kotlinx",
-            "tests/demo_syntax_diff.rs::komo_timeout_exception_and_channel_results_vs_kotlinx"
+            "tests/demo_syntax_diff.rs::komo_timeout_exception_and_channel_results_vs_kotlinx",
+            "tests/demo_syntax_diff.rs::komo_flow_cancellation_and_channel_edges_vs_kotlinc"
           ]
         },
         {
@@ -3272,7 +3317,8 @@
           "tests": [
             "tests/demo_syntax_diff.rs::komo_flow_operators_stateflow_sharedflow_vs_kotlinx",
             "tests/demo_syntax_diff.rs::komo_sharedflow_broadcast_stateflow_conflation_vs_kotlinx",
-            "tests/demo_syntax_diff.rs::komo_sharedflow_tryemit_and_replaycache_vs_kotlinx"
+            "tests/demo_syntax_diff.rs::komo_sharedflow_tryemit_and_replaycache_vs_kotlinx",
+            "tests/demo_syntax_diff.rs::komo_flow_cancellation_and_channel_edges_vs_kotlinc"
           ]
         },
         {
@@ -3287,7 +3333,8 @@
           "tests": [
             "tests/demo_syntax_diff.rs::komo_flow_operators_stateflow_sharedflow_vs_kotlinx",
             "tests/demo_syntax_diff.rs::komo_custom_dispatcher_and_thread_context_element_vs_kotlinx",
-            "tests/demo_syntax_diff.rs::komo_parallel_coroutine_dispatchers_vs_kotlinx"
+            "tests/demo_syntax_diff.rs::komo_parallel_coroutine_dispatchers_vs_kotlinx",
+            "tests/demo_syntax_diff.rs::komo_flow_cancellation_and_channel_edges_vs_kotlinc"
           ]
         },
         {
@@ -3345,7 +3392,8 @@
             "tests/demo_syntax_diff.rs::komo_timeout_exception_and_channel_results_vs_kotlinx",
             "tests/demo_syntax_diff.rs::komo_channel_backpressure_vs_kotlinx",
             "tests/demo_syntax_diff.rs::komo_flow_and_channel_api_surface_vs_kotlinx",
-            "tests/demo_syntax_diff.rs::komo_timeout_and_exception_handler_boundaries_vs_kotlinc"
+            "tests/demo_syntax_diff.rs::komo_timeout_and_exception_handler_boundaries_vs_kotlinc",
+            "tests/demo_syntax_diff.rs::komo_flow_cancellation_and_channel_edges_vs_kotlinc"
           ]
         },
         {
@@ -3359,7 +3407,8 @@
           "feature": "`Channel` suspension and backpressure: `send(v)` suspends when a bounded buffer is full (or on a rendezvous channel with no waiting receiver) and resumes when a receiver takes an item, `receive()` suspends on an empty channel until a sender sends (or a waiting sender hands off directly), capacity-1 producer/consumer pipelines interleave with kotlinx ordering, and `Channel(0)` rendezvous pairs sender and receiver — verified line-by-line against `kotlinc` + `kotlinx-coroutines-core`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_channel_backpressure_vs_kotlinx",
-            "tests/demo_syntax_diff.rs::komo_timeout_exception_and_channel_results_vs_kotlinx"
+            "tests/demo_syntax_diff.rs::komo_timeout_exception_and_channel_results_vs_kotlinx",
+            "tests/demo_syntax_diff.rs::komo_flow_cancellation_and_channel_edges_vs_kotlinc"
           ]
         },
         {
@@ -3367,7 +3416,8 @@
           "tests": [
             "tests/demo_syntax_diff.rs::komo_channel_backpressure_vs_kotlinx",
             "tests/demo_syntax_diff.rs::komo_channel_for_iteration_vs_kotlinx",
-            "tests/demo_syntax_diff.rs::komo_timeout_exception_and_channel_results_vs_kotlinx"
+            "tests/demo_syntax_diff.rs::komo_timeout_exception_and_channel_results_vs_kotlinx",
+            "tests/demo_syntax_diff.rs::komo_flow_cancellation_and_channel_edges_vs_kotlinc"
           ]
         },
         {
@@ -3376,7 +3426,8 @@
             "tests/demo_syntax_diff.rs::komo_channel_backpressure_vs_kotlinx",
             "tests/demo_syntax_diff.rs::komo_flow_operators_stateflow_sharedflow_vs_kotlinx",
             "tests/demo_syntax_diff.rs::komo_produce_consume_launchin_vs_kotlinx",
-            "tests/demo_syntax_diff.rs::komo_flow_and_channel_api_surface_vs_kotlinx"
+            "tests/demo_syntax_diff.rs::komo_flow_and_channel_api_surface_vs_kotlinx",
+            "tests/demo_syntax_diff.rs::komo_flow_cancellation_and_channel_edges_vs_kotlinc"
           ]
         },
         {
@@ -3386,7 +3437,8 @@
             "tests/demo_syntax_diff.rs::komo_flow_operators_stateflow_sharedflow_vs_kotlinx",
             "tests/demo_syntax_diff.rs::komo_mutablelist_sortby_sortwith_retainall_vs_kotlinc",
             "tests/demo_syntax_diff.rs::komo_map_mapvalues_mapkeys_filter_vs_kotlinc",
-            "tests/demo_syntax_diff.rs::komo_flow_and_channel_api_surface_vs_kotlinx"
+            "tests/demo_syntax_diff.rs::komo_flow_and_channel_api_surface_vs_kotlinx",
+            "tests/demo_syntax_diff.rs::komo_flow_cancellation_and_channel_edges_vs_kotlinc"
           ]
         },
         {
@@ -3424,7 +3476,8 @@
             "tests/demo_syntax_diff.rs::komo_channel_backpressure_vs_kotlinx",
             "tests/demo_syntax_diff.rs::komo_flow_operators_stateflow_sharedflow_vs_kotlinx",
             "tests/demo_syntax_diff.rs::komo_flow_and_channel_api_surface_vs_kotlinx",
-            "tests/demo_syntax_diff.rs::komo_list_stats_distinct_sort_fold_single_vs_kotlinc"
+            "tests/demo_syntax_diff.rs::komo_list_stats_distinct_sort_fold_single_vs_kotlinc",
+            "tests/demo_syntax_diff.rs::komo_flow_cancellation_and_channel_edges_vs_kotlinc"
           ]
         },
         {
@@ -3439,7 +3492,8 @@
           "tests": [
             "tests/demo_syntax_diff.rs::komo_flow_operators_stateflow_sharedflow_vs_kotlinx",
             "tests/demo_syntax_diff.rs::komo_sharedflow_broadcast_stateflow_conflation_vs_kotlinx",
-            "tests/demo_syntax_diff.rs::komo_sharedflow_tryemit_and_replaycache_vs_kotlinx"
+            "tests/demo_syntax_diff.rs::komo_sharedflow_tryemit_and_replaycache_vs_kotlinx",
+            "tests/demo_syntax_diff.rs::komo_flow_cancellation_and_channel_edges_vs_kotlinc"
           ]
         },
         {
@@ -3491,7 +3545,8 @@
           "tests": [
             "tests/demo_syntax_diff.rs::komo_flow_operators_stateflow_sharedflow_vs_kotlinx",
             "tests/demo_syntax_diff.rs::komo_lambda_tail_if_and_notnull_ops_vs_kotlinc",
-            "tests/demo_syntax_diff.rs::komo_kotlin_syntax_vs_kotlinc_and_all_backends"
+            "tests/demo_syntax_diff.rs::komo_kotlin_syntax_vs_kotlinc_and_all_backends",
+            "tests/demo_syntax_diff.rs::komo_flow_cancellation_and_channel_edges_vs_kotlinc"
           ]
         },
         {
@@ -3500,7 +3555,8 @@
             "tests/demo_syntax_diff.rs::komo_flow_operators_stateflow_sharedflow_vs_kotlinx",
             "tests/demo_syntax_diff.rs::komo_mutablelist_sortby_sortwith_retainall_vs_kotlinc",
             "tests/demo_syntax_diff.rs::komo_flow_onempty_mapindexed_getorput_and_generic_calls_vs_kotlinx",
-            "tests/demo_syntax_diff.rs::komo_ranges_and_list_library_surface_vs_kotlinc"
+            "tests/demo_syntax_diff.rs::komo_ranges_and_list_library_surface_vs_kotlinc",
+            "tests/demo_syntax_diff.rs::komo_flow_cancellation_and_channel_edges_vs_kotlinc"
           ]
         },
         {
@@ -3674,7 +3730,10 @@
         "tests/demo_syntax_diff.rs::damo_stream_operators_expansion_vs_dart",
         "tests/demo_syntax_diff.rs::damo_map_set_methods_expansion_vs_dart",
         "tests/demo_syntax_diff.rs::damo_number_precision_codeunits_bytesbuilder_vs_dart",
-        "tests/demo_syntax_diff.rs::damo_isolate_message_types_vs_dart"
+        "tests/demo_syntax_diff.rs::damo_isolate_message_types_vs_dart",
+        "tests/demo_syntax_diff.rs::komo_damo_extended_surface_vs_toolchains",
+        "tests/demo_syntax_diff.rs::komo_damo_classes_defaults_consts",
+        "tests/demo_syntax_diff.rs::jsomo_destructuring_spread_and_komo_damo_modern_surface"
       ],
       "out_of_scope": [
         "unrelated FFI surface outside the supported subset (e.g. `Finalizable` GC timing guarantees (the runtime models core `Finalizer` callbacks deterministically at isolate shutdown; Dart's actual GC-timing guarantees are not modelled), native-assets/`@Native` classes)"

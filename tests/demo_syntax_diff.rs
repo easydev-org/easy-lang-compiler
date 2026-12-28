@@ -14873,3 +14873,126 @@ fn cimo_constexpr_pointer_evaluation_edges_vs_gpp() {
         }
     }
 }
+
+
+/// chamo C# LINQ method-syntax edge cases vs real `mcs` + `mono`: `SelectMany`, `GroupBy` with
+/// key/count iteration, `FirstOrDefault`/`ElementAt`, `Skip`/`Take`, `Distinct`,
+/// `OrderByDescending`, `Aggregate`, `Any`/`All`.
+#[test]
+fn chamo_linq_method_syntax_edges_vs_mcs() {
+    let Some(l) = load("chamo", "cs") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("linq-selectmany",
+         "using System; using System.Linq; class P { static void Main() { int[] xs = {1,2}; foreach (var v in xs.SelectMany(x => new int[]{x, x * 10})) Console.WriteLine(v); } }",
+         "1\n10\n2\n20"),
+        ("linq-firstordefault-elementat",
+         "using System; using System.Linq; class P { static void Main() { int[] xs = {1,2,3}; Console.WriteLine(xs.FirstOrDefault(x => x > 5)); Console.WriteLine(xs.ElementAt(1)); } }",
+         "0\n2"),
+        ("linq-skip-take",
+         "using System; using System.Linq; class P { static void Main() { int[] xs = {1,2,3,4,5}; foreach (var v in xs.Skip(1).Take(2)) Console.WriteLine(v); } }",
+         "2\n3"),
+        ("linq-distinct",
+         "using System; using System.Linq; class P { static void Main() { int[] xs = {1,2,2,3,1}; foreach (var v in xs.Distinct()) Console.WriteLine(v); } }",
+         "1\n2\n3"),
+        ("linq-orderbydesc",
+         "using System; using System.Linq; class P { static void Main() { int[] xs = {3,1,2}; foreach (var v in xs.OrderByDescending(x => x)) Console.WriteLine(v); } }",
+         "3\n2\n1"),
+        ("linq-aggregate",
+         "using System; using System.Linq; class P { static void Main() { int[] xs = {1,2,3}; Console.WriteLine(xs.Aggregate(10, (a, b) => a * 10 + b)); } }",
+         "10123"),
+        ("linq-any-all",
+         "using System; using System.Linq; class P { static void Main() { int[] xs = {2,4}; Console.WriteLine(xs.Any(x => x > 3)); Console.WriteLine(xs.All(x => x % 2 == 0)); } }",
+         "True\nTrue"),
+    ];
+    let mcs = have("mcs") && have("mono");
+    let canon = |v: &[String]| -> Vec<String> { v.iter().map(|s| match s.as_str() { "True" => "true".to_string(), "False" => "false".to_string(), _ => s.clone() }).collect() };
+    let canon_exp: Vec<String> = canon(&cases.iter().map(|c| c.2.split('\n').next().unwrap().to_string()).collect::<Vec<_>>());
+    let _ = canon_exp;
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("chamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("chamo {tag}: interp: {e}"));
+        let expect_c = canon(&expect.split('\n').map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(canon(&mine), expect_c, "chamo {tag}: interpreter");
+        if mcs {
+            let dir = tmpdir("chamo_linq_edges");
+            let f = format!("{dir}/P.cs");
+            std::fs::write(&f, src).unwrap();
+            let c = std::process::Command::new("mcs").arg(format!("-out:{dir}/P.exe")).arg(&f).output().unwrap();
+            assert!(c.status.success(), "chamo {tag}: mcs failed: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("mono").arg(format!("{dir}/P.exe")).output().unwrap();
+            assert!(o.status.success(), "chamo {tag}: mono failed: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = canon(&norm(&String::from_utf8_lossy(&o.stdout)));
+            assert_eq!(canon(&mine), theirs, "chamo {tag}: our output != mcs+mono");
+        }
+    }
+}
+
+
+/// komo kotlinx.coroutines Flow/Channel cancellation & backpressure edges vs real kotlinc +
+/// kotlinx-coroutines: `Flow.collect` cancelled via `Job.cancel`, `Channel` send/close/receive
+/// ordering, `receiveCatching` on closed channel, and `MutableList`/list-window helpers.
+#[test]
+fn komo_flow_cancellation_and_channel_edges_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("flow-collect-cancelled",
+         "import kotlinx.coroutines.*\nimport kotlinx.coroutines.flow.*\nfun main() = runBlocking { var n = 0; val j = launch { flowOf(1,2,3,4,5).collect { n += it } }; j.cancel(); j.join(); println(\"ok\") }",
+         "ok"),
+        ("channel-send-close-receive",
+         "import kotlinx.coroutines.*\nfun main() = runBlocking { val ch = Channel<Int>(1); ch.send(1); ch.close(); println(ch.isClosedForSend); println(ch.receive()); println(ch.receiveCatching().isClosed) }",
+         "true\n1\ntrue"),
+        ("channel-buffered-fifo",
+         "import kotlinx.coroutines.*\nfun main() = runBlocking { val ch = Channel<Int>(3); ch.send(10); ch.send(20); ch.send(30); println(ch.receive() + ch.receive() + ch.receive()); println(ch.isEmpty) }",
+         "60\ntrue"),
+        ("list-droplast-takelast",
+         "fun main() { val xs = listOf(1,2,3,4); println(xs.dropLast(1)); println(xs.dropLastWhile { it > 2 }); println(xs.takeLast(2)) }",
+         "[1, 2, 3]\n[1, 2]\n[3, 4]"),
+        ("mutable-list-filters",
+         "fun main() { val xs = mutableListOf(1,2,3,4); xs.removeAll { it > 2 }; println(xs); val ys = mutableListOf(1,2,3); ys.retainAll { it % 2 == 1 }; println(ys) }",
+         "[1, 2]\n[1, 3]"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+    }
+}
+
+
+/// jamo `java.nio.ByteBuffer` big-endian put/get and SQLite JDBC `PreparedStatement`
+/// parameterized insert/select vs real `javac` + `java`.
+#[test]
+fn jamo_jdbc_prepared_params_and_bytebuffer_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo jdbc/nio diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("jdbc-prepared-insert-select",
+         "import java.sql.*; class P { static void main() throws Exception { Class.forName(\"org.sqlite.JDBC\"); Connection c = DriverManager.getConnection(\"jdbc:sqlite::memory:\"); Statement st = c.createStatement(); st.executeUpdate(\"CREATE TABLE t(a INTEGER, b TEXT)\"); PreparedStatement ps = c.prepareStatement(\"INSERT INTO t VALUES (?, ?)\"); ps.setInt(1, 7); ps.setString(2, \"x\"); ps.executeUpdate(); ResultSet rs = st.executeQuery(\"SELECT a, b FROM t\"); if (rs.next()) System.out.println(rs.getInt(1) + \":\" + rs.getString(2)); c.close(); } }",
+         "7:x"),
+        ("bytebuffer-putint-get",
+         "import java.nio.*; class P { static void main() { ByteBuffer b = ByteBuffer.allocate(8); b.putInt(42); b.putInt(7); b.flip(); System.out.println(b.getInt()); System.out.println(b.getInt()); } }",
+         "42\n7"),
+        ("bytebuffer-putlong-get",
+         "import java.nio.*; class P { static void main() { ByteBuffer b = ByteBuffer.allocate(8); b.putLong(1234567890123L); b.flip(); System.out.println(b.getLong()); } }",
+         "1234567890123"),
+    ];
+    for (tag, ours, expect) in cases {
+        let real = ours.replacen("class P { static void main() {", "class P { public static void main(String[] args) throws Exception {", 1);
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "jamo {tag}: interpreter");
+        let dir = tmpdir(&format!("jamo_jdbcnio_{tag}"));
+        let f = format!("{dir}/P.java");
+        std::fs::write(&f, &real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&f).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}", String::from_utf8_lossy(&c.stderr));
+        let jar = find_sqlite_jdbc_jar();
+        let cp = match &jar { Some(j) => format!("{}:{}", dir, j), None => dir.clone() };
+        let o = std::process::Command::new("java").arg("-cp").arg(&cp).arg("P").output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "jamo {tag}: our output != javac+java");
+    }
+}

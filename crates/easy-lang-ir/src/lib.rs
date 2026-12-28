@@ -2859,6 +2859,12 @@ pub enum B {
     StrCharCodeAt,
     /// `(code: i64) -> str` — one-character string for a code point. Appended at the END.
     StrFromCharCode,
+    /// `(value, digits) -> str` — Dart `num.toStringAsPrecision(digits)` (similar-number digits,
+    /// scientific notation when the exponent is < -4 or >= digits). Appended at the END.
+    NumToStringAsPrecision,
+    /// `(value, digits) -> str` — Dart `num.toStringAsExponential(digits)` (`d.ddde±e`).
+    /// Appended at the END.
+    NumToStringAsExponential,
 }
 
 pub const CORE_STDLIB: &str = r#"

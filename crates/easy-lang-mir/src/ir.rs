@@ -474,6 +474,12 @@ pub enum Rt {
     /// `(list: Ptr, start: I64, end: I64) -> Ptr` — a new list with elements in `[start, end)`
     /// (clamped to the list bounds). Appended at the END.
     ListSlice,
+    /// `(value: f64, digits: i64) -> str` — Dart `toStringAsPrecision`. Appended at the END.
+    NumToStringAsPrecision,
+    /// `(value: f64, digits: i64) -> str` — Dart `toStringAsExponential`. Appended at the END.
+    NumToStringAsExponential,
+    /// `(x: f64) -> i64` — truncation toward zero (Dart `toInt` / C cast). Appended at the END.
+    NumTrunc,
 }
 
 impl Rt {
@@ -573,6 +579,8 @@ impl Rt {
             Rt::StrFromCharCode => (&[I64], Some(I64)),
             Rt::NumToStringAsFixed => (&[F64, I64], Some(I64)),
             Rt::ListSlice => (&[I64, I64, I64], Some(I64)),
+            Rt::NumToStringAsPrecision | Rt::NumToStringAsExponential => (&[F64, I64], Some(I64)),
+            Rt::NumTrunc => (&[F64], Some(I64)),
         }
     }
 }

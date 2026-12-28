@@ -910,7 +910,11 @@
         "Dart `Future.delayed(duration, () => value)` (awaited and fire-and-forget microtask ordering), `Future.error(e).catchError(...)`, and `Completer.completeError(...)` with `.catchError` — verified against `dart run`",
         "Stream operators: takeWhile/skipWhile/expand/fold/reduce/distinct/any/every/contains/join/firstWhere(orElse)",
         "Map.update/updateAll/addAll",
-        "Set.union/intersection/difference/removeAll/retainAll"
+        "Set.union/intersection/difference/removeAll/retainAll",
+        "num.toStringAsPrecision/toStringAsExponential/toInt/gcd/sign/isNegative",
+        "String.codeUnits/runes",
+        "dart:typed_data BytesBuilder (add/addByte/clear/toBytes/length)",
+        "scientific numeric literals"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -955,7 +959,8 @@
         "tests/demo_syntax_diff.rs::damo_int_parse_radix_and_map_map_vs_dart",
         "tests/demo_syntax_diff.rs::damo_future_delayed_and_error_catch_vs_dart",
         "tests/demo_syntax_diff.rs::damo_stream_operators_expansion_vs_dart",
-        "tests/demo_syntax_diff.rs::damo_map_set_methods_expansion_vs_dart"
+        "tests/demo_syntax_diff.rs::damo_map_set_methods_expansion_vs_dart",
+        "tests/demo_syntax_diff.rs::damo_number_precision_codeunits_bytesbuilder_vs_dart"
       ],
       "out_of_scope": [
         "unrelated FFI surface outside the supported subset (e.g. `Finalizable` GC timing guarantees (the runtime models core `Finalizer` callbacks deterministically at isolate shutdown; Dart's actual GC-timing guarantees are not modelled), native-assets/`@Native` classes)"

@@ -14673,3 +14673,52 @@ fn jamo_scanner_stringreader_bufferedreader_twr_vs_javac() {
         assert_eq!(mine, theirs, "jamo {tag}: our output != javac+java");
     }
 }
+
+
+/// damo Dart numeric formatting (`toStringAsPrecision`, `toStringAsExponential`, `toInt`),
+/// integer utilities (`gcd`, `sign`, `isNegative`), scientific literals, string code-unit
+/// properties (`codeUnits`/`runes`) and `BytesBuilder` — compared line-by-line with real
+/// `dart run` (when the Dart SDK is on PATH, e.g. `PATH=/tmp/dart-sdk/bin:$PATH`).
+#[test]
+fn damo_number_precision_codeunits_bytesbuilder_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("precision-formats",
+         "void main() { print((123.456).toStringAsPrecision(2)); print((0.00012345).toStringAsPrecision(3)); print((1234.5).toStringAsPrecision(6)); print((1.0).toStringAsPrecision(1)); print((12345.0).toStringAsPrecision(2)); print((1.5).toStringAsPrecision(3)); print((0.0).toStringAsPrecision(3)); }",
+         "1.2e+2\n0.000123\n1234.50\n1\n1.2e+4\n1.50\n0.00"),
+        ("exponential-formats",
+         "void main() { print(3.5.toStringAsExponential(2)); print(123456.toStringAsExponential(3)); print(1.toStringAsExponential(3)); print(123.toStringAsExponential(0)); print(1.5e-3.toStringAsExponential(1)); }",
+         "3.50e+0\n1.235e+5\n1.000e+0\n1e+2\n1.5e-3"),
+        ("scientific-literals",
+         "void main() { print(1.5e-3); print(2E10); print(1e+5); }",
+         "0.0015\n20000000000.0\n100000.0"),
+        ("gcd-sign-toint",
+         "void main() { print(10.gcd(4)); print((-2).sign); print(7.sign); print(0.sign); print(3.isNegative); print((-7).isNegative); print(2.5.toInt()); print((-2.5).toInt()); }",
+         "2\n-1\n1\n0\nfalse\ntrue\n2\n-2"),
+        ("codeunits-runes",
+         "void main() { print('abc'.codeUnits); print('abc'.runes.toList()); }",
+         "[97, 98, 99]\n[97, 98, 99]"),
+        ("bytesbuilder-add",
+         "import 'dart:typed_data';\nvoid main() { var b = BytesBuilder(); b.add([1,2,3]); b.addByte(4); print(b.toBytes()); print(b.length); }",
+         "[1, 2, 3, 4]\n4"),
+        ("bytesbuilder-clear",
+         "import 'dart:typed_data';\nvoid main() { var b = BytesBuilder(); b.add([1,2]); b.clear(); b.add([9]); print(b.toBytes()); }",
+         "[9]"),
+    ];
+    let dart = have("dart");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "damo {tag}: interpreter");
+        if dart {
+            let dir = tmpdir("damo_prec");
+            let df = format!("{dir}/a.dart");
+            std::fs::write(&df, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+            assert!(o.status.success(), "damo {tag}: dart failed: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "damo {tag}: our output != dart run");
+        }
+    }
+}

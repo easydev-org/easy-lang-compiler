@@ -1082,6 +1082,115 @@ pub fn to_fixed(v: &SVal, digits: i64) -> String {
     }
 }
 
+/// Dart `num.toStringAsPrecision(precision)`: `precision` significant digits, using scientific
+/// notation when the decimal exponent is < -4 or >= precision.
+pub fn to_precision(v: &SVal, digits: i64) -> String {
+    let p = digits.clamp(1, 21) as usize;
+    let f = match v { SVal::Float(x) => *x, SVal::Int(i) => *i as f64, SVal::Bool(b) => if *b { 1.0 } else { 0.0 }, _ => 0.0 };
+    if f == 0.0 {
+        // 0.00... (p significant digits: "0" then p-1 fraction zeros)
+        if p == 1 { return String::from("0"); }
+        let mut s = String::from("0.");
+        for _ in 1..p { s.push('0'); }
+        return s;
+    }
+    let neg = f < 0.0;
+    let af = if neg { -f } else { f };
+    // exponent = floor(log10(af))
+    let mut exp = libm::floor(libm::log10(af)) as i32;
+    // Round to p significant digits: scaled = round(af * 10^(p-1-exp)), half away from zero.
+    let scale_exp = (p as i32) - 1 - exp;
+    let mut scaled = if scale_exp >= 0 {
+        let mut pow10 = 1.0f64;
+        for _ in 0..scale_exp { pow10 *= 10.0; }
+        libm::floor(af * pow10 + 0.5)
+    } else {
+        let mut pow10 = 1.0f64;
+        for _ in 0..(-scale_exp) { pow10 *= 10.0; }
+        libm::floor(af / pow10 + 0.5)
+    };
+    // carry: if scaled reached 10^p, increment exponent and rescale
+    let mut limit = 1.0f64;
+    for _ in 0..p { limit *= 10.0; }
+    if scaled >= limit {
+        scaled /= 10.0;
+        scaled = libm::floor(scaled + 0.5);
+        exp += 1;
+    }
+    let mut ds = format!("{:.0}", scaled);
+    while ds.len() < p { ds.insert(0, '0'); }
+    if ds.len() > p { ds.truncate(p); }
+    let mut out = String::new();
+    if neg { out.push('-'); }
+    if exp < -4 || exp >= p as i32 {
+        // scientific: d.ddde±e
+        out.push_str(&ds[..1]);
+        if p > 1 { out.push('.'); out.push_str(&ds[1..]); }
+        out.push('e');
+        out.push(if exp >= 0 { '+' } else { '-' });
+        out.push_str(&format!("{}", exp.abs()));
+    } else if exp >= 0 {
+        let int_len = (exp + 1) as usize;
+        if ds.len() <= int_len {
+            out.push_str(&ds);
+            for _ in ds.len()..int_len { out.push('0'); }
+        } else {
+            out.push_str(&ds[..int_len]);
+            out.push('.');
+            out.push_str(&ds[int_len..]);
+        }
+    } else {
+        out.push_str("0.");
+        for _ in 0..(-exp - 1) { out.push('0'); }
+        out.push_str(&ds);
+    }
+    out
+}
+
+/// Dart `num.toStringAsExponential([fractionDigits])`.
+pub fn to_exponential(v: &SVal, digits: Option<i64>) -> String {
+    let f = match v { SVal::Float(x) => *x, SVal::Int(i) => *i as f64, SVal::Bool(b) => if *b { 1.0 } else { 0.0 }, _ => 0.0 };
+    if f == 0.0 {
+        let d = match digits { Some(n) => n.clamp(0, 20) as usize, None => 0 };
+        let mut s = String::from("0");
+        if d > 0 { s.push('.'); for _ in 0..d { s.push('0'); } }
+        s.push_str("e+0");
+        return s;
+    }
+    let neg = f < 0.0;
+    let af = if neg { -f } else { f };
+    let exp = libm::floor(libm::log10(af)) as i32;
+    let p = match digits { Some(d) => (d.clamp(0, 20) as usize) + 1, None => 17 };
+    let scale_exp = (p as i32) - 1 - exp;
+    let mut scaled = if scale_exp >= 0 {
+        let mut pow10 = 1.0f64;
+        for _ in 0..scale_exp { pow10 *= 10.0; }
+        libm::floor(af * pow10 + 0.5)
+    } else {
+        let mut pow10 = 1.0f64;
+        for _ in 0..(-scale_exp) { pow10 *= 10.0; }
+        libm::floor(af / pow10 + 0.5)
+    };
+    let mut limit = 1.0f64;
+    for _ in 0..p { limit *= 10.0; }
+    let mut e = exp;
+    if scaled >= limit { scaled /= 10.0; scaled = libm::floor(scaled + 0.5); e += 1; }
+    let mut ds = format!("{:.0}", scaled);
+    while ds.len() < p { ds.insert(0, '0'); }
+    if ds.len() > p { ds.truncate(p); }
+    if digits.is_none() {
+        while ds.len() > 1 && ds.ends_with('0') { ds.pop(); }
+    }
+    let mut out = String::new();
+    if neg { out.push('-'); }
+    out.push_str(&ds[..1]);
+    if ds.len() > 1 { out.push('.'); out.push_str(&ds[1..]); }
+    out.push('e');
+    out.push(if e >= 0 { '+' } else { '-' });
+    out.push_str(&format!("{}", e.abs()));
+    out
+}
+
 pub fn date_iso(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64) -> String {
     format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.000Z", y, mo, d, h, mi, s)
 }

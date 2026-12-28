@@ -9435,6 +9435,15 @@ fn eval_builtin(b: easy_lang_ir::B, args: &[SVal]) -> Result<SVal, SsaError> {
             let digits = arg(1).as_int().unwrap_or(0);
             SVal::Str(crate::dartlib::to_fixed(arg(0), digits))
         }
+        NumToStringAsPrecision => {
+            let digits = arg(1).as_int().unwrap_or(1);
+            SVal::Str(crate::dartlib::to_precision(arg(0), digits))
+        }
+        NumToStringAsExponential => {
+            let digits = arg(1).as_int().unwrap_or(0);
+            let f = match arg(0) { SVal::Float(x) => *x, SVal::Int(i) => *i as f64, SVal::Bool(b) => if *b { 1.0 } else { 0.0 }, _ => 0.0 };
+            SVal::Str(crate::dartlib::to_exponential(&SVal::Float(f), Some(digits)))
+        }
         JsonEncode => SVal::Str(crate::dartlib::json_encode(arg(0))),
         JsonDecode => crate::dartlib::json_decode(match arg(0) { SVal::Str(s) => s.as_str(), _ => "" }),
         Utf8Encode => crate::dartlib::utf8_encode(match arg(0) { SVal::Str(s) => s.as_str(), _ => "" }),

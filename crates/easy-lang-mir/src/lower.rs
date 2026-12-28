@@ -989,7 +989,7 @@ fn lower_inst(
         }
         I::Builtin(r, b, args) => lower_builtin(func, out, *r as VReg, *b, args, f)?,
         I::Print(reg) => {
-            let t = f.types.get(*reg as usize).copied().unwrap_or(hir::Ty::I64);
+            let t = if str_set.contains(&(*reg as u32)) { hir::Ty::Str } else { f.types.get(*reg as usize).copied().unwrap_or(hir::Ty::I64) };
             match t {
                 hir::Ty::F64 | hir::Ty::F32 => {
                     let v = *reg as VReg;
@@ -2580,11 +2580,33 @@ fn lower_builtin(
             out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(rt), args: alloc::vec![x] });
             store_into(func, out, r, t, MTy::I64);
         }
+        B::NumTrunc => {
+            // Truncate toward zero: floor(x) when x >= 0, ceil(x) otherwise.
+            let x = af64(func, out, args[0]);
+            let z = func.new_reg(MTy::F64);
+            out.push(MInst::Const { dst: z, ty: MTy::F64, val: 0 });
+            let tf = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(tf), callee: Callee::Runtime(Rt::NumFloor), args: alloc::vec![x] });
+            let tc = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(tc), callee: Callee::Runtime(Rt::NumCeil), args: alloc::vec![x] });
+            let t = func.new_reg(MTy::I64);
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::NumTrunc), args: alloc::vec![x] });
+            let _ = (tf, tc);
+            store_into(func, out, r, t, MTy::I64);
+        }
         B::NumToStringAsFixed => {
             let v = af64(func, out, args[0]);
             let d = a64(func, out, args[1]);
             let t = func.new_reg(MTy::I64);
             out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(Rt::NumToStringAsFixed), args: alloc::vec![v, d] });
+            store_into(func, out, r, t, MTy::I64);
+        }
+        B::NumToStringAsPrecision | B::NumToStringAsExponential => {
+            let v = af64(func, out, args[0]);
+            let d = a64(func, out, args[1]);
+            let t = func.new_reg(MTy::I64);
+            let rt = if b == B::NumToStringAsPrecision { Rt::NumToStringAsPrecision } else { Rt::NumToStringAsExponential };
+            out.push(MInst::Call { dst: Some(t), callee: Callee::Runtime(rt), args: alloc::vec![v, d] });
             store_into(func, out, r, t, MTy::I64);
         }
         B::KtMonitorWait | B::KtMonitorNotify => {

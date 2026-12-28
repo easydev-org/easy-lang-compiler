@@ -344,6 +344,22 @@ impl Interp {
                 self.strings.insert(h, s.into_bytes());
                 Ok(Val::Int(h))
             }
+            Rt::NumToStringAsPrecision => {
+                let f = match args.get(0) { Some(Val::Float(x)) => *x, Some(Val::Int(i)) => *i as f64, _ => 0.0 };
+                let digits = ai(1);
+                let h = self.new_handle();
+                let s = format_precision(f, digits);
+                self.strings.insert(h, s.into_bytes());
+                Ok(Val::Int(h))
+            }
+            Rt::NumToStringAsExponential => {
+                let f = match args.get(0) { Some(Val::Float(x)) => *x, Some(Val::Int(i)) => *i as f64, _ => 0.0 };
+                let digits = ai(1);
+                let h = self.new_handle();
+                let s = format_exponential(f, digits);
+                self.strings.insert(h, s.into_bytes());
+                Ok(Val::Int(h))
+            }
             Rt::StrFromCharCode => {
                 let code = ai(0) as u32;
                 let h = self.new_handle();
@@ -483,9 +499,9 @@ impl Interp {
                 let y = match args.get(1) { Some(Val::Float(f)) => *f, Some(Val::Int(i)) => *i as f64, _ => 0.0 };
                 Ok(Val::Float(libm::pow(x, y)))
             }
-            Rt::NumFloor | Rt::NumCeil | Rt::NumRound => {
+            Rt::NumFloor | Rt::NumCeil | Rt::NumRound | Rt::NumTrunc => {
                 let x = match args.first() { Some(Val::Float(f)) => *f, Some(Val::Int(i)) => *i as f64, _ => 0.0 };
-                let r = match rt { Rt::NumFloor => libm::floor(x), Rt::NumCeil => libm::ceil(x), _ => libm::round(x) };
+                let r = match rt { Rt::NumFloor => libm::floor(x), Rt::NumCeil => libm::ceil(x), Rt::NumTrunc => libm::trunc(x), _ => libm::round(x) };
                 Ok(Val::Int(r as i64))
             }
             Rt::ProcSelf => Ok(Val::Int(0)),
@@ -822,4 +838,83 @@ fn wrap(ty: MTy, x: i64) -> i64 {
         MTy::I32 => (x as i32) as i64,
         _ => x,
     }
+}
+
+
+fn format_precision(f: f64, digits: i64) -> String {
+    let p = digits.clamp(1, 21) as usize;
+    if f == 0.0 {
+        if p == 1 { return String::from("0"); }
+        let mut s = String::from("0.");
+        for _ in 1..p { s.push('0'); }
+        return s;
+    }
+    let neg = f < 0.0;
+    let af = if neg { -f } else { f };
+    let mut exp = libm::floor(libm::log10(af)) as i32;
+    let scale_exp = (p as i32) - 1 - exp;
+    let scale = |x: i32| -> f64 { let mut pow10 = 1.0f64; for _ in 0..x { pow10 *= 10.0; } pow10 };
+    let mut scaled = if scale_exp >= 0 { libm::floor(af * scale(scale_exp) + 0.5) } else { libm::floor(af / scale(-scale_exp) + 0.5) };
+    let limit = scale(p as i32);
+    if scaled >= limit { scaled = libm::floor(scaled / 10.0 + 0.5); exp += 1; }
+    let mut ds = format!("{:.0}", scaled);
+    while ds.len() < p { ds.insert(0, '0'); }
+    if ds.len() > p { ds.truncate(p); }
+    let mut out = String::new();
+    if neg { out.push('-'); }
+    if exp < -4 || exp >= p as i32 {
+        out.push_str(&ds[..1]);
+        if p > 1 { out.push('.'); out.push_str(&ds[1..]); }
+        out.push('e');
+        out.push(if exp >= 0 { '+' } else { '-' });
+        out.push_str(&format!("{}", exp.abs()));
+    } else if exp >= 0 {
+        let int_len = (exp + 1) as usize;
+        if ds.len() <= int_len {
+            out.push_str(&ds);
+            for _ in ds.len()..int_len { out.push('0'); }
+        } else {
+            out.push_str(&ds[..int_len]);
+            out.push('.');
+            out.push_str(&ds[int_len..]);
+        }
+    } else {
+        out.push_str("0.");
+        for _ in 0..(-exp - 1) { out.push('0'); }
+        out.push_str(&ds);
+    }
+    out
+}
+
+fn format_exponential(f: f64, digits: i64) -> String {
+    let e = if f == 0.0 {
+        let d = digits.clamp(0, 20) as usize;
+        let mut s = String::from("0");
+        if d > 0 { s.push('.'); for _ in 0..d { s.push('0'); } }
+        s.push_str("e+0");
+        return s;
+    } else {
+        let neg = f < 0.0;
+        let af = if neg { -f } else { f };
+        let exp = libm::floor(libm::log10(af)) as i32;
+        let p = (digits.clamp(0, 20) as usize) + 1;
+        let scale_exp = (p as i32) - 1 - exp;
+        let scale = |x: i32| -> f64 { let mut pow10 = 1.0f64; for _ in 0..x { pow10 *= 10.0; } pow10 };
+        let mut scaled = if scale_exp >= 0 { libm::floor(af * scale(scale_exp) + 0.5) } else { libm::floor(af / scale(scale_exp.abs()) + 0.5) };
+        let limit = scale(p as i32);
+        let mut e = exp;
+        if scaled >= limit { scaled = libm::floor(scaled / 10.0 + 0.5); e += 1; }
+        let mut ds = format!("{:.0}", scaled);
+        while ds.len() < p { ds.insert(0, '0'); }
+        if ds.len() > p { ds.truncate(p); }
+        let mut out = String::new();
+        if neg { out.push('-'); }
+        out.push_str(&ds[..1]);
+        if ds.len() > 1 { out.push('.'); out.push_str(&ds[1..]); }
+        out.push('e');
+        out.push(if e >= 0 { '+' } else { '-' });
+        out.push_str(&format!("{}", e.abs()));
+        return out;
+    };
+    e
 }

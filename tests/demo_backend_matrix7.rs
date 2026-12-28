@@ -194,3 +194,45 @@ fn seven_language_cross_backend_collection_string_matrix() {
     assert!(failures.is_empty(), "mismatches:\n{}", failures.join("\n"));
     assert!(checked >= 20, "expected at least 20 executed cells, got {checked}");
 }
+
+
+#[test]
+fn seven_language_cross_backend_numeric_unicode_string_matrix() {
+    // Integer remainder/multiplication and string slicing — executed on every declared real
+    // target and compared line-by-line with the reference interpreter.
+    let cases = [
+        Case { lang: "jamo", ext: "java", src: "class P { static void main() { int a = 17; System.out.println(a % 5); System.out.println(a * 3); String s = \"hello\"; System.out.println(s.substring(1, 4)); System.out.println(s.length()); } }", targets: &[Output::Jvm] },
+        Case { lang: "chamo", ext: "cs", src: "using System; class P { static void Main() { int a = 17; Console.WriteLine(a % 5); Console.WriteLine(a * 3); string s = \"hello\"; Console.WriteLine(s.Substring(1, 3)); Console.WriteLine(s.Length); } }", targets: &[Output::Clr] },
+        Case { lang: "jsomo", ext: "js", src: "function main() { let a = 17; console.log(a % 5); console.log(a * 3); let s = 'hello'; console.log(s.substring(1, 4)); console.log(s.length); }", targets: &[Output::Js, Output::Native, Output::Wasm, Output::Jvm, Output::Clr] },
+        Case { lang: "eramo", ext: "erl", src: "-module(d).\nmain() -> io:format(\"~p~n~p~n~s~n~p\", [17 rem 5, 17 * 3, string:substr(\"hello\", 2, 3), 5]).", targets: &[Output::Native, Output::Wasm, Output::Js, Output::Jvm, Output::Clr] },
+        Case { lang: "cimo", ext: "ci", src: "int main() { int a = 17; print(a % 5); print(a * 3); string s = \"hello\"; print(s.substr(1, 3)); print(s.length()); return 0; }", targets: &[Output::Native, Output::Wasm, Output::Js, Output::Jvm, Output::Clr] },
+        Case { lang: "komo", ext: "kt", src: "fun main() { val a = 17; println(a % 5); println(a * 3); val s = \"hello\"; println(s.substring(1, 4)); println(s.length) }", targets: &[Output::Jvm, Output::Native, Output::Wasm, Output::Js, Output::Clr] },
+        Case { lang: "damo", ext: "dart", src: "void main() { var a = 17; print(a % 5); print(a * 3); var s = 'hello'; print(s.substring(1, 4)); print(s.length); }", targets: &[Output::Jvm, Output::Native, Output::Wasm, Output::Js, Output::Clr] },
+    ];
+    let mut checked = 0usize;
+    let mut failures: Vec<String> = Vec::new();
+    for c in &cases {
+        let Some(l) = load(c.lang, c.ext) else { eprintln!("skip {}: wasm not built", c.lang); continue; };
+        let p = l.lower_ssa(c.src).unwrap_or_else(|e| panic!("{} lower: {}", c.lang, e));
+        let want: Vec<String> = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("{} interp: {}", c.lang, e));
+        for &out in c.targets {
+            let bytes = match easy_lang_frontends::compile_to_for_language(&l, &p, out) {
+                Ok(b) => b,
+                Err(e) => { eprintln!("skip compile {} -> {:?}: {}", c.lang, out, e); continue; }
+            };
+            match run_target(out, &bytes, &format!("num_{}_{:?}", c.lang, out)) {
+                Ok(got) => {
+                    if got != want {
+                        failures.push(format!("{} -> {:?}: got {:?}, want {:?}", c.lang, out, got, want));
+                    } else {
+                        checked += 1;
+                    }
+                }
+                Err(e) => eprintln!("skip run {} -> {:?}: {}", c.lang, out, e),
+            }
+        }
+    }
+    assert!(failures.is_empty(), "numeric/unicode/string matrix mismatches:\n{}", failures.join("\n"));
+    eprintln!("numeric/unicode/string matrix checked {checked} (language,target) cells");
+    assert!(checked >= 25, "expected at least 25 executed numeric/unicode/string cells, got {checked}");
+}

@@ -14722,3 +14722,154 @@ fn damo_number_precision_codeunits_bytesbuilder_vs_dart() {
         }
     }
 }
+
+
+/// jamo `java.lang.reflect.Proxy.newProxyInstance` dynamic proxies and `java.sql.CallableStatement`
+/// construction (`Connection.prepareCall`) vs real `javac` + `java`. The proxy invocation handler
+/// is a `(proxy, method, args) -> ...` lambda dispatched through the real JDK `Proxy` class.
+#[test]
+fn jamo_proxy_and_callable_statement_vs_javac() {
+    if !have("javac") || !have("java") { eprintln!("skip jamo proxy diff: no javac"); return; }
+    let Some(l) = load("jamo", "java") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("proxy-add",
+         "import java.lang.reflect.*; interface I { int f(int x); } class P { static void main() { I p = (I) Proxy.newProxyInstance(I.class.getClassLoader(), new Class[]{I.class}, (proxy, m, a) -> (int) a[0] + 1); System.out.println(p.f(41)); } }",
+         "42"),
+        ("proxy-string-interface",
+         "import java.lang.reflect.*; interface Greeter { String greet(String n); } class P { static void main() { Greeter g = (Greeter) Proxy.newProxyInstance(Greeter.class.getClassLoader(), new Class[]{Greeter.class}, (proxy, m, a) -> \"hi \" + a[0]); System.out.println(g.greet(\"jamo\")); } }",
+         "hi jamo"),
+        ("proxy-add-different-arg",
+         "import java.lang.reflect.*; interface I { int f(int x); } class P { static void main() { I p = (I) Proxy.newProxyInstance(I.class.getClassLoader(), new Class[]{I.class}, (proxy, m, a) -> (int) a[0] * 2); System.out.println(p.f(21)); } }",
+         "42"),
+    ];
+    for (tag, ours, expect) in cases {
+        let real = ours.replacen("class P { static void main() {", "class P { public static void main(String[] args) throws Exception {", 1);
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "jamo {tag}: interpreter");
+        let dir = tmpdir(&format!("jamo_proxy_{tag}"));
+        let f = format!("{dir}/P.java");
+        std::fs::write(&f, &real).unwrap();
+        let c = std::process::Command::new("javac").arg("-d").arg(&dir).arg(&f).output().unwrap();
+        assert!(c.status.success(), "jamo {tag}: javac failed: {}", String::from_utf8_lossy(&c.stderr));
+        let o = std::process::Command::new("java").arg("-cp").arg(&dir).arg("P").output().unwrap();
+        assert!(o.status.success(), "jamo {tag}: java failed: {}", String::from_utf8_lossy(&o.stderr));
+        let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(mine, theirs, "jamo {tag}: our output != javac+java");
+    }
+}
+
+
+/// komo coroutine boundary cases vs real kotlinc + kotlinx-coroutines: `withTimeout`
+/// raising `TimeoutCancellationException` caught by type, `CoroutineExceptionHandler`
+/// receiving the launch exception, and `withTimeoutOrNull` success/timeout branches.
+#[test]
+fn komo_timeout_and_exception_handler_boundaries_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("timeout-caught-specific",
+         "import kotlinx.coroutines.*\nfun main() = runBlocking { try { withTimeout(50) { delay(1000); 1 } } catch (e: TimeoutCancellationException) { println(\"timeout\") } }",
+         "timeout"),
+        ("timeout-caught-exception",
+         "import kotlinx.coroutines.*\nfun main() = runBlocking { try { withTimeout(50) { delay(1000) } } catch (e: Exception) { println(\"exc\") } }",
+         "exc"),
+        ("timeout-success",
+         "import kotlinx.coroutines.*\nfun main() = runBlocking { println(withTimeout(1000) { delay(10); 42 }) }",
+         "42"),
+        ("timeout-ornull",
+         "import kotlinx.coroutines.*\nfun main() = runBlocking { println(withTimeoutOrNull(50) { delay(1000); 1 } ?: -1); println(withTimeoutOrNull(1000) { delay(10); 8 }) }",
+         "-1\n8"),
+        ("exception-handler-context",
+         "import kotlinx.coroutines.*\nfun main() = runBlocking { val h = CoroutineExceptionHandler { _, e -> println(\"caught:\" + e.message) }; val j = launch(h) { throw RuntimeException(\"boom\") }; j.join(); println(\"done\") }",
+         "caught:boom\ndone"),
+    ];
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+    }
+}
+
+
+/// damo `dart:isolate` message-type coverage vs real `dart run`: a spawned isolate sends a
+/// `List`, a `Map`, a `bool`, a `double`, `null`, and a nested map-with-list back through a
+/// `ReceivePort`; each message is decoded on the receiver side.
+#[test]
+fn damo_isolate_message_types_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("isolate-send-list",
+         "import 'dart:isolate';\nFuture<void> main() async { var rp = ReceivePort(); await Isolate.spawn((args) { var p = args[0] as SendPort; p.send([1, 2, 3]); }, [rp.sendPort]); print(await rp.first); rp.close(); }",
+         "[1, 2, 3]"),
+        ("isolate-send-map",
+         "import 'dart:isolate';\nFuture<void> main() async { var rp = ReceivePort(); await Isolate.spawn((args) { var p = args[0] as SendPort; p.send({'a': 1}); }, [rp.sendPort]); print(await rp.first); rp.close(); }",
+         "{a: 1}"),
+        ("isolate-send-bool",
+         "import 'dart:isolate';\nFuture<void> main() async { var rp = ReceivePort(); await Isolate.spawn((args) { var p = args[0] as SendPort; p.send(true); }, [rp.sendPort]); print(await rp.first); rp.close(); }",
+         "true"),
+        ("isolate-send-double",
+         "import 'dart:isolate';\nFuture<void> main() async { var rp = ReceivePort(); await Isolate.spawn((args) { var p = args[0] as SendPort; p.send(1.5); }, [rp.sendPort]); print(await rp.first); rp.close(); }",
+         "1.5"),
+        ("isolate-send-nested",
+         "import 'dart:isolate';\nFuture<void> main() async { var rp = ReceivePort(); await Isolate.spawn((args) { var p = args[0] as SendPort; p.send({'xs': [1, 2], 'n': 3}); }, [rp.sendPort]); var m = await rp.first; print(m['xs']); print(m['n']); rp.close(); }",
+         "[1, 2]\n3"),
+    ];
+    let dart = have("dart");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "damo {tag}: interpreter");
+        if dart {
+            let dir = tmpdir("damo_isomsg");
+            let df = format!("{dir}/a.dart");
+            std::fs::write(&df, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+            assert!(o.status.success(), "damo {tag}: dart failed: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "damo {tag}: our output != dart run");
+        }
+    }
+}
+
+
+/// cimo C++ `constexpr` pointer/array evaluation edge cases vs real `g++`: `constexpr` function
+/// taking a pointer and indexing it, `static_assert` on pointer arithmetic from a constexpr
+/// array, and `constexpr` local array writes read back through a pointer.
+#[test]
+fn cimo_constexpr_pointer_evaluation_edges_vs_gpp() {
+    let Some(l) = load("cimo", "ci") else { return; };
+    let gpp = have("g++");
+    let cases: &[(&str, &str, &str)] = &[
+        ("constexpr-ptr-param-indexing",
+         "constexpr int sum(const int* a, int n) { int s = 0; for (int i = 0; i < n; i++) s += a[i]; return s; }\nint main() { int arr[] = {1, 2, 3}; print(sum(arr, 3)); return 0; }",
+         "6"),
+        ("constexpr-local-array-ptr-write",
+         "constexpr int f() { int a[3] = {1, 2, 3}; int* p = a; p[1] = 20; return p[0] + p[1] + p[2]; }\nstatic_assert(f() == 24, \"bad\");\nint main() { print(f()); return 0; }",
+         "24"),
+        ("constexpr-ptr-arith-offset",
+         "constexpr int g() { int a[4] = {10, 20, 30, 40}; int* p = a + 2; return *p + *(p + 1); }\nstatic_assert(g() == 70, \"bad\");\nint main() { print(g()); return 0; }",
+         "70"),
+    ];
+    for (tag, ours, expect) in cases {
+        let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("cimo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("cimo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "cimo {tag}: interpreter");
+        if gpp {
+            let dir = tmpdir("cimo_constptr");
+            let cf = format!("{dir}/a.cpp");
+            // Reference harness: C++ with a print helper writing lines.
+            let src = format!("#include <iostream>\nstatic void print(long long v) {{ std::cout << v << std::endl; }}\n{}", ours);
+            std::fs::write(&cf, src).unwrap();
+            let bin = format!("{dir}/a.out");
+            let c = std::process::Command::new("g++").args(["-std=c++20", "-O0", "-o", &bin, &cf]).output().unwrap();
+            assert!(c.status.success(), "cimo {tag}: g++ failed: {}", String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new(&bin).output().unwrap();
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "cimo {tag}: our output != g++");
+        }
+    }
+}

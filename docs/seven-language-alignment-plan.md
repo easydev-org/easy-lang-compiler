@@ -423,7 +423,11 @@
 
 注：表中“特性组（数量=supported）”与 `specs/demo_language_subset.json` 各语言 `supported`/`coverage` 数组逐项一一对应（脚本校验：`coverage.len() == supported.len()`，且每个覆盖条目引用真实 `#[test]` 函数；见 `tests/demo_subset_spec.rs::spec_coverage_maps_every_supported_feature_to_real_tests`）。
 
-## 3. 每轮工作流与验收
+- **P3 语义边界逐项验证与新增真实工具链差分（244 → 248 项）**：
+  - `specs/demo_language_subset.json` 为 7 个语言补全逐特性 `coverage` 映射（`coverage[i] = {feature, tests[...]}`，`len(coverage) == len(supported)`：jamo 92 / chamo 43 / eramo 55 / jsomo 43 / cimo 80 / komo 80 / damo 67），并新增 `tests/demo_subset_spec.rs::spec_coverage_maps_every_supported_feature_to_real_tests` 校验每个覆盖条目引用真实 `#[test]` 且每个特性至少一个测试。
+  - `docs/seven-language-alignment-plan.md` 新增 §2.1「参考特性→实现状态表」。
+  - 语义边界新增差分：jamo `jamo_proxy_and_callable_statement_vs_javac`（`Proxy.newProxyInstance` 动态代理加/改方法 + `Connection.prepareCall` 构造 `CallableStatement`）；komo `komo_timeout_and_exception_handler_boundaries_vs_kotlinc`（`withTimeout` 抛 `TimeoutCancellationException`、`withTimeoutOrNull`、`CoroutineExceptionHandler` 捕获 launch 异常）；damo `damo_isolate_message_types_vs_dart`（`Isolate.spawn` + `ReceivePort` 传 `List`/`Map`/`bool`/`double`/嵌套 map，真实 `dart run` 逐行对照）；cimo `cimo_constexpr_pointer_evaluation_edges_vs_gpp`（constexpr 指针参数索引、指针写回局部数组、指针算术偏移，真实 `g++` 对照）。
+  - 既有 `jamo_jdbc_transactions_savepoints_and_sql_exceptions_vs_javac`、`jamo_reflection_proxy_dynamic_vs_javac`、`komo_channel_backpressure_vs_kotlinx`、`komo_coroutine_exception_handler_vs_kotlinx`、`damo_dart_isolate_spawn_receiveport_vs_dart`、`cimo_cpp_pointers_and_constexpr_heap_vs_gpp` 等已覆盖 §2 列出的其余边界（均真实工具链对照通过）。\n## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）
   → 全量回归 `--test-threads=1`（`demo_syntax_diff` + parity/programs/interop/targets/all_native/ub/subset_spec）

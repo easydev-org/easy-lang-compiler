@@ -287,7 +287,8 @@
         "tests/demo_syntax_diff.rs::jamo_async_socket_channel_vs_javac",
         "tests/demo_syntax_diff.rs::jamo_string_collections_enum_helpers_vs_javac",
         "tests/demo_syntax_diff.rs::jamo_string_compareto_and_comparator_chains_vs_javac",
-        "tests/demo_syntax_diff.rs::jamo_scanner_stringreader_bufferedreader_twr_vs_javac"
+        "tests/demo_syntax_diff.rs::jamo_scanner_stringreader_bufferedreader_twr_vs_javac",
+        "tests/demo_syntax_diff.rs::jamo_proxy_and_callable_statement_vs_javac"
       ],
       "out_of_scope": [
         "JVM edge cases beyond the supported subset (virtual threads follow JDK 21+ naming and isVirtual semantics and run on host OS threads; not modelled: structured concurrency / virtual-thread scheduler internals): `java.util.concurrent` locks/collections beyond the implemented subset, and class loading / bytecode features outside the demo subset"
@@ -673,7 +674,8 @@
           "feature": "`java.lang.reflect.Proxy` dynamic proxies: `Proxy.newProxyInstance(loader, Class[]{Iface.class}, handler)` creates a proxy object implementing the interface (class-based `InvocationHandler.invoke(proxy, Method, Object[])` or a lambda handler), interface method calls dispatch to the handler with the method name (`Method.getName().equals(...)`) and boxed/unboxed argument list, `Proxy.isProxyClass`, `proxy.getClass().getSimpleName()` (`$Proxy0`), `Proxy.getInvocationHandler`, multiple interfaces, alongside real interface implementations — consistent across interpreter and JVM target; verified against `javac` + `java`",
           "tests": [
             "tests/demo_syntax_diff.rs::jamo_reflection_proxy_dynamic_vs_javac",
-            "tests/demo_syntax_diff.rs::jamo_jvm_stdlib_calls_real_jdk"
+            "tests/demo_syntax_diff.rs::jamo_jvm_stdlib_calls_real_jdk",
+            "tests/demo_syntax_diff.rs::jamo_proxy_and_callable_statement_vs_javac"
           ]
         },
         {
@@ -2253,7 +2255,8 @@
         "tests/demo_syntax_diff.rs::cimo_lambda_captures_and_algorithm_predicates_vs_gpp",
         "tests/demo_syntax_diff.rs::cimo_stl_deque_push_front_vs_gpp",
         "tests/demo_syntax_diff.rs::cimo_exceptions_try_throw_catch_what_vs_gpp",
-        "tests/demo_syntax_diff.rs::cimo_optional_tuple_stringstream_vs_gpp"
+        "tests/demo_syntax_diff.rs::cimo_optional_tuple_stringstream_vs_gpp",
+        "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_evaluation_edges_vs_gpp"
       ],
       "out_of_scope": [
         "C++ template metaprogramming features beyond the implemented subset: arbitrary fold/concept combinations beyond the supported subset (template metaprogramming beyond the documented subset; module BMI artifacts are our own flattened-unit text rather than compiler-private `.gcm`/`.pcm` binary ABI, since only C++ standard module semantics are targeted, not any GNU/Clang private capability), and constexpr evaluation of local arrays (element writes/while-loop fills), scalar/struct pointers, `new T()`/`new int[n]`, pointer-arithmetic writes, pointer reassignment/`q++` loops, pointer comparisons and constexpr constructors with brace initialization (implemented and covered by differential tests; the remaining out-of-scope boundary is template/concept metaprogramming surface beyond the documented subset)"
@@ -2474,7 +2477,8 @@
           "tests": [
             "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_arith_ctor_brace_vs_gpp",
             "tests/demo_syntax_diff.rs::cimo_template_partial_specialization_vs_gpp",
-            "tests/demo_syntax_diff.rs::cimo_type_level_metaprogramming_vs_gpp"
+            "tests/demo_syntax_diff.rs::cimo_type_level_metaprogramming_vs_gpp",
+            "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_evaluation_edges_vs_gpp"
           ]
         },
         {
@@ -2491,7 +2495,8 @@
           "tests": [
             "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_arith_ctor_brace_vs_gpp",
             "tests/demo_syntax_diff.rs::cimo_template_partial_specialization_vs_gpp",
-            "tests/demo_syntax_diff.rs::cimo_type_level_metaprogramming_vs_gpp"
+            "tests/demo_syntax_diff.rs::cimo_type_level_metaprogramming_vs_gpp",
+            "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_evaluation_edges_vs_gpp"
           ]
         },
         {
@@ -2515,7 +2520,8 @@
             "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_arith_ctor_brace_vs_gpp",
             "tests/demo_syntax_diff.rs::cimo_cpp_pointers_and_constexpr_heap_vs_gpp",
             "tests/demo_syntax_diff.rs::cimo_constexpr_local_array_writes_and_loops_vs_gpp",
-            "tests/demo_syntax_diff.rs::cimo_heap_struct_pointer_arith_and_constexpr_vs_gpp"
+            "tests/demo_syntax_diff.rs::cimo_heap_struct_pointer_arith_and_constexpr_vs_gpp",
+            "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_evaluation_edges_vs_gpp"
           ]
         },
         {
@@ -2523,7 +2529,8 @@
           "tests": [
             "tests/demo_syntax_diff.rs::cimo_concepts_subsumption_and_requires_vs_gpp",
             "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_arith_ctor_brace_vs_gpp",
-            "tests/demo_syntax_diff.rs::cimo_concept_requires_negation_and_nested_types_vs_gpp"
+            "tests/demo_syntax_diff.rs::cimo_concept_requires_negation_and_nested_types_vs_gpp",
+            "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_evaluation_edges_vs_gpp"
           ]
         },
         {
@@ -2547,7 +2554,8 @@
           "tests": [
             "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_arith_ctor_brace_vs_gpp",
             "tests/demo_syntax_diff.rs::cimo_cpp_pointers_and_constexpr_heap_vs_gpp",
-            "tests/demo_syntax_diff.rs::cimo_heap_struct_pointer_arith_and_constexpr_vs_gpp"
+            "tests/demo_syntax_diff.rs::cimo_heap_struct_pointer_arith_and_constexpr_vs_gpp",
+            "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_evaluation_edges_vs_gpp"
           ]
         },
         {
@@ -2566,7 +2574,8 @@
             "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_arith_ctor_brace_vs_gpp",
             "tests/demo_syntax_diff.rs::cimo_cpp_pointers_and_constexpr_heap_vs_gpp",
             "tests/demo_syntax_diff.rs::cimo_multi_file_modules_and_header_units_vs_gpp",
-            "tests/demo_syntax_diff.rs::cimo_module_implementation_unit_helpers_and_cache_vs_clangpp"
+            "tests/demo_syntax_diff.rs::cimo_module_implementation_unit_helpers_and_cache_vs_clangpp",
+            "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_evaluation_edges_vs_gpp"
           ]
         },
         {
@@ -2582,7 +2591,8 @@
           "tests": [
             "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_arith_ctor_brace_vs_gpp",
             "tests/demo_syntax_diff.rs::cimo_cpp_pointers_and_constexpr_heap_vs_gpp",
-            "tests/demo_syntax_diff.rs::cimo_heap_struct_pointer_arith_and_constexpr_vs_gpp"
+            "tests/demo_syntax_diff.rs::cimo_heap_struct_pointer_arith_and_constexpr_vs_gpp",
+            "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_evaluation_edges_vs_gpp"
           ]
         },
         {
@@ -2590,7 +2600,8 @@
           "tests": [
             "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_arith_ctor_brace_vs_gpp",
             "tests/demo_syntax_diff.rs::cimo_user_defined_literals_and_operator_overloads_vs_gpp",
-            "tests/demo_syntax_diff.rs::cimo_template_function_default_arguments_vs_gpp"
+            "tests/demo_syntax_diff.rs::cimo_template_function_default_arguments_vs_gpp",
+            "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_evaluation_edges_vs_gpp"
           ]
         },
         {
@@ -2600,7 +2611,8 @@
             "tests/demo_syntax_diff.rs::cimo_fold_concept_constraints_vs_gpp",
             "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_arith_ctor_brace_vs_gpp",
             "tests/demo_syntax_diff.rs::cimo_string_literal_operators_and_operator_templates_vs_gpp",
-            "tests/demo_syntax_diff.rs::cimo_user_defined_literals_and_operator_overloads_vs_gpp"
+            "tests/demo_syntax_diff.rs::cimo_user_defined_literals_and_operator_overloads_vs_gpp",
+            "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_evaluation_edges_vs_gpp"
           ]
         },
         {
@@ -2610,7 +2622,8 @@
             "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_arith_ctor_brace_vs_gpp",
             "tests/demo_syntax_diff.rs::cimo_cpp_pointers_and_constexpr_heap_vs_gpp",
             "tests/demo_syntax_diff.rs::cimo_char_template_literal_operators_vs_gpp",
-            "tests/demo_syntax_diff.rs::cimo_string_literal_operators_and_operator_templates_vs_gpp"
+            "tests/demo_syntax_diff.rs::cimo_string_literal_operators_and_operator_templates_vs_gpp",
+            "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_evaluation_edges_vs_gpp"
           ]
         },
         {
@@ -2673,7 +2686,8 @@
           "tests": [
             "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_arith_ctor_brace_vs_gpp",
             "tests/demo_syntax_diff.rs::cimo_template_partial_specialization_vs_gpp",
-            "tests/demo_syntax_diff.rs::cimo_partial_specialization_const_vs_gpp"
+            "tests/demo_syntax_diff.rs::cimo_partial_specialization_const_vs_gpp",
+            "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_evaluation_edges_vs_gpp"
           ]
         },
         {
@@ -2710,7 +2724,8 @@
           "tests": [
             "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_arith_ctor_brace_vs_gpp",
             "tests/demo_syntax_diff.rs::cimo_constexpr_local_const_and_do_while_vs_gpp",
-            "tests/demo_syntax_diff.rs::cimo_constexpr_local_array_writes_and_loops_vs_gpp"
+            "tests/demo_syntax_diff.rs::cimo_constexpr_local_array_writes_and_loops_vs_gpp",
+            "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_evaluation_edges_vs_gpp"
           ]
         },
         {
@@ -2718,7 +2733,8 @@
           "tests": [
             "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_arith_ctor_brace_vs_gpp",
             "tests/demo_syntax_diff.rs::cimo_template_function_default_arguments_vs_gpp",
-            "tests/demo_syntax_diff.rs::cimo_constexpr_default_arguments_vs_gpp"
+            "tests/demo_syntax_diff.rs::cimo_constexpr_default_arguments_vs_gpp",
+            "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_evaluation_edges_vs_gpp"
           ]
         },
         {
@@ -2727,7 +2743,8 @@
             "tests/demo_syntax_diff.rs::cimo_fold_concept_constraints_vs_gpp",
             "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_arith_ctor_brace_vs_gpp",
             "tests/demo_syntax_diff.rs::cimo_recursive_template_constexpr_vs_gpp",
-            "tests/demo_syntax_diff.rs::cimo_template_template_consteval_ctad_vs_gpp"
+            "tests/demo_syntax_diff.rs::cimo_template_template_consteval_ctad_vs_gpp",
+            "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_evaluation_edges_vs_gpp"
           ]
         },
         {
@@ -2735,7 +2752,8 @@
           "tests": [
             "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_arith_ctor_brace_vs_gpp",
             "tests/demo_syntax_diff.rs::cimo_template_function_default_arguments_vs_gpp",
-            "tests/demo_syntax_diff.rs::cimo_constexpr_default_arguments_vs_gpp"
+            "tests/demo_syntax_diff.rs::cimo_constexpr_default_arguments_vs_gpp",
+            "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_evaluation_edges_vs_gpp"
           ]
         },
         {
@@ -2743,7 +2761,8 @@
           "tests": [
             "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_arith_ctor_brace_vs_gpp",
             "tests/demo_syntax_diff.rs::cimo_constexpr_function_templates_vs_gpp",
-            "tests/demo_syntax_diff.rs::cimo_template_function_default_arguments_vs_gpp"
+            "tests/demo_syntax_diff.rs::cimo_template_function_default_arguments_vs_gpp",
+            "tests/demo_syntax_diff.rs::cimo_constexpr_pointer_evaluation_edges_vs_gpp"
           ]
         },
         {
@@ -2966,7 +2985,8 @@
         "tests/demo_syntax_diff.rs::komo_destructuring_partition_pair_triple_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_char_predicates_enum_properties_and_safe_let_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_sequence_flatten_associate_and_firstornull_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_mutablelist_sortby_sortwith_retainall_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_mutablelist_sortby_sortwith_retainall_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_timeout_and_exception_handler_boundaries_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -3219,7 +3239,8 @@
             "tests/demo_syntax_diff.rs::komo_timeout_exception_and_channel_results_vs_kotlinx",
             "tests/demo_syntax_diff.rs::komo_channel_backpressure_vs_kotlinx",
             "tests/demo_syntax_diff.rs::komo_flow_operators_stateflow_sharedflow_vs_kotlinx",
-            "tests/demo_syntax_diff.rs::komo_coroutine_structured_concurrency_vs_kotlinx"
+            "tests/demo_syntax_diff.rs::komo_coroutine_structured_concurrency_vs_kotlinx",
+            "tests/demo_syntax_diff.rs::komo_timeout_and_exception_handler_boundaries_vs_kotlinc"
           ]
         },
         {
@@ -3323,7 +3344,8 @@
           "tests": [
             "tests/demo_syntax_diff.rs::komo_timeout_exception_and_channel_results_vs_kotlinx",
             "tests/demo_syntax_diff.rs::komo_channel_backpressure_vs_kotlinx",
-            "tests/demo_syntax_diff.rs::komo_flow_and_channel_api_surface_vs_kotlinx"
+            "tests/demo_syntax_diff.rs::komo_flow_and_channel_api_surface_vs_kotlinx",
+            "tests/demo_syntax_diff.rs::komo_timeout_and_exception_handler_boundaries_vs_kotlinc"
           ]
         },
         {
@@ -3378,7 +3400,8 @@
           "feature": "`CoroutineExceptionHandler { _, e -> ... }` context element: SAM-style two-parameter handler lambda carried in the coroutine context (combined via `+` with `CoroutineName` and other elements), uncaught exceptions from a child coroutine (synchronously thrown, after `yield`, or after `delay`) are routed to the handler with `e.message` and the child job settles so `join()` returns; the handler is not called on normal completion — verified line-by-line against `kotlinc` + `kotlinx-coroutines-core`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_coroutine_exception_handler_vs_kotlinx",
-            "tests/demo_syntax_diff.rs::komo_custom_dispatcher_and_thread_context_element_vs_kotlinx"
+            "tests/demo_syntax_diff.rs::komo_custom_dispatcher_and_thread_context_element_vs_kotlinx",
+            "tests/demo_syntax_diff.rs::komo_timeout_and_exception_handler_boundaries_vs_kotlinc"
           ]
         },
         {
@@ -3650,7 +3673,8 @@
         "tests/demo_syntax_diff.rs::damo_future_delayed_and_error_catch_vs_dart",
         "tests/demo_syntax_diff.rs::damo_stream_operators_expansion_vs_dart",
         "tests/demo_syntax_diff.rs::damo_map_set_methods_expansion_vs_dart",
-        "tests/demo_syntax_diff.rs::damo_number_precision_codeunits_bytesbuilder_vs_dart"
+        "tests/demo_syntax_diff.rs::damo_number_precision_codeunits_bytesbuilder_vs_dart",
+        "tests/demo_syntax_diff.rs::damo_isolate_message_types_vs_dart"
       ],
       "out_of_scope": [
         "unrelated FFI surface outside the supported subset (e.g. `Finalizable` GC timing guarantees (the runtime models core `Finalizer` callbacks deterministically at isolate shutdown; Dart's actual GC-timing guarantees are not modelled), native-assets/`@Native` classes)"
@@ -3917,7 +3941,8 @@
           "tests": [
             "tests/demo_syntax_diff.rs::damo_process_stdin_kill_and_isolate_pool_vs_dart",
             "tests/demo_syntax_diff.rs::damo_dart_isolate_spawn_receiveport_vs_dart",
-            "tests/demo_syntax_diff.rs::damo_typed_list_width_indexing_vs_dart"
+            "tests/demo_syntax_diff.rs::damo_typed_list_width_indexing_vs_dart",
+            "tests/demo_syntax_diff.rs::damo_isolate_message_types_vs_dart"
           ]
         },
         {
@@ -3970,7 +3995,8 @@
           "feature": "interactive `Process` and multi-isolate pools: `p.stdin.write/writeln/close` piped into the child's real stdin, `p.kill()` (SIGTERM, `exitCode` = -15), and multiple `Isolate.spawn` workers delivering messages to one `ReceivePort` observed via `rp.listen(cb)` (per-worker order preserved, every message delivered) — verified line-by-line against `dart run`",
           "tests": [
             "tests/demo_syntax_diff.rs::damo_process_stdin_kill_and_isolate_pool_vs_dart",
-            "tests/demo_syntax_diff.rs::damo_dart_isolate_spawn_receiveport_vs_dart"
+            "tests/demo_syntax_diff.rs::damo_dart_isolate_spawn_receiveport_vs_dart",
+            "tests/demo_syntax_diff.rs::damo_isolate_message_types_vs_dart"
           ]
         },
         {
@@ -3979,7 +4005,8 @@
             "tests/demo_syntax_diff.rs::damo_process_stdin_kill_and_isolate_pool_vs_dart",
             "tests/demo_syntax_diff.rs::damo_dart_ffi_dynamic_library_vs_dart",
             "tests/demo_syntax_diff.rs::damo_dart_ffi_pointer_struct_fields_and_native_callable_vs_dart",
-            "tests/demo_syntax_diff.rs::damo_dart_ffi_varargs_and_pointer_array_fields_vs_dart"
+            "tests/demo_syntax_diff.rs::damo_dart_ffi_varargs_and_pointer_array_fields_vs_dart",
+            "tests/demo_syntax_diff.rs::damo_isolate_message_types_vs_dart"
           ]
         },
         {
@@ -4005,7 +4032,8 @@
             "tests/demo_syntax_diff.rs::damo_process_stdin_kill_and_isolate_pool_vs_dart",
             "tests/demo_syntax_diff.rs::damo_handle_finalizer_vs_dart",
             "tests/demo_syntax_diff.rs::damo_core_finalizer_attachment_callback_semantics",
-            "tests/demo_syntax_diff.rs::damo_finalizer_deterministic_gc_trigger_vs_dart"
+            "tests/demo_syntax_diff.rs::damo_finalizer_deterministic_gc_trigger_vs_dart",
+            "tests/demo_syntax_diff.rs::damo_isolate_message_types_vs_dart"
           ]
         },
         {

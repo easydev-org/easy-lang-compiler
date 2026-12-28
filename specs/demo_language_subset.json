@@ -3733,7 +3733,8 @@
         "tests/demo_syntax_diff.rs::damo_isolate_message_types_vs_dart",
         "tests/demo_syntax_diff.rs::komo_damo_extended_surface_vs_toolchains",
         "tests/demo_syntax_diff.rs::komo_damo_classes_defaults_consts",
-        "tests/demo_syntax_diff.rs::jsomo_destructuring_spread_and_komo_damo_modern_surface"
+        "tests/demo_syntax_diff.rs::jsomo_destructuring_spread_and_komo_damo_modern_surface",
+        "tests/demo_syntax_diff.rs::damo_exception_tostring_vs_dart"
       ],
       "out_of_scope": [
         "unrelated FFI surface outside the supported subset (e.g. `Finalizable` GC timing guarantees (the runtime models core `Finalizer` callbacks deterministically at isolate shutdown; Dart's actual GC-timing guarantees are not modelled), native-assets/`@Native` classes)"
@@ -3781,7 +3782,8 @@
         {
           "feature": "for-in loops, ternary, char literals, toString()",
           "tests": [
-            "tests/demo_syntax_diff.rs::damo_dart_syntax_vs_dart_and_all_backends"
+            "tests/demo_syntax_diff.rs::damo_dart_syntax_vs_dart_and_all_backends",
+            "tests/demo_syntax_diff.rs::damo_exception_tostring_vs_dart"
           ]
         },
         {
@@ -3842,7 +3844,8 @@
         {
           "feature": "user class toString() override used by print",
           "tests": [
-            "tests/demo_syntax_diff.rs::damo_dart_syntax_vs_dart_and_all_backends"
+            "tests/demo_syntax_diff.rs::damo_dart_syntax_vs_dart_and_all_backends",
+            "tests/demo_syntax_diff.rs::damo_exception_tostring_vs_dart"
           ]
         },
         {
@@ -3942,7 +3945,8 @@
           "feature": "Dart `dart:` library coverage plus core library types: `dart:math` (`sqrt`/`exp`/`log`/`sin`/`cos`/`pow`/`max`/`min`/`pi`/`e`, and `Random(seed)` reproducing the Dart VM's Thomas-Wang mix64 seed and 64-bit multiply-with-carry sequence for `nextInt`/`nextBool`), `dart:convert` (`jsonEncode` of maps/lists/scalars/nulls, `jsonDecode` of nested objects/arrays/strings/bools/numbers, `utf8.encode`/`decode`, `base64.encode`/`decode`), `dart:collection` (`Queue` add/addLast/addFirst/removeFirst/removeLast/length/isEmpty/toList/join, `HashSet` dedup/add/contains/length, `List.unmodifiable`), `Duration(...)` named arguments and `.inDays/.inHours/.inMinutes/.inSeconds/.inMilliseconds`, `DateTime.utc` components and `toIso8601String`, `StringBuffer.write/writeln/toString`, `Uri.parse` `.scheme/.host/.port/.path/.queryParameters`, `RegExp(raw string).hasMatch/firstMatch!.group(0)/allMatches` (raw strings and postfix `!` supported), `dart:async` `Timer` (asynchronous event-queue callback after microtasks), `StreamController.stream.listen/add/close` (async delivery), `Completer.complete/await c.future`, Dart `/` yielding `double` and `~/` truncating integer division, `int.isEven`, String `padLeft`/`padRight` (custom/default pad), List `reduce`/`fold<T>`, `toStringAsFixed`, and `round`/`floor`/`ceil` on doubles",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_damo_list_and_string_library_completion",
-            "tests/demo_syntax_diff.rs::damo_string_list_map_surface_expansion_vs_dart"
+            "tests/demo_syntax_diff.rs::damo_string_list_map_surface_expansion_vs_dart",
+            "tests/demo_syntax_diff.rs::damo_exception_tostring_vs_dart"
           ]
         },
         {
@@ -4016,7 +4020,8 @@
           "feature": "`BigInt` arbitrary-precision integers: `BigInt.parse(s, radix:)`, `BigInt.from`, `BigInt.zero`/`one`, `+ - * ~/ %` (floored modulo) and `remainder`, `abs`/`negate`/unary minus, `toString`/`toRadixString`, `pow`, `gcd`, `compareTo`, `isEven`/`isOdd`/`isNegative`/`sign`/`bitLength`, `toInt` (saturating), `toDouble`, comparison operators, `runtimeType` and string interpolation — real base-1e9 bignum arithmetic in the reference interpreter, verified line-by-line against `dart run`",
           "tests": [
             "tests/demo_syntax_diff.rs::damo_bigint_arithmetic_vs_dart",
-            "tests/demo_syntax_diff.rs::damo_int_parse_radix_and_map_map_vs_dart"
+            "tests/demo_syntax_diff.rs::damo_int_parse_radix_and_map_map_vs_dart",
+            "tests/demo_syntax_diff.rs::damo_exception_tostring_vs_dart"
           ]
         },
         {
@@ -4065,7 +4070,8 @@
             "tests/demo_syntax_diff.rs::damo_dart_ffi_dynamic_library_vs_dart",
             "tests/demo_syntax_diff.rs::damo_dart_ffi_pointer_struct_fields_and_native_callable_vs_dart",
             "tests/demo_syntax_diff.rs::damo_dart_ffi_varargs_and_pointer_array_fields_vs_dart",
-            "tests/demo_syntax_diff.rs::damo_isolate_message_types_vs_dart"
+            "tests/demo_syntax_diff.rs::damo_isolate_message_types_vs_dart",
+            "tests/demo_syntax_diff.rs::damo_exception_tostring_vs_dart"
           ]
         },
         {
@@ -4191,7 +4197,8 @@
         {
           "feature": "num.toStringAsPrecision/toStringAsExponential/toInt/gcd/sign/isNegative",
           "tests": [
-            "tests/demo_syntax_diff.rs::damo_number_precision_codeunits_bytesbuilder_vs_dart"
+            "tests/demo_syntax_diff.rs::damo_number_precision_codeunits_bytesbuilder_vs_dart",
+            "tests/demo_syntax_diff.rs::damo_exception_tostring_vs_dart"
           ]
         },
         {

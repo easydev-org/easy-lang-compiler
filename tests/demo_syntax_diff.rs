@@ -14996,3 +14996,47 @@ fn jamo_jdbc_prepared_params_and_bytebuffer_vs_javac() {
         assert_eq!(mine, theirs, "jamo {tag}: our output != javac+java");
     }
 }
+
+
+/// damo Dart exception `toString()` shapes (`Exception: msg`, `StateError`/`Bad state: msg`,
+/// plain string thrown values) vs real `dart run` (when the Dart SDK is on PATH).
+#[test]
+fn damo_exception_tostring_vs_dart() {
+    let Some(l) = load("damo", "dart") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("exception-tostring",
+         "void main() { try { throw Exception('boom'); } catch (e) { print(e.toString()); print('caught:' + e.toString()); } }",
+         "Exception: boom\ncaught:Exception: boom"),
+        ("exception-tostring-variable",
+         "void main() { var e = Exception('boom'); print(e.toString()); print(e is Exception); }",
+         "Exception: boom\ntrue"),
+        ("exception-contains",
+         "void main() { try { throw Exception('boom'); } catch (e) { print(e.toString().contains('boom')); print(e.toString() == 'Exception: boom'); } }",
+         "true\ntrue"),
+        ("thrown-string",
+         "void main() { try { throw 'plain'; } catch (e) { print(e); print(e is String); } }",
+         "plain\ntrue"),
+    ];
+    let dart = have("dart");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("damo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("damo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        assert_eq!(mine, exp, "damo {tag}: interpreter");
+        let js = easy_lang_frontends::compile_to(&p, easy_lang_backend_core::Output::Js)
+            .unwrap_or_else(|e| panic!("damo {tag}: js compile: {e}"));
+        let dir = tmpdir(&format!("damo_exctostr_{tag}"));
+        let jf = format!("{dir}/a.js");
+        std::fs::write(&jf, &js).unwrap();
+        let jo = std::process::Command::new("node").arg(&jf).output().unwrap();
+        assert_eq!(norm(&String::from_utf8_lossy(&jo.stdout)), mine, "damo {tag}: JS backend");
+        if dart {
+            let df = format!("{dir}/a.dart");
+            std::fs::write(&df, src).unwrap();
+            let o = std::process::Command::new("dart").arg("run").arg(&df).output().unwrap();
+            assert!(o.status.success(), "damo {tag}: dart failed: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "damo {tag}: our output != dart run");
+        }
+    }
+}

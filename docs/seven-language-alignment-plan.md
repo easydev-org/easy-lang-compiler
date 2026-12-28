@@ -402,7 +402,11 @@
   - 新增第 4 个矩阵测试 `seven_language_cross_backend_numeric_unicode_string_matrix`（27 个 (language,target) 单元，覆盖整数取余/乘法、字符串切片与长度），全部在真实目标（JVM/CLR/JS/Native/Wasm）逐行对照解释器输出通过；同时修复共享前端多处基础缺陷：`(int) d` 浮点转整数可在所有后端截断（`var_prim` 记录浮点变量 + `B::NumTrunc` MIR/runtime 枚举 + JVM/JS 降级）、`substring/Substring/substr` 统一为 `coll_op_ty(..., Ty::Str)` 并修复 MIR `Print` 对 provenance 字符串的判定、CLR `__strslice` 按 `(end-start)` 取长度、`StrFind`/中缀 `str.find` 语义（Kotlin `indexOf('c')`）与 C 风格 `(int)` 强转（cimo）。
   - 环境已安装 Dart SDK 3.14.5 到 `/tmp/dart-sdk`；重跑既有 `damo_dart_libraries_vs_dart` 通过（真实 `dart run` 对照启用）。
   - damo 补齐 `num.toStringAsPrecision`/`toStringAsExponential`/`toInt`/`gcd`/`sign`/`isNegative`、科学计数法字面量、`String.codeUnits`/`runes` 与 `dart:typed_data` 的 `BytesBuilder`（`add`/`addByte`/`clear`/`toBytes`/`length`）；新增末尾枚举 `B::NumToStringAsPrecision`/`NumToStringAsExponential` 与 `Rt::NumToStringAsPrecision`/`NumToStringAsExponential`（runtime `dartlib::to_precision`/`to_exponential`，与 `dart run` 精确对齐）。新增差分 `damo_number_precision_codeunits_bytesbuilder_vs_dart`（7 例，逐行对照真实 `dart run`）；`demo_syntax_diff` 总数 243 → **244**。
-## 3. 每轮工作流与验收
+- **全量取证 `/tmp/full_diff63.log`（244 项，含真实 Dart SDK 3.14.5 对照）**：240 passed / 4 failed（9430.26s）。4 项失败及处置：
+  - `cimo_char_template_literal_operators_vs_gpp`：char-pack UDL 在 `static_assert` 常量求值中展开为 `__cast(i64, ...)` 未被常量求值器识别；已补 `eval_const_ast` 的 `__cast` 分支，单测通过（cimo `3a0b040`）。
+  - `damo_stream_operators_expansion_vs_dart`：真实 Dart SDK 下 `Stream.fromIterable([1,2,3]).fold(0, (a,b)=>a+b)` 因推断为 `Object?` 编译失败、List `takeWhile/skipWhile/expand` 打印为 Iterable `(1, 2)`；已把测试用例改为显式 `Stream<int>.fromIterable(<int>[...]).fold<int>` 与 `.toList()`，单测通过。
+  - `jamo_reflection_annotations_vs_javac` / `jamo_reflection_proxy_dynamic_vs_javac`：期间对 MIR `Print` 盲加 `str_set` 覆盖导致反射注解字符串被当普通整数打印；已回退该改动，改为 `substring/Substring/string:substr` 统一产出 `coll_op_ty(..., Ty::Str)`（共享前端 `9e4591c`），两项及跨后端矩阵 27 cells 全部通过。
+  - 当前代码状态下上述 4 项均单测通过、跨后端矩阵 4 个测试（108 cells）全部通过；待重新完整串行取证 `/tmp/full_diff64.log`。\n## 3. 每轮工作流与验收
 - 实现真实宿主支持 → 差分测试逐行对照参考工具链 → 更新 `specs/demo_language_subset.json`
   → 构建 wasm（前端在各自 repo：`cd ../easy-lang-frontend-<lang> && touch ../easy-lang-frontend-core/demos-core/src/lib.rs && cargo build --offline --release --target wasm32-unknown-unknown`；共享 core 改动需重建 7 个前端 repo）
   → 全量回归 `--test-threads=1`（`demo_syntax_diff` + parity/programs/interop/targets/all_native/ub/subset_spec）

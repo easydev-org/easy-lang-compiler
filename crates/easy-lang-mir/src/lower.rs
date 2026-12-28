@@ -989,7 +989,7 @@ fn lower_inst(
         }
         I::Builtin(r, b, args) => lower_builtin(func, out, *r as VReg, *b, args, f)?,
         I::Print(reg) => {
-            let t = if str_set.contains(&(*reg as u32)) { hir::Ty::Str } else { f.types.get(*reg as usize).copied().unwrap_or(hir::Ty::I64) };
+            let t = f.types.get(*reg as usize).copied().unwrap_or(hir::Ty::I64);
             match t {
                 hir::Ty::F64 | hir::Ty::F32 => {
                     let v = *reg as VReg;

@@ -2977,7 +2977,8 @@
         "MutableList sortBy/sortByDescending/sortWith/retainAll/removeAll/removeIf",
         "Kotlin stdlib string/set/builder surface: `String.reversed()`, `trimStart()`/`trimEnd()` over whitespace, `first()`/`last()` chars, `getOrNull`, `toCharArray()`/`toList()` char sequences, `setOf`/`mutableSetOf` deduplicated sets, `buildString { append(...) }`, `withIndex()` pairs and destructuring `for ((i, v) in xs.withIndex())`",
         "Kotlin `String` higher-order + slicing helpers: `take`/`drop`/`takeLast`/`dropLast`, `filter`/`filterNot` (returning a String), `map` over char code points, `count`/`any`/`all`/`none`/`find`/`first { }` predicates, `zip`, `replaceFirst`, `substringBefore/After[Last]`, `lines`, `capitalize`, `Char.code`, and char predicate methods inside lambdas",
-        "Kotlin `Regex` API (`Regex(pattern[, RegexOption])`, `find`/`findAll`/`matches`/`containsMatchIn`/`replace`/`replaceFirst`/`pattern`, `MatchResult.value`/`groupValues` incl. safe-call `?.value`), `Int.toString(radix)`, `String.toInt(radix)`, `\"%05d\".format(...)`, `buildList`/`buildMap`/`buildSet`, and `Char.digitToInt()`"
+        "Kotlin `Regex` API (`Regex(pattern[, RegexOption])`, `find`/`findAll`/`matches`/`containsMatchIn`/`replace`/`replaceFirst`/`pattern`, `MatchResult.value`/`groupValues` incl. safe-call `?.value`), `Int.toString(radix)`, `String.toInt(radix)`, `\"%05d\".format(...)`, `buildList`/`buildMap`/`buildSet`, and `Char.digitToInt()`",
+        "Kotlin collection helpers: `Set.union`/`intersect`/`subtract`, `joinToString` named arguments (`separator`/`prefix`/`postfix`/`transform`, default separator `\", \"`), `sortedWith(compareByDescending { })`, `Map.getValue`/`getOrElse`, and `chunked(size) { transform }`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3034,7 +3035,8 @@
         "tests/demo_syntax_diff.rs::komo_coroutines_and_jsomo_prototypes",
         "tests/demo_syntax_diff.rs::komo_stdlib_string_set_buildstring_withindex_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_hof_and_slicing_helpers_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_regex_radix_format_buildlist_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_regex_radix_format_buildlist_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_collection_helpers_set_join_named_chunked_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -3626,6 +3628,12 @@
           "feature": "Kotlin `Regex` API (`Regex(pattern[, RegexOption])`, `find`/`findAll`/`matches`/`containsMatchIn`/`replace`/`replaceFirst`/`pattern`, `MatchResult.value`/`groupValues` incl. safe-call `?.value`), `Int.toString(radix)`, `String.toInt(radix)`, `\"%05d\".format(...)`, `buildList`/`buildMap`/`buildSet`, and `Char.digitToInt()`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_regex_radix_format_buildlist_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin collection helpers: `Set.union`/`intersect`/`subtract`, `joinToString` named arguments (`separator`/`prefix`/`postfix`/`transform`, default separator `\", \"`), `sortedWith(compareByDescending { })`, `Map.getValue`/`getOrElse`, and `chunked(size) { transform }`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_collection_helpers_set_join_named_chunked_vs_kotlinc"
           ]
         }
       ]

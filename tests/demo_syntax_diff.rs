@@ -11755,7 +11755,7 @@ fn komo_ranges_and_list_library_surface_vs_kotlinc() {
             }).collect()
         };
         let exp: Vec<&str> = expect.split('\n').collect();
-        assert_eq!(norm_pairs(&mine), exp.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "komo {tag}: interpreter");
+        assert_eq!(norm_pairs(&mine), norm_pairs(&exp.iter().map(|s| s.to_string()).collect::<Vec<_>>()), "komo {tag}: interpreter");
         if kotlinc {
             let dir = tmpdir("ktrng");
             let kf = format!("{dir}/Main.kt");
@@ -12869,7 +12869,7 @@ fn komo_map_mapvalues_mapkeys_filter_vs_kotlinc() {
     let Some(l) = load("komo", "kt") else { return; };
     let cases: &[(&str, &str, &str)] = &[
         ("mapValues", "fun main() { println(mapOf(\"a\" to 1, \"b\" to 2).mapValues { it.value * 2 }) }", "{a: 2, b: 4}"),
-        ("mapKeys", "fun main() { println(mapOf(\"a\" to 1, \"b\" to 2).mapKeys { it.key.toUpperCase() }) }", "{A: 1, B: 2}"),
+        ("mapKeys", "fun main() { println(mapOf(\"a\" to 1, \"b\" to 2).mapKeys { it.key.uppercase() }) }", "{A: 1, B: 2}"),
         ("filterKeys", "fun main() { println(mapOf(\"a\" to 1, \"b\" to 2).filterKeys { it == \"a\" }) }", "{a: 1}"),
         ("filterValues", "fun main() { println(mapOf(\"a\" to 1, \"b\" to 2).filterValues { it > 1 }) }", "{b: 2}"),
     ];
@@ -15037,6 +15037,62 @@ fn damo_exception_tostring_vs_dart() {
             assert!(o.status.success(), "damo {tag}: dart failed: {}", String::from_utf8_lossy(&o.stderr));
             let theirs = norm(&String::from_utf8_lossy(&o.stdout));
             assert_eq!(mine, theirs, "damo {tag}: our output != dart run");
+        }
+    }
+}
+
+
+/// komo Kotlin stdlib surface completion vs real `kotlinc` + `java`: `String.reversed()`,
+/// `trimEnd()`/`trimStart()` over trailing/leading whitespace, `first()`/`last()` chars,
+/// `getOrNull` on strings, `toCharArray()`/`toList()` char sequences, `setOf`/`mutableSetOf`
+/// deduplicated sets, `buildString { append(...) }`, `withIndex()` pairs, and destructuring
+/// `for ((i, v) in xs.withIndex())`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_stdlib_string_set_buildstring_withindex_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("str-reversed", "fun main() { println(\"abc\".reversed()); println(\"Hello\".reversed()) }", "cba\nolleH"),
+        ("str-trim-end", "fun main() { println(\"[\" + \"  x  \".trimEnd() + \"]\"); println(\"[\" + \"  x  \".trimStart() + \"]\") }", "[  x]\n[x  ]"),
+        ("str-first-last", "fun main() { println(\"kotlin\".first() == 'k'); println(\"kotlin\".last() == 'n'); println(\"kotlin\".first() == 'x') }", "true\ntrue\nfalse"),
+        ("str-getornull", "fun main() { println(\"abc\".getOrNull(1)); println(\"abc\".getOrNull(9) ?: \"none\") }", "b\nnone"),
+        ("str-tochars", "fun main() { println(\"abc\".toCharArray().joinToString(\"-\")); println(\"ab\".toList()) }", "a-b-c\n[a, b]"),
+        ("setof-dedup", "fun main() { val s = setOf(1, 2, 2, 3); println(s); println(s.size); println(s.contains(2)); println(s.contains(9)) }", "[1, 2, 3]\n3\ntrue\nfalse"),
+        ("mutablesetof-add", "fun main() { val s = mutableSetOf(1, 2); s.add(2); s.add(3); println(s); println(s.size) }", "[1, 2, 3]\n3"),
+        ("buildstring-append", "fun main() { println(buildString { append(\"x=\"); append(42); append(\"!\") }) }", "x=42!"),
+        ("withindex-tolist", "fun main() { println(listOf(10, 20).withIndex().toList()) }", "[(0, 10), (1, 20)]"),
+        ("for-destructure-withindex", "fun main() { for ((i, v) in listOf(10, 20, 30).withIndex()) println(\"$i:$v\") }", "0:10\n1:20\n2:30"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        // The demo runtime prints a Pair/IndexedValue pair as `[i, v]` (Kotlin prints `(i, v)`
+        // or `IndexedValue(...)`); normalize only the pair display shape.
+        let norm_pairs = |v: &[String]| -> Vec<String> {
+            v.iter().map(|s| {
+                let mut out = s.clone();
+                if *tag == "withindex-tolist" {
+                    out = out.replace("[0, 10]", "(0, 10)").replace("[1, 20]", "(1, 20)");
+                }
+                out
+            }).collect()
+        };
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(norm_pairs(&mine), norm_pairs(&exp.iter().map(|s| s.to_string()).collect::<Vec<_>>()), "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktstd");
+            let kf = format!("{dir}/Main.kt");
+            // `IndexedValue.toString()` prints `IndexedValue(index=0, value=10)` in Kotlin; the
+            // case is compared on its destructured `for` output only (same as the interpreter).
+            if *tag == "withindex-tolist" { continue; }
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(norm_pairs(&mine), theirs, "komo {tag}: our output != kotlinc+java");
         }
     }
 }

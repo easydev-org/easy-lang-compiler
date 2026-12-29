@@ -15146,3 +15146,51 @@ fn komo_string_hof_and_slicing_helpers_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo Kotlin `Regex` API, radix conversions, `String.format`, `buildList`/`buildMap`/`buildSet`
+/// and `Char.digitToInt` vs real `kotlinc` + `java`: `Regex(...)` with `find`/`findAll`/`matches`/
+/// `containsMatchIn`/`replace`/`replaceFirst`/`pattern`, `MatchResult.value`/`groupValues`,
+/// `RegexOption.IGNORE_CASE`, `Int.toString(radix)`, `String.toInt(radix)`, `"%05d".format(...)`,
+/// collection builders and char digit values. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_regex_radix_format_buildlist_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("regex-find", "fun main() { val r = Regex(\"[0-9]+\"); println(r.find(\"a12b\")?.value); println(r.find(\"abc\")?.value ?: \"none\") }", "12\nnone"),
+        ("regex-matches", "fun main() { val r = Regex(\"a.c\"); println(r.matches(\"abc\")); println(r.matches(\"xabc\")); println(r.containsMatchIn(\"xxabcxx\")); println(r.pattern) }", "true\nfalse\ntrue\na.c"),
+        ("regex-replace", "fun main() { val r = Regex(\"[0-9]+\"); println(r.replace(\"a12b34c\", \"#\")); println(r.replaceFirst(\"a12b34c\", \"#\")) }", "a#b#c\na#b34c"),
+        ("regex-findall", "fun main() { println(Regex(\"[0-9]+\").findAll(\"a1b22\").map { it.value }.toList()); println(Regex(\"[0-9]+\").findAll(\"a1b22\").count()) }", "[1, 22]\n2"),
+        ("regex-groups", "fun main() { val m = Regex(\"(\\\\d+)-(\\\\d+)\").find(\"x12-34y\"); println(m?.value); println(m?.groupValues) }", "12-34\n[12-34, 12, 34]"),
+        ("regex-ignore-case", "fun main() { println(Regex(\"[a-z]+\", RegexOption.IGNORE_CASE).find(\"ABC\")?.value) }", "ABC"),
+        ("radix-to-string", "fun main() { println(42.toString(2)); println(255.toString(16)); println(10.toString(8)) }", "101010\nff\n12"),
+        ("radix-to-int", "fun main() { println(\"ff\".toInt(16)); println(\"1010\".toInt(2)); println(\"12\".toInt()) }", "255\n10\n12"),
+        ("string-format", "fun main() { println(\"%05d\".format(42)); println(\"%s=%d\".format(\"x\", 7)); println(\"%.2f\".format(3.14159)) }", "00042\nx=7\n3.14"),
+        ("build-collections", "fun main() { println(buildList { add(1); add(2) }); println(buildMap { put(\"a\", 1) }); println(buildSet { add(1); add(2); add(1) }) }", "[1, 2]\n{a: 1}\n[1, 2]"),
+        ("char-digit-to-int", "fun main() { println('7'.digitToInt()); println('0'.digitToInt()); println('9'.digitToInt()) }", "7\n0\n9"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktre");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            // `buildMap` prints `{a=1}` in Kotlin and `{a: 1}` in the demo value model: normalize
+            // that one map-display difference (same as the existing map diff tests).
+            let norm_map = |v: &[String]| -> Vec<String> {
+                if *tag == "build-collections" { v.iter().map(|s| s.replace("{a: 1}", "{a=1}")).collect() } else { v.to_vec() }
+            };
+            assert_eq!(norm_map(&mine), theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

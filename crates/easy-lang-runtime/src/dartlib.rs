@@ -906,6 +906,17 @@ fn rx_of_val(v: &SVal) -> (String, RxFlags) {
     }
 }
 
+/// Kotlin `Regex.matches(text)`: the whole text must match the pattern (anchored both ends).
+pub fn regex_matches_v(re: &SVal, text: &str) -> bool {
+    let (pat, flags) = rx_of_val(re);
+    let rx = parse_regex_full(&pat, flags);
+    let s: Vec<char> = text.chars().collect();
+    match rx_find_at(&rx, &s, 0) {
+        Some(m) => m.start == 0 && m.end == s.len(),
+        None => false,
+    }
+}
+
 pub fn regex_has_match_v(re: &SVal, text: &str) -> bool {
     let (pat, flags) = rx_of_val(re);
     let rx = parse_regex_full(&pat, flags);

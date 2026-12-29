@@ -2634,6 +2634,7 @@ fn lower_builtin(
         | B::IoPlatformOs | B::IoPlatformEnv | B::IoPlatformSep | B::IoSystemTemp
         | B::Base64UrlEncode | B::Base64UrlDecode | B::AsciiEncode | B::AsciiDecode | B::LineSplit | B::JsonEncodeIndent
         | B::DartNullStr | B::RegexMatchField | B::RegexStringMatch | B::RegexMatchPrefix | B::RegexReplace | B::RegexSplit | B::RegexNamedGroup | B::RegexMatchGroup
+        | B::RegexMatches | B::NumToStringRadix | B::StrParseRadix | B::StrFormatJava
         | B::IoProcessRunSync | B::IoEnvMap | B::IoHttpBind | B::IoHttpAccept | B::IoHttpRequest
         | B::IoHttpClose | B::IoHttpClientClose | B::IoHttpConnWrite | B::IoHttpConnStatus | B::IoHttpConnClose | B::IoHttpNoop | B::IoHttpListen
         | B::IoServerSocketBind | B::IoServerSocketListen | B::IoServerSocketClose

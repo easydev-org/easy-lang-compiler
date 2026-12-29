@@ -2865,6 +2865,18 @@ pub enum B {
     /// `(value, digits) -> str` — Dart `num.toStringAsExponential(digits)` (`d.ddde±e`).
     /// Appended at the END.
     NumToStringAsExponential,
+    /// `(pattern, text) -> bool` — Kotlin `Regex.matches(text)`: the WHOLE text must match the
+    /// pattern (anchored both ends). Appended at the END.
+    RegexMatches,
+    /// `(value: i64, radix: i64) -> str` — Kotlin `Int.toString(radix)` (radix 2..36).
+    /// Appended at the END.
+    NumToStringRadix,
+    /// `(str, radix: i64) -> i64` — Kotlin `String.toInt(radix)`: parse digits in the given base
+    /// (0 on failure, like `toIntOrNull() ?: 0`). Appended at the END.
+    StrParseRadix,
+    /// `(fmt, args-list) -> str` — Java-style `String.format` (`%s/%d/%x/%f/%b/%c`, width,
+    /// zero-pad, `-` left-justify, `,` grouping). Appended at the END.
+    StrFormatJava,
 }
 
 pub const CORE_STDLIB: &str = r#"

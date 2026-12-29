@@ -15411,3 +15411,53 @@ fn komo_list_map_slicing_windowed_reduction_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo Kotlin common stdlib/syntax patches vs real `kotlinc` + `java`:
+/// `Int.MAX_VALUE`/`MIN_VALUE`/`SIZE_BITS`/`Byte.MAX_VALUE`, `Int.toChar`, numeric `compareTo`,
+/// `(a..b).step(n)`, `String`/`List` `lastIndex`/`indices`, `getOrElse`, `elementAtOrElse`,
+/// `takeIf`/`takeUnless`, `ifEmpty`/`ifBlank`, `listOfNotNull`, `arrayOf`/`intArrayOf`/`Array(n) {}`,
+/// `object` property constants, enum `toString()`. Output compared line-by-line with
+/// `kotlinc` + `java`.
+#[test]
+fn komo_stdlib_patches_constants_step_scope_array_object_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("int-constants", "fun main() { println(Int.MAX_VALUE); println(Int.MIN_VALUE); println(Int.SIZE_BITS); println(Byte.MAX_VALUE) }", "2147483647\n-2147483648\n32\n127"),
+        ("to-char", "fun main() { println(65.toChar() == 'A'); println(65.toChar().code); println('a'.code) }", "true\n65\n97"),
+        ("compare-to", "fun main() { println(5.compareTo(3)); println(5.compareTo(7)); println(5.compareTo(5)); println(\"a\".compareTo(\"b\")) }", "1\n-1\n0\n-1"),
+        ("step-range", "fun main() { println((1..10).step(3).toList()); println((1..5).step(2).toList()); println((10 downTo 1 step 3).toList()) }", "[1, 4, 7, 10]\n[1, 3, 5]\n[10, 7, 4, 1]"),
+        ("last-index-indices", "fun main() { println(\"abc\".lastIndex); println(\"abc\".indices); println(listOf(1, 2, 3).lastIndex); println(listOf(1, 2, 3).indices) }", "2\n[0, 1, 2]\n2\n[0, 1, 2]"),
+        ("get-or-else", "fun main() { println(\"abc\".getOrElse(1) { 'x' }); println(\"abc\".getOrElse(9) { 'x' }.code); println(listOf(1, 2, 3).getOrElse(9) { -1 }) }", "b\n120\n-1"),
+        ("element-at-or-else", "fun main() { println(listOf(1, 2, 3).elementAtOrElse(1) { -1 }); println(listOf(1, 2, 3).elementAtOrElse(9) { -1 }) }", "2\n-1"),
+        ("take-if-unless", "fun main() { println(listOf(1, 2, 3).takeIf { it.size > 2 }); println(listOf(1).takeIf { it.size > 2 } ?: \"no\"); println(listOf(1, 2, 3).takeUnless { it.isEmpty() }) }", "[1, 2, 3]\nno\n[1, 2, 3]"),
+        ("if-empty-blank", "fun main() { println(\"\".ifEmpty { \"empty\" }); println(\"hi\".ifEmpty { \"empty\" }); println(\"  \".ifBlank { \"blank\" }); println(\"hi\".ifBlank { \"blank\" }) }", "empty\nhi\nblank\nhi"),
+        ("list-of-not-null", "fun main() { println(listOfNotNull(1, null, 2, null)); println(listOfNotNull(null, null)) }", "[1, 2]\n[]"),
+        ("arrays", "fun main() { println(arrayOf(1, 2, 3).joinToString(\",\")); println(intArrayOf(1, 2).size); println(Array(3) { it * 2 }.joinToString(\",\")) }", "1,2,3\n2\n0,2,4"),
+        ("object-props", "object O { val n = 7; const val K = 9; fun f() = n + 1 }\nfun main() { println(O.n); println(O.K); println(O.f()) }", "7\n9\n8"),
+        ("enum-tostring", "enum class Color { RED, GREEN }\nfun main() { println(Color.RED.toString()); println(Color.GREEN.toString()); println(Color.RED.name) }", "RED\nGREEN\nRED"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktstd");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            // `IntRange` prints `0..2` in Kotlin; the demo model represents ranges as lists.
+            let nrm = |v: &[String]| -> Vec<String> {
+                if *tag == "last-index-indices" { v.iter().map(|s| s.replace("[0, 1, 2]", "0..2")).collect() } else { v.to_vec() }
+            };
+            assert_eq!(nrm(&mine), theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

@@ -2975,7 +2975,8 @@
         "nullable safe-call ?.let { } chains",
         "List/Sequence asSequence/sequenceOf/flatten/associate/none/firstOrNull",
         "MutableList sortBy/sortByDescending/sortWith/retainAll/removeAll/removeIf",
-        "Kotlin stdlib string/set/builder surface: `String.reversed()`, `trimStart()`/`trimEnd()` over whitespace, `first()`/`last()` chars, `getOrNull`, `toCharArray()`/`toList()` char sequences, `setOf`/`mutableSetOf` deduplicated sets, `buildString { append(...) }`, `withIndex()` pairs and destructuring `for ((i, v) in xs.withIndex())`"
+        "Kotlin stdlib string/set/builder surface: `String.reversed()`, `trimStart()`/`trimEnd()` over whitespace, `first()`/`last()` chars, `getOrNull`, `toCharArray()`/`toList()` char sequences, `setOf`/`mutableSetOf` deduplicated sets, `buildString { append(...) }`, `withIndex()` pairs and destructuring `for ((i, v) in xs.withIndex())`",
+        "Kotlin `String` higher-order + slicing helpers: `take`/`drop`/`takeLast`/`dropLast`, `filter`/`filterNot` (returning a String), `map` over char code points, `count`/`any`/`all`/`none`/`find`/`first { }` predicates, `zip`, `replaceFirst`, `substringBefore/After[Last]`, `lines`, `capitalize`, `Char.code`, and char predicate methods inside lambdas"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3030,7 +3031,8 @@
         "tests/demo_syntax_diff.rs::komo_damo_classes_defaults_consts",
         "tests/demo_syntax_diff.rs::jsomo_destructuring_spread_and_komo_damo_modern_surface",
         "tests/demo_syntax_diff.rs::komo_coroutines_and_jsomo_prototypes",
-        "tests/demo_syntax_diff.rs::komo_stdlib_string_set_buildstring_withindex_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_stdlib_string_set_buildstring_withindex_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_hof_and_slicing_helpers_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -3610,6 +3612,12 @@
           "feature": "Kotlin stdlib string/set/builder surface: `String.reversed()`, `trimStart()`/`trimEnd()` over whitespace, `first()`/`last()` chars, `getOrNull`, `toCharArray()`/`toList()` char sequences, `setOf`/`mutableSetOf` deduplicated sets, `buildString { append(...) }`, `withIndex()` pairs and destructuring `for ((i, v) in xs.withIndex())`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_stdlib_string_set_buildstring_withindex_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String` higher-order + slicing helpers: `take`/`drop`/`takeLast`/`dropLast`, `filter`/`filterNot` (returning a String), `map` over char code points, `count`/`any`/`all`/`none`/`find`/`first { }` predicates, `zip`, `replaceFirst`, `substringBefore/After[Last]`, `lines`, `capitalize`, `Char.code`, and char predicate methods inside lambdas",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_hof_and_slicing_helpers_vs_kotlinc"
           ]
         }
       ]

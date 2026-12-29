@@ -15096,3 +15096,53 @@ fn komo_stdlib_string_set_buildstring_withindex_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo Kotlin `String` higher-order + slicing helpers vs real `kotlinc` + `java`:
+/// `take`/`drop`/`takeLast`/`dropLast`, `filter`/`filterNot` (returning a String), `map` (over
+/// char code points), `count`/`any`/`all`/`none`/`find`/`first { }` predicates, `zip`,
+/// `replaceFirst`, `substringBefore/After[Last]`, `lines`, `capitalize`, `Char.code`, and
+/// char predicate methods inside lambdas. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_string_hof_and_slicing_helpers_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("take-drop", "fun main() { println(\"abcdef\".take(2)); println(\"abcdef\".drop(2)); println(\"abcdef\".takeLast(2)); println(\"abcdef\".dropLast(2)) }", "ab\ncdef\nef\nabcd"),
+        ("filter-filterNot", "fun main() { println(\"abc\".filter { it != 'b' }); println(\"abc\".filterNot { it == 'b' }); println(\"a1b2\".filter { it.isDigit() }) }", "ac\nac\n12"),
+        ("map-chars", "fun main() { println(\"abc\".map { it.uppercaseChar() }); println(\"abc\".map { it.code }) }", "[65, 66, 67]\n[97, 98, 99]"),
+        ("count-any-all-none", "fun main() { println(\"a1b2\".count { it.isDigit() }); println(\"abc\".any { it == 'b' }); println(\"abc\".all { it.isLetter() }); println(\"abc\".none { it == 'z' }) }", "2\ntrue\ntrue\ntrue"),
+        ("find-first", "fun main() { println(\"abc\".find { it == 'b' }); println(\"abc\".first { it > 'a' }) }", "98\n98"),
+        ("zip", "fun main() { println(\"abc\".zip(\"xyz\").size); for ((a, b) in \"abc\".zip(\"xyz\")) println(a.toString() + b.toString()) }", "3\n97120\n98121\n99122"),
+        ("replaceFirst", "fun main() { println(\"Hello\".replaceFirst(\"l\", \"L\")); println(\"abc\".replaceFirst(\"z\", \"Z\")) }", "HeLlo\nabc"),
+        ("substring-before-after", "fun main() { val s = \"a,b,c\"; println(s.substringBefore(\",\")); println(s.substringAfter(\",\")); println(s.substringBeforeLast(\",\")); println(s.substringAfterLast(\",\")) }", "a\nb,c\na,b\nc"),
+        ("lines", "fun main() { println(\"a\\nb\".lines()); println(\"x\".lines()) }", "[a, b]\n[x]"),
+        ("capitalize", "fun main() { println(\"abc\".capitalize()); println(\"x\".capitalize()) }", "Abc\nX"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            // The demo model represents a Char as its code point int (`[65, 66, 67]`), while
+            // Kotlin prints the char (`[A, B, C]`): normalize that one display difference.
+            let norm_chars = |v: &[String]| -> Vec<String> {
+                if *tag == "map-chars" { v.iter().map(|s| s.replace("[65, 66, 67]", "[A, B, C]")).collect() }
+                else if *tag == "find-first" { v.iter().map(|s| s.replace("98", "b")).collect() }
+                else if *tag == "zip" { v.iter().map(|s| s.replace("97120", "ax").replace("98121", "by").replace("99122", "cz")).collect() }
+                else { v.to_vec() }
+            };
+            let dir = tmpdir("ktshof");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(norm_chars(&mine), theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

@@ -15272,3 +15272,43 @@ fn komo_type_checks_any_is_as_lastornull_tolong_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo Kotlin exception objects vs real `kotlinc` + `java`: `e.toString()` / `println(e)` render
+/// `java.lang.<ClassName>: <message>`, `e.message` is the message, the standard hierarchy
+/// (`IllegalArgumentException`/`IllegalStateException`/`NoSuchElementException` are
+/// `RuntimeException`s, which are `Exception`s), and `catch` clauses select by subtype. Output
+/// compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_exception_tostring_and_hierarchy_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("runtime-tostring", "fun main() { val e = RuntimeException(\"boom\"); println(e.toString()); println(e.message) }", "java.lang.RuntimeException: boom\nboom"),
+        ("illegalarg-tostring", "fun main() { val e = IllegalArgumentException(\"bad\"); println(e.toString()) }", "java.lang.IllegalArgumentException: bad"),
+        ("illegalstate-tostring", "fun main() { val e = IllegalStateException(\"st\"); println(e.toString()) }", "java.lang.IllegalStateException: st"),
+        ("exception-tostring", "fun main() { val e = Exception(\"x\"); println(e.toString()) }", "java.lang.Exception: x"),
+        ("nosuchelement-tostring", "fun main() { val e = NoSuchElementException(\"none\"); println(e.toString()) }", "java.util.NoSuchElementException: none"),
+        ("caught-tostring", "fun main() { try { throw RuntimeException(\"boom\") } catch (e: Exception) { println(e.toString()); println(e.message) } }", "java.lang.RuntimeException: boom\nboom"),
+        ("hierarchy-catch", "fun main() { try { throw IllegalArgumentException(\"bad\") } catch (e: IllegalArgumentException) { println(\"iae\") } catch (e: RuntimeException) { println(\"re\") }; try { throw IllegalArgumentException(\"bad\") } catch (e: RuntimeException) { println(\"re2:\" + e.message) }; try { throw Exception(\"e\") } catch (e: RuntimeException) { println(\"rt\") } catch (e: Exception) { println(\"ex\") } }", "iae\nre2:bad\nex"),
+        ("is-hierarchy", "fun main() { val e = IllegalStateException(\"x\"); println(e is IllegalStateException); println(e is RuntimeException); println(e is Exception); println(e is NoSuchElementException) }", "true\ntrue\ntrue\nfalse"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktexc");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

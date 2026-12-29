@@ -15461,3 +15461,45 @@ fn komo_stdlib_patches_constants_step_scope_array_object_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo Kotlin `data class` / user `equals` / enum valueOf vs real `kotlinc` + `java`:
+/// data class auto `toString` ("P(x=1, y=2)"), `equals` (`==`/`!=`), `hashCode`, `copy` keeping
+/// the generated toString/equals; user class `override fun equals(other: Any?)` used by `==`;
+/// enum `valueOf` / `values().map { it.ordinal/it.name }` / `==` on enum instances; `Boolean`
+/// return types. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_data_class_equals_enum_valueof_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("data-tostring", "data class P(val x: Int, val y: Int)\nfun main() { println(P(1, 2)); println(P(10, 20).toString()) }", "P(x=1, y=2)\nP(x=10, y=20)"),
+        ("data-equals", "data class P(val x: Int, val y: Int)\nfun main() { println(P(1, 2) == P(1, 2)); println(P(1, 2) == P(1, 3)); println(P(1, 2) != P(1, 3)) }", "true\nfalse\ntrue"),
+        ("data-hashcode", "data class P(val x: Int, val y: Int)\nfun main() { println(P(1, 2).hashCode() == P(1, 2).hashCode()) }", "true"),
+        ("data-copy-keeps-type", "data class P(val x: Int, val y: Int)\nfun main() { val p = P(1, 2); val q = p.copy(y = 3); println(q); println(q == P(1, 3)); println(q == p) }", "P(x=1, y=3)\ntrue\nfalse"),
+        ("data-copy-chain", "data class P(val x: Int, val y: Int)\nfun main() { val q = P(1, 2).copy(y = 3); println(q.toString()); println(q == P(1, 3)) }", "P(x=1, y=3)\ntrue"),
+        ("user-equals", "class B(val n: Int) { override fun equals(other: Any?): Boolean = other is B && other.n == n }\nfun main() { println(B(1) == B(1)); println(B(1) == B(2)); println(B(1) != B(2)); println(B(1).equals(B(1))) }", "true\nfalse\ntrue\ntrue"),
+        ("user-tostring", "class B(val n: Int) { override fun toString(): String = \"B(\" + n + \")\" }\nfun main() { println(B(5)); println(B(6).toString()) }", "B(5)\nB(6)"),
+        ("enum-valueof", "enum class Color { RED, GREEN, BLUE }\nfun main() { println(Color.valueOf(\"GREEN\").ordinal); println(Color.valueOf(\"GREEN\").name); println(Color.valueOf(\"RED\") == Color.RED); println(Color.RED == Color.GREEN) }", "1\nGREEN\ntrue\nfalse"),
+        ("enum-values-map", "enum class Color { RED, GREEN, BLUE }\nfun main() { println(Color.values().map { it.ordinal }.toList()); println(Color.values().map { it.name }.toList()) }", "[0, 1, 2]\n[RED, GREEN, BLUE]"),
+        ("enum-list-map", "enum class Color { RED, GREEN, BLUE }\nfun main() { println(listOf(Color.GREEN, Color.BLUE).map { it.name }) }", "[GREEN, BLUE]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktdata");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

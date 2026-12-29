@@ -1,6 +1,6 @@
-# develop.md — 7 语言对齐项目交接文档
+# Develop.md — 7 语言对齐项目开发者指南
 
-> 交接时间：2026-12-29。接手者请先读本文件，再读 `docs/seven-language-alignment-plan.md`（每轮进展日志 + §2 剩余缺口 + §2.1 参考特性→实现状态表）。
+> 更新日期：2026-12-29。阅读顺序：先读本文件，再读 `docs/seven-language-alignment-plan.md`（每轮进展日志 + §2 剩余缺口 + §2.1 参考特性→实现状态表）。
 
 ## 1. 总目标
 
@@ -99,11 +99,11 @@ grep -c " ok$" /tmp/full_diffNN.log; grep -c FAILED /tmp/full_diffNN.log; tail -
 9. 测试里比较参考工具链输出时要归一化：布尔（mono 打 `True/False`，Kotlin 小写）、`erl` 打印 `{...}` 转 `[...]`、Kotlin Map `{k: v}`、Dart Iterable `(1, 2)` vs List `[1, 2]` 等。
 10. 偶发 `could not compile serde_core`：重试编译即可。
 
-## 5. 当前进度（截至交接）
+## 5. 当前进度（截至 2026-12-29）
 
 - **差分测试 `tests/demo_syntax_diff.rs`：252 项**（每项有真实工具链对照，Dart 需 `PATH` 含 `/tmp/dart-sdk/bin`）。
 - **最近一次完整全量全绿**：`/tmp/full_diff66.log` = **251/251 passed**，`finished in 9502.44s`（历史第 41 轮；更早 244/244 见 `/tmp/full_diff64.log`）。docs `docs/seven-language-alignment-plan.md` 已记录到第 41 轮。
-- **当前代码状态（252 项）**：`252` 项中唯一尚未被完整全量复跑覆盖的是本轮新增的 `damo_exception_tostring_vs_dart`（已单测通过）以及最后一处修复（eramo `__str` catch 标记导致 `try ... catch ... after` 全量出现 1 项失败，已在 `frontend-core` `0e2151e` 修复并单测通过）。**接手第一件事：跑一轮 252 项完整串行全量取证 `/tmp/full_diff68.log` 并把结果写入 docs。**
+- **当前代码状态（252 项）**：`252` 项中唯一尚未被完整全量复跑覆盖的是本轮新增的 `damo_exception_tostring_vs_dart`（已单测通过）以及最后一处修复（eramo `__str` catch 标记导致 `try ... catch ... after` 全量出现 1 项失败，已在 `frontend-core` `0e2151e` 修复并单测通过）。**下一步第一件事：跑一轮 252 项完整串行全量取证 `/tmp/full_diff68.log` 并把结果写入 docs。**
   - 注意：`/tmp/full_diff67.log` 是中途被杀掉的那次（有 1 个失败项 `eramo_try_after_and_binary_split_options_vs_erlc`，已修复），不要当作证据。
 - **跨后端矩阵 `tests/demo_backend_matrix7.rs`：6 个测试 × 27 (language,target) cells = 162 cells 全绿**：
   1. `seven_language_cross_backend_matrix`（核心/循环/条件/字符串/函数）
@@ -134,7 +134,7 @@ grep -c " ok$" /tmp/full_diffNN.log; grep -c FAILED /tmp/full_diffNN.log; tail -
 - 其余前端 repos：`jamo f21a9af`、`chamo eae0c3c`、`eramo 8964145`、`jsomo beac962`、`komo 0347332`、`damo 4502c0a`（均只含 Cargo 路径/文档，wasm 产物不入库）
 - 7 个 wasm 均已用最新前端核心重建（`damo/chamo/cimo/jamo/jsomo/komo` 12-28 23:44，`eramo` 12-29 00:37 含 `__str` 修复）。
 
-## 7. 接手第一步（建议顺序）
+## 7. 开发第一步（建议顺序）
 
 1. `cd /root/easy-compiler && git pull`（以及其它仓库 pull），确认 `/tmp/dart-sdk/bin/dart --version` 可用（不存在按 §3 重装）。
 2. 跑 252 项全量串行取证 → 全绿后写入 `docs/seven-language-alignment-plan.md`（模板：在看 `## 3. 每轮工作流与验收` 前加一条“全量回归 252/252 一次性全绿（第 42 轮）……`/tmp/full_diff68.log` ……”）并提交推送。

@@ -15234,3 +15234,41 @@ fn komo_collection_helpers_set_join_named_chunked_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo Kotlin type checks and nullable/numeric edges vs real `kotlinc` + `java`:
+/// `Any`-typed values holding a String/Int/Double/Boolean with `is String`/`is Int`/`is Double`/
+/// `is Boolean`/`is Number`/`is Any` and `as String`, `lastOrNull { pred }`, and `Int.toLong()`/
+/// `Double.toInt()`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_type_checks_any_is_as_lastornull_tolong_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("any-string", "fun main() { val a: Any = \"hi\"; println(a is String); println(a is Int); println(a as String) }", "true\nfalse\nhi"),
+        ("any-int", "fun main() { val a: Any = 5; println(a is Int); println(a is String); println(a is Number); println(a is Double) }", "true\nfalse\ntrue\nfalse"),
+        ("any-double", "fun main() { val a: Any = 1.5; println(a is Double); println(a is Int); println(a is Number) }", "true\nfalse\ntrue"),
+        ("any-bool", "fun main() { val a: Any = true; println(a is Boolean); println(a is Int) }", "true\nfalse"),
+        ("primitive-is", "fun main() { val s = \"x\"; val i = 5; val d = 1.5; println(s is String); println(s is Int); println(i is Int); println(i is String); println(d is Double); println(d is Int) }", "true\nfalse\ntrue\nfalse\ntrue\nfalse"),
+        ("lastornull-pred", "fun main() { val xs = listOf(1, 2, 3); println(xs.lastOrNull { it > 1 }); println(xs.lastOrNull { it > 5 } ?: -1); println(xs.lastOrNull()) }", "3\n-1\n3"),
+        ("numeric-conversions", "fun main() { val n = 5; println(n.toLong()); println(3.7.toInt()); println(2.9.toInt()) }", "5\n3\n2"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktany");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

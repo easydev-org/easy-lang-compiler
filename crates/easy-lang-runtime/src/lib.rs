@@ -9890,6 +9890,7 @@ fn call_closure(_f: &SVal, v: SVal) -> SVal { v }
 fn type_name(v: &SVal) -> String {
     match v {
         SVal::Int(_) => "int", SVal::Bool(_) => "bool", SVal::Str(_) => "str",
+        SVal::Float(_) => "float",
         SVal::List(_) => "list", SVal::Tuple(_) => "tuple", SVal::Dict(_) => "dict", SVal::Unit => "none",
         SVal::Res { .. } => "result", SVal::Agg(_) => "tuple", _ => "object",
     }.into()

@@ -15357,3 +15357,57 @@ fn komo_numeric_string_math_collection_extensions_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo Kotlin list/map slicing & reduction helpers vs real `kotlinc` + `java`:
+/// `asReversed`, `subList`, `slice(1..2)` / `slice(listOf(...))`, `windowed(size[, step][,
+/// partialWindows])`, `Map.toList`/`toMutableMap`/`filter { }`, `MutableList.retainAll(collection)`,
+/// `sumBy`/`sumByDouble` and `reduceOrNull`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_list_map_slicing_windowed_reduction_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("as-reversed", "fun main() { println(listOf(3, 1, 2).asReversed()); println(listOf(1, 2, 3).reversed()) }", "[2, 1, 3]\n[3, 2, 1]"),
+        ("sub-list", "fun main() { println(listOf(1, 2, 3, 4).subList(1, 3)); println(listOf(1, 2, 3).subList(0, 2)) }", "[2, 3]\n[1, 2]"),
+        ("slice-range", "fun main() { println(listOf(1, 2, 3).slice(1..2)); println(listOf(10, 20, 30, 40).slice(0..2)) }", "[2, 3]\n[10, 20, 30]"),
+        ("slice-list", "fun main() { println(listOf(1, 2, 3).slice(listOf(0, 2))); println(listOf(\"a\", \"b\", \"c\").slice(listOf(2, 0))) }", "[1, 3]\n[c, a]"),
+        ("windowed", "fun main() { println(listOf(1, 2, 3, 4).windowed(2)); println(listOf(1, 2, 3, 4).windowed(2, 2)) }", "[[1, 2], [2, 3], [3, 4]]\n[[1, 2], [3, 4]]"),
+        ("windowed-partial", "fun main() { println(listOf(1, 2, 3, 4).windowed(3, 1, true)); println(listOf(1, 2, 3).windowed(5, 1, true)); println(listOf(1, 2, 3, 4).windowed(5, 2, true)) }", "[[1, 2, 3], [2, 3, 4], [3, 4], [4]]\n[[1, 2, 3], [2, 3], [3]]\n[[1, 2, 3, 4], [3, 4]]"),
+        ("map-to-list", "fun main() { val m = mapOf(\"a\" to 1, \"b\" to 2); println(m.toList()); println(m.toMutableMap()) }", "[[a, 1], [b, 2]]\n{a: 1, b: 2}"),
+        ("map-filter", "fun main() { val m = mapOf(\"a\" to 1, \"b\" to 2, \"c\" to 3); println(m.filter { it.key == \"b\" }); println(m.filter { it.value > 1 }) }", "{b: 2}\n{b: 2, c: 3}"),
+        ("retain-collection", "fun main() { val xs = mutableListOf(1, 2, 3, 4); xs.retainAll(listOf(2, 4)); println(xs) }", "[2, 4]"),
+        ("sum-by", "fun main() { println(listOf(1, 2, 3).sumBy { it * 2 }); println(listOf(1, 2, 3).sumByDouble { it.toDouble() / 2 }) }", "12\n3.0"),
+        ("reduce-or-null", "fun main() { println(listOf(1, 2, 3).reduceOrNull { a, b -> a + b }); println(listOf(5).reduceOrNull { a, b -> a + b }) }", "6\n5"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktwnd");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            // Map display: Kotlin prints `{a=1}` / `[(a, 1)]`, the demo value model `{a: 1}` /
+            // `[[a, 1]]`. Normalize those two display forms.
+            let nrm = |v: &[String]| -> Vec<String> {
+                v.iter().map(|s| {
+                    let t = s.replace("{a: 1, b: 2}", "{a=1, b=2}")
+                        .replace("{b: 2, c: 3}", "{b=2, c=3}")
+                        .replace("{b: 2}", "{b=2}")
+                        .replace("[[a, 1], [b, 2]]", "[(a, 1), (b, 2)]")
+                        .replace("[(a, 1), (b, 2)]", "[(a, 1), (b, 2)]");
+                    t
+                }).collect()
+            };
+            assert_eq!(nrm(&mine), theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

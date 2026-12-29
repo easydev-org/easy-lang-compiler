@@ -2980,7 +2980,8 @@
         "Kotlin `Regex` API (`Regex(pattern[, RegexOption])`, `find`/`findAll`/`matches`/`containsMatchIn`/`replace`/`replaceFirst`/`pattern`, `MatchResult.value`/`groupValues` incl. safe-call `?.value`), `Int.toString(radix)`, `String.toInt(radix)`, `\"%05d\".format(...)`, `buildList`/`buildMap`/`buildSet`, and `Char.digitToInt()`",
         "Kotlin collection helpers: `Set.union`/`intersect`/`subtract`, `joinToString` named arguments (`separator`/`prefix`/`postfix`/`transform`, default separator `\", \"`), `sortedWith(compareByDescending { })`, `Map.getValue`/`getOrElse`, and `chunked(size) { transform }`",
         "Kotlin `Any` type and runtime type checks: `val a: Any = ...` holding String/Int/Double/Boolean with `is String`/`is Int`/`is Long`/`is Double`/`is Boolean`/`is Number`/`is Any` (runtime `TypeOf` dispatch), `as` casts, `lastOrNull { pred }`, and numeric conversions `Int.toLong()`/`Double.toInt()`",
-        "Kotlin exception objects: `e.toString()` / `println(e)` render `java.lang.<ClassName>: <message>` (e.g. `java.lang.RuntimeException: boom`, `java.util.NoSuchElementException: none`), `e.message`, standard exception hierarchy (`IllegalArgumentException`/`IllegalStateException`/`NoSuchElementException` as `RuntimeException`/`Exception`), subtype-selecting `catch` clauses and `e is <ExceptionType>` runtime checks"
+        "Kotlin exception objects: `e.toString()` / `println(e)` render `java.lang.<ClassName>: <message>` (e.g. `java.lang.RuntimeException: boom`, `java.util.NoSuchElementException: none`), `e.message`, standard exception hierarchy (`IllegalArgumentException`/`IllegalStateException`/`NoSuchElementException` as `RuntimeException`/`Exception`), subtype-selecting `catch` clauses and `e is <ExceptionType>` runtime checks",
+        "Kotlin numeric/string/collection extensions: `roundToInt`/`roundToLong` (Math.round semantics), `coerceIn`/`coerceAtMost`/`coerceAtLeast`, `kotlin.math` (`floor`/`ceil`/`round`/`abs`/`max`/`min`/`maxOf`/`minOf`/`sqrt`/`pow`), `String.toDouble`/`toBoolean`/`decapitalize`/`replaceFirstChar`/`split(delim, limit)`, `List.plus`/`minus` (functions and `+`/`-` operators), `Map.map { }` with `it.key`/`it.value`, `sequenceOf(...).take`, and `sequenceOf` as a list kind"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3040,7 +3041,8 @@
         "tests/demo_syntax_diff.rs::komo_regex_radix_format_buildlist_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_collection_helpers_set_join_named_chunked_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_type_checks_any_is_as_lastornull_tolong_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_exception_tostring_and_hierarchy_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_exception_tostring_and_hierarchy_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_numeric_string_math_collection_extensions_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -3650,6 +3652,12 @@
           "feature": "Kotlin exception objects: `e.toString()` / `println(e)` render `java.lang.<ClassName>: <message>` (e.g. `java.lang.RuntimeException: boom`, `java.util.NoSuchElementException: none`), `e.message`, standard exception hierarchy (`IllegalArgumentException`/`IllegalStateException`/`NoSuchElementException` as `RuntimeException`/`Exception`), subtype-selecting `catch` clauses and `e is <ExceptionType>` runtime checks",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_exception_tostring_and_hierarchy_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin numeric/string/collection extensions: `roundToInt`/`roundToLong` (Math.round semantics), `coerceIn`/`coerceAtMost`/`coerceAtLeast`, `kotlin.math` (`floor`/`ceil`/`round`/`abs`/`max`/`min`/`maxOf`/`minOf`/`sqrt`/`pow`), `String.toDouble`/`toBoolean`/`decapitalize`/`replaceFirstChar`/`split(delim, limit)`, `List.plus`/`minus` (functions and `+`/`-` operators), `Map.map { }` with `it.key`/`it.value`, `sequenceOf(...).take`, and `sequenceOf` as a list kind",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_numeric_string_math_collection_extensions_vs_kotlinc"
           ]
         }
       ]

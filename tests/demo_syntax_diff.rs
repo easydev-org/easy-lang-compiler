@@ -15312,3 +15312,48 @@ fn komo_exception_tostring_and_hierarchy_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo Kotlin numeric/string/collection extensions vs real `kotlinc` + `java`:
+/// `roundToInt`/`roundToLong`, `coerceIn`/`coerceAtMost`/`coerceAtLeast`, `kotlin.math`
+/// (`floor`/`ceil`/`round`/`maxOf`/`minOf`/`abs`/`max`/`min`), `String.toDouble`/`toBoolean`/
+/// `decapitalize`/`replaceFirstChar`/`split(delim, limit)`, `List.plus`/`minus` (and `+`/`-`),
+/// `Map.map { }`, `Sequence` `sequenceOf(...).take`, and `String` `plus`/`minus`.
+/// Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_numeric_string_math_collection_extensions_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("round", "import kotlin.math.*\nfun main() { println(1.5.roundToInt()); println(2.5.roundToLong()); println((-1.5).roundToInt()) }", "2\n3\n-1"),
+        ("coerce", "fun main() { println(10.coerceIn(1, 5)); println(10.coerceAtMost(5)); println(1.coerceAtLeast(5)) }", "5\n5\n5"),
+        ("kotlin-math", "import kotlin.math.*\nfun main() { println(floor(1.5)); println(ceil(1.5)); println(round(1.5)); println(maxOf(2, 7)); println(minOf(2, 7)); println(abs(-3)); println(max(2, 7)); println(min(2, 7)) }", "1.0\n2.0\n2.0\n7\n2\n3\n7\n2"),
+        ("string-double-bool", "fun main() { println(\"4.2\".toDouble()); println(\"42\".toDouble() + 0.5); println(\"true\".toBoolean()); println(\"false\".toBoolean()); println(\"1\".toBoolean()) }", "4.2\n42.5\ntrue\nfalse\nfalse"),
+        ("replace-first-char", "fun main() { println(\"Hello\".replaceFirstChar { it.lowercase() }); println(\"Hello\".replaceFirstChar { it.uppercase() }) }", "hello\nHello"),
+        ("capitalize-decapitalize", "fun main() { println(\"hello world\".capitalize()); println(\"Hello\".decapitalize()) }", "Hello world\nhello"),
+        ("split-limit", "fun main() { println(\"a-b-c\".split(\"-\", limit = 2)); println(\"a-b-c-d\".split(\"-\", limit = 2)); println(\"abc\".split(\"-\", limit = 5)) }", "[a, b-c]\n[a, b-c-d]\n[abc]"),
+        ("list-plus-minus", "fun main() { println(listOf(1, 2, 3).plus(listOf(4))); println(listOf(1, 2, 3).plus(4)); println(listOf(1, 2, 3).minus(listOf(2))); println(listOf(1, 2, 3).minus(2)) }", "[1, 2, 3, 4]\n[1, 2, 3, 4]\n[1, 3]\n[1, 3]"),
+        ("list-plus-minus-ops", "fun main() { println(listOf(1, 2, 3) + listOf(4, 5)); println(listOf(1, 2, 3) + 4); println(listOf(1, 2, 3) - listOf(2)); println(listOf(1, 2, 3) - 2) }", "[1, 2, 3, 4, 5]\n[1, 2, 3, 4]\n[1, 3]\n[1, 3]"),
+        ("map-map", "fun main() { val m = mapOf(\"a\" to 1, \"b\" to 2); println(m.map { it.key + \"=\" + it.value }); println(m.map { it.value * 2 }); println(m.map { entry -> entry.key + \":\" + entry.value }) }", "[a=1, b=2]\n[2, 4]\n[a:1, b:2]"),
+        ("string-plus", "fun main() { println(\"abc\".plus(\"d\")); println(\"abc\" + \"d\") }", "abcd\nabcd"),
+        ("sequence-take", "fun main() { println(sequenceOf(1, 2, 3).take(2).toList()); println((1..5).asSequence().drop(2).toList()) }", "[1, 2]\n[3, 4, 5]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktnum");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

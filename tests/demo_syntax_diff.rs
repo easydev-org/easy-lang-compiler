@@ -16128,3 +16128,110 @@ fn komo_float_unsigned_literal_suffixes_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo Kotlin destructuring lambda parameters `{ (k, v) -> ... }` in `forEach`/`map` over maps
+/// and pairs vs real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_destructuring_lambda_params_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("map-foreach-destr", "fun main() { val m = mapOf(\"a\" to 1, \"b\" to 2); m.forEach { (k, v) -> println(\"$k=$v\") } }", "a=1\nb=2"),
+        ("map-foreach-sum", "fun main() { val m = mapOf(\"a\" to 1, \"b\" to 2, \"c\" to 3); var s = 0; m.forEach { (_, v) -> s += v }; println(s) }", "6"),
+        ("pairs-foreach-destr", "fun main() { listOf(1 to \"x\", 2 to \"y\").forEach { (k, v) -> println(\"$k$v\") } }", "1x\n2y"),
+        ("map-map-destr", "fun main() { println(mapOf(\"a\" to 1, \"b\" to 2).map { (k, v) -> \"$k:$v\" }) }", "[a:1, b:2]"),
+        ("pairs-map-destr", "fun main() { println(listOf(1 to 2, 3 to 4).map { (a, b) -> a * b }) }", "[2, 12]"),
+        ("foreach-named-param", "fun main() { listOf(1, 2, 3).forEach { it -> println(it) } }", "1\n2\n3"),
+        ("destr-with-indexed", "fun main() { val out = mutableListOf<String>(); listOf(1 to \"a\", 2 to \"b\").forEach { (n, s) -> out.add(\"$n-$s\") }; println(out) }", "[1-a, 2-b]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktdst");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}
+
+
+/// komo Kotlin nullable generic type declarations (`val xs: List<Int>? = null`, `val m:
+/// Map<String, Int>? = ...`, `val s: String? = null`) with safe calls `?.` and elvis `?:` vs
+/// real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_nullable_generic_type_declarations_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("nullable-list-null", "fun main() { val xs: List<Int>? = null; println(xs?.size ?: -1); println(xs == null) }", "-1\ntrue"),
+        ("nullable-list-value", "fun main() { val xs: List<Int>? = listOf(1, 2); println(xs?.size ?: -1); println(xs?.first() ?: 0); println(xs == null) }", "2\n1\nfalse"),
+        ("nullable-map", "fun main() { val m: Map<String, Int>? = null; println(m?.size ?: -1); val n: Map<String, Int>? = mapOf(\"a\" to 1, \"b\" to 2); println(n?.size ?: -1); println(n?.get(\"a\") ?: 0) }", "-1\n2\n1"),
+        ("nullable-string", "fun main() { val s: String? = null; println(s?.length ?: 0); println(s?.uppercase() ?: \"none\"); val t: String? = \"hi\"; println(t?.length ?: 0) }", "0\nnone\n2"),
+        ("nullable-mutablelist", "fun main() { val xs: MutableList<Int>? = null; println(xs?.size ?: -1); val ys: MutableList<Int>? = mutableListOf(3); ys?.add(4); println(ys?.size ?: -1) }", "-1\n2"),
+        ("nullable-elvis-chain", "fun main() { val a: Int? = null; val b: Int? = 5; println(a ?: b ?: 0); println((a ?: 10) + (b ?: 0)) }", "5\n15"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktnull");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}
+
+
+/// komo Kotlin nullable helpers `isNullOrEmpty()` / `isNullOrBlank()` on `String?` and
+/// `List<T>?` receivers vs real `kotlinc` + `java`. Output compared line-by-line with
+/// `kotlinc` + `java`.
+#[test]
+fn komo_nullable_is_null_or_empty_blank_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("null-string", "fun main() { val s: String? = null; println(s.isNullOrEmpty()); println(s.isNullOrBlank()) }", "true\ntrue"),
+        ("blank-string", "fun main() { val t: String? = \" \"; println(t.isNullOrBlank()); println(t.isNullOrEmpty()); val e: String? = \"\"; println(e.isNullOrEmpty()); println(e.isNullOrBlank()) }", "true\nfalse\ntrue\ntrue"),
+        ("value-string", "fun main() { val v: String? = \"x\"; println(v.isNullOrEmpty()); println(v.isNullOrBlank()) }", "false\nfalse"),
+        ("nullable-list", "fun main() { val xs: List<Int>? = null; println(xs.isNullOrEmpty()); val ys: List<Int>? = emptyList<Int>(); println(ys.isNullOrEmpty()); val zs: List<Int>? = listOf(1); println(zs.isNullOrEmpty()) }", "true\ntrue\nfalse"),
+        ("mixed-nullable", "fun main() { val a: String? = null; val b: String? = \"  \"; val c: String? = \"ok\"; println(listOf(a, b, c).map { it.isNullOrBlank() }); println(listOf(a, b, c).map { it.isNullOrEmpty() }) }", "[true, true, false]\n[true, false, false]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktnul2");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

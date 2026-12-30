@@ -2999,7 +2999,10 @@
         "Flow operators `combine(other) { a, b -> }` (interleaved eager model), `mapLatest`, `flatMapLatest`, and pass-through `debounce`/`sample`/`flowOn`/`catch { }` (Kotlin `flow.catch` no longer rewritten as a JS Promise `.catch`)",
         "Kotlin labeled returns in lambdas (`return@forEach`, `return@map`, `return@filter`, `return@any`, `return@forEachIndexed`)",
         "Array helpers `contentToString()` on `Array(n){}`/`intArrayOf`/`toTypedArray()`, `String.reversed()` returning a String (kind preserved so `reversed().reversed()` stays a string)",
-        "Kotlin numeric literal suffixes: float `f`/`F` on decimals (`1.0f`, `2.5F`), unsigned `u`/`UL` (`1u + 2u`, `5UL`), and mixed int/float arithmetic keeping a Float/Double result (`2 * 2.5f` == 5.0)"
+        "Kotlin numeric literal suffixes: float `f`/`F` on decimals (`1.0f`, `2.5F`), unsigned `u`/`UL` (`1u + 2u`, `5UL`), and mixed int/float arithmetic keeping a Float/Double result (`2 * 2.5f` == 5.0)",
+        "Kotlin destructuring lambda parameters `{ (k, v) -> ... }` in `forEach`/`map` over maps and pairs (components unpacked positionally at the top of the lambda body)",
+        "Kotlin nullable generic type declarations (`val xs: List<Int>? = null`, `Map<String, Int>?`, `MutableList<Int>?`) with safe calls `?.`, `?.get(key)` on maps (runtime TypeOf dict dispatch) and elvis chains `?:`",
+        "Kotlin nullable helpers `isNullOrEmpty()` / `isNullOrBlank()` on `String?` and `List<T>?` receivers"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3078,7 +3081,10 @@
         "tests/demo_syntax_diff.rs::komo_flow_combine_maplatest_flatmaplatest_debounce_vs_kotlinx",
         "tests/demo_syntax_diff.rs::komo_labeled_return_in_lambdas_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_array_content_to_string_chars_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_float_unsigned_literal_suffixes_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_float_unsigned_literal_suffixes_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_destructuring_lambda_params_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_nullable_generic_type_declarations_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_nullable_is_null_or_empty_blank_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -3802,6 +3808,24 @@
           "feature": "Kotlin numeric literal suffixes: float `f`/`F` on decimals (`1.0f`, `2.5F`), unsigned `u`/`UL` (`1u + 2u`, `5UL`), and mixed int/float arithmetic keeping a Float/Double result (`2 * 2.5f` == 5.0)",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_float_unsigned_literal_suffixes_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin destructuring lambda parameters `{ (k, v) -> ... }` in `forEach`/`map` over maps and pairs (components unpacked positionally at the top of the lambda body)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_destructuring_lambda_params_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin nullable generic type declarations (`val xs: List<Int>? = null`, `Map<String, Int>?`, `MutableList<Int>?`) with safe calls `?.`, `?.get(key)` on maps (runtime TypeOf dict dispatch) and elvis chains `?:`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_nullable_generic_type_declarations_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin nullable helpers `isNullOrEmpty()` / `isNullOrBlank()` on `String?` and `List<T>?` receivers",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_nullable_is_null_or_empty_blank_vs_kotlinc"
           ]
         }
       ]

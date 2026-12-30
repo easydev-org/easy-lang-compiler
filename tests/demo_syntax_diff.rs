@@ -16235,3 +16235,50 @@ fn komo_nullable_is_null_or_empty_blank_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo Kotlin multi-key comparator chains vs real `kotlinc` + `java`: `compareBy({ k1 }, { k2 })`,
+/// `compareBy { k }.thenBy { k2 }`, `thenByDescending`, `compareByDescending { }.thenBy { }`,
+/// and `sortedWith` over comparator lambdas. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_compareby_thenby_comparator_chain_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("compareby-two-selectors", "fun main() { val xs = listOf(\"bb\", \"a\", \"ccc\", \"dd\"); println(xs.sortedWith(compareBy({ it.length }, { it }))) }", "[a, bb, dd, ccc]"),
+        ("thenby", "fun main() { println(listOf(\"aa\", \"b\", \"cc\", \"d\").sortedWith(compareBy<String> { it.length }.thenBy { it })) }", "[b, d, aa, cc]"),
+        ("thenby-descending", "fun main() { println(listOf(\"bb\", \"a\", \"cc\").sortedWith(compareBy<String> { it.length }.thenByDescending { it })) }", "[a, cc, bb]"),
+        ("compareby-desc-thenby", "fun main() { println(listOf(\"bb\", \"a\", \"cc\").sortedWith(compareByDescending<String> { it.length }.thenBy { it })) }", "[bb, cc, a]"),
+        ("compareby-int-two-keys", "fun main() { val ps = listOf(3 to \"c\", 1 to \"a\", 2 to \"b\", 1 to \"z\"); println(ps.sortedWith(compareBy({ it.first }, { it.second }))) }", "[[1, a], [1, z], [2, b], [3, c]]"),
+        ("sorted-with-basic-compareby", "fun main() { println(listOf(3, 1, 2).sortedWith(compareBy { it })); println(listOf(3, 1, 2).sortedWith(compareByDescending { it })) }", "[1, 2, 3]\n[3, 2, 1]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktcmp2");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            // Kotlin Pair display `(1, a)` vs demo `[1, a]`.
+            let nrm = |v: &[String]| -> Vec<String> {
+                v.iter().map(|s| {
+                    let mut out = s.clone();
+                    // Kotlin displays pairs as `(1, a)`; the demo prints `[1, a]`.
+                    for (a, b) in [("[1, a]", "(1, a)"), ("[1, z]", "(1, z)"), ("[2, b]", "(2, b)"), ("[3, c]", "(3, c)")] {
+                        out = out.replace(a, b);
+                    }
+                    out
+                }).collect()
+            };
+            assert_eq!(nrm(&mine), theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

@@ -3002,7 +3002,8 @@
         "Kotlin numeric literal suffixes: float `f`/`F` on decimals (`1.0f`, `2.5F`), unsigned `u`/`UL` (`1u + 2u`, `5UL`), and mixed int/float arithmetic keeping a Float/Double result (`2 * 2.5f` == 5.0)",
         "Kotlin destructuring lambda parameters `{ (k, v) -> ... }` in `forEach`/`map` over maps and pairs (components unpacked positionally at the top of the lambda body)",
         "Kotlin nullable generic type declarations (`val xs: List<Int>? = null`, `Map<String, Int>?`, `MutableList<Int>?`) with safe calls `?.`, `?.get(key)` on maps (runtime TypeOf dict dispatch) and elvis chains `?:`",
-        "Kotlin nullable helpers `isNullOrEmpty()` / `isNullOrBlank()` on `String?` and `List<T>?` receivers"
+        "Kotlin nullable helpers `isNullOrEmpty()` / `isNullOrBlank()` on `String?` and `List<T>?` receivers",
+        "Kotlin multi-key comparator chains: `compareBy({ k1 }, { k2 })`, `compareBy { k }.thenBy { k2 }`, `thenByDescending`, `compareByDescending { }.thenBy { }`, and `sortedWith` over comparator lambdas"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3084,7 +3085,8 @@
         "tests/demo_syntax_diff.rs::komo_float_unsigned_literal_suffixes_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_destructuring_lambda_params_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_nullable_generic_type_declarations_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_nullable_is_null_or_empty_blank_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_nullable_is_null_or_empty_blank_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_compareby_thenby_comparator_chain_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -3826,6 +3828,12 @@
           "feature": "Kotlin nullable helpers `isNullOrEmpty()` / `isNullOrBlank()` on `String?` and `List<T>?` receivers",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_nullable_is_null_or_empty_blank_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin multi-key comparator chains: `compareBy({ k1 }, { k2 })`, `compareBy { k }.thenBy { k2 }`, `thenByDescending`, `compareByDescending { }.thenBy { }`, and `sortedWith` over comparator lambdas",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_compareby_thenby_comparator_chain_vs_kotlinc"
           ]
         }
       ]

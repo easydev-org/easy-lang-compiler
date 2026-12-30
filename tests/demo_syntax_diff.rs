@@ -15804,3 +15804,39 @@ fn komo_intarray_digit_to_int_removeall_stringbuilder_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo Kotlin `runCatching` / `Result.success` / `Result.failure` vs real `kotlinc` + `java`:
+/// `isSuccess`/`isFailure`, `getOrNull`, `getOrDefault`, `getOrElse`, `exceptionOrNull`, and
+/// returned `Result` boxes used inline. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_runcatching_result_success_failure_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("runcatching-success", "fun main() { val r = runCatching { 42 }; println(r.isSuccess); println(r.isFailure); println(r.getOrNull()); println(r.getOrDefault(-1)); println(r.getOrElse { -2 }) }", "true\nfalse\n42\n42\n42"),
+        ("runcatching-throw", "fun main() { val r = runCatching { throw RuntimeException(\"boom\") }; println(r.isFailure); println(r.isSuccess); println(r.exceptionOrNull()?.message); println(r.getOrDefault(9)); println(r.getOrNull() ?: -7); println(r.getOrElse { -1 }) }", "true\nfalse\nboom\n9\n-7\n-1"),
+        ("result-success", "fun main() { val r = Result.success(7); println(r.isSuccess); println(r.getOrNull()); println(r.getOrDefault(-1)); println(r.exceptionOrNull() == null) }", "true\n7\n7\ntrue"),
+        ("result-failure", "fun main() { val r = Result.failure<Int>(IllegalStateException(\"bad\")); println(r.isFailure); println(r.isSuccess); println(r.exceptionOrNull()?.message); println(r.getOrDefault(-1)); println(r.getOrNull() ?: -2) }", "true\nfalse\nbad\n-1\n-2"),
+        ("result-inline", "fun main() { println(runCatching { 1 + 2 }.getOrNull()); println(Result.success(\"ok\").getOrNull()); println(runCatching { 5 }.getOrDefault(-1)); println(runCatching { throw IllegalStateException(\"x\") }.getOrElse { 0 }) }", "3\nok\n5\n0"),
+        ("result-toint", "fun main() { val r = runCatching { \"42\".toInt() }; println(r.isSuccess); println(r.getOrNull()); println(r.exceptionOrNull() == null) }", "true\n42\ntrue"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktres");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

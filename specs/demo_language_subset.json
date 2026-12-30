@@ -3003,7 +3003,9 @@
         "Kotlin destructuring lambda parameters `{ (k, v) -> ... }` in `forEach`/`map` over maps and pairs (components unpacked positionally at the top of the lambda body)",
         "Kotlin nullable generic type declarations (`val xs: List<Int>? = null`, `Map<String, Int>?`, `MutableList<Int>?`) with safe calls `?.`, `?.get(key)` on maps (runtime TypeOf dict dispatch) and elvis chains `?:`",
         "Kotlin nullable helpers `isNullOrEmpty()` / `isNullOrBlank()` on `String?` and `List<T>?` receivers",
-        "Kotlin multi-key comparator chains: `compareBy({ k1 }, { k2 })`, `compareBy { k }.thenBy { k2 }`, `thenByDescending`, `compareByDescending { }.thenBy { }`, and `sortedWith` over comparator lambdas"
+        "Kotlin multi-key comparator chains: `compareBy({ k1 }, { k2 })`, `compareBy { k }.thenBy { k2 }`, `thenByDescending`, `compareByDescending { }.thenBy { }`, and `sortedWith` over comparator lambdas",
+        "Kotlin `String.contains(Char)` / `indexOf(Char)` / `lastIndexOf(Char)` accepting Char values (variables as well as literals), including inside lambdas (`listOf(\"a\",\"b\").any { it.contains(c) }`)",
+        "Kotlin String helpers `removeSurrounding(delim)/(prefix, suffix)`, `commonPrefixWith`/`commonSuffixWith`, `asIterable()`/`asSequence()` (kind-preserving), `toCharArray().toList()`, and `String.count()`/`count { }`/`size`/`length`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3086,7 +3088,9 @@
         "tests/demo_syntax_diff.rs::komo_destructuring_lambda_params_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_nullable_generic_type_declarations_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_nullable_is_null_or_empty_blank_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_compareby_thenby_comparator_chain_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_compareby_thenby_comparator_chain_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_contains_char_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_remove_surrounding_common_prefix_iterable_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -3834,6 +3838,18 @@
           "feature": "Kotlin multi-key comparator chains: `compareBy({ k1 }, { k2 })`, `compareBy { k }.thenBy { k2 }`, `thenByDescending`, `compareByDescending { }.thenBy { }`, and `sortedWith` over comparator lambdas",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_compareby_thenby_comparator_chain_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.contains(Char)` / `indexOf(Char)` / `lastIndexOf(Char)` accepting Char values (variables as well as literals), including inside lambdas (`listOf(\"a\",\"b\").any { it.contains(c) }`)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_contains_char_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin String helpers `removeSurrounding(delim)/(prefix, suffix)`, `commonPrefixWith`/`commonSuffixWith`, `asIterable()`/`asSequence()` (kind-preserving), `toCharArray().toList()`, and `String.count()`/`count { }`/`size`/`length`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_remove_surrounding_common_prefix_iterable_vs_kotlinc"
           ]
         }
       ]

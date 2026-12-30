@@ -16282,3 +16282,77 @@ fn komo_compareby_thenby_comparator_chain_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo Kotlin `String.contains(Char)` / `contains(String)` / `startsWith` / `endsWith` with Char
+/// arguments vs real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_string_contains_char_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("contains-char", "fun main() { println(\"abc\".contains('b')); println(\"abc\".contains('z')); println(\"abc\".contains(\"b\")); println(\"abc\".contains(\"bc\")); println(\"abc\".contains(\"z\")) }", "true\nfalse\ntrue\ntrue\nfalse"),
+        ("contains-char-variable", "fun main() { val c = 'b'; println(\"abc\".contains(c)); println(\"abc\".indexOf(c)); println(\"a-b-c\".split(\"-\").any { it.contains(c) }) }", "true\n1\ntrue"),
+        ("starts-ends-char", "fun main() { println(\"abc\".startsWith(\"ab\")); println(\"abc\".endsWith(\"bc\")); println(\"abc\".startsWith(\"z\")); println(\"abc\".endsWith(\"z\")) }", "true\ntrue\nfalse\nfalse"),
+        ("contains-empty", "fun main() { println(\"abc\".contains(\"\")); println(\"\".contains(\"\")); println(\"\".contains(\"a\")) }", "true\ntrue\nfalse"),
+        ("contains-index", "fun main() { println(\"abc\".indexOf('b')); println(\"abc\".indexOf(\"b\")); println(\"abc\".lastIndexOf('b')); println(\"abc\".indexOf('z')) }", "1\n1\n1\n-1"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktcc");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}
+
+
+/// komo Kotlin String helpers `removeSurrounding`, `commonPrefixWith`/`commonSuffixWith`,
+/// `asIterable().toList()`, `toCharArray().toList()` vs real `kotlinc` + `java`. Output compared
+/// line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_string_remove_surrounding_common_prefix_iterable_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("remove-surrounding", "fun main() { println(\"xabcx\".removeSurrounding(\"x\")); println(\"abc\".removeSurrounding(\"x\")); println(\"(x)\".removeSurrounding(\"(\", \")\")); println(\"(x\".removeSurrounding(\"(\", \")\")) }", "abc\nabc\nx\n(x"),
+        ("remove-surrounding-quotes", "fun main() { println(\"\\\"abc\\\"\".removeSurrounding(\"\\\"\")); println(\"'x'\".removeSurrounding(\"'\", \"'\")) }", "abc\nx"),
+        ("common-prefix-suffix", "fun main() { println(\"abc\".commonPrefixWith(\"abd\")); println(\"abc\".commonPrefixWith(\"xyz\")); println(\"abc\".commonSuffixWith(\"xbc\")); println(\"abc\".commonSuffixWith(\"xyz\")) }", "ab\n\nbc\n"),
+        ("as-iterable-tolist", "fun main() { println(\"abc\".asIterable().toList()); println(\"abc\".asSequence().toList()); println(\"abc\".toList()) }", "[a, b, c]\n[a, b, c]\n[a, b, c]"),
+        ("tochararray-tolist", "fun main() { println(\"abc\".toCharArray().toList()); println(\"abc\".toCharArray().size); println(\"abc\".asIterable().count()) }", "[a, b, c]\n3\n3"),
+        ("common-prefix-full", "fun main() { println(\"abc\".commonPrefixWith(\"abc\")); println(\"abc\".commonSuffixWith(\"abc\")); println(\"abc\".commonPrefixWith(\"\")) }", "abc\nabc\n"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<String> = expect.split('\n').map(|s| s.to_string()).collect();
+        // empty-line output: println("") yields one empty line; norm() drops empty lines, so compare joined text.
+        let mine_joined = mine.join("\n");
+        let exp_joined = exp.join("\n");
+        assert_eq!(mine_joined, exp_joined, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktsr");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
+            let mine_norm = mine.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+            assert_eq!(mine_norm, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

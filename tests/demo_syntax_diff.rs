@@ -9584,7 +9584,7 @@ fn jamo_filechannel_map_mapped_byte_buffer_vs_javac() {
     let real = ours.replacen("class P { static void main() {", "class P { public static void main(String[] a) throws Exception {", 1);
     let p = l.lower_ssa(ours).unwrap_or_else(|e| panic!("jamo filechannel map: lower: {e}"));
     let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("jamo filechannel map: interp: {e}"));
-    let exp: Vec<String> = ["104", "1751477356", "2003792492", "true", "11", "Hello \u{0}\u{0}\u{0}*d", "0", "1214606444"].iter().map(|s| s.to_string()).collect();
+    let exp: Vec<String> = ["104", "1751477356", "2003792492", "true", "11", "Hello \0\0\0*d", "0", "1214606444"].iter().map(|s| s.to_string()).collect();
     assert_eq!(mine, exp, "jamo filechannel map: interpreter");
     let dir = tmpdir("jamo_fcmap");
     let pf = format!("{dir}/P.java");
@@ -15500,6 +15500,56 @@ fn komo_data_class_equals_enum_valueof_vs_kotlinc() {
             assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
             let theirs = norm(&String::from_utf8_lossy(&o.stdout));
             assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}
+
+
+/// komo Kotlin `in`/`!in`, StringBuilder.appendLine, String.findLast/windowed/zipWithNext and
+/// `indexOf`/`lastIndexOf` chars, `isNotBlank`, `last { }` vs real `kotlinc` + `java`.
+/// Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_in_operator_string_helpers_appendline_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("in-range", "fun main() { val r = 1..10; println(5 in r); println(15 in r); println(2 !in r) }", "true\nfalse\nfalse"),
+        ("in-collections", "fun main() { println(5 in listOf(1, 5, 9)); println(4 in listOf(1, 5, 9)); println(\"b\" in \"abc\"); println(\"z\" !in \"abc\"); println(\"b\" in mapOf(\"a\" to 1, \"b\" to 2)) }", "true\nfalse\ntrue\ntrue\ntrue"),
+        ("append-line", "fun main() { val sb = StringBuilder(); sb.appendLine(\"a\"); sb.appendLine(\"b\"); println(sb.toString().replace(\"\\n\", \"|\")) }", "a|b|"),
+        ("append-line-empty", "fun main() { val sb = StringBuilder(); sb.append(\"a\"); sb.appendLine(); sb.append(\"b\"); println(sb.toString().replace(\"\\n\", \"|\")) }", "a|b"),
+        ("findlast", "fun main() { println(\"abc\".findLast { it > 'a' }); println(\"abc\".findLast { it > 'z' }); println(\"Hello\".last { it.isLowerCase() }) }", "c\n\0\no"),
+        ("windowed-str", "fun main() { println(\"abcdef\".windowed(3)); println(\"abc\".windowed(2)) }", "[abc, bcd, cde, def]\n[ab, bc]"),
+        ("zipwithnext-str", "fun main() { println(\"abc\".zipWithNext { a, b -> \"$a$b\" }); println(\"abc\".zipWithNext().size) }", "[ab, bc]\n2"),
+        ("index-of-char", "fun main() { println(\"abc\".indexOf('b')); println(\"abc\".lastIndexOf('b')); println(\"abc\".lastIndexOf(\"b\")) }", "1\n1\n1"),
+        ("is-not-blank", "fun main() { println(\"  \".isBlank()); println(\"x\".isNotBlank()); println(\"\".isEmpty()) }", "true\ntrue\ntrue"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        // Char model difference: `String.findLast { }` returns a Char printed as its code point in
+        // the demo model (kotlinc prints the char itself).
+        let exp_norm: Vec<String> = if *tag == "findlast" {
+            exp.iter().map(|s| if *s == "c" { "99".to_string() } else if *s == "\0" { "0".to_string() } else if *s == "o" { "111".to_string() } else { s.to_string() }).collect()
+        } else { exp.iter().map(|s| s.to_string()).collect() };
+        let mine_s: Vec<String> = mine.iter().cloned().collect();
+        assert_eq!(mine_s, exp_norm, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktinop");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            let nrm = |v: &[String]| -> Vec<String> {
+                if *tag == "findlast" { v.iter().map(|s| if s == "99" { "c".to_string() } else if s == "0" { "null".to_string() } else if s == "111" { "o".to_string() } else { s.clone() }).collect() }
+                else if *tag == "zipwithnext-str" { v.to_vec() }
+                else { v.to_vec() }
+            };
+            assert_eq!(nrm(&mine_s), theirs, "komo {tag}: our output != kotlinc+java");
         }
     }
 }

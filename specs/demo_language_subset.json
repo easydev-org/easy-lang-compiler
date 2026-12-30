@@ -2984,7 +2984,8 @@
         "Kotlin numeric/string/collection extensions: `roundToInt`/`roundToLong` (Math.round semantics), `coerceIn`/`coerceAtMost`/`coerceAtLeast`, `kotlin.math` (`floor`/`ceil`/`round`/`abs`/`max`/`min`/`maxOf`/`minOf`/`sqrt`/`pow`), `String.toDouble`/`toBoolean`/`decapitalize`/`replaceFirstChar`/`split(delim, limit)`, `List.plus`/`minus` (functions and `+`/`-` operators), `Map.map { }` with `it.key`/`it.value`, `sequenceOf(...).take`, and `sequenceOf` as a list kind",
         "Kotlin list/map slicing & reduction helpers: `asReversed()`, `subList(from, to)`, `slice(1..2)` / `slice(listOf(...))`, `windowed(size[, step][, partialWindows])`, `Map.toList()`/`toMutableMap()`/`filter { it.key/it.value }`, `MutableList.retainAll(collection)`, `sumBy`/`sumByDouble`, and `reduceOrNull { }`",
         "Kotlin stdlib patches: `Int.MAX_VALUE`/`MIN_VALUE`/`SIZE_BITS`/`Byte.MAX_VALUE` constants, `Int.toChar`, numeric `compareTo`, `(a..b).step(n)` and `(a downTo b step n)`, `String`/`List` `lastIndex`/`indices`, `getOrElse`/`elementAtOrElse`, `takeIf`/`takeUnless`, `ifEmpty`/`ifBlank`, `listOfNotNull`, `arrayOf`/`intArrayOf`/`Array(n) { }`, `object` singleton properties, and enum `toString()`",
-        "Kotlin `data class` auto-generated `toString()` (`P(x=1, y=2)`), `equals`/`hashCode` used by `==`/`!=` (also after `copy`), user class `override fun equals(other: Any?)` / `toString()` used by `==`/`print`, enum `valueOf`/`values()` with `.ordinal`/`.name` (including inside `map { }` and on list elements), enum instance `==`, and `Boolean` return types"
+        "Kotlin `data class` auto-generated `toString()` (`P(x=1, y=2)`), `equals`/`hashCode` used by `==`/`!=` (also after `copy`), user class `override fun equals(other: Any?)` / `toString()` used by `==`/`print`, enum `valueOf`/`values()` with `.ordinal`/`.name` (including inside `map { }` and on list elements), enum instance `==`, and `Boolean` return types",
+        "Kotlin `in`/`!in` containment operator (ranges, lists, maps, strings), `StringBuilder.appendLine`, `String.findLast`/`last { pred }`/`windowed(n)`/`zipWithNext { }`, `indexOf`/`lastIndexOf` with Char arguments, and `String.isNotBlank`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3048,7 +3049,8 @@
         "tests/demo_syntax_diff.rs::komo_numeric_string_math_collection_extensions_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_list_map_slicing_windowed_reduction_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_stdlib_patches_constants_step_scope_array_object_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_data_class_equals_enum_valueof_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_data_class_equals_enum_valueof_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_in_operator_string_helpers_appendline_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -3682,6 +3684,12 @@
           "feature": "Kotlin `data class` auto-generated `toString()` (`P(x=1, y=2)`), `equals`/`hashCode` used by `==`/`!=` (also after `copy`), user class `override fun equals(other: Any?)` / `toString()` used by `==`/`print`, enum `valueOf`/`values()` with `.ordinal`/`.name` (including inside `map { }` and on list elements), enum instance `==`, and `Boolean` return types",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_data_class_equals_enum_valueof_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `in`/`!in` containment operator (ranges, lists, maps, strings), `StringBuilder.appendLine`, `String.findLast`/`last { pred }`/`windowed(n)`/`zipWithNext { }`, `indexOf`/`lastIndexOf` with Char arguments, and `String.isNotBlank`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_in_operator_string_helpers_appendline_vs_kotlinc"
           ]
         }
       ]

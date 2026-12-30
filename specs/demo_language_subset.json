@@ -2992,7 +2992,8 @@
         "Kotlin function types (`val f: (Int) -> Int = { }`, `(Int, Int) -> Int`, function-typed parameters `fun apply2(x: Int, f: (Int) -> Int)`), `tailrec` functions, `val x by lazy { }` delegated properties, `Map.filterNot { it.key/it.value }`, and operator `plus`/`get`",
         "Kotlin numeric literals with `_` separators and binary literals (`0b1010`), bitwise infix operators `shl`/`shr`/`and`/`or`/`xor`, `String.indexOfFirst`/`indexOfLast { pred }`, and `String.isNotEmpty()`",
         "Kotlin `IntArray(n)`/`Array(n)` zero-filled arrays with element assignment, `Char.digitToInt()` / `digitToInt(radix)` (including uppercase/lowercase hex digits), `MutableList.removeAll(collection)`, and `StringBuilder.insert`/`deleteCharAt`/`delete(start, end)`",
-        "Kotlin `runCatching { }` / `Result.success(v)` / `Result.failure(e)` with `isSuccess`/`isFailure`, `getOrNull`, `getOrDefault`, `getOrElse`, `exceptionOrNull` (catching thrown exceptions into a `[ok, payload]` result box)"
+        "Kotlin `runCatching { }` / `Result.success(v)` / `Result.failure(e)` with `isSuccess`/`isFailure`, `getOrNull`, `getOrDefault`, `getOrElse`, `exceptionOrNull` (catching thrown exceptions into a `[ok, payload]` result box)",
+        "Kotlin `Result` combinators: `map`, `mapCatching` (exceptions in the lambda become failures), `onSuccess`/`onFailure` side effects, `fold(onSuccess, onFailure)`, `recover`, and lazy `getOrElse` on result boxes"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3064,7 +3065,8 @@
         "tests/demo_syntax_diff.rs::komo_function_types_tailrec_by_lazy_map_filter_not_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_numeric_literals_bitwise_infix_string_index_predicates_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_intarray_digit_to_int_removeall_stringbuilder_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_runcatching_result_success_failure_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_runcatching_result_success_failure_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_result_combinators_map_recover_fold_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -3746,6 +3748,12 @@
           "feature": "Kotlin `runCatching { }` / `Result.success(v)` / `Result.failure(e)` with `isSuccess`/`isFailure`, `getOrNull`, `getOrDefault`, `getOrElse`, `exceptionOrNull` (catching thrown exceptions into a `[ok, payload]` result box)",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_runcatching_result_success_failure_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `Result` combinators: `map`, `mapCatching` (exceptions in the lambda become failures), `onSuccess`/`onFailure` side effects, `fold(onSuccess, onFailure)`, `recover`, and lazy `getOrElse` on result boxes",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_result_combinators_map_recover_fold_vs_kotlinc"
           ]
         }
       ]

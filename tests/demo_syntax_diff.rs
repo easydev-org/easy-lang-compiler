@@ -15840,3 +15840,43 @@ fn komo_runcatching_result_success_failure_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo Kotlin `Result` combinators vs real `kotlinc` + `java`: `map`, `mapCatching`,
+/// `onSuccess`/`onFailure` side effects, `fold`, `recover`, `getOrDefault`/`getOrElse` on both
+/// successful and failed results. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_result_combinators_map_recover_fold_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("result-map", "fun main() { val r = runCatching { 42 }.map { it * 2 }; println(r.getOrNull()); println(r.isSuccess); val s = Result.success(5).map { it + 1 }; println(s.getOrNull()); println(s.isSuccess) }", "84\ntrue\n6\ntrue"),
+        ("result-map-failure", "fun main() { val r = Result.failure<Int>(RuntimeException(\"e\")); println(r.isFailure); val m = r.map { it + 1 }; println(m.isFailure); println(m.isSuccess); println(m.getOrDefault(-5)) }", "true\ntrue\nfalse\n-5"),
+        ("result-map-chain", "fun main() { println(runCatching { 1 }.map { it + 1 }.map { it * 10 }.getOrNull()) }", "20"),
+        ("result-mapcatching-ok", "fun main() { println(runCatching { 42 }.mapCatching { it + 1 }.getOrNull()); println(runCatching { 42 }.mapCatching { it + 1 }.isSuccess) }", "43\ntrue"),
+        ("result-mapcatching-throw", "fun main() { val r = runCatching { 42 }.mapCatching { throw RuntimeException(\"bad\") }; println(r.isFailure); println(r.exceptionOrNull()?.message); println(r.getOrDefault(-1)) }", "true\nbad\n-1"),
+        ("result-on-success-failure", "fun main() { var hit = 0; val a = Result.failure<Int>(RuntimeException(\"e\")).onFailure { hit = 1 }; println(hit); var ok = 0; val b = Result.success(4).onSuccess { ok = it + 1 }; println(ok); println(b.getOrNull()); println(a.isFailure) }", "1\n5\n4\ntrue"),
+        ("result-fold", "fun main() { println(Result.success(2).fold({ it * 5 }, { -1 })); println(Result.failure<Int>(RuntimeException(\"e\")).fold({ 0 }, { -2 })); println(runCatching { throw RuntimeException(\"x\") }.fold({ \"ok\" }, { \"err:${it.message}\" })) }", "10\n-2\nerr:x"),
+        ("result-recover", "fun main() { println(Result.success(3).recover { 9 }.getOrNull()); println(Result.failure<Int>(RuntimeException(\"e\")).recover { 9 }.getOrNull()); println(runCatching { throw RuntimeException(\"e\") }.recover { -1 }.getOrNull()) }", "3\n9\n-1"),
+        ("result-getordefault-orelse", "fun main() { val f = Result.failure<Int>(RuntimeException(\"e\")); println(f.getOrDefault(-5)); println(f.getOrElse { -7 }); println(Result.success(1).getOrElse { -7 }) }", "-5\n-7\n1"),
+        ("result-inline-chain", "fun main() { println(runCatching { 42 }.map { it * 2 }.getOrNull()); println(runCatching { throw RuntimeException(\"e\") }.recover { -1 }.getOrNull()) }", "84\n-1"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktres2");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

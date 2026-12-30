@@ -15644,3 +15644,43 @@ fn komo_for_continue_extensions_pair_unzip_generate_sequence_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo Kotlin comparator/list helpers vs real `kotlinc` + `java`: `entries.map { "${it.key}=..." }`,
+/// `joinToString(sep, prefix, postfix) { }` positional args, `sorted(compareBy/compareByDescending)`,
+/// `maxWithOrNull`/`minWithOrNull` comparators, and `binarySearch(x)` (index or negative insertion
+/// point). Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_entries_map_join_positional_sorted_comparator_binarysearch_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("entries-map-string", "fun main() { println(mapOf(\"a\" to 1, \"b\" to 2).entries.map { \"${it.key}=${it.value}\" }) }", "[a=1, b=2]"),
+        ("toList-map-string", "fun main() { println(mapOf(\"a\" to 1, \"b\" to 2).toList().map { \"${it.first}=${it.second}\" }) }", "[a=1, b=2]"),
+        ("entries-map-named", "fun main() { println(mapOf(\"a\" to 1, \"b\" to 2).entries.map { e -> \"${e.key}:${e.value}\" }) }", "[a:1, b:2]"),
+        ("join-positional", "fun main() { println(listOf(\"a\", \"b\").joinToString(\", \", \"[\", \"]\") { it.uppercase() }); println(listOf(1, 2, 3).joinToString(\"-\", \"(\", \")\")) }", "[A, B]\n(1-2-3)"),
+        ("sortedwith-comparator", "fun main() { println(listOf(1, 2, 3).sortedWith(compareByDescending { it })); println(listOf(3, 1, 2).sortedWith(compareBy { it })) }", "[3, 2, 1]\n[1, 2, 3]"),
+        ("maxwith-minwith", "fun main() { println(listOf(1, 2, 3).maxWithOrNull { a, b -> a - b }); println(listOf(1, 2, 3).minWithOrNull { a, b -> a - b }); println(listOf(\"a\", \"bbb\", \"cc\").maxWithOrNull { a, b -> a.length - b.length }) }", "3\n1\nbbb"),
+        ("maxwith-compareby", "fun main() { println(listOf(1, 2, 3).maxWithOrNull(compareBy { it })); println(listOf(1, 2, 3).minWithOrNull(compareBy { it })) }", "3\n1"),
+        ("binarysearch-found", "fun main() { println(listOf(1, 2, 3).binarySearch(2)); println(listOf(1, 3, 5).binarySearch(1)) }", "1\n0"),
+        ("binarysearch-missing", "fun main() { println(listOf(1, 2, 3).binarySearch(9)); println(listOf(1, 2, 3).binarySearch(0)); println(listOf(1, 3, 5).binarySearch(4)) }", "-4\n-1\n-3"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktcmp");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

@@ -3005,7 +3005,10 @@
         "Kotlin nullable helpers `isNullOrEmpty()` / `isNullOrBlank()` on `String?` and `List<T>?` receivers",
         "Kotlin multi-key comparator chains: `compareBy({ k1 }, { k2 })`, `compareBy { k }.thenBy { k2 }`, `thenByDescending`, `compareByDescending { }.thenBy { }`, and `sortedWith` over comparator lambdas",
         "Kotlin `String.contains(Char)` / `indexOf(Char)` / `lastIndexOf(Char)` accepting Char values (variables as well as literals), including inside lambdas (`listOf(\"a\",\"b\").any { it.contains(c) }`)",
-        "Kotlin String helpers `removeSurrounding(delim)/(prefix, suffix)`, `commonPrefixWith`/`commonSuffixWith`, `asIterable()`/`asSequence()` (kind-preserving), `toCharArray().toList()`, and `String.count()`/`count { }`/`size`/`length`"
+        "Kotlin String helpers `removeSurrounding(delim)/(prefix, suffix)`, `commonPrefixWith`/`commonSuffixWith`, `asIterable()`/`asSequence()` (kind-preserving), `toCharArray().toList()`, and `String.count()`/`count { }`/`size`/`length`",
+        "Kotlin `String.indexOf(sub[, startIndex])` and `lastIndexOf(sub[, startIndex])` with start index (including Char arguments and negative/out-of-range start clamping)",
+        "`StringBuilder.replace(start, end, str)` and `StringBuilder.setCharAt(index, ch)` on the hosted JVM StringBuilder path (interpreter HostObj::StrBuilder too)",
+        "Kotlin `isNotEmpty()`/`isNotBlank()`/`isBlank()` on unknown-kind lambda receivers inside `filter { }`/`count { }` (e.g. `\"one  two\".split(\" \").filter { it.isNotEmpty() }`)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3090,7 +3093,10 @@
         "tests/demo_syntax_diff.rs::komo_nullable_is_null_or_empty_blank_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_compareby_thenby_comparator_chain_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_contains_char_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_string_remove_surrounding_common_prefix_iterable_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_string_remove_surrounding_common_prefix_iterable_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_indexof_start_index_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_stringbuilder_replace_setcharat_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_lambda_receiver_is_not_empty_blank_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -3850,6 +3856,24 @@
           "feature": "Kotlin String helpers `removeSurrounding(delim)/(prefix, suffix)`, `commonPrefixWith`/`commonSuffixWith`, `asIterable()`/`asSequence()` (kind-preserving), `toCharArray().toList()`, and `String.count()`/`count { }`/`size`/`length`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_string_remove_surrounding_common_prefix_iterable_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.indexOf(sub[, startIndex])` and `lastIndexOf(sub[, startIndex])` with start index (including Char arguments and negative/out-of-range start clamping)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_indexof_start_index_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "`StringBuilder.replace(start, end, str)` and `StringBuilder.setCharAt(index, ch)` on the hosted JVM StringBuilder path (interpreter HostObj::StrBuilder too)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_stringbuilder_replace_setcharat_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `isNotEmpty()`/`isNotBlank()`/`isBlank()` on unknown-kind lambda receivers inside `filter { }`/`count { }` (e.g. `\"one  two\".split(\" \").filter { it.isNotEmpty() }`)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_lambda_receiver_is_not_empty_blank_vs_kotlinc"
           ]
         }
       ]

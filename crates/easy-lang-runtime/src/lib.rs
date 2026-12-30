@@ -5240,10 +5240,16 @@ impl Interp {
                                 Ok(SVal::Str(s.chars().nth(i).map(|c| c.to_string()).unwrap_or_default()))
                             }
                             "setCharAt" => {
+                                // java.lang.StringBuilder.setCharAt(index, ch): a Char is a code point int
+                                // (or a 1-char string in some languages).
                                 let i = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
-                                let c = args.get(1).map(|v| self.val_to_string(v)).unwrap_or_default();
+                                let ch_opt = match args.get(1) {
+                                    Some(SVal::Int(c)) => core::char::from_u32(*c as u32),
+                                    Some(v) => self.val_to_string(v).chars().next(),
+                                    None => None,
+                                };
                                 let mut cs: Vec<char> = s.chars().collect();
-                                if i < cs.len() { if let Some(ch) = c.chars().next() { cs[i] = ch; } }
+                                if i < cs.len() { if let Some(ch) = ch_opt { cs[i] = ch; } }
                                 self.host_objs.set(idx, HostObj::StrBuilder(cs.into_iter().collect()));
                                 Ok(SVal::Unit)
                             }
@@ -5263,6 +5269,20 @@ impl Interp {
                                 let mut cs: Vec<char> = s.chars().collect();
                                 if i < cs.len() { cs.remove(i); }
                                 self.host_objs.set(idx, HostObj::StrBuilder(cs.into_iter().collect()));
+                                Ok(recv.clone())
+                            }
+                            "replace" => {
+                                // java.lang.StringBuilder.replace(start, end, str): replace [start, end).
+                                let a = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                                let b = args.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                                let text = args.get(2).map(|v| self.val_to_string(v)).unwrap_or_default();
+                                let cs: Vec<char> = s.chars().collect();
+                                let a = a.min(cs.len());
+                                let b = b.min(cs.len()).max(a);
+                                let mut ns: String = cs[..a].iter().collect();
+                                ns.push_str(&text);
+                                ns.extend(cs[b..].iter());
+                                self.host_objs.set(idx, HostObj::StrBuilder(ns));
                                 Ok(recv.clone())
                             }
                             "setLength" => {

@@ -15766,3 +15766,41 @@ fn komo_numeric_literals_bitwise_infix_string_index_predicates_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo `IntArray(n)` zero arrays + element writes, `Char.digitToInt()`/`digitToInt(radix)`
+/// (lowercase/uppercase hex), `MutableList.removeAll(collection)`, `StringBuilder.insert`/
+/// `deleteCharAt` vs real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_intarray_digit_to_int_removeall_stringbuilder_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("intarray-zeros", "fun main() { val arr = IntArray(3); arr[0] = 5; arr[1] = 7; println(arr.joinToString(\",\")); println(arr.sum()); println(arr.size) }", "5,7,0\n12\n3"),
+        ("intarray-init", "fun main() { val arr = IntArray(3) { it * 2 }; println(arr.joinToString(\",\")); arr[0] = 9; println(arr.joinToString(\",\")) }", "0,2,4\n9,2,4"),
+        ("array-write", "fun main() { val arr = arrayOf(0, 0, 0); arr[0] = 5; arr[2] = 9; println(arr.joinToString(\",\")) }", "5,0,9"),
+        ("digit-to-int", "fun main() { println('7'.digitToInt()); println('0'.digitToInt()); println('9'.digitToInt()) }", "7\n0\n9"),
+        ("digit-to-int-radix", "fun main() { println('f'.digitToInt(16)); println('A'.digitToInt(16)); println('F'.digitToInt(16)); println('z'.digitToInt(36)) }", "15\n10\n15\n35"),
+        ("removeall-collection", "fun main() { val xs = mutableListOf(1, 2, 3); xs.removeAll(listOf(2)); println(xs); val ys = mutableListOf(1, 2, 3); ys.removeAll(listOf(1, 3)); println(ys) }", "[1, 3]\n[2]"),
+        ("stringbuilder-insert-delete", "fun main() { val sb = StringBuilder(\"abc\"); sb.insert(1, \"XY\"); println(sb.toString()); sb.deleteCharAt(0); println(sb.toString()) }", "aXYbc\nXYbc"),
+        ("stringbuilder-delete-range", "fun main() { val sb = StringBuilder(\"abcdef\"); sb.delete(1, 3); println(sb.toString()) }", "adef"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktarr");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

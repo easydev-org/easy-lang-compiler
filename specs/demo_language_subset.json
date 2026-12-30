@@ -2986,7 +2986,8 @@
         "Kotlin stdlib patches: `Int.MAX_VALUE`/`MIN_VALUE`/`SIZE_BITS`/`Byte.MAX_VALUE` constants, `Int.toChar`, numeric `compareTo`, `(a..b).step(n)` and `(a downTo b step n)`, `String`/`List` `lastIndex`/`indices`, `getOrElse`/`elementAtOrElse`, `takeIf`/`takeUnless`, `ifEmpty`/`ifBlank`, `listOfNotNull`, `arrayOf`/`intArrayOf`/`Array(n) { }`, `object` singleton properties, and enum `toString()`",
         "Kotlin `data class` auto-generated `toString()` (`P(x=1, y=2)`), `equals`/`hashCode` used by `==`/`!=` (also after `copy`), user class `override fun equals(other: Any?)` / `toString()` used by `==`/`print`, enum `valueOf`/`values()` with `.ordinal`/`.name` (including inside `map { }` and on list elements), enum instance `==`, and `Boolean` return types",
         "Kotlin `in`/`!in` containment operator (ranges, lists, maps, strings), `StringBuilder.appendLine`, `String.findLast`/`last { pred }`/`windowed(n)`/`zipWithNext { }`, `indexOf`/`lastIndexOf` with Char arguments, and `String.isNotBlank`",
-        "Kotlin `emptyList`/`arrayOf`/`Array(n){}` receivers with `maxOrNull`/`minOrNull`/`joinToString`, `associateBy(keySelector, valueTransform)`, `groupingBy { }.eachCount()`, `windowed(size) { transform }`, `String.get(index)`, and `list.first() + list.last()` scalar arithmetic"
+        "Kotlin `emptyList`/`arrayOf`/`Array(n){}` receivers with `maxOrNull`/`minOrNull`/`joinToString`, `associateBy(keySelector, valueTransform)`, `groupingBy { }.eachCount()`, `windowed(size) { transform }`, `String.get(index)`, and `list.first() + list.last()` scalar arithmetic",
+        "Kotlin loops and extensions: `for` loops with `continue`/`break` (index advances correctly), Kotlin extension functions (`fun String.shout()`, `fun Int.twice()`, `fun String.wrap(tag: String)`), `Pair`/`Triple` as `[a, b]` with `.first`/`.second`, `unzip()`, `List(n) { }`/`MutableList(n) { }`, and `generateSequence(seed) { }`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3052,7 +3053,8 @@
         "tests/demo_syntax_diff.rs::komo_stdlib_patches_constants_step_scope_array_object_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_data_class_equals_enum_valueof_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_in_operator_string_helpers_appendline_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_empty_associateby_groupingby_windowed_transform_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_empty_associateby_groupingby_windowed_transform_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_for_continue_extensions_pair_unzip_generate_sequence_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -3698,6 +3700,12 @@
           "feature": "Kotlin `emptyList`/`arrayOf`/`Array(n){}` receivers with `maxOrNull`/`minOrNull`/`joinToString`, `associateBy(keySelector, valueTransform)`, `groupingBy { }.eachCount()`, `windowed(size) { transform }`, `String.get(index)`, and `list.first() + list.last()` scalar arithmetic",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_empty_associateby_groupingby_windowed_transform_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin loops and extensions: `for` loops with `continue`/`break` (index advances correctly), Kotlin extension functions (`fun String.shout()`, `fun Int.twice()`, `fun String.wrap(tag: String)`), `Pair`/`Triple` as `[a, b]` with `.first`/`.second`, `unzip()`, `List(n) { }`/`MutableList(n) { }`, and `generateSequence(seed) { }`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_for_continue_extensions_pair_unzip_generate_sequence_vs_kotlinc"
           ]
         }
       ]

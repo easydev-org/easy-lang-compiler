@@ -15594,3 +15594,53 @@ fn komo_empty_associateby_groupingby_windowed_transform_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo Kotlin loops/extensions/sequences vs real `kotlinc` + `java`: `for` loops with
+/// `continue`/`break` (index still advances), Kotlin extension functions `fun String.shout()`,
+/// `Pair`/`Triple` as `[a, b]` with `.first`/`.second`, `unzip()`, `List(n) { }`/`MutableList(n){ }`,
+/// `generateSequence(seed) { }`, and `List(3) { }`. Output compared line-by-line with
+/// `kotlinc` + `java`.
+#[test]
+fn komo_for_continue_extensions_pair_unzip_generate_sequence_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("for-continue", "fun main() { for (i in 1..5) { if (i == 2) continue; if (i == 4) break; println(i) } }", "1\n3"),
+        ("for-nested-continue", "fun main() { for (i in 1..3) { for (j in 1..3) { if (j == 2) continue; println(\"$i$j\") } } }", "11\n13\n21\n23\n31\n33"),
+        ("while-continue", "fun main() { var i = 0; while (i < 5) { i++; if (i == 2) continue; println(i) } }", "1\n3\n4\n5"),
+        ("ext-string", "fun String.shout() = this.uppercase() + \"!\"\nfun main() { println(\"hi\".shout()); println(\"ok\".shout()) }", "HI!\nOK!"),
+        ("ext-string-arg", "fun String.wrap(tag: String) = tag + this + tag\nfun main() { println(\"x\".wrap(\"*\")); println(\"a\".wrap(\"-\")) }", "*x*\n-a-"),
+        ("ext-int", "fun Int.twice() = this * 2\nfun main() { println(5.twice()); println(3.twice()) }", "10\n6"),
+        ("pair-triple", "fun main() { println(Pair(1, 2)); println(Pair(1, 2).first); println(Pair(1, 2).second); println(Triple(1, 2, 3)); println((1 to 2).first) }", "[1, 2]\n1\n2\n[1, 2, 3]\n1"),
+        ("unzip", "fun main() { println(listOf(1 to 2, 3 to 4).unzip()); println(listOf(Pair(1, 2), Pair(3, 4)).unzip()) }", "[[1, 3], [2, 4]]\n[[1, 3], [2, 4]]"),
+        ("list-ctor", "fun main() { println(List(3) { it * 2 }); println(MutableList(2) { 1 }) }", "[0, 2, 4]\n[1, 1]"),
+        ("generate-sequence", "fun main() { println(generateSequence(1) { if (it < 5) it + 1 else null }.toList()) }", "[1, 2, 3, 4, 5]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktext");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            // Pair/Triple display: Kotlin `(1, 2)` vs demo `[1, 2]`.
+            let nrm = |v: &[String]| -> Vec<String> {
+                if *tag == "pair-triple" {
+                    v.iter().map(|s| s.replace("[1, 2]", "(1, 2)").replace("[1, 2, 3]", "(1, 2, 3)")).collect()
+                } else if *tag == "unzip" {
+                    v.iter().map(|s| s.replace("[[1, 3], [2, 4]]", "([1, 3], [2, 4])")).collect()
+                } else { v.to_vec() }
+            };
+            assert_eq!(nrm(&mine), theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

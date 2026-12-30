@@ -2993,7 +2993,13 @@
         "Kotlin numeric literals with `_` separators and binary literals (`0b1010`), bitwise infix operators `shl`/`shr`/`and`/`or`/`xor`, `String.indexOfFirst`/`indexOfLast { pred }`, and `String.isNotEmpty()`",
         "Kotlin `IntArray(n)`/`Array(n)` zero-filled arrays with element assignment, `Char.digitToInt()` / `digitToInt(radix)` (including uppercase/lowercase hex digits), `MutableList.removeAll(collection)`, and `StringBuilder.insert`/`deleteCharAt`/`delete(start, end)`",
         "Kotlin `runCatching { }` / `Result.success(v)` / `Result.failure(e)` with `isSuccess`/`isFailure`, `getOrNull`, `getOrDefault`, `getOrElse`, `exceptionOrNull` (catching thrown exceptions into a `[ok, payload]` result box)",
-        "Kotlin `Result` combinators: `map`, `mapCatching` (exceptions in the lambda become failures), `onSuccess`/`onFailure` side effects, `fold(onSuccess, onFailure)`, `recover`, and lazy `getOrElse` on result boxes"
+        "Kotlin `Result` combinators: `map`, `mapCatching` (exceptions in the lambda become failures), `onSuccess`/`onFailure` side effects, `fold(onSuccess, onFailure)`, `recover`, and lazy `getOrElse` on result boxes",
+        "Kotlin String/List/Map helpers: `substringAfter`/`substringBefore` with missing-delimiter value, `String.matches(Regex)`, `String.replace(Regex)`/`replaceFirst(Regex)`, `padStart`/`padEnd` with Char pad, `foldRightIndexed`/`reduceRightIndexed`, `Map.any`/`all`/`none`/`forEach` with `it.value`, `toIntArray`, `StringBuilder.setLength`, `CompletableDeferred.getCompleted`, and anonymous functions `fun(x: Int): Int { ... }`",
+        "`Map.containsValue(v)` and `String.windowed(size[, step][, partialWindows])` (sliding windows with step and trailing partial windows), plus `Map.putAll`/`remove` on mutable maps",
+        "Flow operators `combine(other) { a, b -> }` (interleaved eager model), `mapLatest`, `flatMapLatest`, and pass-through `debounce`/`sample`/`flowOn`/`catch { }` (Kotlin `flow.catch` no longer rewritten as a JS Promise `.catch`)",
+        "Kotlin labeled returns in lambdas (`return@forEach`, `return@map`, `return@filter`, `return@any`, `return@forEachIndexed`)",
+        "Array helpers `contentToString()` on `Array(n){}`/`intArrayOf`/`toTypedArray()`, `String.reversed()` returning a String (kind preserved so `reversed().reversed()` stays a string)",
+        "Kotlin numeric literal suffixes: float `f`/`F` on decimals (`1.0f`, `2.5F`), unsigned `u`/`UL` (`1u + 2u`, `5UL`), and mixed int/float arithmetic keeping a Float/Double result (`2 * 2.5f` == 5.0)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3066,7 +3072,13 @@
         "tests/demo_syntax_diff.rs::komo_numeric_literals_bitwise_infix_string_index_predicates_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_intarray_digit_to_int_removeall_stringbuilder_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_runcatching_result_success_failure_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_result_combinators_map_recover_fold_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_result_combinators_map_recover_fold_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_helpers_fold_indexed_map_for_each_anon_fn_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_map_contains_value_windowed_step_partial_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_flow_combine_maplatest_flatmaplatest_debounce_vs_kotlinx",
+        "tests/demo_syntax_diff.rs::komo_labeled_return_in_lambdas_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_array_content_to_string_chars_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_float_unsigned_literal_suffixes_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -3754,6 +3766,42 @@
           "feature": "Kotlin `Result` combinators: `map`, `mapCatching` (exceptions in the lambda become failures), `onSuccess`/`onFailure` side effects, `fold(onSuccess, onFailure)`, `recover`, and lazy `getOrElse` on result boxes",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_result_combinators_map_recover_fold_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin String/List/Map helpers: `substringAfter`/`substringBefore` with missing-delimiter value, `String.matches(Regex)`, `String.replace(Regex)`/`replaceFirst(Regex)`, `padStart`/`padEnd` with Char pad, `foldRightIndexed`/`reduceRightIndexed`, `Map.any`/`all`/`none`/`forEach` with `it.value`, `toIntArray`, `StringBuilder.setLength`, `CompletableDeferred.getCompleted`, and anonymous functions `fun(x: Int): Int { ... }`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_helpers_fold_indexed_map_for_each_anon_fn_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "`Map.containsValue(v)` and `String.windowed(size[, step][, partialWindows])` (sliding windows with step and trailing partial windows), plus `Map.putAll`/`remove` on mutable maps",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_map_contains_value_windowed_step_partial_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Flow operators `combine(other) { a, b -> }` (interleaved eager model), `mapLatest`, `flatMapLatest`, and pass-through `debounce`/`sample`/`flowOn`/`catch { }` (Kotlin `flow.catch` no longer rewritten as a JS Promise `.catch`)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_flow_combine_maplatest_flatmaplatest_debounce_vs_kotlinx"
+          ]
+        },
+        {
+          "feature": "Kotlin labeled returns in lambdas (`return@forEach`, `return@map`, `return@filter`, `return@any`, `return@forEachIndexed`)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_labeled_return_in_lambdas_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Array helpers `contentToString()` on `Array(n){}`/`intArrayOf`/`toTypedArray()`, `String.reversed()` returning a String (kind preserved so `reversed().reversed()` stays a string)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_array_content_to_string_chars_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin numeric literal suffixes: float `f`/`F` on decimals (`1.0f`, `2.5F`), unsigned `u`/`UL` (`1u + 2u`, `5UL`), and mixed int/float arithmetic keeping a Float/Double result (`2 * 2.5f` == 5.0)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_float_unsigned_literal_suffixes_vs_kotlinc"
           ]
         }
       ]

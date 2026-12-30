@@ -5265,6 +5265,14 @@ impl Interp {
                                 self.host_objs.set(idx, HostObj::StrBuilder(cs.into_iter().collect()));
                                 Ok(recv.clone())
                             }
+                            "setLength" => {
+                                // java.lang.StringBuilder.setLength(n): truncate or pad with spaces.
+                                let n = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                                let mut cs: Vec<char> = s.chars().collect();
+                                if n < cs.len() { cs.truncate(n); } else { while cs.len() < n { cs.push('\0'); } }
+                                self.host_objs.set(idx, HostObj::StrBuilder(cs.into_iter().collect()));
+                                Ok(SVal::Unit)
+                            }
                             "delete" => {
                                 let a = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
                                 let b = args.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;

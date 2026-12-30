@@ -15553,3 +15553,44 @@ fn komo_in_operator_string_helpers_appendline_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo `emptyList` receivers, `associateBy(key, value)`, `groupingBy{}.eachCount()`,
+/// `windowed(size){transform}`, `String.get(i)` and `list.first() + list.last()` arithmetic vs
+/// real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_empty_associateby_groupingby_windowed_transform_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("empty-list-ops", "fun main() { val xs = emptyList<Int>(); println(xs.maxOrNull() ?: -1); println(xs.minOrNull() ?: -1); println(xs.size); println(xs.firstOrNull() ?: -2) }", "-1\n-1\n0\n-2"),
+        ("array-ops", "fun main() { println(arrayOf(1, 2, 3).size); println(arrayOf(1, 2, 3).joinToString(\",\")); println(Array(3) { it * 2 }.joinToString(\",\")) }", "3\n1,2,3\n0,2,4"),
+        ("associate-by-2", "fun main() { println(listOf(1, 2, 3).associateBy({ it }, { it * 2 })); println(listOf(\"a\", \"bb\").associateBy({ it.length }, { it.uppercase() })) }", "{1: 2, 2: 4, 3: 6}\n{1: A, 2: BB}"),
+        ("grouping-eachcount", "fun main() { println(listOf(1, 2, 3, 4).groupingBy { it % 2 }.eachCount()); println(listOf(\"a\", \"bb\", \"c\").groupingBy { it.length }.eachCount()) }", "{1: 2, 0: 2}\n{1: 2, 2: 1}"),
+        ("windowed-transform", "fun main() { println(listOf(1, 2, 3, 4).windowed(2) { it.first() + it.last() }); println(listOf(1, 2, 3, 4, 5).windowed(2) { it.sum() }) }", "[3, 5, 7]\n[3, 5, 7, 9]"),
+        ("string-get", "fun main() { println(\"hello\".get(1)); println(\"hello\".get(0)); println(\"hello\"[4]) }", "e\nh\no"),
+        ("list-first-last-arith", "fun main() { val l = listOf(1, 2); println(l.first() + l.last()); println(l + 5) }", "3\n[1, 2, 5]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktgrp");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            // Map display: Kotlin `{1=2, 0=2}` vs demo `{1: 2, 0: 2}`.
+            let nrm = |v: &[String]| -> Vec<String> {
+                v.iter().map(|s| s.replace("{1: 2, 2: 4, 3: 6}", "{1=2, 2=4, 3=6}").replace("{1: A, 2: BB}", "{1=A, 2=BB}").replace("{1: 2, 0: 2}", "{1=2, 0=2}").replace("{1: 2, 2: 1}", "{1=2, 2=1}")).collect()
+            };
+            assert_eq!(nrm(&mine), theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

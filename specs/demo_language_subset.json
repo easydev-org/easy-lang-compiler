@@ -3008,7 +3008,10 @@
         "Kotlin String helpers `removeSurrounding(delim)/(prefix, suffix)`, `commonPrefixWith`/`commonSuffixWith`, `asIterable()`/`asSequence()` (kind-preserving), `toCharArray().toList()`, and `String.count()`/`count { }`/`size`/`length`",
         "Kotlin `String.indexOf(sub[, startIndex])` and `lastIndexOf(sub[, startIndex])` with start index (including Char arguments and negative/out-of-range start clamping)",
         "`StringBuilder.replace(start, end, str)` and `StringBuilder.setCharAt(index, ch)` on the hosted JVM StringBuilder path (interpreter HostObj::StrBuilder too)",
-        "Kotlin `isNotEmpty()`/`isNotBlank()`/`isBlank()` on unknown-kind lambda receivers inside `filter { }`/`count { }` (e.g. `\"one  two\".split(\" \").filter { it.isNotEmpty() }`)"
+        "Kotlin `isNotEmpty()`/`isNotBlank()`/`isBlank()` on unknown-kind lambda receivers inside `filter { }`/`count { }` (e.g. `\"one  two\".split(\" \").filter { it.isNotEmpty() }`)",
+        "`List.joinTo(buffer, sep[, prefix[, postfix]])` appending to a `StringBuilder` (reusing joinToString formatting and the StringBuilder append host path)",
+        "Kotlin `runningFoldIndexed(init) { i, acc, x -> }` and `runningReduceIndexed { i, acc, x -> }` running prefix accumulators with index",
+        "Kotlin `sortedWith/sorted/sortedBy(...).reversed()` chains (list-returning sorting methods keep List kind) and `Map.toSortedMap()` (keys sorted, map-returning helpers keep Dict kind for `.keys`/`.values`)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3096,7 +3099,10 @@
         "tests/demo_syntax_diff.rs::komo_string_remove_surrounding_common_prefix_iterable_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_indexof_start_index_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_stringbuilder_replace_setcharat_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_lambda_receiver_is_not_empty_blank_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_lambda_receiver_is_not_empty_blank_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_list_join_to_stringbuilder_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_running_fold_reduce_indexed_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_sortedwith_reversed_chain_and_tosortedmap_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -3874,6 +3880,24 @@
           "feature": "Kotlin `isNotEmpty()`/`isNotBlank()`/`isBlank()` on unknown-kind lambda receivers inside `filter { }`/`count { }` (e.g. `\"one  two\".split(\" \").filter { it.isNotEmpty() }`)",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_lambda_receiver_is_not_empty_blank_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "`List.joinTo(buffer, sep[, prefix[, postfix]])` appending to a `StringBuilder` (reusing joinToString formatting and the StringBuilder append host path)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_list_join_to_stringbuilder_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `runningFoldIndexed(init) { i, acc, x -> }` and `runningReduceIndexed { i, acc, x -> }` running prefix accumulators with index",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_running_fold_reduce_indexed_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `sortedWith/sorted/sortedBy(...).reversed()` chains (list-returning sorting methods keep List kind) and `Map.toSortedMap()` (keys sorted, map-returning helpers keep Dict kind for `.keys`/`.values`)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_sortedwith_reversed_chain_and_tosortedmap_vs_kotlinc"
           ]
         }
       ]

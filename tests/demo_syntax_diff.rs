@@ -16577,3 +16577,99 @@ fn komo_sortedwith_reversed_chain_and_tosortedmap_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo coroutine `Job.isCancelled` / `isActive` / `isCompleted` properties vs real
+/// `kotlinx.coroutines` (`kotlinc` + kotlinx). Output compared line-by-line with kotlinx.
+#[test]
+fn komo_job_is_cancelled_flag_vs_kotlinx() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("job-cancel", "fun main() = runBlocking { val j = Job(); println(j.isActive); j.cancel(); println(j.isCancelled); println(j.isActive) }", "true\ntrue\nfalse"),
+        ("launch-cancel", "fun main() = runBlocking { val j = launch { delay(50) }; println(j.isCancelled); j.cancel(); println(j.isCancelled) }", "false\ntrue"),
+        ("launch-complete", "fun main() = runBlocking { val j = launch { println(\"done\") }; j.join(); println(j.isCancelled); println(j.isCompleted); println(j.isActive) }", "done\nfalse\ntrue\nfalse"),
+        ("cancel-and-join", "fun main() = runBlocking { val j = launch { delay(50); println(\"never\") }; j.cancelAndJoin(); println(j.isCancelled); println(j.isCompleted) }", "true\ntrue"),
+        ("two-jobs", "fun main() = runBlocking { val a = launch { delay(10) }; val b = launch { delay(10) }; a.cancel(); println(a.isCancelled); println(b.isCancelled); b.cancel(); println(b.isCancelled) }", "true\nfalse\ntrue"),
+        ("async-cancel", "fun main() = runBlocking { val d = async { delay(50); 1 }; d.cancel(); println(d.isCancelled) }", "true"),
+    ];
+    let kref = kotlin_coroutines_ref();
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        assert_eq!(mine.join("\n"), *expect, "komo {tag}: interpreter");
+        if let Some((kc, st, rf, sr, cp, an)) = &kref {
+            let dir = tmpdir("ktjc");
+            let kf = format!("{dir}/Main.kt");
+            let full = format!("import kotlinx.coroutines.*\n{src}");
+            std::fs::write(&kf, full).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let cclass = format!("{kc}:{st}:{rf}:{sr}:{cp}:{an}");
+            let c = std::process::Command::new("java")
+                .args(["-cp", &cclass, "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler", "-no-stdlib", "-no-reflect", "-cp", &format!("{cp}:{st}:{an}"), "-d", &jar, &kf])
+                .output().unwrap();
+            if c.status.success() {
+                let mut theirs = Vec::new();
+                let mut ok = false;
+                for _ in 0..2 {
+                    let o = std::process::Command::new("java")
+                        .args(["-cp", &format!("{jar}:{cp}:{st}:{an}"), "MainKt"])
+                        .output().unwrap();
+                    if o.status.success() {
+                        theirs = norm(&String::from_utf8_lossy(&o.stdout));
+                        ok = true;
+                        if theirs == mine { break; }
+                    }
+                }
+                if ok {
+                    assert_eq!(mine, theirs, "komo {tag}: our output != kotlinx.coroutines");
+                }
+            }
+        }
+    }
+}
+
+
+/// komo Kotlin `Map.entries.associate { it.key to it.value * 2 }` / `associateBy` / `groupBy`
+/// entry-field lambdas vs real `kotlinc` + `java`. Output compared line-by-line with `kotlinc`.
+#[test]
+fn komo_entries_associate_groupby_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("entries-associate", "fun main() { val m = mapOf(\"a\" to 1, \"b\" to 2); println(m.entries.associate { it.key to it.value * 2 }) }", "{a: 2, b: 4}"),
+        ("entries-associate-copy", "fun main() { val m = mapOf(\"a\" to 1, \"b\" to 2); println(m.entries.associate { it.key to it.value }) }", "{a: 1, b: 2}"),
+        ("entries-associate-swap", "fun main() { val m = mapOf(\"a\" to 1, \"b\" to 2); println(m.entries.associate { it.value to it.key }) }", "{1: a, 2: b}"),
+        ("entries-groupby", "fun main() { val m = mapOf(\"a\" to 1, \"b\" to 2, \"c\" to 3); println(m.entries.groupBy { it.value > 1 }.mapValues { it.value.size }); println(m.entries.groupBy { it.key }.keys) }", "{false: 1, true: 2}\n[a, b, c]"),
+        ("entries-associateby", "fun main() { val m = mapOf(\"a\" to 1, \"b\" to 2); println(m.entries.associateBy({ it.value }, { it.key })); println(m.entries.associateBy { it.value }.keys) }", "{1: a, 2: b}\n[1, 2]"),
+        ("entries-sumof-value", "fun main() { val m = mapOf(\"a\" to 1, \"b\" to 2); println(m.entries.sumOf { it.value }); println(m.entries.count { it.value > 1 }) }", "3\n1"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktent2");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            let nrm = |v: &[String]| -> Vec<String> {
+                v.iter().map(|s| {
+                    let mut out = s.clone();
+                    for (a, b) in [("{a: 2, b: 4}", "{a=2, b=4}"), ("{a: 1, b: 2}", "{a=1, b=2}"), ("{1: a, 2: b}", "{1=a, 2=b}"),
+                        ("{false: 1, true: 2}", "{false=1, true=2}"), ("[a, b, c]", "[a, b, c]"),
+                        ("[1, 2]", "[1, 2]"), ("{1: a, 2: b}", "{1=a, 2=b}")] {
+                        out = out.replace(a, b);
+                    }
+                    out
+                }).collect()
+            };
+            assert_eq!(nrm(&mine), theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

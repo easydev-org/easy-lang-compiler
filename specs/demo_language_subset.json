@@ -3011,7 +3011,9 @@
         "Kotlin `isNotEmpty()`/`isNotBlank()`/`isBlank()` on unknown-kind lambda receivers inside `filter { }`/`count { }` (e.g. `\"one  two\".split(\" \").filter { it.isNotEmpty() }`)",
         "`List.joinTo(buffer, sep[, prefix[, postfix]])` appending to a `StringBuilder` (reusing joinToString formatting and the StringBuilder append host path)",
         "Kotlin `runningFoldIndexed(init) { i, acc, x -> }` and `runningReduceIndexed { i, acc, x -> }` running prefix accumulators with index",
-        "Kotlin `sortedWith/sorted/sortedBy(...).reversed()` chains (list-returning sorting methods keep List kind) and `Map.toSortedMap()` (keys sorted, map-returning helpers keep Dict kind for `.keys`/`.values`)"
+        "Kotlin `sortedWith/sorted/sortedBy(...).reversed()` chains (list-returning sorting methods keep List kind) and `Map.toSortedMap()` (keys sorted, map-returning helpers keep Dict kind for `.keys`/`.values`)",
+        "Coroutine `Job.isCancelled` property (true when cancelled; `isActive`/`isCompleted`/`isCancelled` consistent across Job(), launch, async, cancelAndJoin)",
+        "Kotlin `Map.entries.associate { it.key to it.value * 2 }` / `associateBy(key, value)` / `groupBy { it.value > 1 }` entry-field lambdas (all lambda args rewritten)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3102,7 +3104,9 @@
         "tests/demo_syntax_diff.rs::komo_lambda_receiver_is_not_empty_blank_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_list_join_to_stringbuilder_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_running_fold_reduce_indexed_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_sortedwith_reversed_chain_and_tosortedmap_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_sortedwith_reversed_chain_and_tosortedmap_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_job_is_cancelled_flag_vs_kotlinx",
+        "tests/demo_syntax_diff.rs::komo_entries_associate_groupby_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -3898,6 +3902,18 @@
           "feature": "Kotlin `sortedWith/sorted/sortedBy(...).reversed()` chains (list-returning sorting methods keep List kind) and `Map.toSortedMap()` (keys sorted, map-returning helpers keep Dict kind for `.keys`/`.values`)",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_sortedwith_reversed_chain_and_tosortedmap_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Coroutine `Job.isCancelled` property (true when cancelled; `isActive`/`isCompleted`/`isCancelled` consistent across Job(), launch, async, cancelAndJoin)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_job_is_cancelled_flag_vs_kotlinx"
+          ]
+        },
+        {
+          "feature": "Kotlin `Map.entries.associate { it.key to it.value * 2 }` / `associateBy(key, value)` / `groupBy { it.value > 1 }` entry-field lambdas (all lambda args rewritten)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_entries_associate_groupby_vs_kotlinc"
           ]
         }
       ]

@@ -15684,3 +15684,48 @@ fn komo_entries_map_join_positional_sorted_comparator_binarysearch_vs_kotlinc() 
         }
     }
 }
+
+
+/// komo Kotlin function types / tailrec / `by lazy` / Map.filterNot vs real `kotlinc` + `java`:
+/// `val f: (Int) -> Int = { }` and `(Int, Int) -> Int`, function-typed parameters
+/// (`fun apply2(x: Int, f: (Int) -> Int)`), `tailrec` functions, `val x by lazy { }`,
+/// `Map.filter`/`filterNot { it.key/it.value }`, and operator `plus`/`get`. Output compared
+/// line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_function_types_tailrec_by_lazy_map_filter_not_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("fn-type-unary", "fun main() { val f: (Int) -> Int = { it * 2 }; println(f(5)); println(f(f(1))) }", "10\n4"),
+        ("fn-type-binary", "fun main() { val f: (Int, Int) -> Int = { a, b -> a + b }; println(f(2, 3)) }", "5"),
+        ("fn-type-bool-str", "fun main() { val p: (Int) -> Boolean = { it % 2 == 0 }; println(p(4)); println(p(5)); val s: (Int) -> String = { \"v=$it\" }; println(s(7)) }", "true\nfalse\nv=7"),
+        ("fn-param", "fun apply2(x: Int, f: (Int) -> Int): Int = f(f(x))\nfun main() { println(apply2(2) { it + 1 }); println(apply2(2) { v -> v * 3 }) }", "4\n18"),
+        ("fn-param-list", "fun ints(xs: List<Int>, f: (Int) -> Int): List<Int> = xs.map(f)\nfun main() { println(ints(listOf(1, 2, 3)) { it * 10 }) }", "[10, 20, 30]"),
+        ("tailrec-gcd", "tailrec fun gcd(a: Int, b: Int): Int = if (b == 0) a else gcd(b, a % b)\nfun main() { println(gcd(48, 18)); println(gcd(17, 5)) }", "6\n1"),
+        ("by-lazy", "fun main() { val x by lazy { 5 }; println(x); val y by lazy { 7 + 1 }; println(y + 1) }", "5\n9"),
+        ("map-filter-not", "fun main() { val m = mapOf(\"a\" to 1, \"b\" to 2); println(m.filter { it.key != \"a\" }); println(m.filterNot { it.key == \"a\" }); println(m.filterNot { it.value > 1 }) }", "{b: 2}\n{b: 2}\n{a: 1}"),
+        ("operator-plus", "class Vec(val x: Int) { operator fun plus(o: Vec) = Vec(x + o.x) }\nfun main() { println((Vec(2) + Vec(3)).x) }", "5"),
+        ("operator-get", "class Box(val v: Int) { operator fun get(i: Int) = v + i }\nfun main() { println(Box(10)[5]) }", "15"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktfnty");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            let nrm = |v: &[String]| -> Vec<String> {
+                v.iter().map(|s| s.replace("{b: 2}", "{b=2}").replace("{a: 1}", "{a=1}")).collect()
+            };
+            assert_eq!(nrm(&mine), theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

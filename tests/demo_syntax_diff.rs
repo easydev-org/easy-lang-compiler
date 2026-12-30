@@ -15729,3 +15729,40 @@ fn komo_function_types_tailrec_by_lazy_map_filter_not_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo numeric literal separators / binary literals / Kotlin bitwise infix operators (`shl`,
+/// `shr`, `and`, `or`, `xor`), `String.indexOfFirst`/`indexOfLast { }` and `String.isNotEmpty` vs
+/// real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_numeric_literals_bitwise_infix_string_index_predicates_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("literal-separators", "fun main() { println(1_000_000 + 1); println(12_345); println(1_0.5) }", "1000001\n12345\n10.5"),
+        ("binary-hex", "fun main() { println(0xFF); println(0b1010); println(0b1010 + 0xFF) }", "255\n10\n265"),
+        ("bit-shifts", "fun main() { println(1 shl 4); println(32 shr 2); println(1 shl 8) }", "16\n8\n256"),
+        ("bit-and-or-xor", "fun main() { println(6 and 3); println(6 or 1); println(6 xor 3); println(0xFF and 0x0F) }", "2\n7\n5\n15"),
+        ("string-index-pred", "fun main() { println(\"Hello\".indexOfFirst { it == 'l' }); println(\"Hello\".indexOfLast { it == 'l' }); println(\"Hello\".indexOfFirst { it == 'z' }) }", "2\n3\n-1"),
+        ("string-isnotempty", "fun main() { println(\"x\".isNotEmpty()); println(\"\".isNotEmpty()); println(\"\".isEmpty()); println(\"x\".isEmpty()) }", "true\nfalse\ntrue\nfalse"),
+        ("string-index-digit", "fun main() { println(\"a1b2\".indexOfFirst { it.isDigit() }); println(\"a1b2\".indexOfLast { it.isDigit() }) }", "1\n3"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktbit");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

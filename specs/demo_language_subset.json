@@ -2989,7 +2989,8 @@
         "Kotlin `emptyList`/`arrayOf`/`Array(n){}` receivers with `maxOrNull`/`minOrNull`/`joinToString`, `associateBy(keySelector, valueTransform)`, `groupingBy { }.eachCount()`, `windowed(size) { transform }`, `String.get(index)`, and `list.first() + list.last()` scalar arithmetic",
         "Kotlin loops and extensions: `for` loops with `continue`/`break` (index advances correctly), Kotlin extension functions (`fun String.shout()`, `fun Int.twice()`, `fun String.wrap(tag: String)`), `Pair`/`Triple` as `[a, b]` with `.first`/`.second`, `unzip()`, `List(n) { }`/`MutableList(n) { }`, and `generateSequence(seed) { }`",
         "Kotlin `Map.entries.map { \"${it.key}=${it.value}\" }` / `toList().map { }` entry-field lambdas, positional `joinToString(sep, prefix, postfix) { }`, comparator-based `sortedWith(compareBy/compareByDescending)`, `maxWithOrNull`/`minWithOrNull` with comparator lambdas or `compareBy`, and `binarySearch(x)` (index or negative insertion point)",
-        "Kotlin function types (`val f: (Int) -> Int = { }`, `(Int, Int) -> Int`, function-typed parameters `fun apply2(x: Int, f: (Int) -> Int)`), `tailrec` functions, `val x by lazy { }` delegated properties, `Map.filterNot { it.key/it.value }`, and operator `plus`/`get`"
+        "Kotlin function types (`val f: (Int) -> Int = { }`, `(Int, Int) -> Int`, function-typed parameters `fun apply2(x: Int, f: (Int) -> Int)`), `tailrec` functions, `val x by lazy { }` delegated properties, `Map.filterNot { it.key/it.value }`, and operator `plus`/`get`",
+        "Kotlin numeric literals with `_` separators and binary literals (`0b1010`), bitwise infix operators `shl`/`shr`/`and`/`or`/`xor`, `String.indexOfFirst`/`indexOfLast { pred }`, and `String.isNotEmpty()`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3058,7 +3059,8 @@
         "tests/demo_syntax_diff.rs::komo_empty_associateby_groupingby_windowed_transform_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_for_continue_extensions_pair_unzip_generate_sequence_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_entries_map_join_positional_sorted_comparator_binarysearch_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_function_types_tailrec_by_lazy_map_filter_not_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_function_types_tailrec_by_lazy_map_filter_not_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_numeric_literals_bitwise_infix_string_index_predicates_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -3722,6 +3724,12 @@
           "feature": "Kotlin function types (`val f: (Int) -> Int = { }`, `(Int, Int) -> Int`, function-typed parameters `fun apply2(x: Int, f: (Int) -> Int)`), `tailrec` functions, `val x by lazy { }` delegated properties, `Map.filterNot { it.key/it.value }`, and operator `plus`/`get`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_function_types_tailrec_by_lazy_map_filter_not_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin numeric literals with `_` separators and binary literals (`0b1010`), bitwise infix operators `shl`/`shr`/`and`/`or`/`xor`, `String.indexOfFirst`/`indexOfLast { pred }`, and `String.isNotEmpty()`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_numeric_literals_bitwise_infix_string_index_predicates_vs_kotlinc"
           ]
         }
       ]

@@ -3037,7 +3037,11 @@
         "Kotlin `MatchResult` access: `.start`/`.end`/`.range`/`.value`/`.groupValues`, `groups[i]`/`groups[\"name\"]`/`groups?.get(\"name\")`, safe-call chains on `find()`/`matchEntire()` results, and `Regex.matchEntire`/`matchAt`",
         "Kotlin String HOFs `reduce`, `fold(init)`, `partition`, `runningReduce`, `mapIndexedNotNull` over character code points, plus `startsWith(Regex)`/`endsWith(Regex)` anchors and 3-arg `replace(old, new, limit)`",
         "Kotlin `String.replace(Char, Char)` / mixed Char-string overloads, `String.foldIndexed` / `String.reduceIndexed`, `String.chars()` / `codePoints()` (int sequence with toArray/toList), `IntStream.toArray()` identity",
-        "Kotlin String collection builders `associateWith`, `associateBy`, `associate`, `groupBy` over character code points, plus `String.filterIndexed` and `String.reduceOrNull`"
+        "Kotlin String collection builders `associateWith`, `associateBy`, `associate`, `groupBy` over character code points, plus `String.filterIndexed` and `String.reduceOrNull`",
+        "Kotlin `String.toSet()` / `toHashSet()`, `String.maxOrNull()` / `minOrNull()` (Char result), and `String.trim(predicate)` / `trimStart(predicate)` / `trimEnd(predicate)`",
+        "Kotlin `String.takeWhile` / `dropWhile` / `takeLastWhile` / `dropLastWhile` with a character predicate (returns String)",
+        "Kotlin `String.elementAt` / `elementAtOrNull`, `single` / `singleOrNull`, and `joinToString` over characters",
+        "Kotlin `Map.maxByOrNull` / `minByOrNull` / `maxBy` / `minBy` / `maxOf` / `minOf` / `maxOfOrNull` / `minOfOrNull` over entry pairs, plus `entry?.key`/`entry?.value`/`?.first`/`?.second` safe-call pair field reads and unknown-kind `.key`/`.value` pair access"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3154,7 +3158,11 @@
         "tests/demo_syntax_diff.rs::komo_matchresult_start_end_range_groups_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_hof_reduce_fold_partition_regex_anchors_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_replace_char_foldindexed_chars_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_string_associate_groupby_filterindexed_reduceornull_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_string_associate_groupby_filterindexed_reduceornull_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_toset_maxornull_trim_predicate_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_takewhile_dropwhile_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_elementat_single_join_tostring_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_map_maxby_minby_maxof_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4106,6 +4114,30 @@
           "feature": "Kotlin String collection builders `associateWith`, `associateBy`, `associate`, `groupBy` over character code points, plus `String.filterIndexed` and `String.reduceOrNull`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_string_associate_groupby_filterindexed_reduceornull_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.toSet()` / `toHashSet()`, `String.maxOrNull()` / `minOrNull()` (Char result), and `String.trim(predicate)` / `trimStart(predicate)` / `trimEnd(predicate)`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_toset_maxornull_trim_predicate_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.takeWhile` / `dropWhile` / `takeLastWhile` / `dropLastWhile` with a character predicate (returns String)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_takewhile_dropwhile_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.elementAt` / `elementAtOrNull`, `single` / `singleOrNull`, and `joinToString` over characters",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_elementat_single_join_tostring_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `Map.maxByOrNull` / `minByOrNull` / `maxBy` / `minBy` / `maxOf` / `minOf` / `maxOfOrNull` / `minOfOrNull` over entry pairs, plus `entry?.key`/`entry?.value`/`?.first`/`?.second` safe-call pair field reads and unknown-kind `.key`/`.value` pair access",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_map_maxby_minby_maxof_vs_kotlinc"
           ]
         }
       ]

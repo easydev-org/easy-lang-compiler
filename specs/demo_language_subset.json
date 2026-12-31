@@ -3021,7 +3021,10 @@
         "Kotlin `String.toList()` / `toCharArray().toList()` inside lambdas with unknown or List-tracked receivers (`listOf(\"abc\").map { it.toList() }`, `flatMap { it.toList() }`) yielding the character list",
         "Kotlin `Char.uppercase()`/`lowercase()` (returning a 1-char String) inside `String.map { }`, and `Char in String` membership (`it in \"aeiou\"`, `!in`)",
         "Kotlin `windowed(size, step = ..., partialWindows = true)` named arguments (String and List) and `maxBy`/`minBy` selector methods",
-        "Kotlin generic classes with primary constructors (`class Box<T>(val v: T) { fun get(): T = v }`), enum-body expression methods (`fun f() = ordinal + 10`), bare `ordinal`/`name` in enum methods, and enum `.name` treated as a string for concatenation"
+        "Kotlin generic classes with primary constructors (`class Box<T>(val v: T) { fun get(): T = v }`), enum-body expression methods (`fun f() = ordinal + 10`), bare `ordinal`/`name` in enum methods, and enum `.name` treated as a string for concatenation",
+        "Kotlin `String.split(Regex[, limit])` (limit semantics: at most limit-1 splits, remainder as last element; limit <= 0 splits everywhere) and `String.contains(Regex)` / `Regex.containsMatchIn`",
+        "Kotlin `String.substring(range)`/`slice(range)` (inclusive end), `trim(Char)`/`trimStart(Char)`/`trimEnd(Char)`, and `startsWith/endsWith(prefix, startIndex[, ignoreCase = true])`",
+        "Kotlin `String.lineSequence()` (list-like sequence supporting toList/map/filter/for/count/first/joinToString); `String.lines()`/`lineSequence()` now keep the trailing empty part after a final newline (`\"a\\nb\\n\"` -> `[a, b, ]`) and return no lines for `\"\"`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3122,7 +3125,10 @@
         "tests/demo_syntax_diff.rs::komo_string_tolist_in_lambdas_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_char_uppercase_and_char_in_string_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_windowed_named_args_and_maxby_minby_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_generic_class_primary_ctor_and_enum_expr_methods_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_generic_class_primary_ctor_and_enum_expr_methods_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_split_regex_and_contains_regex_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_range_trim_startswith_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_line_sequence_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -3978,6 +3984,24 @@
           "feature": "Kotlin generic classes with primary constructors (`class Box<T>(val v: T) { fun get(): T = v }`), enum-body expression methods (`fun f() = ordinal + 10`), bare `ordinal`/`name` in enum methods, and enum `.name` treated as a string for concatenation",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_generic_class_primary_ctor_and_enum_expr_methods_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.split(Regex[, limit])` (limit semantics: at most limit-1 splits, remainder as last element; limit <= 0 splits everywhere) and `String.contains(Regex)` / `Regex.containsMatchIn`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_split_regex_and_contains_regex_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.substring(range)`/`slice(range)` (inclusive end), `trim(Char)`/`trimStart(Char)`/`trimEnd(Char)`, and `startsWith/endsWith(prefix, startIndex[, ignoreCase = true])`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_range_trim_startswith_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.lineSequence()` (list-like sequence supporting toList/map/filter/for/count/first/joinToString); `String.lines()`/`lineSequence()` now keep the trailing empty part after a final newline (`\"a\\nb\\n\"` -> `[a, b, ]`) and return no lines for `\"\"`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_line_sequence_vs_kotlinc"
           ]
         }
       ]

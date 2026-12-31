@@ -3017,7 +3017,11 @@
         "Kotlin `sumOf { double }` floating-point accumulation, `mapIndexedNotNull { i, v -> }`, and `windowed(size, step[, partialWindows]) { transform }` on List and String (including lambda receivers with unknown static kind)",
         "Kotlin `flatMapIndexed { i, v -> }` and `joinToString(limit = ..., truncated = ...)` (named and positional separator/prefix/postfix/limit/truncated/transform)",
         "Kotlin `maxOfOrNull`/`minOfOrNull`/`maxOf`/`minOf`/`maxByOrNull`/`minByOrNull`/`sumBy`/`sumByDouble`, plus mixed float/int relational comparisons in the interpreter (no float-to-int truncation)",
-        "Kotlin Map operators `map + (k to v)`, `map + map` (merge, right wins) and `map - key` (new map, original unchanged), including chained and variable receivers"
+        "Kotlin Map operators `map + (k to v)`, `map + map` (merge, right wins) and `map - key` (new map, original unchanged), including chained and variable receivers",
+        "Kotlin `String.toList()` / `toCharArray().toList()` inside lambdas with unknown or List-tracked receivers (`listOf(\"abc\").map { it.toList() }`, `flatMap { it.toList() }`) yielding the character list",
+        "Kotlin `Char.uppercase()`/`lowercase()` (returning a 1-char String) inside `String.map { }`, and `Char in String` membership (`it in \"aeiou\"`, `!in`)",
+        "Kotlin `windowed(size, step = ..., partialWindows = true)` named arguments (String and List) and `maxBy`/`minBy` selector methods",
+        "Kotlin generic classes with primary constructors (`class Box<T>(val v: T) { fun get(): T = v }`), enum-body expression methods (`fun f() = ordinal + 10`), bare `ordinal`/`name` in enum methods, and enum `.name` treated as a string for concatenation"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3114,7 +3118,11 @@
         "tests/demo_syntax_diff.rs::komo_sumof_float_mapindexednotnull_windowed_transform_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_flatmapindexed_and_join_tostring_limit_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_min_max_of_or_null_aggregations_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_map_plus_minus_operators_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_map_plus_minus_operators_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_tolist_in_lambdas_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_char_uppercase_and_char_in_string_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_windowed_named_args_and_maxby_minby_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_generic_class_primary_ctor_and_enum_expr_methods_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -3946,6 +3954,30 @@
           "feature": "Kotlin Map operators `map + (k to v)`, `map + map` (merge, right wins) and `map - key` (new map, original unchanged), including chained and variable receivers",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_map_plus_minus_operators_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.toList()` / `toCharArray().toList()` inside lambdas with unknown or List-tracked receivers (`listOf(\"abc\").map { it.toList() }`, `flatMap { it.toList() }`) yielding the character list",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_tolist_in_lambdas_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `Char.uppercase()`/`lowercase()` (returning a 1-char String) inside `String.map { }`, and `Char in String` membership (`it in \"aeiou\"`, `!in`)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_char_uppercase_and_char_in_string_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `windowed(size, step = ..., partialWindows = true)` named arguments (String and List) and `maxBy`/`minBy` selector methods",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_windowed_named_args_and_maxby_minby_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin generic classes with primary constructors (`class Box<T>(val v: T) { fun get(): T = v }`), enum-body expression methods (`fun f() = ordinal + 10`), bare `ordinal`/`name` in enum methods, and enum `.name` treated as a string for concatenation",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_generic_class_primary_ctor_and_enum_expr_methods_vs_kotlinc"
           ]
         }
       ]

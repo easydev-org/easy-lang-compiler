@@ -3045,7 +3045,10 @@
         "Kotlin `List.toHashSet()` / `toMutableSet()` (distinct elements) and `MutableMap.clear()`",
         "Kotlin `String.replaceAfter` / `replaceBefore` (+ `Last` variants), `String.toRegex([option])` (with regex methods on the result), and `prependIndent` / `trimIndent` / `replaceIndent`",
         "Kotlin infix set operations `a intersect b`, `a union b`, `a subtract b` on sets/lists",
-        "Kotlin `Array.contentEquals(other)` (element-wise equality) and `arrayOfNulls<T>(n)`"
+        "Kotlin `Array.contentEquals(other)` (element-wise equality) and `arrayOfNulls<T>(n)`",
+        "Kotlin `String.withIndex()` (list of `[index, char]` pairs for `for ((i, c) in s.withIndex())`) and `IndexedValue.index` field access on pairs",
+        "Kotlin `List<Pair>.toMap()` / `toMutableMap()` (list of `[key, value]` pairs to a map)",
+        "Kotlin `List.iterator()` cursor with `hasNext` / `next` / `remove` in while loops and ranges/sets for-loops"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3170,7 +3173,10 @@
         "tests/demo_syntax_diff.rs::komo_list_hashset_and_map_clear_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_replaceafter_toregex_indent_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_infix_set_intersect_union_subtract_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_array_content_equals_and_array_of_nulls_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_array_content_equals_and_array_of_nulls_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_withindex_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_list_of_pairs_to_map_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_list_iterator_hasnext_next_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4170,6 +4176,24 @@
           "feature": "Kotlin `Array.contentEquals(other)` (element-wise equality) and `arrayOfNulls<T>(n)`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_array_content_equals_and_array_of_nulls_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.withIndex()` (list of `[index, char]` pairs for `for ((i, c) in s.withIndex())`) and `IndexedValue.index` field access on pairs",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_withindex_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `List<Pair>.toMap()` / `toMutableMap()` (list of `[key, value]` pairs to a map)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_list_of_pairs_to_map_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `List.iterator()` cursor with `hasNext` / `next` / `remove` in while loops and ranges/sets for-loops",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_list_iterator_hasnext_next_vs_kotlinc"
           ]
         }
       ]

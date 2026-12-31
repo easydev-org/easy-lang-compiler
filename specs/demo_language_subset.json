@@ -3048,7 +3048,10 @@
         "Kotlin `Array.contentEquals(other)` (element-wise equality) and `arrayOfNulls<T>(n)`",
         "Kotlin `String.withIndex()` (list of `[index, char]` pairs for `for ((i, c) in s.withIndex())`) and `IndexedValue.index` field access on pairs",
         "Kotlin `List<Pair>.toMap()` / `toMutableMap()` (list of `[key, value]` pairs to a map)",
-        "Kotlin `List.iterator()` cursor with `hasNext` / `next` / `remove` in while loops and ranges/sets for-loops"
+        "Kotlin `List.iterator()` cursor with `hasNext` / `next` / `remove` in while loops and ranges/sets for-loops",
+        "Kotlin `Map.getOrElse(k) { }`, `Map.getOrDefault(k, default)`, `Map.getOrNull(k)`",
+        "Kotlin `String.replace(Regex) { match -> replacement }` transform lambda (left-to-right match walk, replacement built from `it.value` etc.)",
+        "Kotlin `ArrayDeque<T>()` value-model deque (`add`, `addFirst`, `addLast`, `removeFirst`, `removeLast`, `size`, `toList`, `isEmpty`)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3176,7 +3179,10 @@
         "tests/demo_syntax_diff.rs::komo_array_content_equals_and_array_of_nulls_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_withindex_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_list_of_pairs_to_map_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_list_iterator_hasnext_next_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_list_iterator_hasnext_next_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_map_getornull_getorelse_getordefault_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_regex_replace_lambda_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_arraydeque_value_model_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4194,6 +4200,24 @@
           "feature": "Kotlin `List.iterator()` cursor with `hasNext` / `next` / `remove` in while loops and ranges/sets for-loops",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_list_iterator_hasnext_next_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `Map.getOrElse(k) { }`, `Map.getOrDefault(k, default)`, `Map.getOrNull(k)`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_map_getornull_getorelse_getordefault_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.replace(Regex) { match -> replacement }` transform lambda (left-to-right match walk, replacement built from `it.value` etc.)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_regex_replace_lambda_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `ArrayDeque<T>()` value-model deque (`add`, `addFirst`, `addLast`, `removeFirst`, `removeLast`, `size`, `toList`, `isEmpty`)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_arraydeque_value_model_vs_kotlinc"
           ]
         }
       ]

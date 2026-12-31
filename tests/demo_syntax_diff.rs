@@ -17769,3 +17769,153 @@ fn komo_map_maxby_minby_maxof_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo Kotlin `List.toHashSet` / `toMutableSet` (distinct elements) and `MutableMap.clear`
+/// vs real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_list_hashset_and_map_clear_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("list-tohashset", "fun main() { println(listOf(1, 2, 2, 3).toHashSet()); println(listOf(\"a\", \"b\", \"a\").toHashSet()); println(listOf(1, 2, 3).toHashSet().size); println(listOf(1, 2, 2).toHashSet().contains(2)) }", "[1, 2, 3]\n[a, b]\n3\ntrue"),
+        ("list-tomutableset", "fun main() { println(listOf(1, 1, 2).toMutableSet()); println(listOf(1, 2, 3).toMutableSet().size); println(listOf(1, 2, 3).toMutableSet().toList()) }", "[1, 2]\n3\n[1, 2, 3]"),
+        ("map-clear", "fun main() { val m = mutableMapOf(\"a\" to 1, \"b\" to 2); m.clear(); println(m); println(m.isEmpty()); println(m.size); println(m[\"a\"] ?: \"none\") }", "{}\ntrue\n0\nnone"),
+        ("map-clear-then-put", "fun main() { val m = mutableMapOf(\"a\" to 1); m.clear(); m[\"x\"] = 9; m[\"y\"] = 8; println(m); m.clear(); println(m) }", "{x=9, y=8}\n{}"),
+        ("map-clear-empty", "fun main() { val m = mutableMapOf<String, Int>(); m.clear(); println(m); println(m.isEmpty()) }", "{}\ntrue"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        let nrm = |v: &[String]| -> Vec<String> {
+            v.iter().map(|line| {
+                let t = line.trim();
+                if t.starts_with('{') && t.ends_with('}') && t.contains(": ") {
+                    let inner = &t[1..t.len()-1];
+                    let parts: Vec<String> = inner.split(", ").map(|kv| kv.replace(": ", "=")).collect();
+                    return format!("{{{}}}", parts.join(", "));
+                }
+                line.clone()
+            }).collect()
+        };
+        let mine_n = nrm(&mine);
+        let exp_n: Vec<String> = exp.iter().map(|s| s.to_string()).collect();
+        assert_eq!(mine_n, exp_n, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktmclr");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            let theirs_n = nrm(&theirs);
+            assert_eq!(mine_n, theirs_n, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}
+
+
+/// komo Kotlin `String.replaceAfter` / `replaceBefore` (+ `Last`), `String.toRegex()`,
+/// `prependIndent`, `trimIndent`, and `replaceIndent` vs real `kotlinc` + `java`. Output
+/// compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_string_replaceafter_toregex_indent_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("replaceafter-before", "fun main() { println(\"abc\".replaceAfter(\"b\", \"X\")); println(\"abc\".replaceBefore(\"b\", \"X\")); println(\"abc\".replaceAfter(\"z\", \"X\")); println(\"abc\".replaceBefore(\"z\", \"X\")) }", "abX\nXbc\nabc\nabc"),
+        ("replaceafter-before-last", "fun main() { println(\"abcb\".replaceAfterLast(\"b\", \"X\")); println(\"abcb\".replaceBeforeLast(\"b\", \"X\")); println(\"abc\".replaceAfterLast(\"b\", \"X\")); println(\"abc\".replaceBeforeLast(\"b\", \"X\")) }", "abcbX\nXb\nabX\nXbc"),
+        ("string-toregex", "fun main() { println(\"abc\".toRegex().matches(\"abc\")); println(\"abc\".toRegex().matches(\"ab\")); println(\"abc\".toRegex().find(\"xabcx\")?.value); println(\"abc\".toRegex().containsMatchIn(\"xabc\")); println(Regex(\"\\\\d\").replace(\"a1b2\", \"#\")) }", "true\nfalse\nabc\ntrue\na#b#"),
+        ("prepend-indent", "fun main() { println(\"a\\nb\".prependIndent(\"> \")); println(\"single\".prependIndent(\"> \")) }", "> a\n> b\n> single"),
+        ("trim-indent", "fun main() { println(\"  a\\n  b\".trimIndent()); println(\"  x\\n  y\".trimIndent()) }", "a\nb\nx\ny"),
+        ("replace-indent", "fun main() { println(\"  a\\n  b\".replaceIndent(\"> \")); println(\"a\\n  b\".replaceIndent(\"* \")) }", "> a\n> b\n* a\n*   b"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let mine_joined = mine.join("\n");
+        assert_eq!(mine_joined, *expect, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktria");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            let theirs_joined = theirs.join("\n");
+            assert_eq!(mine_joined, theirs_joined, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}
+
+
+/// komo Kotlin infix set operations `a intersect b`, `a union b`, `a subtract b` on sets/lists
+/// vs real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_infix_set_intersect_union_subtract_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("infix-intersect", "fun main() { println(setOf(1, 2, 3) intersect setOf(2, 3, 4)); println(listOf(1, 2, 3) intersect listOf(2, 3, 4)); println(setOf(\"a\", \"b\") intersect setOf(\"b\", \"c\")); println(setOf(1, 2) intersect setOf(3, 4)) }", "[2, 3]\n[2, 3]\n[b]\n[]"),
+        ("infix-union", "fun main() { println(setOf(1, 2) union setOf(2, 3)); println(listOf(1, 2) union listOf(2, 3)); println(setOf(\"a\") union setOf(\"b\", \"a\")) }", "[1, 2, 3]\n[1, 2, 3]\n[a, b]"),
+        ("infix-subtract", "fun main() { println(setOf(1, 2, 3) subtract setOf(2)); println(listOf(1, 2, 3) subtract listOf(1, 3)); println(setOf(\"a\", \"b\") subtract setOf(\"a\")); println(setOf(1, 2) subtract setOf(3)) }", "[1, 3]\n[2]\n[b]\n[1, 2]"),
+        ("infix-method-equivalent", "fun main() { println(setOf(1, 2, 3).intersect(setOf(2, 3))); println(setOf(1, 2).union(setOf(2, 3))); println(setOf(1, 2, 3).subtract(setOf(2))) }", "[2, 3]\n[1, 2, 3]\n[1, 3]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktisu");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}
+
+
+/// komo Kotlin `Array.contentEquals(other)` and `arrayOfNulls<T>(n)` vs real `kotlinc` + `java`.
+/// Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_array_content_equals_and_array_of_nulls_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("content-equals-int", "fun main() { println(intArrayOf(1, 2, 3).contentEquals(intArrayOf(1, 2, 3))); println(intArrayOf(1, 2).contentEquals(intArrayOf(2, 1))); println(intArrayOf(1, 2).contentEquals(intArrayOf(1, 2, 3))); println(intArrayOf(1, 2, 3).contentEquals(intArrayOf(1, 2, 4))) }", "true\nfalse\nfalse\nfalse"),
+        ("content-equals-str", "fun main() { println(arrayOf(\"a\", \"b\").contentEquals(arrayOf(\"a\", \"b\"))); println(arrayOf(\"a\").contentEquals(arrayOf(\"b\"))); println(arrayOf(1, 2).contentEquals(arrayOf(1, 2))) }", "true\nfalse\ntrue"),
+        ("array-of-nulls", "fun main() { val a = arrayOfNulls<Int>(3); println(a.size); println(a[0] == null); a[0] = 5; println(a[0]); println(a.contentEquals(arrayOfNulls<Int>(3))); println(a.contentEquals(arrayOfNulls<Int>(3))) }", "3\ntrue\n5\nfalse\nfalse"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktaceq");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

@@ -3067,7 +3067,13 @@
         "Kotlin `List.groupBy(keySelector, valueTransform)` / `List.associateBy(keySelector, valueTransform)` two-lambda forms (positional and named args)",
         "Kotlin string concatenation with lambda-parameter / variable operands of unknown static type (`fold(\"x\") { a, b -> a + b }`, `scan`, `runningFold`) decided at runtime via TypeOf",
         "Kotlin comparator sorting `sortedWith(compareBy { it }.reversed())` and `sortedWith { a, b -> cmp }` lambda comparators",
-        "Kotlin bitwise methods `Int.inv()`, `.and()`, `.or()`, `.xor()`, `.shl()`, `.shr()`, `.ushr()`"
+        "Kotlin bitwise methods `Int.inv()`, `.and()`, `.or()`, `.xor()`, `.shl()`, `.shr()`, `.ushr()`",
+        "Kotlin generic array construction `Array<Int>(3) { it * 2 }` / `Array<String>(2) { \"x\" }` with trailing initialization lambda",
+        "Kotlin `x !is T` (negated type test), `x as? T` (safe cast, null on mismatch) and `List.filterIsInstance<T>()`",
+        "Kotlin `String.replace(Regex) { transform }` where the transform computes a number (`it.value.toInt().toString()`, `(it.value.toInt() * 2).toString()`)",
+        "Kotlin `String.foldRight` / `reduceRight` / `foldRightIndexed` / `runningReduceIndexed` / `runningFoldIndexed` over characters",
+        "Kotlin `String.replaceRange(start, end, repl)`, `removeRange(start, end)` / `removeRange(range)`, `subSequence(start, end)` and `toMutableList()`",
+        "Kotlin `String.commonPrefixWith(other, ignoreCase = true)` and `commonSuffixWith(other, ignoreCase = true)`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3214,7 +3220,13 @@
         "tests/demo_syntax_diff.rs::komo_groupby_associateby_valuetransform_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_lambda_unknown_type_string_concat_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_sortedwith_compareby_reversed_and_lambda_comparator_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_int_bitwise_methods_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_int_bitwise_methods_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_array_generic_constructor_lambda_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_not_is_safe_cast_filter_is_instance_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_regex_replace_lambda_numeric_transform_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_fold_right_indexed_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_range_edit_and_mutable_list_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_common_affix_ignorecase_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4346,6 +4358,42 @@
           "feature": "Kotlin bitwise methods `Int.inv()`, `.and()`, `.or()`, `.xor()`, `.shl()`, `.shr()`, `.ushr()`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_int_bitwise_methods_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin generic array construction `Array<Int>(3) { it * 2 }` / `Array<String>(2) { \"x\" }` with trailing initialization lambda",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_array_generic_constructor_lambda_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `x !is T` (negated type test), `x as? T` (safe cast, null on mismatch) and `List.filterIsInstance<T>()`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_not_is_safe_cast_filter_is_instance_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.replace(Regex) { transform }` where the transform computes a number (`it.value.toInt().toString()`, `(it.value.toInt() * 2).toString()`)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_regex_replace_lambda_numeric_transform_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.foldRight` / `reduceRight` / `foldRightIndexed` / `runningReduceIndexed` / `runningFoldIndexed` over characters",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_fold_right_indexed_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.replaceRange(start, end, repl)`, `removeRange(start, end)` / `removeRange(range)`, `subSequence(start, end)` and `toMutableList()`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_range_edit_and_mutable_list_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.commonPrefixWith(other, ignoreCase = true)` and `commonSuffixWith(other, ignoreCase = true)`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_common_affix_ignorecase_vs_kotlinc"
           ]
         }
       ]

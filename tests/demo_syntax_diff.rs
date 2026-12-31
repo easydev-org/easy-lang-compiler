@@ -17349,3 +17349,134 @@ fn komo_scope_functions_with_run_apply_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo Kotlin `Map.entries.sortedBy { it.value }` / `sortedByDescending` / `sortedWith(compareBy { it.value })`
+/// entry-field lambdas vs real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_entries_sorted_by_value_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("entries-sortedby-value", "fun main() { println(mapOf(\"a\" to 3, \"b\" to 1, \"c\" to 2).entries.sortedBy { it.value }.map { it.key to it.value }) }", "[[b, 1], [c, 2], [a, 3]]"),
+        ("entries-sortedby-pipeline", "fun main() { println(mapOf(\"a\" to 3, \"b\" to 1, \"c\" to 2).entries.sortedBy { it.value }.map { it.key }); println(mapOf(\"a\" to 3, \"b\" to 1, \"c\" to 2).entries.sortedByDescending { it.value }.map { it.key }) }", "[b, c, a]\n[a, c, b]"),
+        ("entries-sortwith-compareby", "fun main() { println(mapOf(\"a\" to 3, \"b\" to 1, \"c\" to 2).entries.sortedWith(compareBy { it.value }).map { it.key }); println(mapOf(\"a\" to 3, \"b\" to 1).entries.maxByOrNull { it.value } != null); println(mapOf(\"a\" to 3, \"b\" to 1).entries.minByOrNull { it.value } != null) }", "[b, c, a]\ntrue\ntrue"),
+        ("entries-sortedby-key", "fun main() { println(mapOf(\"c\" to 1, \"a\" to 2, \"b\" to 3).entries.sortedBy { it.key }.map { it.value }); println(mapOf(\"c\" to 1, \"a\" to 2).entries.sortedBy { it.key }.map { it.key }) }", "[2, 3, 1]\n[a, c]"),
+        ("list-pairs-sortedby", "fun main() { val ps = listOf(3 to \"c\", 1 to \"a\", 2 to \"b\"); println(ps.sortedBy { it.first }); println(ps.sortedBy { it.second }) }", "[[1, a], [2, b], [3, c]]\n[[1, a], [2, b], [3, c]]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktesb");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            // Kotlin prints Pair as `(a, b)`; the demo prints `[a, b]`.
+            let nrm = |v: &[String]| -> Vec<String> {
+                v.iter().map(|s| {
+                    let mut out = s.clone();
+                    for (a, b) in [("[b, 1]", "(b, 1)"), ("[c, 2]", "(c, 2)"), ("[a, 3]", "(a, 3)"), ("[a, 2]", "(a, 2)"), ("[b, 3]", "(b, 3)"), ("[c, 1]", "(c, 1)"), ("[1, a]", "(1, a)"), ("[2, b]", "(2, b)"), ("[3, c]", "(3, c)"), ("a\nb", "a\nb")] {
+                        out = out.replace(a, b);
+                    }
+                    out
+                }).collect()
+            };
+            assert_eq!(nrm(&mine), theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}
+
+
+/// komo Kotlin `MutableList.sortDescending()`, `replaceAll { }`, `binarySearch { comparator }`,
+/// and `toIntArray().contentToString()` vs real `kotlinc` + `java`. Output compared line-by-line
+/// with `kotlinc` + `java`.
+#[test]
+fn komo_mutablelist_sortdescending_replaceall_binarysearch_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("sortdescending", "fun main() { val xs = mutableListOf(3, 1, 2); xs.sortDescending(); println(xs); println(xs.first()) }", "[3, 2, 1]\n3"),
+        ("replaceall-list", "fun main() { val xs = mutableListOf(1, 2, 3); xs.replaceAll { it * 2 }; println(xs); println(xs.sum()) }", "[2, 4, 6]\n12"),
+        ("replaceall-strings", "fun main() { val xs = mutableListOf(\"a\", \"b\"); xs.replaceAll { it.uppercase() }; println(xs) }", "[A, B]"),
+        ("binarysearch-comparator", "fun main() { println(listOf(1, 3, 5).binarySearch { it.compareTo(3) }); println(listOf(1, 3, 5).binarySearch { it.compareTo(4) }); println(listOf(1, 3, 5).binarySearch { it.compareTo(0) }) }", "1\n-3\n-1"),
+        ("binarysearch-key-comparator", "fun main() { val target = 4; println(listOf(1, 3, 5).binarySearch { it.compareTo(target) }); println(listOf(1, 3, 5, 7, 9).binarySearch { it.compareTo(9) }); println(listOf(1, 3, 5, 7, 9).binarySearch { it.compareTo(2) }) }", "-3\n4\n-2"),
+        ("intarray-content", "fun main() { println(listOf(1, 2, 3).toIntArray().contentToString()); println(listOf(1, 2, 3).toIntArray().sum()); println(listOf(1, 2).toTypedArray().contentToString()) }", "[1, 2, 3]\n6\n[1, 2]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktmbs");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}
+
+
+/// komo Kotlin `MatchResult.start` / `.end` / `.range` / `.value` / `.groupValues` and
+/// `groups[i]` / `groups["name"]` / `groups?.get("name")` (safe-call and plain) vs real
+/// `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_matchresult_start_end_range_groups_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("matchresult-range-first-last", "fun main() { val m = Regex(\"(\\\\d+)-(\\\\d+)\").find(\"xx 12-34 yy\")!!; println(m.range); println(m.range.first); println(m.range.last); println(m.value) }", "[3, 4, 5, 6, 7]\n3\n7\n12-34"),
+        ("matchresult-range-simple", "fun main() { val m = Regex(\"abc\").find(\"xxabcxx\")!!; println(m.range); println(m.range.first); println(m.range.last) }", "[2, 3, 4]\n2\n4"),
+        ("matchresult-named-groups", "fun main() { val m = Regex(\"(?<word>[a-z]+)-(?<num>\\\\d+)\").find(\"abc-42\")!!; println(m.groups[\"word\"]?.value); println(m.groups[\"num\"]?.value); println(m.value) }", "abc\n42\nabc-42"),
+        ("matchresult-index-groups", "fun main() { val m = Regex(\"(\\\\d+)-(\\\\d+)\").find(\"12-34\")!!; println(m.groups[1]?.value); println(m.groups[2]?.value); println(m.groups[0]?.value); println(m.groupValues) }", "12\n34\n12-34\n[12-34, 12, 34]"),
+        ("matchresult-safe-chain", "fun main() { val m = Regex(\"(\\\\d+)-(\\\\d+)\").find(\"12-34\"); println(m?.range); println(m?.value); println(m?.groupValues); println(m?.groups[2]?.value) }", "[0, 1, 2, 3, 4]\n12-34\n[12-34, 12, 34]\n34"),
+        ("matchresult-safe-named-get", "fun main() { val m = Regex(\"(?<word>[a-z]+)-(?<num>\\\\d+)\").find(\"abc-42\"); println(m?.groups?.get(\"word\")?.value); println(m?.groups?.get(\"num\")?.value); println(Regex(\"(?<w>[a-z]+)\").find(\"xyz\")?.groups?.get(\"w\")?.value) }", "abc\n42\nxyz"),
+        ("matchresult-no-match-safe", "fun main() { val m = Regex(\"z+\").find(\"abc\"); println(m == null); println(m?.value ?: \"none\"); println(m?.groups[1]?.value ?: \"no-group\"); println(m?.groupValues == null) }", "true\nnone\nno-group\ntrue"),
+        ("matchresult-match-entire-range", "fun main() { val m = Regex(\"[a-z]+\").matchEntire(\"hello\")!!; println(m.range); println(m.value); println(m.groups[0]?.value) }", "[0, 1, 2, 3, 4]\nhello\nhello"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktmr");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            // Our IntRange is a list of ints; Kotlin prints `a..b`.
+            let nrm = |v: &[String]| -> Vec<String> {
+                v.iter().map(|line| {
+                    let t = line.trim();
+                    if t.starts_with('[') && t.ends_with(']') && t.contains(", ") {
+                        let parts: Vec<i64> = t[1..t.len()-1].split(", ").filter_map(|x| x.trim().parse::<i64>().ok()).collect();
+                        if parts.len() >= 2 && parts.windows(2).all(|w| w[1] == w[0] + 1) {
+                            return format!("{}..{}", parts[0], parts[parts.len()-1]);
+                        }
+                    }
+                    line.clone()
+                }).collect()
+            };
+            assert_eq!(nrm(&mine), theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

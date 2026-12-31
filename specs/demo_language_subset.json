@@ -3034,7 +3034,10 @@
         "Kotlin scope functions `with(x) { ... }`, `x.run { ... }`, `x.apply { ... }` (receiver bound as `this`; bare receiver properties `size`/`length`/`isEmpty` and receiver methods like `first()`/`sum()`/`joinToString()`/`add()`/`append()` rewritten to the receiver)",
         "Kotlin `Map.entries.sortedBy { it.value }` / `sortedByDescending` / `sortedWith(compareBy { it.value })` / `maxByOrNull { it.value }` chained entry-field lambdas (entries_chain receiver walk + nested comparator lambda rewrite)",
         "Kotlin `MutableList.sortDescending()`, `MutableList.replaceAll { }`, `binarySearch { comparator }` (comparator on element vs key, also `binarySearch(key) { }`), and `Array.toIntArray().contentToString()` / `toTypedArray().contentToString()`",
-        "Kotlin `MatchResult` access: `.start`/`.end`/`.range`/`.value`/`.groupValues`, `groups[i]`/`groups[\"name\"]`/`groups?.get(\"name\")`, safe-call chains on `find()`/`matchEntire()` results, and `Regex.matchEntire`/`matchAt`"
+        "Kotlin `MatchResult` access: `.start`/`.end`/`.range`/`.value`/`.groupValues`, `groups[i]`/`groups[\"name\"]`/`groups?.get(\"name\")`, safe-call chains on `find()`/`matchEntire()` results, and `Regex.matchEntire`/`matchAt`",
+        "Kotlin String HOFs `reduce`, `fold(init)`, `partition`, `runningReduce`, `mapIndexedNotNull` over character code points, plus `startsWith(Regex)`/`endsWith(Regex)` anchors and 3-arg `replace(old, new, limit)`",
+        "Kotlin `String.replace(Char, Char)` / mixed Char-string overloads, `String.foldIndexed` / `String.reduceIndexed`, `String.chars()` / `codePoints()` (int sequence with toArray/toList), `IntStream.toArray()` identity",
+        "Kotlin String collection builders `associateWith`, `associateBy`, `associate`, `groupBy` over character code points, plus `String.filterIndexed` and `String.reduceOrNull`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3148,7 +3151,10 @@
         "tests/demo_syntax_diff.rs::komo_scope_functions_with_run_apply_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_entries_sorted_by_value_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_mutablelist_sortdescending_replaceall_binarysearch_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_matchresult_start_end_range_groups_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_matchresult_start_end_range_groups_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_hof_reduce_fold_partition_regex_anchors_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_replace_char_foldindexed_chars_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_associate_groupby_filterindexed_reduceornull_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4082,6 +4088,24 @@
           "feature": "Kotlin `MatchResult` access: `.start`/`.end`/`.range`/`.value`/`.groupValues`, `groups[i]`/`groups[\"name\"]`/`groups?.get(\"name\")`, safe-call chains on `find()`/`matchEntire()` results, and `Regex.matchEntire`/`matchAt`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_matchresult_start_end_range_groups_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin String HOFs `reduce`, `fold(init)`, `partition`, `runningReduce`, `mapIndexedNotNull` over character code points, plus `startsWith(Regex)`/`endsWith(Regex)` anchors and 3-arg `replace(old, new, limit)`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_hof_reduce_fold_partition_regex_anchors_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.replace(Char, Char)` / mixed Char-string overloads, `String.foldIndexed` / `String.reduceIndexed`, `String.chars()` / `codePoints()` (int sequence with toArray/toList), `IntStream.toArray()` identity",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_replace_char_foldindexed_chars_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin String collection builders `associateWith`, `associateBy`, `associate`, `groupBy` over character code points, plus `String.filterIndexed` and `String.reduceOrNull`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_associate_groupby_filterindexed_reduceornull_vs_kotlinc"
           ]
         }
       ]

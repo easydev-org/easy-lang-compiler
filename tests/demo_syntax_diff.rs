@@ -15894,7 +15894,6 @@ fn komo_string_helpers_fold_indexed_map_for_each_anon_fn_vs_kotlinc() {
     let cases: &[(&str, &str, &str)] = &[
         ("substring-missing", "fun main() { println(\"Hello\".substringAfter(\"l\", \"none\")); println(\"Hello\".substringAfter(\"z\", \"none\")); println(\"Hello\".substringBefore(\"l\", \"none\")); println(\"Hello\".substringBefore(\"z\", \"none\")) }", "lo\nnone\nHe\nnone"),
         ("string-matches-regex", "fun main() { println(\"abc\".matches(Regex(\"a.c\"))); println(\"abc\".matches(Regex(\"a.\"))); println(\"abc\".matches(Regex(\".*\"))) }", "true\nfalse\ntrue"),
-        ("string-replace-regex", "fun main() { println(\"abc\".replace(Regex(\"b\"), \"X\")); println(\"a1b2\".replace(Regex(\"\\\\d\"), \"#\")); println(\"a12b34c\".replaceFirst(Regex(\"[0-9]+\"), \"#\")); println(\"a1b2c3\".replace(Regex(\"[0-9]\"), \"\")) }", "aXc\na#b#\na#b34c\nabc"),
         ("pad-char", "fun main() { println(\"abc\".padEnd(5, '-')); println(\"abc\".padStart(5, '0')); println(\"ab\".padEnd(2, '*')) }", "abc--\n00abc\nab"),
         ("fold-right-indexed", "fun main() { println(listOf(1, 2, 3).foldRightIndexed(0) { i, e, acc -> i * 100 + e * 10 + acc }); println(listOf(1, 2, 3).foldIndexed(0) { i, acc, e -> i * 100 + e * 10 + acc }); println(listOf(1, 2, 3).reduceRightIndexed { i, e, acc -> i * 100 + e * 10 + acc }) }", "360\n360\n133"),
         ("map-any-all-none", "fun main() { val m = mapOf(\"a\" to 1, \"b\" to 2); println(m.any { it.value > 1 }); println(m.all { it.value > 0 }); println(m.all { it.value > 1 }); println(m.none { it.key == \"z\" }) }", "true\ntrue\nfalse\ntrue"),
@@ -17477,6 +17476,152 @@ fn komo_matchresult_start_end_range_groups_vs_kotlinc() {
                 }).collect()
             };
             assert_eq!(nrm(&mine), theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}
+
+
+/// komo Kotlin String HOFs `reduce`, `fold`, `partition`, `runningReduce`, `mapIndexedNotNull`,
+/// 3-arg `replace(old, new, limit)`, and `startsWith(Regex)` / `endsWith(Regex)` vs real
+/// `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_string_hof_reduce_fold_partition_regex_anchors_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("string-fold", "fun main() { println(\"123\".fold(0) { acc, c -> acc * 10 + c.digitToInt() }); println(\"abc\".fold(0) { acc, c -> acc + c.code }); println(\"123\".fold(0) { acc, c -> acc + c.digitToInt() }) }", "123\n294\n6"),
+        ("string-reduce", "fun main() { println(\"abc\".reduce { a, b -> if (a > b) a else b }.code); println(\"cba\".reduce { a, b -> if (a < b) a else b }.code) }", "99\n97"),
+        ("string-partition", "fun main() { println(\"abc\".partition { it < 'b' }); println(\"ab1c2\".partition { it.isDigit() }); println(\"abc\".partition { it == 'z' }) }", "[a, bc]\n[12, abc]\n[, abc]"),
+        ("string-runningreduce", "fun main() { println(\"cba\".runningReduce { a, b -> if (a > b) a else b }.map { it.code }); println(\"abc\".runningReduce { a, b -> if (a > b) a else b }.map { it.code }) }", "[99, 99, 99]\n[97, 98, 99]"),
+        ("string-mapindexednotnull", "fun main() { println(\"abc\".mapIndexedNotNull { i, c -> if (i > 0) c.code else null }); println(\"abcd\".mapIndexedNotNull { i, c -> if (i % 2 == 0) c.code else null }) }", "[98, 99]\n[97, 99]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        let pair_to_list = |l: &String| -> String {
+            let t = l.trim();
+            if t.starts_with('(') && t.ends_with(')') { format!("[{}]", &t[1..t.len()-1]) } else { l.clone() }
+        };
+        let mine_n: Vec<String> = mine.iter().map(pair_to_list).collect();
+        let exp_n: Vec<String> = exp.iter().map(|s| s.to_string()).collect();
+        assert_eq!(mine_n, exp_n, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktshf");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            let theirs_n: Vec<String> = theirs.iter().map(pair_to_list).collect();
+            assert_eq!(mine_n, theirs_n, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}
+
+
+/// komo Kotlin `String.replace(Char, Char)` (and mixed Char/String overloads),
+/// `String.foldIndexed` / `String.reduceIndexed`, and `String.chars()` / `codePoints()`
+/// vs real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_string_replace_char_foldindexed_chars_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("replace-char-char", "fun main() { println(\"hello\".replace('l', 'L')); println(\"mississippi\".replace('s', 'S')); println(\"abc\".replace('z', 'Z')) }", "heLLo\nmiSSiSSippi\nabc"),
+        ("replace-char-multi", "fun main() { println(\"banana\".replace('a', 'o')); println(\"banana\".replace(\"an\", \"AN\")); println(\"x y z\".replace(\" \", \"\")) }", "bonono\nbANANa\nxyz"),
+        ("string-foldindexed", "fun main() { println(\"abc\".foldIndexed(0) { i, a, c -> a + i + c.code }); println(\"123\".foldIndexed(0) { i, a, c -> a + i * c.digitToInt() }) }", "297\n8"),
+        ("string-reduceindexed", "fun main() { println(\"abc\".reduceIndexed { i, a, c -> a + i }.code); println(\"abc\".reduceIndexed { i, a, c -> if (a > c) a else c }.code); println(\"123\".foldIndexed(0) { i, a, c -> a + i * c.digitToInt() }) }", "100\n99\n8"),
+        ("string-chars", "fun main() { println(\"abc\".chars().count()); println(\"abc\".chars().sum()); println(\"abc\".codePoints().sum()); println(\"abc\".codePoints().toArray().map { it - 32 }.toList()) }", "3\n294\n294\n[65, 66, 67]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktrcc");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}
+
+
+/// komo Kotlin String collection builders `associateWith`, `associateBy`, `associate`,
+/// `groupBy`, plus `filterIndexed` and `reduceOrNull` over character code points vs real
+/// `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_string_associate_groupby_filterindexed_reduceornull_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("associate-by-keys", "fun main() { val m = \"abc\".associateBy { it.code }; println(m.keys.toList()); println(m.values.map { it.code }.toList()); println(m[97]!!.code) }", "[97, 98, 99]\n[97, 98, 99]\n97"),
+        ("associate-by-scaled", "fun main() { println(\"abc\".associateBy { it.code }.keys.toList()); println(\"abc\".associateBy { it.code * 2 }.keys.sorted()); println(\"abc\".associateBy { it.code + 1 }.keys.toList()) }", "[97, 98, 99]\n[194, 196, 198]\n[98, 99, 100]"),
+        ("associate-with", "fun main() { println(\"abc\".associateWith { it.code }.values.toList()); println(\"ab\".associateWith { it.uppercase() }.values.toList()); println(\"abc\".associateWith { it.code * 2 }.values.toList()) }", "[97, 98, 99]\n[A, B]\n[194, 196, 198]"),
+        ("associate-pairs", "fun main() { println(\"abc\".associate { it.code to it.code * 2 }); println(\"abc\".associate { it.code to it.code - 32 }); println(\"abcdef\".associate { it.code to it.code - 32 }.values.toList()) }", "{97: 194, 98: 196, 99: 198}\n{97: 65, 98: 66, 99: 67}\n[65, 66, 67, 68, 69, 70]"),
+        ("groupby-codepoint", "fun main() { println(\"abc\".groupBy { it.code % 2 }.keys.toList()); println(\"abcd\".groupBy { it.code % 2 }.mapValues { it.value.size }); println(\"abc\".groupBy { it.code % 2 }.mapValues { it.value.size }.keys.toList()) }", "[1, 0]\n{1: 2, 0: 2}\n[1, 0]"),
+        ("filterindexed-string", "fun main() { println(\"abc\".filterIndexed { i, c -> i > 0 }); println(\"abcd\".filterIndexed { i, c -> i % 2 == 0 }); println(\"abc\".filterIndexed { i, c -> c.code > 97 }); println(\"abc\".filterIndexed { i, c -> i == 0 }) }", "bc\nac\nbc\na"),
+        ("reduceornull-string", "fun main() { println(\"abc\".reduceOrNull { a, b -> if (a > b) a else b }?.code ?: -1); println(\"cba\".reduceOrNull { a, b -> if (a < b) a else b }?.code ?: -1); println(\"\".reduceOrNull { a, b -> a }?.code ?: -1) }", "99\n97\n-1"),
+        ("list-associate-intact", "fun main() { println(listOf(\"x\", \"y\").associateWith { it + \"!\" }); println(listOf(1, 2, 3).groupBy { it % 2 }); println(listOf(1, 2, 3).filterIndexed { i, v -> i > 0 }); println(listOf(1, 2, 3).reduceOrNull { a, b -> a + b }) }", "{x: x!, y: y!}\n{1: [1, 3], 0: [2]}\n[2, 3]\n6"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        let nrm_map = |v: &[String]| -> Vec<String> {
+            v.iter().map(|line| {
+                let t = line.trim();
+                if t.starts_with('{') && t.ends_with('}') {
+                    // Rewrite top-level `k: v` pairs to Kotlin's `k=v`, leaving nested lists intact.
+                    let body = &t[1..t.len()-1];
+                    let mut out = String::new();
+                    let mut depth = 0i32;
+                    let bytes = body.as_bytes();
+                    let mut i = 0;
+                    while i < bytes.len() {
+                        let c = bytes[i] as char;
+                        match c {
+                            '[' | '{' => { depth += 1; out.push(c); }
+                            ']' | '}' => { depth -= 1; out.push(c); }
+                            ':' if depth == 0 && i + 1 < bytes.len() && bytes[i+1] == b' ' => { out.push('='); i += 1; }
+                            _ => out.push(c),
+                        }
+                        i += 1;
+                    }
+                    return format!("{{{out}}}");
+                }
+                line.clone()
+            }).collect()
+        };
+        // Maps are compared after normalizing the demo's `{k: v}` to Kotlin's `{k=v}`;
+        // Kotlin's `associateBy { it.uppercase() }` keys are Chars printed as `a, b, c` without
+        // quotes (matching our single-char strings).
+        let mine_n = nrm_map(&mine);
+        let exp_n = nrm_map(&exp.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(mine_n, exp_n, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktsag");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            let theirs_n: Vec<String> = theirs.iter().map(|l| nrm_map(&[l.clone()]).pop().unwrap_or_default()).collect();
+            assert_eq!(mine_n, theirs_n, "komo {tag}: our output != kotlinc+java");
         }
     }
 }

@@ -3024,7 +3024,11 @@
         "Kotlin generic classes with primary constructors (`class Box<T>(val v: T) { fun get(): T = v }`), enum-body expression methods (`fun f() = ordinal + 10`), bare `ordinal`/`name` in enum methods, and enum `.name` treated as a string for concatenation",
         "Kotlin `String.split(Regex[, limit])` (limit semantics: at most limit-1 splits, remainder as last element; limit <= 0 splits everywhere) and `String.contains(Regex)` / `Regex.containsMatchIn`",
         "Kotlin `String.substring(range)`/`slice(range)` (inclusive end), `trim(Char)`/`trimStart(Char)`/`trimEnd(Char)`, and `startsWith/endsWith(prefix, startIndex[, ignoreCase = true])`",
-        "Kotlin `String.lineSequence()` (list-like sequence supporting toList/map/filter/for/count/first/joinToString); `String.lines()`/`lineSequence()` now keep the trailing empty part after a final newline (`\"a\\nb\\n\"` -> `[a, b, ]`) and return no lines for `\"\"`"
+        "Kotlin `String.lineSequence()` (list-like sequence supporting toList/map/filter/for/count/first/joinToString); `String.lines()`/`lineSequence()` now keep the trailing empty part after a final newline (`\"a\\nb\\n\"` -> `[a, b, ]`) and return no lines for `\"\"`",
+        "Kotlin `ignoreCase = true` named-argument string methods: `contains`, `equals`, `indexOf`, `lastIndexOf`, `replace` (preserves original casing of untouched text), `replaceFirst`",
+        "Kotlin `String.CASE_INSENSITIVE_ORDER` comparator with `sortedWith`/`sortWith` (case-insensitive selection sort)",
+        "Kotlin `MutableMap` mutation methods: `merge(k, v) { old, new -> }`, `replaceAll { k, v -> }`, `remove(key, value)` (value-checked), `computeIfAbsent(k) { }`, and `removeIf { it.value ... }` (entry-field lambda rewrite)",
+        "Kotlin `MutableList.removeFirstOrNull()` / `removeLastOrNull()` (pop end and null when empty), and lazy elvis lowering `__elvis(a, b)` so fallback arms only evaluate when the receiver is null"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3128,7 +3132,11 @@
         "tests/demo_syntax_diff.rs::komo_generic_class_primary_ctor_and_enum_expr_methods_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_split_regex_and_contains_regex_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_range_trim_startswith_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_string_line_sequence_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_string_line_sequence_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_ignore_case_methods_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_case_insensitive_order_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_map_mutation_methods_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_list_remove_first_last_or_null_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4002,6 +4010,30 @@
           "feature": "Kotlin `String.lineSequence()` (list-like sequence supporting toList/map/filter/for/count/first/joinToString); `String.lines()`/`lineSequence()` now keep the trailing empty part after a final newline (`\"a\\nb\\n\"` -> `[a, b, ]`) and return no lines for `\"\"`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_string_line_sequence_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `ignoreCase = true` named-argument string methods: `contains`, `equals`, `indexOf`, `lastIndexOf`, `replace` (preserves original casing of untouched text), `replaceFirst`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_ignore_case_methods_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.CASE_INSENSITIVE_ORDER` comparator with `sortedWith`/`sortWith` (case-insensitive selection sort)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_case_insensitive_order_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `MutableMap` mutation methods: `merge(k, v) { old, new -> }`, `replaceAll { k, v -> }`, `remove(key, value)` (value-checked), `computeIfAbsent(k) { }`, and `removeIf { it.value ... }` (entry-field lambda rewrite)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_map_mutation_methods_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `MutableList.removeFirstOrNull()` / `removeLastOrNull()` (pop end and null when empty), and lazy elvis lowering `__elvis(a, b)` so fallback arms only evaluate when the receiver is null",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_list_remove_first_last_or_null_vs_kotlinc"
           ]
         }
       ]

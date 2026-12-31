@@ -977,6 +977,11 @@ impl FnBuilder {
         let ty = if op.is_compare() || matches!(op, BinOp::And | BinOp::Or) { Ty::Bool } else { self.types[a as usize] };
         let r = self.fresh(ty);
         self.push(Inst::Bin(r, op, a, b));
+        // Division/modulo by zero raises a runtime exception (Kotlin ArithmeticException):
+        // inside a pending-exception try, branch to its catch block.
+        if matches!(op, BinOp::Div | BinOp::Mod | BinOp::DivU | BinOp::ModU) {
+            self.emit_pending_check();
+        }
         r
     }
     pub fn neg(&mut self, a: Reg) -> Reg {

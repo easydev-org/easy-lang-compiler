@@ -6135,6 +6135,10 @@ impl Interp {
         it.shared_out = Some(q.clone());
         it.worker_prog = Some(alloc::sync::Arc::new(prog.clone()));
         it.run_entry(prog)?;
+        // An uncaught arithmetic exception (division by zero) still traps as a runtime error.
+        if let Some((_, tag)) = &it.pending_exc {
+            if tag == "ArithmeticException" { return Err(SsaError::DivZero); }
+        }
         // Event loop: drain queued microtasks (FIFO) after the synchronous main body completes.
         // Microtask scheduling is a no-op for programs that never emit `Schedule`.
         it.drain_microtasks(prog)?;
@@ -7132,7 +7136,16 @@ impl Interp {
                 let out = if matches!(types.get(*r as usize), Some(Ty::F32) | Some(Ty::F64)) {
                     eval_bin_float(*op, &av, &bv)?
                 } else {
-                    eval_bin(*op, av, bv)?
+                    match eval_bin(*op, av, bv) {
+                        Ok(v) => v,
+                        Err(SsaError::DivZero) => {
+                            // Division/modulo by zero: raise a catchable exception
+                            // (Kotlin `runCatching { 1 / 0 }` -> failure) and yield 0.
+                            self.pending_exc = Some((SVal::Str(String::from("division by zero")), String::from("ArithmeticException")));
+                            SVal::Int(0)
+                        }
+                        Err(e) => return Err(e),
+                    }
                 };
                 // Width-aware result: if the destination register is a narrow integer (I32/I16/I8),
                 // truncate+sign-extend the i64 result so 32-bit arithmetic wraps like the target

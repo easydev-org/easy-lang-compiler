@@ -3051,7 +3051,13 @@
         "Kotlin `List.iterator()` cursor with `hasNext` / `next` / `remove` in while loops and ranges/sets for-loops",
         "Kotlin `Map.getOrElse(k) { }`, `Map.getOrDefault(k, default)`, `Map.getOrNull(k)`",
         "Kotlin `String.replace(Regex) { match -> replacement }` transform lambda (left-to-right match walk, replacement built from `it.value` etc.)",
-        "Kotlin `ArrayDeque<T>()` value-model deque (`add`, `addFirst`, `addLast`, `removeFirst`, `removeLast`, `size`, `toList`, `isEmpty`)"
+        "Kotlin `ArrayDeque<T>()` value-model deque (`add`, `addFirst`, `addLast`, `removeFirst`, `removeLast`, `size`, `toList`, `isEmpty`)",
+        "Kotlin `String.toList()` char list `indexOf('c')` / `contains('c')` (single-char string elements compared with Char code points)",
+        "Kotlin `String.toList()` char list `lastIndexOf('c')` (single-char string elements compared with Char code points)",
+        "Kotlin `String.indices` / `List.indices` `IntRange` property access `.first` / `.last` (possible because `indices` field is RecvKind::List)",
+        "Kotlin string concatenation with unknown static operand types (`Pair.first + Pair.second`, map entry `it.key + it.value`) decided at runtime via TypeOf",
+        "Kotlin `runCatching { 1 / 0 }` (division by zero raised as a catchable ArithmeticException; `isFailure` / `getOrNull` / `getOrElse` work)",
+        "Kotlin `String.trim(vararg chars)` / `trimStart(vararg chars)` / `trimEnd(vararg chars)` plus one-sided `trimStart(ch)` / `trimEnd(ch)`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3182,7 +3188,13 @@
         "tests/demo_syntax_diff.rs::komo_list_iterator_hasnext_next_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_map_getornull_getorelse_getordefault_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_regex_replace_lambda_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_arraydeque_value_model_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_arraydeque_value_model_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_list_char_indexof_contains_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_list_char_lastindexof_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_indices_first_last_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_pair_entry_string_concat_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_runcatching_divzero_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_trim_multi_char_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4218,6 +4230,42 @@
           "feature": "Kotlin `ArrayDeque<T>()` value-model deque (`add`, `addFirst`, `addLast`, `removeFirst`, `removeLast`, `size`, `toList`, `isEmpty`)",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_arraydeque_value_model_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.toList()` char list `indexOf('c')` / `contains('c')` (single-char string elements compared with Char code points)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_list_char_indexof_contains_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.toList()` char list `lastIndexOf('c')` (single-char string elements compared with Char code points)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_list_char_lastindexof_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.indices` / `List.indices` `IntRange` property access `.first` / `.last` (possible because `indices` field is RecvKind::List)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_indices_first_last_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin string concatenation with unknown static operand types (`Pair.first + Pair.second`, map entry `it.key + it.value`) decided at runtime via TypeOf",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_pair_entry_string_concat_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `runCatching { 1 / 0 }` (division by zero raised as a catchable ArithmeticException; `isFailure` / `getOrNull` / `getOrElse` work)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_runcatching_divzero_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.trim(vararg chars)` / `trimStart(vararg chars)` / `trimEnd(vararg chars)` plus one-sided `trimStart(ch)` / `trimEnd(ch)`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_trim_multi_char_vs_kotlinc"
           ]
         }
       ]

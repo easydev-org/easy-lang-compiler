@@ -998,7 +998,30 @@ pub fn regex_replace_v(re: &SVal, text: &str, repl: &str, all: bool) -> String {
     let mut last = 0usize;
     for m in &ms {
         out.extend(s[last..m.start].iter());
-        out.push_str(repl);
+        // Expand `$0`..`$9` / `$nn` group references in the replacement (Kotlin/Java style).
+        let rc: Vec<char> = repl.chars().collect();
+        let mut i = 0usize;
+        while i < rc.len() {
+            if rc[i] == '$' && i + 1 < rc.len() {
+                if rc[i + 1] == '$' { out.push('$'); i += 2; continue; }
+                if rc[i + 1].is_ascii_digit() {
+                    let mut gi = (rc[i + 1] as u8 - b'0') as usize;
+                    let mut j = i + 2;
+                    while j < rc.len() && rc[j].is_ascii_digit() {
+                        let cand = gi * 10 + (rc[j] as u8 - b'0') as usize;
+                        if cand < m.groups.len() { gi = cand; j += 1; } else { break; }
+                    }
+                    if let Some(Some((a, b))) = m.groups.get(gi).cloned() {
+                        let n = s.len();
+                        out.extend(s[a.min(n)..b.min(n)].iter());
+                    }
+                    i = j;
+                    continue;
+                }
+            }
+            out.push(rc[i]);
+            i += 1;
+        }
         last = m.end;
         if !all { break; }
     }

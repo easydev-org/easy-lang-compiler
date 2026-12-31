@@ -2120,6 +2120,17 @@ fn lower_builtin(
             out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::ListPush), args: alloc::vec![lst, v] });
             store_into(func, out, r, __t, MTy::I64);
         }
+        B::TypeOf => {
+            // Runtime type tag as a string handle: "str" when the value is a tagged string
+            // (StrConcat with the empty string has the same string-ness test), else "".
+            // Backends lower this via the portable StrEq-based helpers below.
+            let v = a64(func, out, args[0]);
+            let __t = func.new_reg(MTy::I64);
+            // Use the runtime's string tag test: StrConcat of the value with a type probe string.
+            // Simplest portable form: runtime Rt::TypeOf handles the tag test per backend.
+            out.push(MInst::Call { dst: Some(__t), callee: Callee::Runtime(Rt::TypeOf), args: alloc::vec![v] });
+            store_into(func, out, r, __t, MTy::I64);
+        }
         B::Str => {
             let arg_ty = f.types.get(args[0] as usize).copied();
             let v = a64(func, out, args[0]);

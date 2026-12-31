@@ -3057,7 +3057,12 @@
         "Kotlin `String.indices` / `List.indices` `IntRange` property access `.first` / `.last` (possible because `indices` field is RecvKind::List)",
         "Kotlin string concatenation with unknown static operand types (`Pair.first + Pair.second`, map entry `it.key + it.value`) decided at runtime via TypeOf",
         "Kotlin `runCatching { 1 / 0 }` (division by zero raised as a catchable ArithmeticException; `isFailure` / `getOrNull` / `getOrElse` work)",
-        "Kotlin `String.trim(vararg chars)` / `trimStart(vararg chars)` / `trimEnd(vararg chars)` plus one-sided `trimStart(ch)` / `trimEnd(ch)`"
+        "Kotlin `String.trim(vararg chars)` / `trimStart(vararg chars)` / `trimEnd(vararg chars)` plus one-sided `trimStart(ch)` / `trimEnd(ch)`",
+        "Kotlin `Map.flatMap { entry -> list }` (entry `it.key`/`it.value` and destructuring `{ (k, v) -> }` forms)",
+        "Kotlin `String?.orEmpty()` (nullable and non-null strings; null → \"\")",
+        "Kotlin `String.replace(Regex, \"$1_$2\")` group-reference expansion in the replacement string (`$n` / `$$`)",
+        "Kotlin `String.split(vararg delimiters: String)` (multiple delimiter strings; each part further split and flattened)",
+        "Kotlin stepped-range slicing `\"abcdef\".slice(1..4 step 2)` → \"bd\" and `list.slice(1..4 step 2)`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3194,7 +3199,12 @@
         "tests/demo_syntax_diff.rs::komo_string_indices_first_last_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_pair_entry_string_concat_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_runcatching_divzero_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_string_trim_multi_char_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_string_trim_multi_char_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_map_flatmap_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_or_empty_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_regex_replace_group_refs_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_split_vararg_and_find_regex_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_slice_step_range_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4266,6 +4276,36 @@
           "feature": "Kotlin `String.trim(vararg chars)` / `trimStart(vararg chars)` / `trimEnd(vararg chars)` plus one-sided `trimStart(ch)` / `trimEnd(ch)`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_string_trim_multi_char_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `Map.flatMap { entry -> list }` (entry `it.key`/`it.value` and destructuring `{ (k, v) -> }` forms)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_map_flatmap_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String?.orEmpty()` (nullable and non-null strings; null → \"\")",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_or_empty_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.replace(Regex, \"$1_$2\")` group-reference expansion in the replacement string (`$n` / `$$`)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_regex_replace_group_refs_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.split(vararg delimiters: String)` (multiple delimiter strings; each part further split and flattened)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_split_vararg_and_find_regex_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin stepped-range slicing `\"abcdef\".slice(1..4 step 2)` → \"bd\" and `list.slice(1..4 step 2)`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_slice_step_range_vs_kotlinc"
           ]
         }
       ]

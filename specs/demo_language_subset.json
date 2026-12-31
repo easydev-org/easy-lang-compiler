@@ -3062,7 +3062,8 @@
         "Kotlin `String?.orEmpty()` (nullable and non-null strings; null → \"\")",
         "Kotlin `String.replace(Regex, \"$1_$2\")` group-reference expansion in the replacement string (`$n` / `$$`)",
         "Kotlin `String.split(vararg delimiters: String)` (multiple delimiter strings; each part further split and flattened)",
-        "Kotlin stepped-range slicing `\"abcdef\".slice(1..4 step 2)` → \"bd\" and `list.slice(1..4 step 2)`"
+        "Kotlin stepped-range slicing `\"abcdef\".slice(1..4 step 2)` → \"bd\" and `list.slice(1..4 step 2)`",
+        "Kotlin `toInt()` truncation for values holding a floating-point number (variables, literals, `\"2.5\".toDouble().toInt()`)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3204,7 +3205,8 @@
         "tests/demo_syntax_diff.rs::komo_string_or_empty_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_regex_replace_group_refs_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_split_vararg_and_find_regex_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_slice_step_range_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_slice_step_range_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_toint_float_truncation_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4306,6 +4308,12 @@
           "feature": "Kotlin stepped-range slicing `\"abcdef\".slice(1..4 step 2)` → \"bd\" and `list.slice(1..4 step 2)`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_slice_step_range_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `toInt()` truncation for values holding a floating-point number (variables, literals, `\"2.5\".toDouble().toInt()`)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_toint_float_truncation_vs_kotlinc"
           ]
         }
       ]

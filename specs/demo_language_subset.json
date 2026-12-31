@@ -3028,7 +3028,10 @@
         "Kotlin `ignoreCase = true` named-argument string methods: `contains`, `equals`, `indexOf`, `lastIndexOf`, `replace` (preserves original casing of untouched text), `replaceFirst`",
         "Kotlin `String.CASE_INSENSITIVE_ORDER` comparator with `sortedWith`/`sortWith` (case-insensitive selection sort)",
         "Kotlin `MutableMap` mutation methods: `merge(k, v) { old, new -> }`, `replaceAll { k, v -> }`, `remove(key, value)` (value-checked), `computeIfAbsent(k) { }`, and `removeIf { it.value ... }` (entry-field lambda rewrite)",
-        "Kotlin `MutableList.removeFirstOrNull()` / `removeLastOrNull()` (pop end and null when empty), and lazy elvis lowering `__elvis(a, b)` so fallback arms only evaluate when the receiver is null"
+        "Kotlin `MutableList.removeFirstOrNull()` / `removeLastOrNull()` (pop end and null when empty), and lazy elvis lowering `__elvis(a, b)` so fallback arms only evaluate when the receiver is null",
+        "Kotlin numeric helpers: `String.toLongOrNull()`, `Int.digitToChar()` (ASCII '0'+d), `Int.mod(m)` (floored modulo, sign follows divisor), `Int.rem(m)` (truncated), also inside lambdas over lists/ranges",
+        "Kotlin unknown-kind lambda receivers dispatching String methods `replaceFirstChar`, `capitalize`, `decapitalize`, `toLongOrNull`, `toIntOrNull`, `toDoubleOrNull`, and runtime String-vs-List `reversed`/`toList`",
+        "Kotlin scope functions `with(x) { ... }`, `x.run { ... }`, `x.apply { ... }` (receiver bound as `this`; bare receiver properties `size`/`length`/`isEmpty` and receiver methods like `first()`/`sum()`/`joinToString()`/`add()`/`append()` rewritten to the receiver)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3136,7 +3139,10 @@
         "tests/demo_syntax_diff.rs::komo_string_ignore_case_methods_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_case_insensitive_order_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_map_mutation_methods_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_list_remove_first_last_or_null_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_list_remove_first_last_or_null_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_tolongornull_digit_to_char_mod_rem_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_lambda_receiver_string_and_list_dispatch_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_scope_functions_with_run_apply_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4034,6 +4040,24 @@
           "feature": "Kotlin `MutableList.removeFirstOrNull()` / `removeLastOrNull()` (pop end and null when empty), and lazy elvis lowering `__elvis(a, b)` so fallback arms only evaluate when the receiver is null",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_list_remove_first_last_or_null_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin numeric helpers: `String.toLongOrNull()`, `Int.digitToChar()` (ASCII '0'+d), `Int.mod(m)` (floored modulo, sign follows divisor), `Int.rem(m)` (truncated), also inside lambdas over lists/ranges",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_tolongornull_digit_to_char_mod_rem_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin unknown-kind lambda receivers dispatching String methods `replaceFirstChar`, `capitalize`, `decapitalize`, `toLongOrNull`, `toIntOrNull`, `toDoubleOrNull`, and runtime String-vs-List `reversed`/`toList`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_lambda_receiver_string_and_list_dispatch_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin scope functions `with(x) { ... }`, `x.run { ... }`, `x.apply { ... }` (receiver bound as `this`; bare receiver properties `size`/`length`/`isEmpty` and receiver methods like `first()`/`sum()`/`joinToString()`/`add()`/`append()` rewritten to the receiver)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_scope_functions_with_run_apply_vs_kotlinc"
           ]
         }
       ]

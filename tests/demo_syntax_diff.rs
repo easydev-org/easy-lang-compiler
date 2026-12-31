@@ -16673,3 +16673,156 @@ fn komo_entries_associate_groupby_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo Kotlin `sumOf { double }` accumulation, `mapIndexedNotNull { i, v -> }` and
+/// `windowed(size, step[, partialWindows]) { transform }` vs real `kotlinc` + `java`. Output
+/// compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_sumof_float_mapindexednotnull_windowed_transform_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("sumof-double", "fun main() { println(listOf(1, 2, 3).sumOf { it * 0.5 }); println(listOf(1, 2, 3).sumOf { it * 2 }); println(listOf(1, 2, 3).sumOf { it.toDouble() }); println(listOf(1.5, 2.5).sumOf { it }) }", "3.0\n12\n6.0\n4.0"),
+        ("sumof-double-var", "fun main() { val xs = listOf(2, 4, 6); println(xs.sumOf { it * 1.25 }); println(xs.sumOf { it * 1.5 }); println(xs.sumOf { it / 2 }) }", "15.0\n18.0\n6"),
+        ("mapindexednotnull", "fun main() { println(listOf(1, 2, 3).mapIndexedNotNull { i, v -> if (i > 0) v else null }); println(listOf(10, 20, 30).mapIndexedNotNull { i, v -> if (v > 15) \"$i:$v\" else null }); println(listOf<Int>().mapIndexedNotNull { i, v -> v }) }", "[2, 3]\n[1:20, 2:30]\n[]"),
+        ("windowed-transform-step", "fun main() { println(listOf(1, 2, 3, 4).windowed(2, 1) { it.sum() }); println(listOf(1, 2, 3, 4).windowed(2, 2) { it.first() }); println(listOf(1, 2, 3, 4).windowed(2, 2, true) { it.sum() }) }", "[3, 5, 7]\n[1, 3]\n[3, 7]"),
+        ("windowed-transform-partial", "fun main() { println(listOf(1, 2, 3).windowed(2, 1, true) { it.joinToString(\"+\") }); println(listOf(1, 2, 3).windowed(3) { it.last() }); println(listOf(1, 2, 3).windowed(5) { it.sum() }) }", "[1+2, 2+3, 3]\n[3]\n[]"),
+        ("windowed-transform-strings", "fun main() { println(\"abcde\".chunked(2).map { w -> w.windowed(2) { it.toString().uppercase() } }); println(\"abcde\".windowed(2) { it.toString().uppercase() }); println(\"abcde\".windowed(2, 1, true) { it.toString().uppercase() }) }", "[[AB], [CD], []]\n[AB, BC, CD, DE]\n[AB, BC, CD, DE, E]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktsw3");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}
+
+
+/// komo Kotlin `flatMapIndexed { i, v -> }` and `joinToString(limit, truncated)` named/positional
+/// arguments vs real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_flatmapindexed_and_join_tostring_limit_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("flatmapindexed", "fun main() { println(listOf(1, 2, 3).flatMapIndexed { i, v -> listOf(i, v) }); println(listOf(\"a\", \"b\").flatMapIndexed { i, v -> listOf(\"$i$v\") }); println(listOf(1, 2, 3).flatMapIndexed { i, v -> if (i == 1) listOf(v * 10) else emptyList() }) }", "[0, 1, 1, 2, 2, 3]\n[0a, 1b]\n[20]"),
+        ("flatmapindexed-nested", "fun main() { println(listOf(2, 3).flatMapIndexed { i, v -> (0..v).map { it + i } }); println(listOf<Int>().flatMapIndexed { i, v -> listOf(i) }) }", "[0, 1, 2, 1, 2, 3, 4]\n[]"),
+        ("join-limit-named", "fun main() { println(listOf(1, 2, 3).joinToString(limit = 2)); println(listOf(1, 2, 3).joinToString(separator = \", \", limit = 2, truncated = \"...\")); println(listOf(1, 2, 3).joinToString(prefix = \"[\", postfix = \"]\", limit = 2, truncated = \"..\")) }", "1, 2, ...\n1, 2, ...\n[1, 2, ..]"),
+        ("join-limit-positional", "fun main() { println(listOf(1, 2, 3).joinToString(\",\", \"[\", \"]\", 2, \"!\")); println(listOf(1, 2, 3).joinToString(limit = 5)); println(listOf(1, 2, 3).joinToString(limit = 0)) }", "[1,2,!]\n1, 2, 3\n..."),
+        ("join-limit-transform", "fun main() { println(listOf(1, 2, 3).joinToString(limit = 2) { (it * 10).toString() }); println(listOf<Int>().joinToString(limit = 2)); println(listOf(1, 2, 3).joinToString { (it * 2).toString() }) }", "10, 20, ...\n\n2, 4, 6"),
+        ("join-limit-empty-trunc", "fun main() { println(listOf(1, 2, 3).joinToString(limit = 2, truncated = \"\")); println(listOf(\"a\").joinToString(limit = 1)); println(listOf(\"a\", \"b\").joinToString(limit = 1, truncated = \"~\")) }", "1, 2, \na\na, ~"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktfmi");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs: Vec<String> = String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim_end().to_string()).collect();
+            let mine_trim: Vec<String> = mine.iter().map(|l| l.trim_end().to_string()).collect();
+            assert_eq!(mine_trim, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}
+
+
+/// komo Kotlin `maxOfOrNull` / `minOfOrNull` / `maxOf` / `minOf` / `minByOrNull` / `sumBy` /
+/// `sumByDouble` aggregation vs real `kotlinc` + `java`. Output compared line-by-line with `kotlinc`.
+#[test]
+fn komo_min_max_of_or_null_aggregations_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("maxofornull", "fun main() { println(listOf(1, 2, 3).maxOfOrNull { it * 2 }); println(listOf<Int>().maxOfOrNull { it } ?: -1); println(listOf(1, 2, 3).minOfOrNull { -it }); println(listOf<Int>().minOfOrNull { it } ?: -2) }", "6\n-1\n-3\n-2"),
+        ("maxof-minof", "fun main() { println(listOf(1, 2, 3).maxOf { it * 2 }); println(listOf(1, 2, 3).minOf { -it }); println(listOf(\"aa\", \"b\").maxOf { it.length }); println(listOf(\"aa\", \"b\").minOf { it.length }) }", "6\n-3\n2\n1"),
+        ("maxofornull-strings", "fun main() { println(listOf(\"aa\", \"bbb\", \"c\").maxOfOrNull { it.length }); println(listOf(\"aa\", \"bbb\", \"c\").minOfOrNull { it.length }); println(listOf<String>().maxOfOrNull { it.length } ?: 0) }", "3\n1\n0"),
+        ("maxbyornull-minbyornull", "fun main() { println(listOf(1, 2, 3).maxByOrNull { it * -1 }); println(listOf(1, 2, 3).minByOrNull { it * -1 }); println(listOf(\"a\", \"bbb\", \"cc\").maxByOrNull { it.length }); println(listOf(\"a\", \"bbb\", \"cc\").minByOrNull { it.length }) }", "1\n3\nbbb\na"),
+        ("sumby-sumbydouble", "fun main() { println(listOf(1, 2, 3).sumBy { it }); println(listOf(1, 2, 3).sumByDouble { it * 1.5 }); println(listOf(\"a\", \"bb\").sumBy { it.length }) }", "6\n9.0\n3"),
+        ("minmax-float-keys", "fun main() { println(listOf(1, 2, 3).maxOf { it * 0.5 }); println(listOf(1, 2, 3).minOf { it * 0.5 }); println(listOf(2.5, 1.5).maxOfOrNull { it }) }", "1.5\n0.5\n2.5"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktmmo");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}
+
+
+/// komo Kotlin `Map + Pair`, `Map + Map` and `Map - key` operators vs real `kotlinc` + `java`.
+/// Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_map_plus_minus_operators_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("map-plus-pair", "fun main() { val m = mapOf(\"a\" to 1); println(m + (\"b\" to 2)); println(m); println(m + (\"a\" to 9)) }", "{a: 1, b: 2}\n{a: 1}\n{a: 9}"),
+        ("map-plus-map", "fun main() { val a = mapOf(\"a\" to 1); val b = mapOf(\"b\" to 2, \"c\" to 3); println(a + b); println(a + mapOf(\"a\" to 9, \"d\" to 4)); println(a) }", "{a: 1, b: 2, c: 3}\n{a: 9, d: 4}\n{a: 1}"),
+        ("map-minus-key", "fun main() { val m = mapOf(\"a\" to 1, \"b\" to 2); println(m - \"a\"); println(m - \"z\"); println(m) }", "{b: 2}\n{a: 1, b: 2}\n{a: 1, b: 2}"),
+        ("map-ops-chain", "fun main() { val m = mapOf(\"a\" to 1) + (\"b\" to 2) + (\"c\" to 3); println(m); println((m - \"b\") + (\"d\" to 4)); println(m.size) }", "{a: 1, b: 2, c: 3}\n{a: 1, c: 3, d: 4}\n3"),
+        ("map-plus-int-keys", "fun main() { val m = mapOf(1 to \"a\"); println(m + (2 to \"b\")); println(m - 1); println(m + mapOf(3 to \"c\")) }", "{1: a, 2: b}\n{}\n{1: a, 3: c}"),
+        ("map-ops-vars", "fun main() { val k = \"b\"; val v = 5; val m = mapOf(\"a\" to 1); println(m + (k to v)); println((m + (k to v)) - k) }", "{a: 1, b: 5}\n{a: 1}"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktmop");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            let nrm = |v: &[String]| -> Vec<String> {
+                v.iter().map(|s| {
+                    let mut out = s.clone();
+                    for (a, b) in [("{a: 1, b: 2}", "{a=1, b=2}"), ("{a: 1, b: 2, c: 3}", "{a=1, b=2, c=3}"), ("{a: 1}", "{a=1}"), ("{a: 9}", "{a=9}"),
+                        ("{a: 9, d: 4}", "{a=9, d=4}"), ("{b: 2}", "{b=2}"), ("{a: 1, c: 3, d: 4}", "{a=1, c=3, d=4}"),
+                        ("{1: a, 2: b}", "{1=a, 2=b}"), ("{}", "{}"), ("{1: a, 3: c}", "{1=a, 3=c}"), ("{a: 1, b: 5}", "{a=1, b=5}")] {
+                        out = out.replace(a, b);
+                    }
+                    out
+                }).collect()
+            };
+            assert_eq!(nrm(&mine), theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

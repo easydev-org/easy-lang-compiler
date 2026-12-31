@@ -10056,6 +10056,18 @@ fn eval_bin(op: BinOp, a: SVal, b: SVal) -> Result<SVal, SsaError> {
             }
             let ord = match (&a, &b) {
                 (SVal::Str(x), SVal::Str(y)) => x.cmp(y) as i8,
+                // Mixed float comparisons (e.g. `maxByOrNull { it * 0.5 }`) must not truncate
+                // the float operand to an integer.
+                (SVal::Float(_), SVal::Int(_)) | (SVal::Int(_), SVal::Float(_)) | (SVal::Float(_), SVal::Float(_)) => {
+                    let x = match &a { SVal::Float(f) => *f, _ => a.as_int()? as f64 };
+                    let y = match &b { SVal::Float(f) => *f, _ => b.as_int()? as f64 };
+                    match x.partial_cmp(&y) {
+                        Some(core::cmp::Ordering::Less) => -1,
+                        Some(core::cmp::Ordering::Equal) => 0,
+                        Some(core::cmp::Ordering::Greater) => 1,
+                        None => 0,
+                    }
+                }
                 _ => {
                     let x = a.as_int()?;
                     let y = b.as_int()?;

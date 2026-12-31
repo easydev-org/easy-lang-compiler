@@ -3013,7 +3013,11 @@
         "Kotlin `runningFoldIndexed(init) { i, acc, x -> }` and `runningReduceIndexed { i, acc, x -> }` running prefix accumulators with index",
         "Kotlin `sortedWith/sorted/sortedBy(...).reversed()` chains (list-returning sorting methods keep List kind) and `Map.toSortedMap()` (keys sorted, map-returning helpers keep Dict kind for `.keys`/`.values`)",
         "Coroutine `Job.isCancelled` property (true when cancelled; `isActive`/`isCompleted`/`isCancelled` consistent across Job(), launch, async, cancelAndJoin)",
-        "Kotlin `Map.entries.associate { it.key to it.value * 2 }` / `associateBy(key, value)` / `groupBy { it.value > 1 }` entry-field lambdas (all lambda args rewritten)"
+        "Kotlin `Map.entries.associate { it.key to it.value * 2 }` / `associateBy(key, value)` / `groupBy { it.value > 1 }` entry-field lambdas (all lambda args rewritten)",
+        "Kotlin `sumOf { double }` floating-point accumulation, `mapIndexedNotNull { i, v -> }`, and `windowed(size, step[, partialWindows]) { transform }` on List and String (including lambda receivers with unknown static kind)",
+        "Kotlin `flatMapIndexed { i, v -> }` and `joinToString(limit = ..., truncated = ...)` (named and positional separator/prefix/postfix/limit/truncated/transform)",
+        "Kotlin `maxOfOrNull`/`minOfOrNull`/`maxOf`/`minOf`/`maxByOrNull`/`minByOrNull`/`sumBy`/`sumByDouble`, plus mixed float/int relational comparisons in the interpreter (no float-to-int truncation)",
+        "Kotlin Map operators `map + (k to v)`, `map + map` (merge, right wins) and `map - key` (new map, original unchanged), including chained and variable receivers"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3106,7 +3110,11 @@
         "tests/demo_syntax_diff.rs::komo_running_fold_reduce_indexed_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_sortedwith_reversed_chain_and_tosortedmap_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_job_is_cancelled_flag_vs_kotlinx",
-        "tests/demo_syntax_diff.rs::komo_entries_associate_groupby_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_entries_associate_groupby_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_sumof_float_mapindexednotnull_windowed_transform_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_flatmapindexed_and_join_tostring_limit_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_min_max_of_or_null_aggregations_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_map_plus_minus_operators_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -3914,6 +3922,30 @@
           "feature": "Kotlin `Map.entries.associate { it.key to it.value * 2 }` / `associateBy(key, value)` / `groupBy { it.value > 1 }` entry-field lambdas (all lambda args rewritten)",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_entries_associate_groupby_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `sumOf { double }` floating-point accumulation, `mapIndexedNotNull { i, v -> }`, and `windowed(size, step[, partialWindows]) { transform }` on List and String (including lambda receivers with unknown static kind)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_sumof_float_mapindexednotnull_windowed_transform_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `flatMapIndexed { i, v -> }` and `joinToString(limit = ..., truncated = ...)` (named and positional separator/prefix/postfix/limit/truncated/transform)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_flatmapindexed_and_join_tostring_limit_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `maxOfOrNull`/`minOfOrNull`/`maxOf`/`minOf`/`maxByOrNull`/`minByOrNull`/`sumBy`/`sumByDouble`, plus mixed float/int relational comparisons in the interpreter (no float-to-int truncation)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_min_max_of_or_null_aggregations_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin Map operators `map + (k to v)`, `map + map` (merge, right wins) and `map - key` (new map, original unchanged), including chained and variable receivers",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_map_plus_minus_operators_vs_kotlinc"
           ]
         }
       ]

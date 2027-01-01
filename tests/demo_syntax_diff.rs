@@ -20370,3 +20370,36 @@ fn komo_string_filter_chained_calls_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin typed multi-parameter lambdas (`{ a: Int, b: Int -> a * b }`) and expression
+/// `try { } catch (e) { }` values vs real `kotlinc` + `java`. Output compared line-by-line with
+/// `kotlinc` + `java`.
+#[test]
+fn komo_typed_multi_param_lambda_and_try_expr_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("typed-multi-lambda", "fun main() { val g = { a: Int, b: Int -> a * b }; println(g(3, 4)); val h = { x: Int, y: Int -> x + y }; println(h(5, 6)); println(listOf(1, 2).fold(0) { a: Int, b: Int -> a + b }) }\n", "12\n11\n3"),
+        ("typed-single-lambda", "fun main() { println(listOf(1, 2, 3).map { x: Int -> x * 2 }); println(listOf(\"a\", \"b\").map { s: String -> s.uppercase() }); println(listOf(1, 2).filter { x: Int -> x > 1 }) }\n", "[2, 4, 6]\n[A, B]\n[2]"),
+        ("try-expr-value", "fun main() { val x = try { 1 / 0 } catch (e: Exception) { -1 }; println(x); val y = try { 10 / 2 } catch (e: Exception) { -1 }; println(y); println(try { 3 + 4 } catch (e: Exception) { 0 }) }\n", "-1\n5\n7"),
+        ("try-expr-handler-runs", "fun main() { var n = 0; val x = try { n = 1; 1 / 0 } catch (e: Exception) { n = 2; -5 }; println(x); println(n); val y = try { 42 } catch (e: Exception) { 0 }; println(y) }\n", "-5\n2\n42"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("kttml");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

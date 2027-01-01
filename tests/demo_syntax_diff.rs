@@ -19563,3 +19563,35 @@ fn komo_emptysequence_and_sequence_chains_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo Kotlin `Char.digitToIntOrNull()` / `digitToIntOrNull(radix)` vs real `kotlinc` + `java`.
+/// Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_char_digit_to_int_or_null_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("digit-to-int-or-null", "fun main() { println('5'.digitToIntOrNull()); println('a'.digitToIntOrNull() ?: -1); println('f'.digitToIntOrNull(16)); println('g'.digitToIntOrNull(16) ?: -1) }\n", "5\n-1\n15\n-1"),
+        ("digit-to-int-or-null-radix", "fun main() { println('1'.digitToIntOrNull(2)); println(\"111\".map { it.digitToInt(2) }.sum()); println('3'.digitToIntOrNull(2) ?: -1); println('9'.digitToIntOrNull(10)); println('z'.digitToIntOrNull(36)) }\n", "1\n3\n-1\n9\n35"),
+        ("digit-to-int-intact", "fun main() { println('5'.digitToInt()); println('a'.digitToInt(16)); println(\"42\".map { it.digitToInt() }.sum()) }\n", "5\n10\n6"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktdti");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

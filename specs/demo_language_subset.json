@@ -3097,7 +3097,8 @@
         "Kotlin `IntRange.start` / `IntRange.endInclusive` (range literals, `until`, `indices`, typed range variables)",
         "Kotlin `String.contains(other, ignoreCase)` (named and positional bool, String and Char needle), plus positional ignoreCase for `indexOf`/`lastIndexOf`/`equals`",
         "Kotlin `String.maxOf { }` / `minOf { }` / `maxOfOrNull { }` / `minOfOrNull { }` over characters (code points)",
-        "Kotlin `String(charArrayOf(...))`, `String(chars, offset, length)`, and `CharArray.concatToString([offset, length])` (incl. `String.toCharArray().concatToString()`)"
+        "Kotlin `String(charArrayOf(...))`, `String(chars, offset, length)`, and `CharArray.concatToString([offset, length])` (incl. `String.toCharArray().concatToString()`)",
+        "Kotlin `when (val v = expr) { ... }` subject binding (expression and function-body positions, multi-value arms)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3274,7 +3275,8 @@
         "tests/demo_syntax_diff.rs::komo_range_start_endinclusive_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_contains_ignorecase_positional_and_char_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_maxof_minof_selector_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_string_from_chararray_and_concat_tostring_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_string_from_chararray_and_concat_tostring_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_when_val_subject_binding_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4586,6 +4588,12 @@
           "feature": "Kotlin `String(charArrayOf(...))`, `String(chars, offset, length)`, and `CharArray.concatToString([offset, length])` (incl. `String.toCharArray().concatToString()`)",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_string_from_chararray_and_concat_tostring_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `when (val v = expr) { ... }` subject binding (expression and function-body positions, multi-value arms)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_when_val_subject_binding_vs_kotlinc"
           ]
         }
       ]

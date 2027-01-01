@@ -3126,7 +3126,8 @@
         "Kotlin `Regex.replace(text) { match -> }` lambda receiving full MatchResult: `groupValues[n]`, `groups[n]?.value`, named groups `groups[\"name\"]`, and `range`/`start`/`end` with absolute offsets",
         "Kotlin `Grouping.fold(init) { acc, x -> }` / `Grouping.reduce { key, acc, x -> }` (per-group folding to a map) and `String.groupingBy { }`",
         "Kotlin chained comparator `compareBy { }.thenBy { }.thenBy { }` (3+ keys via nested comparator composition) and `compareBy { }.thenBy { }.reversed()`",
-        "Kotlin nested string templates with string literals inside ${ } (e.g. \"upper=${\"ab\".uppercase()}\" and \"${xs.joinToString(\",\")}\")"
+        "Kotlin nested string templates with string literals inside ${ } (e.g. \"upper=${\"ab\".uppercase()}\" and \"${xs.joinToString(\",\")}\")",
+        "Kotlin `x in 1 until 5` / `x in 5 downTo 1` / `x in 1..5 step 2` containment with infix ranges on the right-hand side"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3332,7 +3333,8 @@
         "tests/demo_syntax_diff.rs::komo_regex_replace_lambda_group_values_range_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_grouping_fold_reduce_and_string_grouping_by_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_compareby_thenby_reversed_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_nested_string_template_literals_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_nested_string_template_literals_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_in_until_downto_step_ranges_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4818,6 +4820,12 @@
           "feature": "Kotlin nested string templates with string literals inside ${ } (e.g. \"upper=${\"ab\".uppercase()}\" and \"${xs.joinToString(\",\")}\")",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_nested_string_template_literals_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `x in 1 until 5` / `x in 5 downTo 1` / `x in 1..5 step 2` containment with infix ranges on the right-hand side",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_in_until_downto_step_ranges_vs_kotlinc"
           ]
         }
       ]

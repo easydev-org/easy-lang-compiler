@@ -19824,3 +19824,35 @@ fn komo_local_recursive_function_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin user method named `add`/`remove` colliding with List mutators called on a class
+/// field (`class C { val items = mutableListOf<Int>(); fun add(x: Int) { items.add(x) } }`) vs
+/// real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_member_method_named_add_no_recursion_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("class-method-add-field-list", "class C {\n  val items = mutableListOf<Int>()\n  fun add(x: Int) { items.add(x) }\n}\nfun main() { val c = C(); c.add(1); c.add(2); println(c.items); println(c.items.size) }\n", "[1, 2]\n2"),
+        ("class-method-add-this-field", "class C {\n  val items = mutableListOf<Int>()\n  fun add(x: Int) { this.items.add(x) }\n}\nfun main() { val c = C(); c.add(5); println(c.items); c.items.add(6); println(c.items) }\n", "[5]\n[5, 6]"),
+        ("class-method-remove-field", "class C {\n  val items = mutableListOf(1, 2, 3)\n  fun remove(x: Int) { items.remove(x) }\n  fun report() = items.joinToString(\"-\")\n}\nfun main() { val c = C(); c.remove(2); println(c.report()) }\n", "1-3"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktadd");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

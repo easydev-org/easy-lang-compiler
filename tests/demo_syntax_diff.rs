@@ -19888,3 +19888,36 @@ fn komo_regex_match_range_first_last_safe_call_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin enum helper methods (`this == E.A`, bare `name`/`name()`, `ordinal`) and
+/// `when (e) { E.A -> ... }` over enum constants vs real `kotlinc` + `java`. Output compared
+/// line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_enum_methods_and_when_enum_constants_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("enum-methods-name-label", "enum class E { A, B; fun name2() = name; fun label() = if (this == E.A) \"a\" else \"b\"; fun ord2() = ordinal }\nfun main() { println(E.A.name2()); println(E.B.name2()); println(E.A.label()); println(E.B.label()); println(E.B.ord2()) }\n", "A\nB\na\nb\n1"),
+        ("enum-methods-iscase", "enum class E { ONE, TWO, THREE; fun isTwo() = this == E.TWO; fun n() = this.name; fun o() = ordinal }\nfun main() { println(E.ONE.isTwo()); println(E.TWO.isTwo()); println(E.THREE.isTwo()); println(E.THREE.n()); println(E.THREE.o()) }\n", "false\ntrue\nfalse\nTHREE\n2"),
+        ("when-enum-constant", "enum class E { A, B }\nfun main() { println(when (E.A) { E.A -> \"a\"; E.B -> \"b\" }); println(when (E.B) { E.A -> \"a\"; E.B -> \"b\" }) }\n", "a\nb"),
+        ("when-enum-var-multi", "enum class E { ONE, TWO, THREE }\nfun f(e: E) = when (e) { E.ONE, E.TWO -> \"low\"; E.THREE -> \"high\" }\nfun main() { println(f(E.ONE)); println(f(E.TWO)); println(f(E.THREE)) }\n", "low\nlow\nhigh"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktenm");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

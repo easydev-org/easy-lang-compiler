@@ -3091,7 +3091,8 @@
         "Kotlin `List<Double>.sum()` (runtime Sum accumulates floats as f64 and returns Float) and float modulo/division in lists",
         "Kotlin numeric conversions on String count/length results (`\"abc\".count().toLong()`, `\"abc\".length.toDouble()`) and `String.indices.contains`",
         "Kotlin `String.compareTo(other, ignoreCase = true/false)` (named and positional ignoreCase) and `String.equals(other, ignoreCase = ...)`",
-        "Kotlin `String.firstOrNull { pred }` / `String.lastOrNull { pred }` over characters (code points, null/0 when no match)"
+        "Kotlin `String.firstOrNull { pred }` / `String.lastOrNull { pred }` over characters (code points, null/0 when no match)",
+        "Kotlin `emptySequence<T>()` and chaining `.take(n)` on `generateSequence(seed) { step }` (sequence kind tracking)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3262,7 +3263,8 @@
         "tests/demo_syntax_diff.rs::komo_float_list_sum_and_float_arithmetic_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_count_length_numeric_conversion_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_compareto_equals_ignorecase_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_string_firstornull_lastornull_predicate_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_string_firstornull_lastornull_predicate_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_emptysequence_and_sequence_chains_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4538,6 +4540,12 @@
           "feature": "Kotlin `String.firstOrNull { pred }` / `String.lastOrNull { pred }` over characters (code points, null/0 when no match)",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_string_firstornull_lastornull_predicate_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `emptySequence<T>()` and chaining `.take(n)` on `generateSequence(seed) { step }` (sequence kind tracking)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_emptysequence_and_sequence_chains_vs_kotlinc"
           ]
         }
       ]

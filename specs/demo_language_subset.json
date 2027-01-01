@@ -3152,7 +3152,8 @@
         "Kotlin `data class` `componentN()` accessors (incl. `copy(...).componentN()` and map-entry `component1()/component2()`) and `reduceIndexedOrNull` (null on an empty list)",
         "Kotlin `String.reduceIndexedOrNull` / `reduceRightIndexedOrNull` and `List.reduceRightIndexedOrNull` (null on empty; index/char/acc argument order)",
         "Kotlin `String.firstOrNull()` / `lastOrNull()` / `singleOrNull()` (Char code point values, null on empty / multi-char)",
-        "Kotlin `throw` in expression position (`x ?: throw IllegalStateException(\"null\")`) with typed/`Exception` catch"
+        "Kotlin `throw` in expression position (`x ?: throw IllegalStateException(\"null\")`) with typed/`Exception` catch",
+        "Kotlin extension functions with generic receiver types (`fun List<Int>.second()`, `fun <T> List<T>.secondGeneric()`, `fun List<Int>.sumDoubled()`)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3384,7 +3385,8 @@
         "tests/demo_syntax_diff.rs::komo_data_componentn_and_reduce_indexed_or_null_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_and_list_reduce_indexed_or_null_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_first_last_single_or_null_char_values_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_elvis_throw_expression_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_elvis_throw_expression_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_generic_receiver_extension_functions_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -5026,6 +5028,12 @@
           "feature": "Kotlin `throw` in expression position (`x ?: throw IllegalStateException(\"null\")`) with typed/`Exception` catch",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_elvis_throw_expression_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin extension functions with generic receiver types (`fun List<Int>.second()`, `fun <T> List<T>.secondGeneric()`, `fun List<Int>.sumDoubled()`)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_generic_receiver_extension_functions_vs_kotlinc"
           ]
         }
       ]

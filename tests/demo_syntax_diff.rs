@@ -21519,3 +21519,36 @@ fn komo_elvis_throw_expression_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin extension functions with generic receiver types (`fun List<Int>.second()`,
+/// `fun <T> List<T>.secondGeneric()`, `fun String.shout()`, `fun Int.twice()`) vs real
+/// `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_generic_receiver_extension_functions_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("list-int-extension", "fun List<Int>.second() = this[1]\nfun main() { println(listOf(1, 2, 3).second()); println(listOf(10, 20, 30).second()) }\n", "2\n20"),
+        ("list-generic-extension", "fun <T> List<T>.secondGeneric(): T = this[1]\nfun main() { println(listOf(\"a\", \"bb\").secondGeneric()); println(listOf(5, 6, 7).secondGeneric()) }\n", "bb\n6"),
+        ("list-extension-hof", "fun List<Int>.sumDoubled() = this.sumOf { it * 2 }\nfun main() { println(listOf(1, 2, 3).sumDoubled()); println(listOf(4, 5).sumDoubled()) }\n", "12\n18"),
+        ("string-int-extensions-intact", "fun String.shout() = this.uppercase() + \"!\"\nfun Int.twice() = this * 2\nfun main() { println(\"hi\".shout()); println(21.twice()); println(\"ab\".shout()) }\n", "HI!\n42\nAB!"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktgex");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

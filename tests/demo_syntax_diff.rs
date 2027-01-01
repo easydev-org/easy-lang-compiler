@@ -21388,3 +21388,35 @@ fn komo_map_tosortedmap_comparator_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `data class` `componentN()` accessors and `reduceIndexedOrNull` (null on an empty
+/// list) vs real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_data_componentn_and_reduce_indexed_or_null_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("data-componentn", "data class P(val x: Int, val y: Int)\nfun main() { val p = P(1, 2); println(p.component1()); println(p.component2()); val q = p.copy(y = 9); println(q.component1()); println(q.component2()) }\n", "1\n2\n1\n9"),
+        ("map-entry-componentn", "fun main() { val m = mapOf(\"a\" to 1, \"b\" to 2); println(m.entries.map { it.component1() }); println(m.entries.map { it.component2() }) }\n", "[a, b]\n[1, 2]"),
+        ("reduceindexedornull", "fun main() { println(listOf(1, 2, 3).reduceIndexedOrNull { i, a, b -> a + i * b }); println(listOf(1).reduceIndexedOrNull { i, a, b -> a + i * b } ?: -1); println(listOf(1, 2, 3).mapIndexed { i, v -> v + i }.reduceIndexedOrNull { i, a, b -> a + i + b }) }\n", "9\n1\n12"),
+        ("reduceindexedornull-chunked", "fun main() { println(listOf(1, 2, 3).chunked(2).map { it.reduceIndexedOrNull { i, a, b -> a + i } }); println(listOf(1, 2, 3).windowed(2).map { it.reduceIndexedOrNull { i, a, b -> a + b } }) }\n", "[2, 3]\n[3, 5]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktcmpn");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

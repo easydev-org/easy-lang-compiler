@@ -20598,3 +20598,35 @@ fn komo_grouping_fold_reduce_and_string_grouping_by_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin chained comparator `compareBy { }.thenBy { }` / `thenByDescending` / `.reversed()`
+/// vs real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_compareby_thenby_reversed_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("thenby-chain", "data class P(val a: Int, val b: String)\nfun main() { val xs = listOf(P(2, \"x\"), P(1, \"y\"), P(2, \"a\"), P(1, \"b\")); println(xs.sortedWith(compareBy<P> { it.a }.thenBy { it.b }).map { \"${it.a}${it.b}\" }); println(xs.sortedWith(compareBy<P> { it.a }.thenByDescending { it.b }).map { \"${it.a}${it.b}\" }) }\n", "[1b, 1y, 2a, 2x]\n[1y, 1b, 2x, 2a]"),
+        ("thenby-reversed", "data class P(val a: Int, val b: String)\nfun main() { val xs = listOf(P(2, \"x\"), P(1, \"y\"), P(2, \"a\"), P(1, \"b\")); println(xs.sortedWith(compareBy<P> { it.a }.thenBy { it.b }.reversed()).map { \"${it.a}${it.b}\" }); println(listOf(\"bb\", \"a\", \"ccc\").sortedWith(compareBy<String> { it.length }.thenBy { it }.reversed())) }\n", "[2x, 2a, 1y, 1b]\n[ccc, bb, a]"),
+        ("single-key-reversed-intact", "fun main() { println(listOf(1, 2, 3).sortedWith(compareBy<Int> { it }.reversed())); println(listOf(3, 1, 2).sortedWith(compareBy<Int> { it })); println(listOf(1, 2, 3).sortedWith(compareByDescending<Int> { it }.reversed())) }\n", "[3, 2, 1]\n[1, 2, 3]\n[1, 2, 3]"),
+        ("thenby-three-keys", "data class P(val a: Int, val b: Int, val c: String)\nfun main() { val xs = listOf(P(2, 1, \"z\"), P(2, 1, \"a\"), P(1, 5, \"m\")); println(xs.sortedWith(compareBy<P> { it.a }.thenBy { it.b }.thenBy { it.c }).map { \"${it.a}${it.b}${it.c}\" }); println(xs.sortedWith(compareBy<P> { it.a }.thenByDescending { it.b }).map { \"${it.a}${it.b}${it.c}\" }) }\n", "[15m, 21a, 21z]\n[15m, 21z, 21a]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("kttbr");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

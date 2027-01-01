@@ -3116,7 +3116,8 @@
         "Kotlin `List.maxWith(comparator)` / `minWith(comparator)` with `compareBy`/`compareByDescending` selectors (key comparison) and lambda comparators, plus `maxWithOrNull`/`minWithOrNull`",
         "Kotlin `MutableMap.put(key, value)` / `putIfAbsent(key, value)` returning the previous value (null when absent) while still inserting",
         "Kotlin `Regex.escape(s)` (returns `\\\\Q...\\\\E`) and `\\\\Q...\\\\E` quoted-literal regex segments in the runtime matcher",
-        "Kotlin `Map.toMutableMap()` / `Map.toMap()` returning an independent copy (and Dict recv kind for `toMap`)"
+        "Kotlin `Map.toMutableMap()` / `Map.toMap()` returning an independent copy (and Dict recv kind for `toMap`)",
+        "Kotlin `String.filter { }` / `filterNot { }` keeping the String kind so chained calls (`filter { }.lowercase()`, `.uppercase()`, `.reversed()`) dispatch as String"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3312,7 +3313,8 @@
         "tests/demo_syntax_diff.rs::komo_maxwith_minwith_compareby_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_map_put_returns_previous_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_regex_escape_and_quoted_literal_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_map_tomutablemap_copy_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_map_tomutablemap_copy_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_filter_chained_calls_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4738,6 +4740,12 @@
           "feature": "Kotlin `Map.toMutableMap()` / `Map.toMap()` returning an independent copy (and Dict recv kind for `toMap`)",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_map_tomutablemap_copy_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.filter { }` / `filterNot { }` keeping the String kind so chained calls (`filter { }.lowercase()`, `.uppercase()`, `.reversed()`) dispatch as String",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_filter_chained_calls_vs_kotlinc"
           ]
         }
       ]

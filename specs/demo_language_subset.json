@@ -3086,7 +3086,9 @@
         "Kotlin float arithmetic inside lambdas over Double/Float list elements (`listOf(2.5).map { it * 2 }` promotes at runtime via TypeOf; Add + non-str path also promotes floats)",
         "Kotlin `Collection.containsAll(other)` (empty other is true)",
         "Kotlin `List.foldRight` / `reduceRight` / `foldRightIndexed` / `reduceRightIndexed` with Int and string accumulators",
-        "Kotlin `String.sumOf { transform }` over character code points (`it.code - 96`, `it.code`)"
+        "Kotlin `String.sumOf { transform }` over character code points (`it.code - 96`, `it.code`)",
+        "Kotlin `Regex.split(input)` and `String.toRegex().split(...)` (in addition to `String.split(Regex)`)",
+        "Kotlin `List<Double>.sum()` (runtime Sum accumulates floats as f64 and returns Float) and float modulo/division in lists"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3252,7 +3254,9 @@
         "tests/demo_syntax_diff.rs::komo_lambda_float_element_arithmetic_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_containsall_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_list_fold_right_reduce_right_accumulators_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_string_sumof_codepoint_arithmetic_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_string_sumof_codepoint_arithmetic_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_regex_split_and_toregex_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_float_list_sum_and_float_arithmetic_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4498,6 +4502,18 @@
           "feature": "Kotlin `String.sumOf { transform }` over character code points (`it.code - 96`, `it.code`)",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_string_sumof_codepoint_arithmetic_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `Regex.split(input)` and `String.toRegex().split(...)` (in addition to `String.split(Regex)`)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_regex_split_and_toregex_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `List<Double>.sum()` (runtime Sum accumulates floats as f64 and returns Float) and float modulo/division in lists",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_float_list_sum_and_float_arithmetic_vs_kotlinc"
           ]
         }
       ]

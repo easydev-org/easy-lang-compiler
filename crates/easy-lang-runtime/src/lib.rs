@@ -9320,7 +9320,16 @@ fn eval_builtin(b: easy_lang_ir::B, args: &[SVal]) -> Result<SVal, SsaError> {
         },
         Sum => {
             let items = as_list(arg(0));
-            let mut t: i64 = 0; for x in items { t += x.as_int()?; } SVal::Int(t)
+            let has_float = items.iter().any(|x| matches!(x, SVal::Float(_)));
+            if has_float {
+                let mut t: f64 = 0.0;
+                for x in items.iter() {
+                    t += match x { SVal::Float(f) => *f, v => v.as_int()? as f64 };
+                }
+                SVal::Float(t)
+            } else {
+                let mut t: i64 = 0; for x in items { t += x.as_int()?; } SVal::Int(t)
+            }
         }
         Sorted => {
             let mut items = as_list_owned(arg(0));

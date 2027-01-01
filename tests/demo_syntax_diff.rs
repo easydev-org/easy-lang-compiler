@@ -19367,3 +19367,69 @@ fn komo_string_replacefirst_replace_forms_vs_kotlinc() {
         }
     }
 }
+
+
+/// komo Kotlin `List<Double>.sum()` / `.average()` / float modulo/division vs real `kotlinc` +
+/// `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_float_list_sum_and_float_arithmetic_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("double-list-sum", "fun main() { println(listOf(1.0, 2.0).sum()); println(listOf(1.5, 2.5).sum()); println(listOf(1.0, 2.0, 3.0).average()); println(listOf(1.5, 2.5, 3.5).sum()) }\n", "3.0\n4.0\n2.0\n7.5"),
+        ("int-list-sum-intact", "fun main() { println(listOf(1, 2, 3).sum()); println(listOf(1, 2, 3).map { it * 2 }.sum()); println((1..4).sum()) }\n", "6\n12\n10"),
+        ("float-mod-div", "fun main() { println(10.0 % 3.0); println(10 % 3.0); println(7.0 / 2); println(2.5 * 2); println(7.5.toInt()) }\n", "1.0\n1.0\n3.5\n5.0\n7"),
+        ("float-fold-zip", "fun main() { println(listOf(1.0, 2.0).map { it * 2 }); println(listOf(1.0, 2.5).zipWithNext { a, b -> a + b }); println(listOf(1.0, 2.5).fold(0.0) { a, b -> a + b }) }\n", "[2.0, 4.0]\n[3.5]\n3.5"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktfsa");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}
+
+
+/// komo Kotlin `Regex.split(input)` and `"pattern".toRegex().split(...)` vs real `kotlinc` +
+/// `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_regex_split_and_toregex_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("regex-split", "fun main() { println(Regex(\"-\").split(\"a-b-c\")); println(Regex(\",\").split(\"a,b,c\")); println(Regex(\"[;,]\").split(\"a;b,c\")) }\n", "[a, b, c]\n[a, b, c]\n[a, b, c]"),
+        ("toregex-split-nomatch", "fun main() { println(\"aa-bb\".toRegex().split(\"x\")); println(\"a-b-c\".toRegex().split(\"-\")); println(\"x\".toRegex().split(\"abc\")) }\n", "[x]\n[-]\n[abc]"),
+        ("string-split-regex-intact", "fun main() { println(\"a1b2\".split(Regex(\"[0-9]\"))); println(\"hello\".split(Regex(\"l\"))); println(Regex(\"\\\\s+\").split(\"a  b c\")) }\n", "[a, b, ]\n[he, , o]\n[a, b, c]"),
+        ("toregex-match-api", "fun main() { println(\"aa\".toRegex().findAll(\"xaa\").toList().size); println(\"a\".toRegex().find(\"ba\")?.value); println(\"abc\".toRegex().matches(\"abc\")) }\n", "1\na\ntrue"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktrsp");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

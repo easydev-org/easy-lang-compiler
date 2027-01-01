@@ -3140,7 +3140,8 @@
         "Kotlin `apply { }` on a temporary mutable receiver returning the mutated value, and anonymous-object field assignment (`var n` in `object { fun inc() { n = n + 1 } }`)",
         "Kotlin companion-object mutable and string properties (`companion object { var n = 0; fun inc() { n = n + 1 } }`, `val name = \"c\"`) shared across calls",
         "Kotlin `Char(code)` constructor (`Char(65).code`, `Char(97).isLetter()`, `Char(65) == 'A'`, `Char(97).uppercase()`)",
-        "Kotlin nested HOFs on lambda-parameter lists: `list.windowed(2).map { it.reduce { ... } }`, `chunked(2).map { it.fold(...) { ... } }`, `reduceOrNull`"
+        "Kotlin nested HOFs on lambda-parameter lists: `list.windowed(2).map { it.reduce { ... } }`, `chunked(2).map { it.fold(...) { ... } }`, `reduceOrNull`",
+        "Kotlin `MutableMap.compute(key) { k, oldV -> newV }` (insert when absent, remove when the lambda returns null, returns the new value)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3360,7 +3361,8 @@
         "tests/demo_syntax_diff.rs::komo_apply_temp_receiver_and_anon_field_assign_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_companion_mutable_properties_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_char_constructor_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_nested_windowed_map_reduce_fold_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_nested_windowed_map_reduce_fold_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_map_compute_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4930,6 +4932,12 @@
           "feature": "Kotlin nested HOFs on lambda-parameter lists: `list.windowed(2).map { it.reduce { ... } }`, `chunked(2).map { it.fold(...) { ... } }`, `reduceOrNull`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_nested_windowed_map_reduce_fold_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `MutableMap.compute(key) { k, oldV -> newV }` (insert when absent, remove when the lambda returns null, returns the new value)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_map_compute_vs_kotlinc"
           ]
         }
       ]

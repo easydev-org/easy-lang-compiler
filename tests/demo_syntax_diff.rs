@@ -21125,3 +21125,36 @@ fn komo_nested_windowed_map_reduce_fold_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `MutableMap.compute(key) { k, oldV -> newV }` (insert when absent, remove when the
+/// lambda returns null, returns the new value) vs real `kotlinc` + `java`. Output compared
+/// line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_map_compute_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("compute-update", "fun main() { val m = mutableMapOf(\"a\" to 1, \"b\" to 2); println(m.compute(\"a\") { k, v -> (v ?: 0) + 10 }); println(m.compute(\"b\") { k, v -> (v ?: 0) * 5 }); println(m.keys.sorted().joinToString(\",\") + \":\" + m.values.sorted().joinToString(\",\")) }\n", "11\n10\na,b:10,11"),
+        ("compute-insert", "fun main() { val m = mutableMapOf(\"a\" to 1); println(m.compute(\"c\") { k, v -> 5 }); println(m.keys.sorted().joinToString(\",\")); println(m[\"c\"]) }\n", "5\na,c\n5"),
+        ("compute-remove", "fun main() { val m = mutableMapOf(\"a\" to 1, \"b\" to 2); println(m.compute(\"b\") { k, v -> null } == null); println(m.keys.sorted().joinToString(\",\")); println(m.size) }\n", "true\na\n1"),
+        ("compute-update-only", "fun main() { val m2 = mutableMapOf(\"x\" to 1); println(m2.compute(\"x\") { k, v -> (v ?: 0) * 100 }); println(m2.values.sum()) }\n", "100\n100"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktcmp2");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

@@ -3093,7 +3093,8 @@
         "Kotlin `String.compareTo(other, ignoreCase = true/false)` (named and positional ignoreCase) and `String.equals(other, ignoreCase = ...)`",
         "Kotlin `String.firstOrNull { pred }` / `String.lastOrNull { pred }` over characters (code points, null/0 when no match)",
         "Kotlin `emptySequence<T>()` and chaining `.take(n)` on `generateSequence(seed) { step }` (sequence kind tracking)",
-        "Kotlin `Char.digitToIntOrNull()` / `digitToIntOrNull(radix)`"
+        "Kotlin `Char.digitToIntOrNull()` / `digitToIntOrNull(radix)`",
+        "Kotlin `IntRange.start` / `IntRange.endInclusive` (range literals, `until`, `indices`, typed range variables)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3266,7 +3267,8 @@
         "tests/demo_syntax_diff.rs::komo_string_compareto_equals_ignorecase_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_firstornull_lastornull_predicate_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_emptysequence_and_sequence_chains_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_char_digit_to_int_or_null_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_char_digit_to_int_or_null_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_range_start_endinclusive_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4554,6 +4556,12 @@
           "feature": "Kotlin `Char.digitToIntOrNull()` / `digitToIntOrNull(radix)`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_char_digit_to_int_or_null_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `IntRange.start` / `IntRange.endInclusive` (range literals, `until`, `indices`, typed range variables)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_range_start_endinclusive_vs_kotlinc"
           ]
         }
       ]

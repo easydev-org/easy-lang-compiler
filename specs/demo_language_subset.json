@@ -3101,7 +3101,8 @@
         "Kotlin `when (val v = expr) { ... }` subject binding (expression and function-body positions, multi-value arms)",
         "Kotlin `require(cond) { msg }` / `check(cond) { msg }` / `error(msg)` standard preconditions (throwing IllegalArgumentException / IllegalStateException)",
         "Kotlin local recursive functions (`fun fact(n: Int): Int = if (n <= 1) 1 else n * fact(n - 1)` inside `main`, expression and block bodies)",
-        "Kotlin class member method named `add`/`remove` mutating a list field (`items.add(x)` inside `fun add`) without recursing; field collection mutations (`items.remove(x)`/`removeAt`) persist via this-field write-back"
+        "Kotlin class member method named `add`/`remove` mutating a list field (`items.add(x)` inside `fun add`) without recursing; field collection mutations (`items.remove(x)`/`removeAt`) persist via this-field write-back",
+        "Kotlin `regex.find(s)?.range?.first` / `?.last` (MatchRange endpoint reads through safe calls)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3282,7 +3283,8 @@
         "tests/demo_syntax_diff.rs::komo_when_val_subject_binding_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_require_check_error_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_local_recursive_function_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_member_method_named_add_no_recursion_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_member_method_named_add_no_recursion_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_regex_match_range_first_last_safe_call_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4618,6 +4620,12 @@
           "feature": "Kotlin class member method named `add`/`remove` mutating a list field (`items.add(x)` inside `fun add`) without recursing; field collection mutations (`items.remove(x)`/`removeAt`) persist via this-field write-back",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_member_method_named_add_no_recursion_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `regex.find(s)?.range?.first` / `?.last` (MatchRange endpoint reads through safe calls)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_regex_match_range_first_last_safe_call_vs_kotlinc"
           ]
         }
       ]

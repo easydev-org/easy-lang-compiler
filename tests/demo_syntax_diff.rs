@@ -19856,3 +19856,35 @@ fn komo_member_method_named_add_no_recursion_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `regex.find(s)?.range?.first` / `?.last` (MatchRange endpoints through safe calls)
+/// vs real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_regex_match_range_first_last_safe_call_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("range-first-last", "fun main() { println(Regex(\"a\").find(\"baa\")?.range?.first); println(Regex(\"a\").find(\"baa\")?.range?.last); println(Regex(\"abc\").find(\"xabcy\")?.range?.first); println(Regex(\"abc\").find(\"xabcy\")?.range?.last) }\n", "1\n1\n1\n3"),
+        ("range-nullsafe", "fun main() { println(Regex(\"a\").find(\"bbb\")?.range?.first ?: -1); println(Regex(\"a\").find(\"bbb\")?.range?.last ?: -1); println(Regex(\"z+\").find(\"abc\")?.range?.first == null) }\n", "-1\n-1\ntrue"),
+        ("range-via-match-var", "fun main() { val m = Regex(\"[a-z]+\").find(\"123abc456\")!!; println(m.range.first); println(m.range.last); println(m.range.start); println(m.range.endInclusive) }\n", "3\n5\n3\n5"),
+        ("list-first-last-intact", "fun main() { println(listOf(1, 2, 3).first()); println(listOf(1, 2, 3).last()); println(listOf(5).first()); println(listOf(5).last()) }\n", "1\n3\n5\n5"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktrrf");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

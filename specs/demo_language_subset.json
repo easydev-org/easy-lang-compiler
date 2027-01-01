@@ -3107,7 +3107,8 @@
         "Kotlin primary-constructor default parameter values (`data class P(val x: Int, val y: Int = 10)`, `P(1)`, `P(y = 5, x = 2)`, plain classes)",
         "Kotlin `MutableMap.remove(key)` returns the previous value (or null when absent); `remove(key, value)` still returns Boolean",
         "Kotlin scope functions `also { }` / `apply { }` keep the receiver's kind for chained calls (`list.also { }.sorted()`, `string.also { }.uppercase()`)",
-        "Kotlin `StringBuilder` captured by a lambda (`forEach { sb.append(it) }`) keeps builder kind and appends"
+        "Kotlin `StringBuilder` captured by a lambda (`forEach { sb.append(it) }`) keeps builder kind and appends",
+        "Kotlin `List.reduceRightOrNull { }` / `reduceRightIndexedOrNull { }` (null on empty list) and `String.asReversed()` returning a reversed String"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3294,7 +3295,8 @@
         "tests/demo_syntax_diff.rs::komo_primary_ctor_default_values_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_map_remove_key_returns_previous_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_scope_function_receiver_kind_chain_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_stringbuilder_in_lambda_append_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_stringbuilder_in_lambda_append_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_reducerightornull_and_string_asreversed_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4666,6 +4668,12 @@
           "feature": "Kotlin `StringBuilder` captured by a lambda (`forEach { sb.append(it) }`) keeps builder kind and appends",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_stringbuilder_in_lambda_append_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `List.reduceRightOrNull { }` / `reduceRightIndexedOrNull { }` (null on empty list) and `String.asReversed()` returning a reversed String",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_reducerightornull_and_string_asreversed_vs_kotlinc"
           ]
         }
       ]

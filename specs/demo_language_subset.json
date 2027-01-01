@@ -3084,7 +3084,9 @@
         "Kotlin `Map.count { (k, v) -> bool }` / `Map.sumOf { (k, v) -> num }` over entries (and `count()` no-arg on Map)",
         "Kotlin `List.scanIndexed(init) { i, acc, x -> }` / `String.scanIndexed` (running fold with index)",
         "Kotlin float arithmetic inside lambdas over Double/Float list elements (`listOf(2.5).map { it * 2 }` promotes at runtime via TypeOf; Add + non-str path also promotes floats)",
-        "Kotlin `Collection.containsAll(other)` (empty other is true)"
+        "Kotlin `Collection.containsAll(other)` (empty other is true)",
+        "Kotlin `List.foldRight` / `reduceRight` / `foldRightIndexed` / `reduceRightIndexed` with Int and string accumulators",
+        "Kotlin `String.sumOf { transform }` over character code points (`it.code - 96`, `it.code`)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3248,7 +3250,9 @@
         "tests/demo_syntax_diff.rs::komo_map_count_and_sumof_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_scanindexed_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_lambda_float_element_arithmetic_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_containsall_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_containsall_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_list_fold_right_reduce_right_accumulators_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_sumof_codepoint_arithmetic_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4482,6 +4486,18 @@
           "feature": "Kotlin `Collection.containsAll(other)` (empty other is true)",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_containsall_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `List.foldRight` / `reduceRight` / `foldRightIndexed` / `reduceRightIndexed` with Int and string accumulators",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_list_fold_right_reduce_right_accumulators_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.sumOf { transform }` over character code points (`it.code - 96`, `it.code`)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_sumof_codepoint_arithmetic_vs_kotlinc"
           ]
         }
       ]

@@ -19984,3 +19984,36 @@ fn komo_map_remove_key_returns_previous_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin scope functions `also { }` / `apply { }` returning the receiver so chained calls
+/// (`listOf(3, 1, 2).also { println(it) }.sorted()`) dispatch by the receiver's kind vs real
+/// `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_scope_function_receiver_kind_chain_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("also-chained-sorted", "fun main() { println(listOf(3, 1, 2).also { println(it) }.sorted()); println(listOf(2, 1).also { }.reversed()) }\n", "[3, 1, 2]\n[1, 2, 3]\n[1, 2]"),
+        ("apply-chained-list", "fun main() { println(listOf(3, 1, 2).apply { println(\"v=\" + size) }.sortedDescending()); println(listOf(1, 2, 3).also { println(it.sum()) }.map { it * 2 }) }\n", "v=3\n[3, 2, 1]\n6\n[2, 4, 6]"),
+        ("also-string-chain", "fun main() { println(\"abc\".also { println(it) }.uppercase()); println(\"Hello\".also { }.reversed()) }\n", "abc\nABC\nolleH"),
+        ("also-mutation-keeps-receiver", "fun main() { val l = mutableListOf(1, 2, 3); println(l.also { it.add(4) }); l.apply { removeAt(0) }; println(l) }\n", "[1, 2, 3, 4]\n[2, 3, 4]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktscp");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

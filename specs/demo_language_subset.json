@@ -3144,7 +3144,8 @@
         "Kotlin `MutableMap.compute(key) { k, oldV -> newV }` (insert when absent, remove when the lambda returns null, returns the new value)",
         "Kotlin `String.toBooleanStrictOrNull()` (null unless exactly \"true\") and case-sensitive `toBooleanStrict()` vs case-insensitive `toBoolean()`",
         "Kotlin empty-delimiter string semantics: `lastIndexOf(\"\")` (len-1 / -1 for empty), `substringAfterLast(\"\")`, `substringBeforeLast(\"\")`",
-        "Kotlin prefix/postfix increment in expression position (`println(x++)`, `println(++x)`, `z++ + ++z`) and `%=` compound assignment"
+        "Kotlin prefix/postfix increment in expression position (`println(x++)`, `println(++x)`, `z++ + ++z`) and `%=` compound assignment",
+        "Kotlin `lastIndexOf(\"\", startIndex)` semantics (clamped to min(startIndex, length) when non-negative, -1 when negative) and `lastIndexOf(sub, startIndex)`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3368,7 +3369,8 @@
         "tests/demo_syntax_diff.rs::komo_map_compute_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_to_boolean_strict_or_null_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_empty_delimiter_lastindex_substring_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_incdec_expression_and_mod_assign_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_incdec_expression_and_mod_assign_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_lastindexof_start_index_empty_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4962,6 +4964,12 @@
           "feature": "Kotlin prefix/postfix increment in expression position (`println(x++)`, `println(++x)`, `z++ + ++z`) and `%=` compound assignment",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_incdec_expression_and_mod_assign_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `lastIndexOf(\"\", startIndex)` semantics (clamped to min(startIndex, length) when non-negative, -1 when negative) and `lastIndexOf(sub, startIndex)`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_lastindexof_start_index_empty_vs_kotlinc"
           ]
         }
       ]

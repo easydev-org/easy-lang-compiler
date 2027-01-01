@@ -21257,3 +21257,36 @@ fn komo_incdec_expression_and_mod_assign_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `lastIndexOf("", startIndex)` (clamped to [0, length], -1 when negative) and
+/// `lastIndexOf(sub, startIndex)` vs real `kotlinc` + `java`. Output compared line-by-line with
+/// `kotlinc` + `java`.
+#[test]
+fn komo_string_lastindexof_start_index_empty_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("lastindexof-empty-start", "fun main() { println(\"abc\".lastIndexOf(\"\", 1)); println(\"abc\".lastIndexOf(\"\", 5)); println(\"abc\".lastIndexOf(\"\", -1)); println(\"abc\".lastIndexOf(\"\", 0)) }\n", "1\n3\n-1\n0"),
+        ("lastindexof-sub-start", "fun main() { println(\"abc\".lastIndexOf(\"b\", 1)); println(\"abc\".lastIndexOf(\"b\", 2)); println(\"abc\".lastIndexOf(\"b\", 0)); println(\"abc\".lastIndexOf(\"b\", 5)); println(\"abc\".lastIndexOf(\"b\")) }\n", "1\n1\n-1\n1\n1"),
+        ("lastindexof-empty-string", "fun main() { println(\"\".lastIndexOf(\"\")); println(\"\".lastIndexOf(\"\", 0)); println(\"a\".lastIndexOf(\"\", 5)); println(\"a\".lastIndexOf(\"\")) }\n", "-1\n0\n1\n0"),
+        ("substring-afterlast-intact", "fun main() { println(\"abc\".substringAfterLast(\"b\", \"miss\")); println(\"abc\".substringBeforeLast(\"b\", \"miss\")); println(\"abc\".substringAfterLast(\"z\", \"miss\")) }\n", "c\na\nmiss"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktlis");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

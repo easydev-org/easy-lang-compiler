@@ -21486,3 +21486,36 @@ fn komo_string_first_last_single_or_null_char_values_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `throw` in expression position (`x ?: throw IllegalStateException("null")`) caught
+/// by typed/`Exception` handlers vs real `kotlinc` + `java`. Output compared line-by-line with
+/// `kotlinc` + `java`.
+#[test]
+fn komo_elvis_throw_expression_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("elvis-throw-null", "fun main() { val x: Int? = null; try { println(x ?: throw IllegalStateException(\"null\")) } catch (e: IllegalStateException) { println(\"caught \" + e.message) } }\n", "caught null"),
+        ("elvis-throw-nonnull", "fun main() { val y: Int? = 5; println(y ?: throw IllegalStateException(\"unused\")); val z: Int? = 7; println(z ?: throw IllegalStateException(\"unused\")) }\n", "5\n7"),
+        ("elvis-throw-catch-all", "fun main() { try { val z: String? = null; println(z ?: throw IllegalArgumentException(\"bad\")) } catch (e: Exception) { println(\"ex \" + e.message) } }\n", "ex bad"),
+        ("elvis-throw-typed-mismatch", "fun main() { val x: Int? = null; try { println(x ?: throw IllegalArgumentException(\"arg\")) } catch (e: IllegalStateException) { println(\"wrong\") } catch (e: Exception) { println(\"other \" + e.message) } }\n", "other arg"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktelt");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

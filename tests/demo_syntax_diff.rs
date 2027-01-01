@@ -21323,3 +21323,36 @@ fn komo_scope_block_nested_lambdas_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin builders (`buildString { append/appendLine }`, `buildList`, `buildMap`) and scope
+/// blocks with nested lambdas together vs real `kotlinc` + `java`. Output compared line-by-line
+/// with `kotlinc` + `java`.
+#[test]
+fn komo_builders_and_scope_nested_lambdas_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+                                        ("buildstring-append-appendline", "fun main() { println(buildString { append(\"a\"); append(\"b\") }); println(buildString { appendLine(\"x\") }.length); println(buildString { appendLine(\"x\"); appendLine(\"y\") }.length); println(buildString { appendLine(\"x\") }.startsWith(\"x\")) }\n", "ab\n2\n4\ntrue"),
+        ("buildlist-buildmap", "fun main() { println(buildList { add(1); add(2) }); println(buildList { addAll(listOf(1, 2).map { it * 2 }) }); val m = buildMap { put(\"a\", 1); put(\"b\", 2) }; println(m.keys.sorted().joinToString(\",\")); println(m.values.sum()) }\n", "[1, 2]\n[2, 4]\na,b\n3"),
+        ("scope-nested-in-builder", "fun main() { println(buildList { addAll(listOf(1, 2, 3).filter { it > 1 }.map { it * 10 }) }); println(buildString { append(listOf(\"a\", \"b\").joinToString(\"-\")) }) }\n", "[20, 30]\na-b"),
+        ("scope-apply-nested-intact", "fun main() { println(listOf(1, 2, 3).filter { it > 1 }.toMutableList().apply { add(9) }); println(mutableListOf(3, 1, 2).apply { addAll(listOf(4, 5).filter { it > 4 }) }) }\n", "[2, 3, 9]\n[3, 1, 2, 5]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktbld");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

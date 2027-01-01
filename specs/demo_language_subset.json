@@ -3095,7 +3095,8 @@
         "Kotlin `emptySequence<T>()` and chaining `.take(n)` on `generateSequence(seed) { step }` (sequence kind tracking)",
         "Kotlin `Char.digitToIntOrNull()` / `digitToIntOrNull(radix)`",
         "Kotlin `IntRange.start` / `IntRange.endInclusive` (range literals, `until`, `indices`, typed range variables)",
-        "Kotlin `String.contains(other, ignoreCase)` (named and positional bool, String and Char needle), plus positional ignoreCase for `indexOf`/`lastIndexOf`/`equals`"
+        "Kotlin `String.contains(other, ignoreCase)` (named and positional bool, String and Char needle), plus positional ignoreCase for `indexOf`/`lastIndexOf`/`equals`",
+        "Kotlin `String.maxOf { }` / `minOf { }` / `maxOfOrNull { }` / `minOfOrNull { }` over characters (code points)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3270,7 +3271,8 @@
         "tests/demo_syntax_diff.rs::komo_emptysequence_and_sequence_chains_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_char_digit_to_int_or_null_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_range_start_endinclusive_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_string_contains_ignorecase_positional_and_char_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_string_contains_ignorecase_positional_and_char_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_maxof_minof_selector_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4570,6 +4572,12 @@
           "feature": "Kotlin `String.contains(other, ignoreCase)` (named and positional bool, String and Char needle), plus positional ignoreCase for `indexOf`/`lastIndexOf`/`equals`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_string_contains_ignorecase_positional_and_char_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.maxOf { }` / `minOf { }` / `maxOfOrNull { }` / `minOfOrNull { }` over characters (code points)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_maxof_minof_selector_vs_kotlinc"
           ]
         }
       ]

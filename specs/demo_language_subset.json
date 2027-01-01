@@ -3112,7 +3112,8 @@
         "Kotlin `requireNotNull(x)` / `checkNotNull(x)` preconditions (return x, throw on null, optional lazy message)",
         "Kotlin `List.firstNotNullOfOrNull { }` / `firstNotNullOf { }` (first non-null selector result)",
         "Kotlin numeric operator functions (`5.inc()`, `5.dec()`, `5.plus(3)`, `minus`/`times`/`div`/`rem`, nullable `x?.inc()`) and `coerceIn` / `coerceAtLeast` / `coerceAtMost` (numeric, ranges, strings)",
-        "Kotlin `Regex.replace(text) { match -> replacement }` lambda replacements (plus `Regex.replaceFirst(text, literal)`)"
+        "Kotlin `Regex.replace(text) { match -> replacement }` lambda replacements (plus `Regex.replaceFirst(text, literal)`)",
+        "Kotlin `List.maxWith(comparator)` / `minWith(comparator)` with `compareBy`/`compareByDescending` selectors (key comparison) and lambda comparators, plus `maxWithOrNull`/`minWithOrNull`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3304,7 +3305,8 @@
         "tests/demo_syntax_diff.rs::komo_require_not_null_check_not_null_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_first_not_null_of_or_null_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_numeric_operator_functions_and_coerce_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_regex_replace_lambda_forms_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_regex_replace_lambda_forms_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_maxwith_minwith_compareby_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4706,6 +4708,12 @@
           "feature": "Kotlin `Regex.replace(text) { match -> replacement }` lambda replacements (plus `Regex.replaceFirst(text, literal)`)",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_regex_replace_lambda_forms_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `List.maxWith(comparator)` / `minWith(comparator)` with `compareBy`/`compareByDescending` selectors (key comparison) and lambda comparators, plus `maxWithOrNull`/`minWithOrNull`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_maxwith_minwith_compareby_vs_kotlinc"
           ]
         }
       ]

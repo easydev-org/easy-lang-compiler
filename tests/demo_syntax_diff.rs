@@ -20210,3 +20210,36 @@ fn komo_regex_replace_lambda_forms_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `List.maxWith(comparator)` / `minWith(comparator)` with `compareBy` selectors and
+/// lambda comparators vs real `kotlinc` + `java`. Output compared line-by-line with
+/// `kotlinc` + `java`.
+#[test]
+fn komo_maxwith_minwith_compareby_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("maxwith-minwith-selector", "fun main() { println(listOf(1, 3, 2).maxWith(compareBy { it })); println(listOf(1, 3, 2).minWith(compareBy { it })); println(listOf(\"bb\", \"a\", \"ccc\").maxWith(compareBy { it.length })); println(listOf(\"bb\", \"a\", \"ccc\").minWith(compareBy { it.length })) }\n", "3\n1\nccc\na"),
+        ("maxwith-minwith-comparator", "fun main() { println(listOf(1, 2, 3).maxWith(Comparator { a, b -> a - b })); println(listOf(1, 2, 3).minWith(Comparator { a, b -> a - b })); println(listOf(5, 1, 9).maxWith { a, b -> a - b }); println(listOf(5, 1, 9).minWith { a, b -> a - b }) }\n", "3\n1\n9\n1"),
+        ("maxwithornull-selector", "fun main() { println(listOf(\"bb\", \"a\", \"ccc\").maxWithOrNull(compareBy { it.length })); println(listOf(\"bb\", \"a\").minWithOrNull(compareBy { it.length })); println(listOf<Int>().maxWithOrNull(compareBy { it }) == null); println(listOf(1, 5).maxWithOrNull(compareBy { it })) }\n", "ccc\na\ntrue\n5"),
+        ("maxwith-descending", "fun main() { println(listOf(\"bb\", \"a\", \"ccc\").maxWith(compareByDescending { it.length })); println(listOf(\"bb\", \"a\", \"ccc\").minWith(compareByDescending { it.length })) }\n", "a\nccc"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktmw");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

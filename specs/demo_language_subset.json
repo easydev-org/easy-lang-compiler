@@ -3154,7 +3154,8 @@
         "Kotlin `String.firstOrNull()` / `lastOrNull()` / `singleOrNull()` (Char code point values, null on empty / multi-char)",
         "Kotlin `throw` in expression position (`x ?: throw IllegalStateException(\"null\")`) with typed/`Exception` catch",
         "Kotlin extension functions with generic receiver types (`fun List<Int>.second()`, `fun <T> List<T>.secondGeneric()`, `fun List<Int>.sumDoubled()`)",
-        "Kotlin `String.mapNotNull` / `mapIndexedNotNull` (iterate chars as code points, drop null results)"
+        "Kotlin `String.mapNotNull` / `mapIndexedNotNull` (iterate chars as code points, drop null results)",
+        "Kotlin labeled loops: `outer@ for (...)`, `break@outer`, `continue@outer`, `break@inner` (label jumps across nested loops)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3388,7 +3389,8 @@
         "tests/demo_syntax_diff.rs::komo_string_first_last_single_or_null_char_values_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_elvis_throw_expression_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_generic_receiver_extension_functions_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_string_mapnotnull_char_iteration_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_string_mapnotnull_char_iteration_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_labeled_loops_break_continue_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -5042,6 +5044,12 @@
           "feature": "Kotlin `String.mapNotNull` / `mapIndexedNotNull` (iterate chars as code points, drop null results)",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_string_mapnotnull_char_iteration_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin labeled loops: `outer@ for (...)`, `break@outer`, `continue@outer`, `break@inner` (label jumps across nested loops)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_labeled_loops_break_continue_vs_kotlinc"
           ]
         }
       ]

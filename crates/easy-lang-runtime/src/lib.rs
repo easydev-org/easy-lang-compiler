@@ -9265,7 +9265,10 @@ fn eval_builtin(b: easy_lang_ir::B, args: &[SVal]) -> Result<SVal, SsaError> {
         Strip => SVal::Str(s(arg(0)).trim().into()),
         Str => SVal::Str(s(arg(0))),
         StrToInt => { let text = s(arg(0)); SVal::Int(text.trim().parse::<i64>().unwrap_or(0)) }
-        Abs => SVal::Int(arg(0).as_int()?.abs()),
+        Abs => match arg(0) {
+            SVal::Float(f) => SVal::Float(f.abs()),
+            v => SVal::Int(v.as_int()?.abs()),
+        },
         OkNew => SVal::Res { ok: true, payload: alloc::boxed::Box::new(arg(0).clone()) },
         ErrNew => SVal::Res { ok: false, payload: alloc::boxed::Box::new(arg(0).clone()) },
         IsOk => SVal::Bool(matches!(arg(0), SVal::Res { ok: true, .. })),

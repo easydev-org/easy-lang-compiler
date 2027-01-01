@@ -3073,7 +3073,14 @@
         "Kotlin `String.replace(Regex) { transform }` where the transform computes a number (`it.value.toInt().toString()`, `(it.value.toInt() * 2).toString()`)",
         "Kotlin `String.foldRight` / `reduceRight` / `foldRightIndexed` / `runningReduceIndexed` / `runningFoldIndexed` over characters",
         "Kotlin `String.replaceRange(start, end, repl)`, `removeRange(start, end)` / `removeRange(range)`, `subSequence(start, end)` and `toMutableList()`",
-        "Kotlin `String.commonPrefixWith(other, ignoreCase = true)` and `commonSuffixWith(other, ignoreCase = true)`"
+        "Kotlin `String.commonPrefixWith(other, ignoreCase = true)` and `commonSuffixWith(other, ignoreCase = true)`",
+        "Kotlin `String.slice(listOf(0, 2))` (index list returns a String of the picked characters)",
+        "Kotlin `String.hashCode()` (Java 31*h + c with 32-bit wrap) and `MutableList.addAll(index, elements)`",
+        "Kotlin `String.split(delim, ignoreCase = true)` and `sortedWith(reverseOrder())` / `sortedWith(naturalOrder())`",
+        "Kotlin data class `copy(...)` on a temporary expression (`P(1, 2).copy(y = 5)`) keeps the class for toString/equals",
+        "Kotlin `MutableList.remove(element)` in-place returning Boolean, `MutableMap.replace(key, value)` / `replace(key, oldValue, newValue)` and `computeIfPresent`",
+        "Kotlin `buildList { add / addAll / removeAt / remove }` mutation calls and chaining `.sorted()`/`.reversed()` on `buildList`/`buildMap`/`buildString`",
+        "Kotlin `maxOf(a, b, c...)` / `minOf(...)` variadic forms, `abs(Double)` (kotlin.math.abs), `Pair`/`Triple` `component1()/component2()/component3()` methods and `Triple.third` field"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3226,7 +3233,14 @@
         "tests/demo_syntax_diff.rs::komo_regex_replace_lambda_numeric_transform_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_fold_right_indexed_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_range_edit_and_mutable_list_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_string_common_affix_ignorecase_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_string_common_affix_ignorecase_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_slice_index_list_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_hashcode_and_addall_index_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_split_ignorecase_and_order_comparators_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_data_class_copy_temporary_expression_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_mutable_list_remove_and_map_replace_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_buildlist_mutations_and_chaining_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_maxof_variadic_abs_double_component_methods_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4394,6 +4408,48 @@
           "feature": "Kotlin `String.commonPrefixWith(other, ignoreCase = true)` and `commonSuffixWith(other, ignoreCase = true)`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_string_common_affix_ignorecase_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.slice(listOf(0, 2))` (index list returns a String of the picked characters)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_slice_index_list_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.hashCode()` (Java 31*h + c with 32-bit wrap) and `MutableList.addAll(index, elements)`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_hashcode_and_addall_index_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.split(delim, ignoreCase = true)` and `sortedWith(reverseOrder())` / `sortedWith(naturalOrder())`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_split_ignorecase_and_order_comparators_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin data class `copy(...)` on a temporary expression (`P(1, 2).copy(y = 5)`) keeps the class for toString/equals",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_data_class_copy_temporary_expression_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `MutableList.remove(element)` in-place returning Boolean, `MutableMap.replace(key, value)` / `replace(key, oldValue, newValue)` and `computeIfPresent`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_mutable_list_remove_and_map_replace_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `buildList { add / addAll / removeAt / remove }` mutation calls and chaining `.sorted()`/`.reversed()` on `buildList`/`buildMap`/`buildString`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_buildlist_mutations_and_chaining_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `maxOf(a, b, c...)` / `minOf(...)` variadic forms, `abs(Double)` (kotlin.math.abs), `Pair`/`Triple` `component1()/component2()/component3()` methods and `Triple.third` field",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_maxof_variadic_abs_double_component_methods_vs_kotlinc"
           ]
         }
       ]

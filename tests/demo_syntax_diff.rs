@@ -20630,3 +20630,39 @@ fn komo_compareby_thenby_reversed_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin nested string templates (`"${"ab".uppercase()}"`, string literals inside `${ }`)
+/// vs real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_nested_string_template_literals_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("template-nested-call", r#"fun main() { println("upper=${"ab".uppercase()}"); println("lower=${"AB".lowercase()}") }
+"#, "upper=AB\nlower=ab"),
+        ("template-nested-join", r#"fun main() { val xs = listOf(1, 2, 3); println("v=${xs.joinToString(",")}"); println("c=${xs.map { it * 2 }.joinToString("-")}") }
+"#, "v=1,2,3\nc=2-4-6"),
+        ("template-mixed", r#"fun main() { val x = 5; println("x=$x, sq=${x * x}, upper=${"ab".uppercase()}"); println("${listOf("a", "b").joinToString("+")}!") }
+"#, "x=5, sq=25, upper=AB\na+b!"),
+        ("template-nested-escape", r#"fun main() { println("q=${"x".repeat(3)}"); println("e=${listOf("a", "b").size}") }
+"#, "q=xxx\ne=2"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktnst");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

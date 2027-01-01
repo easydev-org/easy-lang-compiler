@@ -21060,3 +21060,35 @@ fn komo_companion_mutable_properties_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `Char(code)` constructor (`Char(65).code`, `Char(97).isLetter()`, `Char(65) == 'A'`)
+/// vs real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_char_constructor_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("char-ctor-code", "fun main() { println(Char(65).code); println(Char(97).code); println(Char(48).code) }\n", "65\n97\n48"),
+        ("char-ctor-equality", "fun main() { println(Char(65) == 'A'); println(Char(97) == 'a'); println(Char(65) == 'B') }\n", "true\ntrue\nfalse"),
+        ("char-ctor-predicates", "fun main() { println(Char(97).isLetter()); println(Char(48).isDigit()); println(Char(32).isWhitespace()); println(Char(65).isUpperCase()) }\n", "true\ntrue\ntrue\ntrue"),
+        ("char-ctor-uppercase", "fun main() { println(Char(97).uppercase()); println(Char(65).lowercase()); println(Char(66).code); println(Char(66) == 'B') }\n", "A\na\n66\ntrue"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktchc");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

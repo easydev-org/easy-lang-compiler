@@ -3138,7 +3138,8 @@
         "Kotlin anonymous object expressions with methods (`object { val x = 5; fun get() = x * 2; fun plus(n: Int) = x + n }`)",
         "Kotlin enum classes with primary-constructor properties (`enum class Color(val hex: Int) { RED(1), GREEN(2); fun desc() = \"$name:$hex\" }`)",
         "Kotlin `apply { }` on a temporary mutable receiver returning the mutated value, and anonymous-object field assignment (`var n` in `object { fun inc() { n = n + 1 } }`)",
-        "Kotlin companion-object mutable and string properties (`companion object { var n = 0; fun inc() { n = n + 1 } }`, `val name = \"c\"`) shared across calls"
+        "Kotlin companion-object mutable and string properties (`companion object { var n = 0; fun inc() { n = n + 1 } }`, `val name = \"c\"`) shared across calls",
+        "Kotlin `Char(code)` constructor (`Char(65).code`, `Char(97).isLetter()`, `Char(65) == 'A'`, `Char(97).uppercase()`)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3356,7 +3357,8 @@
         "tests/demo_syntax_diff.rs::komo_anonymous_object_with_methods_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_enum_constructor_properties_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_apply_temp_receiver_and_anon_field_assign_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_companion_mutable_properties_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_companion_mutable_properties_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_char_constructor_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4914,6 +4916,12 @@
           "feature": "Kotlin companion-object mutable and string properties (`companion object { var n = 0; fun inc() { n = n + 1 } }`, `val name = \"c\"`) shared across calls",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_companion_mutable_properties_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `Char(code)` constructor (`Char(65).code`, `Char(97).isLetter()`, `Char(65) == 'A'`, `Char(97).uppercase()`)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_char_constructor_vs_kotlinc"
           ]
         }
       ]

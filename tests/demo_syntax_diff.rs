@@ -19792,3 +19792,35 @@ fn komo_require_check_error_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin local recursive functions (`fun fact(n: Int): Int = ... fact(n - 1)` inside
+/// `main`, expression-body and block-body forms) vs real `kotlinc` + `java`. Output compared
+/// line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_local_recursive_function_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("local-recursion-fact", "fun main() {\nfun fact(n: Int): Int = if (n <= 1) 1 else n * fact(n - 1)\nprintln(fact(5))\nprintln(fact(0))\n}\n", "120\n1"),
+        ("local-recursion-fib", "fun main() { fun fib(n: Int): Int { if (n < 2) return n; return fib(n - 1) + fib(n - 2) }; println(fib(10)); println(fib(1)) }\n", "55\n1"),
+        ("local-recursion-mutual-helper", "fun main() {\nfun sq(x: Int) = x * x\nfun cube(x: Int) = x * sq(x)\nprintln(sq(4))\nprintln(cube(3))\nfun sumTo(n: Int): Int = if (n == 0) 0 else n + sumTo(n - 1)\nprintln(sumTo(10))\n}\n", "16\n27\n55"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktlrf");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

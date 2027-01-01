@@ -3099,7 +3099,8 @@
         "Kotlin `String.maxOf { }` / `minOf { }` / `maxOfOrNull { }` / `minOfOrNull { }` over characters (code points)",
         "Kotlin `String(charArrayOf(...))`, `String(chars, offset, length)`, and `CharArray.concatToString([offset, length])` (incl. `String.toCharArray().concatToString()`)",
         "Kotlin `when (val v = expr) { ... }` subject binding (expression and function-body positions, multi-value arms)",
-        "Kotlin `require(cond) { msg }` / `check(cond) { msg }` / `error(msg)` standard preconditions (throwing IllegalArgumentException / IllegalStateException)"
+        "Kotlin `require(cond) { msg }` / `check(cond) { msg }` / `error(msg)` standard preconditions (throwing IllegalArgumentException / IllegalStateException)",
+        "Kotlin local recursive functions (`fun fact(n: Int): Int = if (n <= 1) 1 else n * fact(n - 1)` inside `main`, expression and block bodies)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3278,7 +3279,8 @@
         "tests/demo_syntax_diff.rs::komo_string_maxof_minof_selector_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_from_chararray_and_concat_tostring_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_when_val_subject_binding_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_require_check_error_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_require_check_error_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_local_recursive_function_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4602,6 +4604,12 @@
           "feature": "Kotlin `require(cond) { msg }` / `check(cond) { msg }` / `error(msg)` standard preconditions (throwing IllegalArgumentException / IllegalStateException)",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_require_check_error_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin local recursive functions (`fun fact(n: Int): Int = if (n <= 1) 1 else n * fact(n - 1)` inside `main`, expression and block bodies)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_local_recursive_function_vs_kotlinc"
           ]
         }
       ]

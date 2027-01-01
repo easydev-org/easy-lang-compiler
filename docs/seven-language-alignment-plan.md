@@ -557,4 +557,5 @@
   → 全量回归 `--test-threads=1`（`demo_syntax_diff` + parity/programs/interop/targets/all_native/ub/subset_spec）
   → 清理探针文件（`tests/_probe.rs`、`tests/_dump.rs`、`crates/demos-core/tests/tmp_*.rs`）
   → 两仓库提交并推送（代理 `http://mihomo.infra.svc:7890`）。
+- **komo String.contains(ignoreCase 位置参数 / Char 针) 补齐（374 → 375 项差分）**：`contains(other, ignoreCase = true)` 的 Char 针按 1 字符字符串比较（此前 Int 码点与字符串比较恒 false）；新增 `contains/equals/indexOf/lastIndexOf` 位置 bool `ignoreCase` 形式（`s.contains("B", true)`、`s.equals("ABC", true)` 等，true 走大小写不敏感、false 走精确路径）。`"abc".contains('B', ignoreCase = true)` → true、`"abc".contains('B')` → false、`"abc".contains("B", true)` → true、`"abc".contains("B", false)` → false。新增真实工具链差分 `komo_string_contains_ignorecase_positional_and_char_vs_kotlinc`（4 例 vs `kotlinc`+`java`）；同步更新 `specs/demo_language_subset.json`（komo supported/coverage 200 → 201，differential_tests 171 → 172）。
 - 已知可忽略的预存失败：`backend_gate_consistency`、`mir_rtlib_multi`（clr）、`gorn_collections::list_of_strings_and_split`。

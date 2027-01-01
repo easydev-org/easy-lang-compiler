@@ -20566,3 +20566,35 @@ fn komo_regex_replace_lambda_group_values_range_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `Grouping.fold` / `Grouping.reduce` per-group folding and `String.groupingBy { }`
+/// vs real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_grouping_fold_reduce_and_string_grouping_by_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("grouping-fold", "fun main() { val a = listOf(1, 2, 3, 4).groupingBy { it % 2 }.fold(0) { acc, x -> acc + x }; println(a.keys.sorted().joinToString(\",\") { \"$it=\" + a[it] }); val b = listOf(\"aa\", \"b\", \"cc\", \"d\").groupingBy { it.length }.fold(\"\") { acc, s -> acc + s }; println(b.keys.sorted().joinToString(\",\") { \"$it=\" + b[it] }) }\n", "0=6,1=4\n1=bd,2=aacc"),
+        ("grouping-reduce", "fun main() { val a = listOf(1, 2, 3, 4).groupingBy { it % 2 }.reduce { k, acc, x -> acc + x }; println(a.keys.sorted().joinToString(\",\") { \"$it=\" + a[it] }); val b = listOf(\"aa\", \"b\", \"cc\", \"d\").groupingBy { it.length }.reduce { k, acc, s -> acc + s }; println(b.keys.sorted().joinToString(\",\") { \"$it=\" + b[it] }) }\n", "0=6,1=4\n1=bd,2=aacc"),
+        ("string-groupingby", "fun main() { val a = \"hello\".groupingBy { it }.eachCount(); println(a.values.sorted()); val b = \"hello\".groupingBy { it }.fold(0) { x, c -> x + 1 }; println(b.values.sorted()); val c = \"abracadabra\".groupingBy { it }.eachCount(); println(c.values.sorted()); println(c.size) }\n", "[1, 1, 1, 2]\n[1, 1, 1, 2]\n[1, 1, 2, 2, 5]\n5"),
+        ("grouping-fold-max", "fun main() { val m = listOf(\"aa\", \"b\", \"cc\", \"dd\").groupingBy { it.length }.fold(\"\") { acc, s -> if (s > acc) s else acc }; println(m.keys.sorted().joinToString(\",\") { \"$it=\" + m[it] }); val c = listOf(1, 2, 3, 4, 5).groupingBy { it % 2 }.eachCount(); println(c.keys.sorted().joinToString(\",\") { \"$it=\" + c[it] }) }\n", "1=b,2=dd\n0=2,1=3"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktgf");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

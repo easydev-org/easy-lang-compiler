@@ -20177,3 +20177,36 @@ fn komo_numeric_operator_functions_and_coerce_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `Regex.replace(text) { match -> replacement }` / `Regex.replaceFirst(text) { }`
+/// lambda replacements vs real `kotlinc` + `java`. Output compared line-by-line with
+/// `kotlinc` + `java`.
+#[test]
+fn komo_regex_replace_lambda_forms_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("regex-replace-lambda", "fun main() { println(Regex(\"\\\\d+\").replace(\"a1b22\") { (it.value.toInt() * 2).toString() }); println(Regex(\"[a-z]+\").replace(\"x1y\", \"Z\")) }\n", "a2b44\nZ1Z"),
+        ("regex-replace-lambda-string", "fun main() { println(Regex(\"\\\\d+\").replace(\"a1b22\") { \"#\" }); println(Regex(\"[aeiou]\").replace(\"hello world\") { \"*\" }); println(Regex(\"a+\").replace(\"aaa b aaa\") { \"X\" }) }\n", "a#b#\nh*ll* w*rld\nX b X"),
+        ("regex-replacefirst-string", "fun main() { println(Regex(\"a+\").replaceFirst(\"aaa b aaa\", \"Z\")); println(Regex(\"\\\\d\").replaceFirst(\"a1b2\", \"#\")); println(Regex(\"[aeiou]\").replaceFirst(\"hello\", \"*\")) }\n", "Z b aaa\na#b2\nh*llo"),
+        ("regex-replace-first-intact", "fun main() { println(Regex(\"\\\\d+\").replace(\"a1b22\", \"#\")); println(Regex(\"\\\\d+\").replaceFirst(\"a1b22\", \"#\")); println(\"a1b22\".replace(Regex(\"\\\\d+\"), \"#\")) }\n", "a#b#\na#b22\na#b#"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktrel");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

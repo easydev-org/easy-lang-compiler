@@ -508,6 +508,16 @@ impl RParser {
             Some('^') => RNode::Start,
             Some('$') => RNode::End,
             Some('\\') => match self.next() {
+                // `\Q...\E`: everything between is a literal.
+                Some('Q') => {
+                    let mut lits: Vec<RNode> = Vec::new();
+                    while let Some(ch) = self.peek() {
+                        if ch == '\\' && self.c.get(self.p + 1) == Some(&'E') { self.p += 2; break; }
+                        self.p += 1;
+                        lits.push(RNode::Char(ch));
+                    }
+                    if lits.is_empty() { RNode::Empty } else if lits.len() == 1 { lits.pop().unwrap() } else { RNode::Seq(lits) }
+                }
                 Some('d') => RNode::Digit(true),
                 Some('D') => RNode::Digit(false),
                 Some('w') => RNode::Word(true),

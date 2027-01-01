@@ -3080,7 +3080,11 @@
         "Kotlin data class `copy(...)` on a temporary expression (`P(1, 2).copy(y = 5)`) keeps the class for toString/equals",
         "Kotlin `MutableList.remove(element)` in-place returning Boolean, `MutableMap.replace(key, value)` / `replace(key, oldValue, newValue)` and `computeIfPresent`",
         "Kotlin `buildList { add / addAll / removeAt / remove }` mutation calls and chaining `.sorted()`/`.reversed()` on `buildList`/`buildMap`/`buildString`",
-        "Kotlin `maxOf(a, b, c...)` / `minOf(...)` variadic forms, `abs(Double)` (kotlin.math.abs), `Pair`/`Triple` `component1()/component2()/component3()` methods and `Triple.third` field"
+        "Kotlin `maxOf(a, b, c...)` / `minOf(...)` variadic forms, `abs(Double)` (kotlin.math.abs), `Pair`/`Triple` `component1()/component2()/component3()` methods and `Triple.third` field",
+        "Kotlin `Map.count { (k, v) -> bool }` / `Map.sumOf { (k, v) -> num }` over entries (and `count()` no-arg on Map)",
+        "Kotlin `List.scanIndexed(init) { i, acc, x -> }` / `String.scanIndexed` (running fold with index)",
+        "Kotlin float arithmetic inside lambdas over Double/Float list elements (`listOf(2.5).map { it * 2 }` promotes at runtime via TypeOf; Add + non-str path also promotes floats)",
+        "Kotlin `Collection.containsAll(other)` (empty other is true)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3240,7 +3244,11 @@
         "tests/demo_syntax_diff.rs::komo_data_class_copy_temporary_expression_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_mutable_list_remove_and_map_replace_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_buildlist_mutations_and_chaining_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_maxof_variadic_abs_double_component_methods_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_maxof_variadic_abs_double_component_methods_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_map_count_and_sumof_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_scanindexed_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_lambda_float_element_arithmetic_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_containsall_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4450,6 +4458,30 @@
           "feature": "Kotlin `maxOf(a, b, c...)` / `minOf(...)` variadic forms, `abs(Double)` (kotlin.math.abs), `Pair`/`Triple` `component1()/component2()/component3()` methods and `Triple.third` field",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_maxof_variadic_abs_double_component_methods_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `Map.count { (k, v) -> bool }` / `Map.sumOf { (k, v) -> num }` over entries (and `count()` no-arg on Map)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_map_count_and_sumof_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `List.scanIndexed(init) { i, acc, x -> }` / `String.scanIndexed` (running fold with index)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_scanindexed_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin float arithmetic inside lambdas over Double/Float list elements (`listOf(2.5).map { it * 2 }` promotes at runtime via TypeOf; Add + non-str path also promotes floats)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_lambda_float_element_arithmetic_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `Collection.containsAll(other)` (empty other is true)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_containsall_vs_kotlinc"
           ]
         }
       ]

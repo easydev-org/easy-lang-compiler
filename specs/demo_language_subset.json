@@ -3134,7 +3134,8 @@
         "Kotlin top-level function references `::name` as first-class values (`val f = ::double`, `list.map(::double)`, `fold(0, ::add)`, `(::shout)(\"hi\")`)",
         "Kotlin `List.shuffled()` / `MutableList.shuffle()` (content/multiset semantics: permutation of elements, size preserved)",
         "Kotlin single-char string indexing with chained views: `\"abc\"[1].toChar()`, `\"abc\"[1].uppercase()`, `\"abc\"[0].toChar().toString()`",
-        "Kotlin `String.first()` / `.last()` Char views: `first().uppercase()`, `first().isLetter()`, `last().lowercase()`, `.code`"
+        "Kotlin `String.first()` / `.last()` Char views: `first().uppercase()`, `first().isLetter()`, `last().lowercase()`, `.code`",
+        "Kotlin anonymous object expressions with methods (`object { val x = 5; fun get() = x * 2; fun plus(n: Int) = x + n }`)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3348,7 +3349,8 @@
         "tests/demo_syntax_diff.rs::komo_function_reference_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_shuffle_shuffled_multiset_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_index_chained_char_views_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_string_first_last_char_views_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_string_first_last_char_views_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_anonymous_object_with_methods_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4882,6 +4884,12 @@
           "feature": "Kotlin `String.first()` / `.last()` Char views: `first().uppercase()`, `first().isLetter()`, `last().lowercase()`, `.code`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_string_first_last_char_views_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin anonymous object expressions with methods (`object { val x = 5; fun get() = x * 2; fun plus(n: Int) = x + n }`)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_anonymous_object_with_methods_vs_kotlinc"
           ]
         }
       ]

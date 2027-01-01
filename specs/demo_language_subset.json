@@ -3150,7 +3150,8 @@
         "Kotlin builders (`buildString { append/appendLine }`, `buildList`, `buildMap`) with chained String views (`.length`, `.startsWith`, `.uppercase`) and nested lambdas in scope blocks",
         "Kotlin `Map.toSortedMap(comparator)` (descending / ascending / reversed key order, keys and values views)",
         "Kotlin `data class` `componentN()` accessors (incl. `copy(...).componentN()` and map-entry `component1()/component2()`) and `reduceIndexedOrNull` (null on an empty list)",
-        "Kotlin `String.reduceIndexedOrNull` / `reduceRightIndexedOrNull` and `List.reduceRightIndexedOrNull` (null on empty; index/char/acc argument order)"
+        "Kotlin `String.reduceIndexedOrNull` / `reduceRightIndexedOrNull` and `List.reduceRightIndexedOrNull` (null on empty; index/char/acc argument order)",
+        "Kotlin `String.firstOrNull()` / `lastOrNull()` / `singleOrNull()` (Char code point values, null on empty / multi-char)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3380,7 +3381,8 @@
         "tests/demo_syntax_diff.rs::komo_builders_and_scope_nested_lambdas_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_map_tosortedmap_comparator_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_data_componentn_and_reduce_indexed_or_null_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_string_and_list_reduce_indexed_or_null_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_string_and_list_reduce_indexed_or_null_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_string_first_last_single_or_null_char_values_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -5010,6 +5012,12 @@
           "feature": "Kotlin `String.reduceIndexedOrNull` / `reduceRightIndexedOrNull` and `List.reduceRightIndexedOrNull` (null on empty; index/char/acc argument order)",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_string_and_list_reduce_indexed_or_null_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.firstOrNull()` / `lastOrNull()` / `singleOrNull()` (Char code point values, null on empty / multi-char)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_string_first_last_single_or_null_char_values_vs_kotlinc"
           ]
         }
       ]

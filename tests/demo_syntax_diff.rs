@@ -21453,3 +21453,36 @@ fn komo_string_and_list_reduce_indexed_or_null_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `String.firstOrNull()` / `lastOrNull()` / `singleOrNull()` (Char code point values,
+/// null on empty / multi-char) vs real `kotlinc` + `java`. Output compared line-by-line with
+/// `kotlinc` + `java`.
+#[test]
+fn komo_string_first_last_single_or_null_char_values_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("firstornull-char", "fun main() { println(\"abc\".firstOrNull() == 'a'); println(\"abc\".firstOrNull()?.code); println(\"\".firstOrNull() ?: -1); println(\"x\".firstOrNull() == 'x') }\n", "true\n97\n-1\ntrue"),
+        ("lastornull-char", "fun main() { println(\"abc\".lastOrNull() == 'c'); println(\"abc\".lastOrNull()?.code); println(\"\".lastOrNull() ?: -1); println(\"x\".lastOrNull() == 'x') }\n", "true\n99\n-1\ntrue"),
+        ("singleornull-char", "fun main() { println(\"a\".singleOrNull() == 'a'); println(\"a\".singleOrNull()?.code); println(\"abc\".singleOrNull() ?: -1); println(\"\".singleOrNull() ?: -1) }\n", "true\n97\n-1\n-1"),
+        ("predicate-intact", "fun main() { println(\"abc\".firstOrNull { it > 'a' } == 'b'); println(\"abc\".lastOrNull { it < 'c' } == 'b'); println(\"abc\".firstOrNull { it == 'z' } ?: -1) }\n", "true\ntrue\n-1"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktfls");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

@@ -20993,3 +20993,37 @@ fn komo_enum_constructor_properties_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `apply { }` on a temporary mutable receiver (`mutableListOf(1, 2, 3).apply {
+/// add(0, 9) }` returns the mutated list) and anonymous-object field assignment (`var n` in
+/// `object { var n = 1; fun inc() { n = n + 1 } }`) vs real `kotlinc` + `java`. Output compared
+/// line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_apply_temp_receiver_and_anon_field_assign_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("apply-temp-mutates", "fun main() { println(mutableListOf(1, 2, 3).apply { add(0, 9) }); println(mutableListOf(1, 2, 3).apply { add(4) }); println(mutableListOf(1, 2).apply { removeAt(0) }) }\n", "[9, 1, 2, 3]\n[1, 2, 3, 4]\n[2]"),
+        ("apply-var-still-works", "fun main() { val l = mutableListOf(1, 2, 3); val a = l.apply { add(4) }; println(a); println(l); println(l.apply { add(5) }); println(l) }\n", "[1, 2, 3, 4]\n[1, 2, 3, 4]\n[1, 2, 3, 4, 5]\n[1, 2, 3, 4, 5]"),
+        ("anon-field-assign", "fun main() { val o = object { var n = 1; fun inc(): Int { n = n + 1; return n } }; println(o.inc()); println(o.inc()); println(o.n) }\n", "2\n3\n3"),
+        ("anon-field-var-method", "fun main() { val c = object { var total = 0; fun add(x: Int) { total = total + x } }; c.add(3); c.add(4); println(c.total) }\n", "7"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktata");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

@@ -20830,3 +20830,36 @@ fn komo_function_reference_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `List.shuffled()` / `MutableList.shuffle()` content semantics (multiset and size
+/// preserved; sorted result equals the sorted input) vs real `kotlinc` + `java`. Output compared
+/// line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_shuffle_shuffled_multiset_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("shuffled-sorted-equals", "fun main() { val xs = listOf(1, 2, 3, 4, 5); val s = xs.shuffled(); println(s.sorted() == xs.sorted()); println(s.size); println(s.sorted().joinToString(\",\")) }\n", "true\n5\n1,2,3,4,5"),
+        ("shuffle-mutable-sorted", "fun main() { val xs = mutableListOf(3, 1, 2); xs.shuffle(); println(xs.size); println(xs.sorted()); println(xs.sum()) }\n", "3\n[1, 2, 3]\n6"),
+        ("shuffled-copy", "fun main() { val xs = listOf(\"b\", \"a\", \"c\"); val s = xs.shuffled(); println(s.size); println(s.sorted()); println(xs) }\n", "3\n[a, b, c]\n[b, a, c]"),
+        ("shuffle-strings", "fun main() { val xs = mutableListOf(\"x\", \"y\", \"z\"); xs.shuffle(); println(xs.sorted().joinToString(\"-\")); println(xs.size) }\n", "x-y-z\n3"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktshuf");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

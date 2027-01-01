@@ -3131,7 +3131,8 @@
         "Kotlin `MutableSet.add(x)` / `MutableSet.addAll(xs)` returning whether the set changed (deduplicating) and `MutableList.add(x)` returning true",
         "Kotlin `StringBuilder` read-only views: `indexOf`/`lastIndexOf`, `substring(start[,end])`, `charAt` and `sb[i]`",
         "Kotlin `typealias Name = Target` declarations erased to their target types in annotations (`typealias Str = String`, `typealias Ints = List<Int>`)",
-        "Kotlin top-level function references `::name` as first-class values (`val f = ::double`, `list.map(::double)`, `fold(0, ::add)`, `(::shout)(\"hi\")`)"
+        "Kotlin top-level function references `::name` as first-class values (`val f = ::double`, `list.map(::double)`, `fold(0, ::add)`, `(::shout)(\"hi\")`)",
+        "Kotlin `List.shuffled()` / `MutableList.shuffle()` (content/multiset semantics: permutation of elements, size preserved)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3342,7 +3343,8 @@
         "tests/demo_syntax_diff.rs::komo_mutable_set_add_addall_returns_changed_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_stringbuilder_readonly_views_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_typealias_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_function_reference_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_function_reference_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_shuffle_shuffled_multiset_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4858,6 +4860,12 @@
           "feature": "Kotlin top-level function references `::name` as first-class values (`val f = ::double`, `list.map(::double)`, `fold(0, ::add)`, `(::shout)(\"hi\")`)",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_function_reference_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `List.shuffled()` / `MutableList.shuffle()` (content/multiset semantics: permutation of elements, size preserved)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_shuffle_shuffled_multiset_vs_kotlinc"
           ]
         }
       ]

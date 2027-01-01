@@ -21092,3 +21092,36 @@ fn komo_char_constructor_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin nested HOFs: `list.windowed(2).map { it.reduce { a, b -> a + b } }` /
+/// `chunked(2).map { it.fold(0) { ... } }` (inner fold/reduce over lambda parameter lists) vs
+/// real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_nested_windowed_map_reduce_fold_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("windowed-map-reduce", "fun main() { println(listOf(1, 2, 3).windowed(2).map { it.reduce { a, b -> a + b } }); println(listOf(1, 2, 3, 4).windowed(2).map { it.reduce { a, b -> a * b } }) }\n", "[3, 5]\n[2, 6, 12]"),
+        ("windowed-map-fold", "fun main() { println(listOf(1, 2, 3).windowed(2).map { x -> x.fold(0) { a, b -> a + b } }); println(listOf(1, 2, 3).windowed(2).map { it.fold(10) { a, b -> a - b } }) }\n", "[3, 5]\n[7, 5]"),
+        ("chunked-map-reduce", "fun main() { println(listOf(1, 2, 3).chunked(2).map { it.reduce { a, b -> a + b } }); println(listOf(1, 2, 3, 4).chunked(2).map { it.fold(\"\") { a, x -> a + x } }) }\n", "[3, 3]\n[12, 34]"),
+        ("windowed-map-reduceornull", "fun main() { println(listOf(1, 2, 3).windowed(2).map { it.reduceOrNull { a, b -> a + b } }); println(listOf(1, 2, 3, 4).windowed(3).map { it.reduce { a, b -> a + b } }) }\n", "[3, 5]\n[6, 9]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktnwm");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

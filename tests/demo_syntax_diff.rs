@@ -21191,3 +21191,36 @@ fn komo_string_to_boolean_strict_or_null_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin empty-delimiter string semantics: `lastIndexOf("")`, `substringAfterLast("")`,
+/// `substringBeforeLast("")` on empty/non-empty strings vs real `kotlinc` + `java`. Output
+/// compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_string_empty_delimiter_lastindex_substring_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("lastIndexOf-empty", "fun main() { println(\"\".lastIndexOf(\"\")); println(\"a\".lastIndexOf(\"\")); println(\"abc\".lastIndexOf(\"\")); println(\"abc\".lastIndexOf(\"b\")); println(\"abc\".lastIndexOf(\"z\")) }\n", "-1\n0\n2\n1\n-1"),
+        ("substringAfterLast-empty", "fun main() { println(\"[\" + \"\".substringAfterLast(\"\") + \"]\"); println(\"[\" + \"a\".substringAfterLast(\"\") + \"]\"); println(\"[\" + \"abc\".substringAfterLast(\"\") + \"]\"); println(\"[\" + \"abc\".substringAfterLast(\"b\") + \"]\") }\n", "[]\n[a]\n[c]\n[c]"),
+        ("substringBeforeLast-empty", "fun main() { println(\"[\" + \"\".substringBeforeLast(\"\") + \"]\"); println(\"[\" + \"a\".substringBeforeLast(\"\") + \"]\"); println(\"[\" + \"abc\".substringBeforeLast(\"\") + \"]\"); println(\"[\" + \"abc\".substringBeforeLast(\"b\") + \"]\") }\n", "[]\n[]\n[ab]\n[a]"),
+        ("nonempty-delims-intact", "fun main() { println(\"abc\".lastIndexOf(\"c\")); println(\"[\" + \"abc\".substringAfterLast(\"c\") + \"]\"); println(\"abc\".substringBeforeLast(\"c\")); println(\"abc\".substringAfterLast(\"\")); println(\"abc\".substringBeforeLast(\"\")) }\n", "2\n[]\nab\nc\nab"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("kted");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

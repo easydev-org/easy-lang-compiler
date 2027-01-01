@@ -3128,7 +3128,8 @@
         "Kotlin chained comparator `compareBy { }.thenBy { }.thenBy { }` (3+ keys via nested comparator composition) and `compareBy { }.thenBy { }.reversed()`",
         "Kotlin nested string templates with string literals inside ${ } (e.g. \"upper=${\"ab\".uppercase()}\" and \"${xs.joinToString(\",\")}\")",
         "Kotlin `x in 1 until 5` / `x in 5 downTo 1` / `x in 1..5 step 2` containment with infix ranges on the right-hand side",
-        "Kotlin `MutableSet.add(x)` / `MutableSet.addAll(xs)` returning whether the set changed (deduplicating) and `MutableList.add(x)` returning true"
+        "Kotlin `MutableSet.add(x)` / `MutableSet.addAll(xs)` returning whether the set changed (deduplicating) and `MutableList.add(x)` returning true",
+        "Kotlin `StringBuilder` read-only views: `indexOf`/`lastIndexOf`, `substring(start[,end])`, `charAt` and `sb[i]`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3336,7 +3337,8 @@
         "tests/demo_syntax_diff.rs::komo_compareby_thenby_reversed_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_nested_string_template_literals_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_in_until_downto_step_ranges_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_mutable_set_add_addall_returns_changed_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_mutable_set_add_addall_returns_changed_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_stringbuilder_readonly_views_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4834,6 +4836,12 @@
           "feature": "Kotlin `MutableSet.add(x)` / `MutableSet.addAll(xs)` returning whether the set changed (deduplicating) and `MutableList.add(x)` returning true",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_mutable_set_add_addall_returns_changed_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `StringBuilder` read-only views: `indexOf`/`lastIndexOf`, `substring(start[,end])`, `charAt` and `sb[i]`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_stringbuilder_readonly_views_vs_kotlinc"
           ]
         }
       ]

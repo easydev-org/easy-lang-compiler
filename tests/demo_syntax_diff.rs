@@ -20732,3 +20732,35 @@ fn komo_mutable_set_add_addall_returns_changed_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `StringBuilder` read-only views (`indexOf`, `lastIndexOf`, `substring`, `charAt`,
+/// `sb[i]`) vs real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_stringbuilder_readonly_views_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("sb-indexof", "fun main() { val sb = StringBuilder(\"abc\"); println(sb.indexOf(\"b\")); println(sb.indexOf(\"b\", 2)); println(sb.indexOf(\"z\")); println(sb.indexOf(\"c\", 0)); println(sb.lastIndexOf(\"c\")) }\n", "1\n-1\n-1\n2\n2"),
+        ("sb-substring", "fun main() { val sb = StringBuilder(\"hello\"); println(sb.substring(1)); println(sb.substring(1, 3)); println(sb.substring(0, 0) + \"!\"); println(sb.substring(4)) }\n", "ello\nel\n!\no"),
+        ("sb-charat-index", "fun main() { val sb = StringBuilder(\"abc\"); println(sb[0]); println(sb[2]); println(sb[1]); println(sb.length) }\n", "a\nc\nb\n3"),
+        ("sb-mutate-then-view", "fun main() { val sb = StringBuilder(\"abc\"); sb.append(\"def\"); println(sb.indexOf(\"d\")); println(sb.substring(2, 5)); sb.reverse(); println(sb.substring(0, 3)); println(sb[5]) }\n", "3\ncde\nfed\na"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktsbr");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

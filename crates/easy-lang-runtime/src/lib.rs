@@ -5239,6 +5239,47 @@ impl Interp {
                                 let i = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
                                 Ok(SVal::Str(s.chars().nth(i).map(|c| c.to_string()).unwrap_or_default()))
                             }
+                            "indexOf" => {
+                                // java.lang.StringBuilder.indexOf(str[, fromIndex]) -> char index or -1.
+                                let needle = args.first().map(|v| self.val_to_string(v)).unwrap_or_default();
+                                let from = args.get(1).and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                                let cs: Vec<char> = s.chars().collect();
+                                let ns: Vec<char> = needle.chars().collect();
+                                let mut found: i64 = -1;
+                                if ns.is_empty() { found = from.min(cs.len()) as i64; }
+                                else if ns.len() <= cs.len() {
+                                    let mut i = from;
+                                    while i + ns.len() <= cs.len() {
+                                        if cs[i..i + ns.len()] == ns[..] { found = i as i64; break; }
+                                        i += 1;
+                                    }
+                                }
+                                Ok(SVal::Int(found))
+                            }
+                            "lastIndexOf" => {
+                                let needle = args.first().map(|v| self.val_to_string(v)).unwrap_or_default();
+                                let cs: Vec<char> = s.chars().collect();
+                                let ns: Vec<char> = needle.chars().collect();
+                                let mut found: i64 = -1;
+                                if ns.is_empty() { found = cs.len() as i64; }
+                                else if ns.len() <= cs.len() {
+                                    let mut i = cs.len() - ns.len();
+                                    loop {
+                                        if cs[i..i + ns.len()] == ns[..] { found = i as i64; break; }
+                                        if i == 0 { break; }
+                                        i -= 1;
+                                    }
+                                }
+                                Ok(SVal::Int(found))
+                            }
+                            "substring" => {
+                                let cs: Vec<char> = s.chars().collect();
+                                let a = args.first().and_then(|v| v.as_int().ok()).unwrap_or(0).max(0) as usize;
+                                let b = args.get(1).and_then(|v| v.as_int().ok()).map(|x| x.max(0) as usize).unwrap_or(cs.len());
+                                let a = a.min(cs.len());
+                                let b = b.min(cs.len()).max(a);
+                                Ok(SVal::Str(cs[a..b].iter().collect()))
+                            }
                             "setCharAt" => {
                                 // java.lang.StringBuilder.setCharAt(index, ch): a Char is a code point int
                                 // (or a 1-char string in some languages).

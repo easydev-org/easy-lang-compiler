@@ -3121,7 +3121,8 @@
         "Kotlin typed multi-parameter lambdas (`{ a: Int, b: Int -> a * b }`) and expression `try { body } catch (e) { handler }` values",
         "Kotlin `Integer.parseInt(s, radix)` / `Long.parseLong(s, radix)` plus radix `Int.toString(radix)` and `Integer.toHexString`/`toBinaryString`/`toOctalString`",
         "User higher-order functions named `apply`/`run` with trailing lambda (`apply(3) { it * 2 }`) keeping lambda params (distinct from scope-function `x.apply { }`)",
-        "Kotlin named arguments on `String.padStart(length = n, padChar = c)` / `padEnd(...)` (reordered to positional form)"
+        "Kotlin named arguments on `String.padStart(length = n, padChar = c)` / `padEnd(...)` (reordered to positional form)",
+        "Kotlin `MatchResult.groups.size` (groupCount + 1) and safe-call `find(...)?.groups?.size` / `?.groups` value"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3322,7 +3323,8 @@
         "tests/demo_syntax_diff.rs::komo_typed_multi_param_lambda_and_try_expr_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_integer_parseint_radix_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_user_apply_hof_trailing_lambda_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_padstart_padend_named_args_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_padstart_padend_named_args_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_regex_match_groups_size_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4778,6 +4780,12 @@
           "feature": "Kotlin named arguments on `String.padStart(length = n, padChar = c)` / `padEnd(...)` (reordered to positional form)",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_padstart_padend_named_args_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `MatchResult.groups.size` (groupCount + 1) and safe-call `find(...)?.groups?.size` / `?.groups` value",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_regex_match_groups_size_vs_kotlinc"
           ]
         }
       ]

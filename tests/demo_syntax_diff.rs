@@ -21649,3 +21649,35 @@ fn komo_operator_overloading_arithmetic_tostring_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `n++` / `n--` inside a class method (`this.n` field target) vs real `kotlinc` +
+/// `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_class_method_field_increment_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("method-n-plusplus", "class Counter { var n = 0; fun inc() { n++ }; fun dec() { n-- }; fun get() = n }\nfun main() { val c = Counter(); c.inc(); c.inc(); println(c.get()); println(c.n); c.dec(); println(c.n) }\n", "2\n2\n1"),
+        ("method-compound-assign", "class Acc { var total = 0; fun add(k: Int) { total += k }; fun mul(k: Int) { total *= k } }\nfun main() { val a = Acc(); a.add(3); a.add(4); println(a.total); a.mul(2); println(a.total) }\n", "7\n14"),
+        ("method-prefix-field", "class C { var v = 10; fun next(): Int { ++v; return v } }\nfun main() { val c = C(); println(c.next()); println(c.next()); println(c.v) }\n", "11\n12\n12"),
+        ("local-plusplus-intact", "fun main() { var x = 5; println(x++); println(++x); println(x--); println(x) }\n", "5\n7\n7\n6"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktfic");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

@@ -3110,7 +3110,8 @@
         "Kotlin `StringBuilder` captured by a lambda (`forEach { sb.append(it) }`) keeps builder kind and appends",
         "Kotlin `List.reduceRightOrNull { }` / `reduceRightIndexedOrNull { }` (null on empty list) and `String.asReversed()` returning a reversed String",
         "Kotlin `requireNotNull(x)` / `checkNotNull(x)` preconditions (return x, throw on null, optional lazy message)",
-        "Kotlin `List.firstNotNullOfOrNull { }` / `firstNotNullOf { }` (first non-null selector result)"
+        "Kotlin `List.firstNotNullOfOrNull { }` / `firstNotNullOf { }` (first non-null selector result)",
+        "Kotlin numeric operator functions (`5.inc()`, `5.dec()`, `5.plus(3)`, `minus`/`times`/`div`/`rem`, nullable `x?.inc()`) and `coerceIn` / `coerceAtLeast` / `coerceAtMost` (numeric, ranges, strings)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3300,7 +3301,8 @@
         "tests/demo_syntax_diff.rs::komo_stringbuilder_in_lambda_append_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_reducerightornull_and_string_asreversed_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_require_not_null_check_not_null_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_first_not_null_of_or_null_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_first_not_null_of_or_null_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_numeric_operator_functions_and_coerce_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4690,6 +4692,12 @@
           "feature": "Kotlin `List.firstNotNullOfOrNull { }` / `firstNotNullOf { }` (first non-null selector result)",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_first_not_null_of_or_null_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin numeric operator functions (`5.inc()`, `5.dec()`, `5.plus(3)`, `minus`/`times`/`div`/`rem`, nullable `x?.inc()`) and `coerceIn` / `coerceAtLeast` / `coerceAtMost` (numeric, ranges, strings)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_numeric_operator_functions_and_coerce_vs_kotlinc"
           ]
         }
       ]

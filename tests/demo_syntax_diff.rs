@@ -21290,3 +21290,36 @@ fn komo_string_lastindexof_start_index_empty_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin scope blocks with nested lambdas (`list.filter { }.toMutableList().apply { add(9) }`,
+/// `list.apply { addAll(other.map { }) }`) where the inline scope lambda body/receiver contains
+/// nested lambdas vs real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_scope_block_nested_lambdas_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("apply-nested-receiver", "fun main() { println(listOf(1, 2, 3).filter { it > 1 }.toMutableList().apply { add(9) }); println(listOf(1, 2, 3).map { it * 2 }.toMutableList().apply { removeAt(0) }) }\n", "[2, 3, 9]\n[4, 6]"),
+        ("apply-nested-body", "fun main() { println(mutableListOf(3, 1, 2).apply { addAll(listOf(4, 5).filter { it > 4 }) }); val l = mutableListOf(1, 2, 3); println(l.apply { addAll(listOf(10, 20).filter { it > 15 }) }) }\n", "[3, 1, 2, 5]\n[1, 2, 3, 20]"),
+        ("also-nested", "fun main() { println(listOf(1, 2, 3).filter { it > 1 }.also { println(it.size) }.sum()); println(mutableListOf(1, 2).also { it.addAll(listOf(3).map { it * 2 }) }) }\n", "2\n5\n[1, 2, 6]"),
+        ("apply-plain-intact", "fun main() { println(mutableListOf(1, 2, 3).apply { add(4) }); println(listOf(3, 1, 2).apply { println(size) }.sorted()) }\n", "[1, 2, 3, 4]\n3\n[1, 2, 3]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktsbn");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

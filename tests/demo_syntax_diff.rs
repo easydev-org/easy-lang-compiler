@@ -19758,3 +19758,37 @@ fn komo_when_val_subject_binding_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `require(...)` / `check(...)` / `error(...)` (conditions, lazy message lambdas,
+/// caught exceptions) vs real `kotlinc` + `java`. Output compared line-by-line with
+/// `kotlinc` + `java`.
+#[test]
+fn komo_require_check_error_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("require-pass", "fun main() { require(1 == 1); require(2 > 1) { \"nope\" }; check(true); println(\"ok\") }\n", "ok"),
+        ("require-fail-caught", "fun main() { try { require(1 == 2) } catch (e: Exception) { println(\"caught\") } }\n", "caught"),
+        ("require-fail-message-lambda", "fun main() { try { require(false) { \"bad value\" } } catch (e: IllegalArgumentException) { println(\"iae\") } }\n", "iae"),
+        ("check-error-caught", "fun main() { try { check(false) } catch (e: IllegalStateException) { println(\"state\") }; try { error(\"boom\") } catch (e: Exception) { println(\"err\") } }\n", "state\nerr"),
+        ("require-then-println", "fun main() { try { require(false); println(\"after\") } catch (e: Exception) { println(\"caught\") }; println(\"done\") }\n", "caught\ndone"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktrce");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

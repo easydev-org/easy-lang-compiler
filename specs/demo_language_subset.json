@@ -3119,7 +3119,8 @@
         "Kotlin `Map.toMutableMap()` / `Map.toMap()` returning an independent copy (and Dict recv kind for `toMap`)",
         "Kotlin `String.filter { }` / `filterNot { }` keeping the String kind so chained calls (`filter { }.lowercase()`, `.uppercase()`, `.reversed()`) dispatch as String",
         "Kotlin typed multi-parameter lambdas (`{ a: Int, b: Int -> a * b }`) and expression `try { body } catch (e) { handler }` values",
-        "Kotlin `Integer.parseInt(s, radix)` / `Long.parseLong(s, radix)` plus radix `Int.toString(radix)` and `Integer.toHexString`/`toBinaryString`/`toOctalString`"
+        "Kotlin `Integer.parseInt(s, radix)` / `Long.parseLong(s, radix)` plus radix `Int.toString(radix)` and `Integer.toHexString`/`toBinaryString`/`toOctalString`",
+        "User higher-order functions named `apply`/`run` with trailing lambda (`apply(3) { it * 2 }`) keeping lambda params (distinct from scope-function `x.apply { }`)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3318,7 +3319,8 @@
         "tests/demo_syntax_diff.rs::komo_map_tomutablemap_copy_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_filter_chained_calls_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_typed_multi_param_lambda_and_try_expr_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_integer_parseint_radix_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_integer_parseint_radix_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_user_apply_hof_trailing_lambda_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -4762,6 +4764,12 @@
           "feature": "Kotlin `Integer.parseInt(s, radix)` / `Long.parseLong(s, radix)` plus radix `Int.toString(radix)` and `Integer.toHexString`/`toBinaryString`/`toOctalString`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_integer_parseint_radix_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "User higher-order functions named `apply`/`run` with trailing lambda (`apply(3) { it * 2 }`) keeping lambda params (distinct from scope-function `x.apply { }`)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_user_apply_hof_trailing_lambda_vs_kotlinc"
           ]
         }
       ]

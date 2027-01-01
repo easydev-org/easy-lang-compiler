@@ -20435,3 +20435,36 @@ fn komo_integer_parseint_radix_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin user higher-order function named `apply`/`run` with a trailing lambda
+/// (`apply(3) { it * 2 }`) alongside scope-function `list.apply { }` vs real `kotlinc` + `java`.
+/// Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_user_apply_hof_trailing_lambda_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("user-apply-hof", "fun apply(x: Int, f: (Int) -> Int) = f(x)\nfun main() { println(apply(3) { it * 2 }); println(apply(3, { x -> x + 1 })); println(apply(5) { y -> y + 10 }) }\n", "6\n4\n15"),
+        ("user-run-hof", "fun run(x: Int, f: (Int) -> Int) = f(x)\nfun main() { println(run(4) { it * it }); println(run(2, { z -> z + 1 })) }\n", "16\n3"),
+        ("scope-apply-intact", "fun main() { println(listOf(3, 1, 2).apply { println(size) }.sorted()); println(\"abc\".apply { println(this) }.uppercase()); val sb = StringBuilder().apply { append(\"a\"); append(\"b\") }; println(sb.toString()) }\n", "3\n[1, 2, 3]\nabc\nABC\nab"),
+        ("user-apply-and-scope-together", "fun apply(x: Int, f: (Int) -> Int) = f(x)\nfun main() { val xs = listOf(1, 2, 3); println(xs.apply { println(sum()) }.map { apply(it) { v -> v * 10 } }) }\n", "6\n[10, 20, 30]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktuah");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

@@ -22777,3 +22777,36 @@ fn komo_operator_invoke_call_syntax_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `String.toFloat()` / `toFloatOrNull()` (and `toLong()`/`toLongOrNull()`,
+/// `toInt()`/`toDouble()`/`toBoolean()`) with lambda receivers vs real `kotlinc` + `java` on
+/// string numeric conversions. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_string_to_float_and_numeric_conversions_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("string-tofloat", "fun main() { println(\"4.5\".toFloat()); println(\"4.5\".toFloatOrNull()); println(\"x\".toFloatOrNull() ?: -1.0); println(\"42\".toFloat()) }\n", "4.5\n4.5\n-1.0\n42.0"),
+        ("string-tolong-todouble", "fun main() { println(\"42\".toLong()); println(\"99\".toLongOrNull()); println(\"x\".toLongOrNull() ?: -1); println(\"4.5\".toDouble()); println(\"42\".toInt()) }\n", "42\n99\n-1\n4.5\n42"),
+        ("string-toboolean", "fun main() { println(\"true\".toBoolean()); println(\"false\".toBoolean()); println(\"yes\".toBoolean()); println(\"TRUE\".toBoolean()) }\n", "true\nfalse\nfalse\ntrue"),
+        ("string-sumof-intact", "fun main() { println(\"abc\".toList().sumOf { it.code }); println(\"abc\".sumOf { it.code }); println(\"4.5\".toFloat() + 1) }\n", "294\n294\n5.5"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktflt2");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

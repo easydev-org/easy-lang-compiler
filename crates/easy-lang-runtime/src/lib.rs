@@ -7201,7 +7201,8 @@ impl Interp {
                         Err(SsaError::DivZero) => {
                             // Division/modulo by zero: raise a catchable exception
                             // (Kotlin `runCatching { 1 / 0 }` -> failure) and yield 0.
-                            self.pending_exc = Some((SVal::Str(String::from("division by zero")), String::from("ArithmeticException")));
+                            // Kotlin/JVM ArithmeticException message is "/ by zero".
+                            self.pending_exc = Some((SVal::Str(String::from("/ by zero")), String::from("ArithmeticException")));
                             SVal::Int(0)
                         }
                         Err(e) => return Err(e),
@@ -10141,6 +10142,9 @@ fn eval_bin(op: BinOp, a: SVal, b: SVal) -> Result<SVal, SsaError> {
                     // A host-thread handle cell is a 2-slot list; a builtin context list is
                     // compared structurally above; `cell == obj` never equal.
                     (SVal::Cell(_), SVal::Obj(_)) | (SVal::Obj(_), SVal::Cell(_)) => false,
+                    // Kotlin null check `obj == null` (null literal is 0) and obj vs scalar: false.
+                    (SVal::Obj(_), SVal::Int(_)) | (SVal::Int(_), SVal::Obj(_)) => false,
+                    (SVal::Obj(_), SVal::Str(_)) | (SVal::Str(_), SVal::Obj(_)) => false,
                     (SVal::Unit, SVal::Unit) => true,
                     // Dart nullable sentinel: runtime null (Unit) compares equal to the demo
                     // null literal (0) so `x == null` works for values from jsonDecode/mirrors.

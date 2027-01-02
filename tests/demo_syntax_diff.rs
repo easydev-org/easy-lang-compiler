@@ -21782,3 +21782,36 @@ fn komo_sorted_non_mutating_vs_mutable_sort_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `MutableList.addAll`/`removeAll`/`retainAll`/`removeIf` return the changed flag
+/// (`true` only when the list actually changed) vs real `kotlinc` + `java`. Output compared
+/// line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_mutable_list_bulk_ops_return_changed_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("addall-returns-changed", "fun main() { val l = mutableListOf(1, 2, 3); println(l.addAll(listOf(4))); println(l.addAll(listOf())); println(l.addAll(0, listOf(9))); println(l.addAll(0, listOf())); println(l) }\n", "true\nfalse\ntrue\nfalse\n[9, 1, 2, 3, 4]"),
+        ("removeall-retainall-returns", "fun main() { val l = mutableListOf(1, 2, 3); println(l.removeAll(listOf(9))); println(l.removeAll(listOf(1))); println(l.retainAll(listOf(2, 3, 4))); println(l.retainAll(listOf(2, 3, 4))); println(l) }\n", "false\ntrue\nfalse\nfalse\n[2, 3]"),
+        ("removeif-returns", "fun main() { val l = mutableListOf(1, 2, 3); println(l.removeIf { it == 2 }); println(l.removeIf { it == 9 }); println(l); val l2 = mutableListOf(1, 2, 3); println(l2.removeAll { it > 2 }); println(l2.removeAll { it > 9 }); println(l2.retainAll { it % 2 == 1 }); println(l2.retainAll { it % 2 == 1 }); println(l2) }\n", "true\nfalse\n[1, 3]\ntrue\nfalse\ntrue\nfalse\n[1]"),
+        ("bulk-ops-content-intact", "fun main() { val l = mutableListOf(1, 2, 3, 4); l.removeAll { it % 2 == 0 }; println(l); l.addAll(listOf(5, 6)); println(l); l.retainAll(listOf(1, 5)); println(l) }\n", "[1, 3]\n[1, 3, 5, 6]\n[1, 5]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktbulk");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

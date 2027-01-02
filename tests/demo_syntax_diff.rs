@@ -22211,3 +22211,36 @@ fn komo_comparevalues_and_comparevaluesby_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `Map.maxWithOrNull` / `minWithOrNull` (selector comparator or 2-arg comparator,
+/// empty map -> null) and `emptyMap()` / `emptySet()` vs real `kotlinc` + `java`. Output compared
+/// line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_map_maxwithornull_and_empty_map_set_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("map-maxwithornull-selector", "fun main() { val mm = mapOf(\"a\" to 1, \"b\" to 2, \"c\" to 3); println(mm.maxWithOrNull(compareBy { it.value })?.key); println(mm.minWithOrNull(compareBy { it.value })?.key); println(mm.maxWithOrNull(compareByDescending { it.value })?.key) }\n", "c\na\na"),
+        ("map-maxwithornull-lambda", "fun main() { val mm = mapOf(\"a\" to 1, \"b\" to 2, \"c\" to 3); println(mm.maxWithOrNull { a, b -> a.value - b.value }?.key); println(mm.minWithOrNull { a, b -> a.value - b.value }?.key) }\n", "c\na"),
+        ("empty-map-maxwithornull", "fun main() { val e: Map<String, Int> = emptyMap(); println(e.maxWithOrNull(compareBy { it.value }) ?: \"null\"); println(e.minWithOrNull(compareBy { it.value }) ?: \"null\"); println(e.isEmpty()); println(e.size) }\n", "null\nnull\ntrue\n0"),
+        ("empty-map-set-list", "fun main() { println(emptyMap<String, Int>().isEmpty()); println(emptyList<Int>().size); println(emptySet<Int>().size); val m = emptyMap<String, Int>() + (\"a\" to 1); println(m.keys.joinToString()); println(m.values.sum()) }\n", "true\n0\n0\na\n1"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktmwo");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

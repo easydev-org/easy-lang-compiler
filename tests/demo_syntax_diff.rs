@@ -21914,3 +21914,36 @@ fn komo_for_loop_variable_kinds_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin regex inline flags `(?i)` and `MatchResult.destructured` (`val (a, b) =
+/// m.destructured`, `m.destructured.component1()/component2()`) vs real `kotlinc` + `java`.
+/// Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_regex_inline_flags_and_destructured_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("inline-case-insensitive", "fun main() { println(Regex(\"(?i)abc\").matches(\"ABC\")); println(Regex(\"(?i)hello\").find(\"say HELLO!\")?.value); println(Regex(\"(?i)abc\").matches(\"abd\")); println(Regex(\"(?i)HELLO\").find(\"hello\")?.value) }\n", "true\nHELLO\nfalse\nhello"),
+        ("destructured-match", "fun main() { val m = Regex(\"(\\\\w+)-(\\\\d+)\").matchEntire(\"ab-12\")!!; val (a, b) = m.destructured; println(\"$a/$b\"); println(m.destructured.component1()); println(m.destructured.component2()) }\n", "ab/12\nab\n12"),
+        ("destructured-single-group", "fun main() { val m = Regex(\"(\\\\d+)\").find(\"abc123\")!!; val (num) = m.destructured; println(num); println(m.destructured.component1()); println(m.groupValues[0]) }\n", "123\n123\n123"),
+        ("inline-and-groups", "fun main() { val m = Regex(\"(?i)([a-z]+)=(\\\\d+)\").matchEntire(\"Ab=42\")!!; val (k, v) = m.destructured; println(k); println(v); println(m.value) }\n", "Ab\n42\nAb=42"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktrxd");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

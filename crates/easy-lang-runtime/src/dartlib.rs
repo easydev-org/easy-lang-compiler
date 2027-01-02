@@ -583,8 +583,35 @@ impl RParser {
 #[derive(Clone)]
 struct RxCompiled { root: RNode, flags: RxFlags, ngroups: usize, names: Vec<(String, usize)> }
 
-fn parse_regex_full(pat: &str, flags: RxFlags) -> RxCompiled {
-    let mut p = RParser { c: pat.chars().collect(), p: 0, ngroups: 0, names: Vec::new(), unicode: flags.unicode };
+fn parse_regex_full(pat: &str, mut flags: RxFlags) -> RxCompiled {
+    // Leading inline flag group `(?i)`, `(?im)`, `(?s)`, `(?m)`, `(?-i)` etc.
+    let mut pat_owned = pat.to_string();
+    loop {
+        let t = pat_owned.trim_start();
+        if t.starts_with("(?") {
+            if let Some(close) = t.find(')') {
+                let inner: String = t[2..close].to_string();
+                let all_flag = !inner.is_empty() && inner.chars().all(|c| matches!(c, 'i' | 'm' | 's' | 'u' | 'x' | '-'));
+                if all_flag {
+                    let mut neg = false;
+                    for c in inner.chars() {
+                        match c {
+                            '-' => neg = true,
+                            'i' => flags.case_insensitive = !neg,
+                            'm' => flags.multi_line = !neg,
+                            's' => flags.dot_all = !neg,
+                            'u' => flags.unicode = !neg,
+                            _ => {}
+                        }
+                    }
+                    pat_owned = t[close + 1..].to_string();
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+    let mut p = RParser { c: pat_owned.chars().collect(), p: 0, ngroups: 0, names: Vec::new(), unicode: flags.unicode };
     let root = p.parse_alt();
     RxCompiled { root, flags, ngroups: p.ngroups, names: p.names }
 }

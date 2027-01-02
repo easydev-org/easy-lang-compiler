@@ -21748,3 +21748,37 @@ fn komo_scope_functions_receiver_kind_chains_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `List.sorted()` / `sortedDescending()` / `sortedBy` / `sortedWith` return a new
+/// list without mutating the receiver, while `MutableList.sort()` / `sortDescending()` /
+/// `sortBy` mutate in place, vs real `kotlinc` + `java`. Output compared line-by-line with
+/// `kotlinc` + `java`.
+#[test]
+fn komo_sorted_non_mutating_vs_mutable_sort_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("sorted-copy", "fun main() { val l = listOf(3, 1, 2); val s = l.sorted(); println(l); println(s); val d = l.sortedDescending(); println(l); println(d) }\n", "[3, 1, 2]\n[1, 2, 3]\n[3, 1, 2]\n[3, 2, 1]"),
+        ("sortedby-sortedwith-copy", "fun main() { val xs = listOf(3, 1, 2); println(xs.sortedWith(compareBy { it })); println(xs); println(xs.sortedBy { it }); println(xs); println(xs.sortedByDescending { it }); println(xs) }\n", "[1, 2, 3]\n[3, 1, 2]\n[1, 2, 3]\n[3, 1, 2]\n[3, 2, 1]\n[3, 1, 2]"),
+        ("mutable-sort-in-place", "fun main() { val m = mutableListOf(3, 1, 2); m.sort(); println(m); val m2 = mutableListOf(3, 1, 2); m2.sortDescending(); println(m2); val m3 = mutableListOf(3, 1, 2); m3.sortBy { it }; println(m3) }\n", "[1, 2, 3]\n[3, 2, 1]\n[1, 2, 3]"),
+        ("sorted-chain", "fun main() { val l = listOf(3, 1, 2); println(l.sorted().reversed()); println(l.sorted().take(2)); println(l) }\n", "[3, 2, 1]\n[1, 2]\n[3, 1, 2]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktsrt");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

@@ -3189,7 +3189,8 @@
         "Kotlin local `data class` / `class(val ...)` declarations inside a function body (hoisted; destructuring, componentN, copy, equals, toString, methods) and lambda-parameter destructuring `val (u, v) = p`",
         "Kotlin scope functions `also { it.sort() }` / `apply { sortBy { ... } }` performing in-place mutations on a mutable list (rebinding propagates back to the receiver variable; bare `sort`/`sortBy`/`reverse` inside `apply` dispatch on `this`)",
         "Kotlin anonymous object expressions: `object : Interface { override fun greet() = \"hey\" }` (string return type inferred) and `object { var n = 0; fun inc() { n++ } }` (field increment rewritten to `this.n = this.n + 1`)",
-        "Kotlin raw (triple-quoted) string literals `\"\"\"...\"\"\"` (no escape processing, multi-line, `$name`/`${expr}` interpolation) and `lines()` as List receiver kind"
+        "Kotlin raw (triple-quoted) string literals `\"\"\"...\"\"\"` (no escape processing, multi-line, `$name`/`${expr}` interpolation) and `lines()` as List receiver kind",
+        "Kotlin `operator fun invoke(...)`: calling an object variable `c(5)` / typed parameter `f(x)` / alias `val a: Mul = m; a(2)` / call result `Mul(10)(2)` / inside lambdas and list elements dispatches to the class `invoke` method"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3458,7 +3459,8 @@
         "tests/demo_syntax_diff.rs::komo_local_data_class_and_class_in_function_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_scope_function_inplace_mutation_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_anonymous_object_interface_and_field_inc_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_raw_string_literals_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_raw_string_literals_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_operator_invoke_call_syntax_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -5322,6 +5324,12 @@
           "feature": "Kotlin raw (triple-quoted) string literals `\"\"\"...\"\"\"` (no escape processing, multi-line, `$name`/`${expr}` interpolation) and `lines()` as List receiver kind",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_raw_string_literals_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `operator fun invoke(...)`: calling an object variable `c(5)` / typed parameter `f(x)` / alias `val a: Mul = m; a(2)` / call result `Mul(10)(2)` / inside lambdas and list elements dispatches to the class `invoke` method",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_operator_invoke_call_syntax_vs_kotlinc"
           ]
         }
       ]

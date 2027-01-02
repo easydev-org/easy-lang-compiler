@@ -22743,3 +22743,37 @@ fn komo_raw_string_literals_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `operator fun invoke(...)`: calling an object variable `c(5)` / typed parameter
+/// `f(x)` / alias `val a: Mul = m; a(2)` / inside lambdas and list elements dispatches to the
+/// class's `invoke` method vs real `kotlinc` + `java`. Output compared line-by-line with
+/// `kotlinc` + `java`.
+#[test]
+fn komo_operator_invoke_call_syntax_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("invoke-basic", "class Mul(val k: Int) { operator fun invoke(x: Int) = k * x }\nfun main() { val m = Mul(3); println(m(5)); println(m.invoke(4)); println(Mul(10)(2)) }\n", "15\n12\n20"),
+        ("invoke-two-args-and-zero", "class Adder { operator fun invoke(a: Int, b: Int) = a + b }\nclass Const { operator fun invoke() = \"called\" }\nfun main() { val a = Adder(); println(a(2, 3)); val c = Const(); println(c()); println(c.invoke()) }\n", "5\ncalled\ncalled"),
+        ("invoke-typed-param-and-alias", "class Mul(val k: Int) { operator fun invoke(x: Int) = k * x }\nfun applyOp(f: Mul, x: Int) = f(x)\nfun main() { val m = Mul(3); val alias: Mul = m; println(alias(2)); println(applyOp(m, 4)); println(m(5) + m(2)) }\n", "6\n12\n21"),
+        ("invoke-in-lambdas-and-list", "class Mul(val k: Int) { operator fun invoke(x: Int) = k * x }\nfun main() { val m = Mul(3); println(listOf(1, 2, 3).map { m(it) }); val list = listOf(Mul(2), Mul(5)); println(list.map { it(3) }); val p = listOf(Pair(Mul(2), 10), Pair(Mul(3), 20)); println(p.map { (fn, v) -> fn(v) }); val dbl = { x: Int -> x * 2 }; println(dbl(3)) }\n", "[3, 6, 9]\n[6, 15]\n[20, 60]\n6"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktinv");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

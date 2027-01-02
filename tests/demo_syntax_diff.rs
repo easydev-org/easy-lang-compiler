@@ -22609,3 +22609,36 @@ fn komo_fold_list_accumulator_and_dynamic_plus_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin local `data class` / `class(val ...)` declarations inside a function body
+/// (hoisted to top-level structs; destructuring, componentN, copy, equals, toString, methods)
+/// vs real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_local_data_class_and_class_in_function_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("local-data-class", "fun main() { data class P(val a: Int, val b: String); val (x, y) = P(1, \"z\"); println(x); println(y); val q = P(3, \"w\"); println(q); println(q.component1()); println(q == P(3, \"w\")); println(q.copy(b = \"v\")) }\n", "1\nz\nP(a=3, b=w)\n3\ntrue\nP(a=3, b=v)"),
+        ("local-data-class-list", "fun main() { data class P(val a: Int, val b: Int); val xs = listOf(P(1, 2), P(3, 4)); println(xs); println(xs.map { it.a + it.b }); println(xs.map { p -> val (u, v) = p; u * v }) }\n", "[P(a=1, b=2), P(a=3, b=4)]\n[3, 7]\n[2, 12]"),
+        ("local-class-methods", "fun main() { class C(val n: Int) { fun dbl() = n * 2 }; println(C(4).dbl()); println(C(5).n); val cs = listOf(C(1), C(2)); println(cs.map { it.dbl() }) }\n", "8\n5\n[2, 4]"),
+        ("local-class-defaults", "fun main() { class C(val n: Int = 7, val m: Int = 1) { fun sum() = n + m }; println(C().sum()); println(C(3).sum()); println(C(m = 4).sum()) }\n", "8\n4\n11"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktloc");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

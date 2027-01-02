@@ -22310,3 +22310,37 @@ fn komo_regex_options_and_toregex_options_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin range constructors `IntRange(a, b)`, `a.rangeTo(b)`, `a.downTo(b)`,
+/// `a.until(b)` (method forms) and `IntProgression.fromClosedRange(a, b, step)`, plus range
+/// `.step` / `.start` / `.endInclusive` vs real `kotlinc` + `java`. Output compared line-by-line
+/// with `kotlinc` + `java`.
+#[test]
+fn komo_range_constructors_and_step_property_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("int-range-ctor", "fun main() { println(IntRange(1, 5).toList()); println(IntRange(5, 1).toList()); println(IntRange(1, 5).first); println(IntRange(1, 5).last); println(IntRange(1, 5).step) }\n", "[1, 2, 3, 4, 5]\n[]\n1\n5\n1"),
+        ("range-method-forms", "fun main() { println(1.rangeTo(5).toList()); println(5.downTo(1).toList()); println(1.until(5).toList()) }\n", "[1, 2, 3, 4, 5]\n[5, 4, 3, 2, 1]\n[1, 2, 3, 4]"),
+        ("from-closed-range", "fun main() { println(IntProgression.fromClosedRange(5, 1, -2).toList()); println(IntProgression.fromClosedRange(1, 10, 3).toList()); println(IntProgression.fromClosedRange(5, 1, -1).toList()) }\n", "[5, 3, 1]\n[1, 4, 7, 10]\n[5, 4, 3, 2, 1]"),
+        ("step-property", "fun main() { val r = 1..5; println(r.step); println(r.start); println(r.endInclusive); val s = 1..10 step 3; println(s.step); println(s.first); println(s.last); println(s.toList()); println((1..5).step); println((1..10 step 3).step) }\n", "1\n1\n5\n3\n1\n10\n[1, 4, 7, 10]\n1\n3"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktrng");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

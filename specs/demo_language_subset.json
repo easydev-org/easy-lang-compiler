@@ -3176,7 +3176,8 @@
         "Kotlin `compareValues(a, b)` / `compareValuesBy(a, b, selectors...)` (-1 / 0 / 1 for numbers and strings; used in comparators)",
         "Kotlin `Map.maxWithOrNull` / `minWithOrNull` (selector comparator or 2-arg comparator, empty map -> null) and `emptyMap()` / `emptySet()`",
         "Kotlin `String.elementAtOrElse` (index in range -> 1-char string, else lambda result), `List.random()` / `String.random()` / range `.random()` and `shuffled()`",
-        "Kotlin regex options: `Regex(pattern, RegexOption.X)`, `Regex(pattern, setOf(...))`, `String.toRegex(RegexOption.X)` (IGNORE_CASE / MULTILINE / DOT_MATCHES_ALL)"
+        "Kotlin regex options: `Regex(pattern, RegexOption.X)`, `Regex(pattern, setOf(...))`, `String.toRegex(RegexOption.X)` (IGNORE_CASE / MULTILINE / DOT_MATCHES_ALL)",
+        "Kotlin range constructors `IntRange(a, b)`, `a.rangeTo(b)`, `a.downTo(b)`, `a.until(b)` (method forms), `IntProgression.fromClosedRange(a, b, step)` and range `.step` / `.start` / `.endInclusive` properties"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3432,7 +3433,8 @@
         "tests/demo_syntax_diff.rs::komo_comparevalues_and_comparevaluesby_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_map_maxwithornull_and_empty_map_set_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_elementatorelse_and_random_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_regex_options_and_toregex_options_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_regex_options_and_toregex_options_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_range_constructors_and_step_property_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -5218,6 +5220,12 @@
           "feature": "Kotlin regex options: `Regex(pattern, RegexOption.X)`, `Regex(pattern, setOf(...))`, `String.toRegex(RegexOption.X)` (IGNORE_CASE / MULTILINE / DOT_MATCHES_ALL)",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_regex_options_and_toregex_options_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin range constructors `IntRange(a, b)`, `a.rangeTo(b)`, `a.downTo(b)`, `a.until(b)` (method forms), `IntProgression.fromClosedRange(a, b, step)` and range `.step` / `.start` / `.endInclusive` properties",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_range_constructors_and_step_property_vs_kotlinc"
           ]
         }
       ]

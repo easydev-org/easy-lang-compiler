@@ -3183,7 +3183,8 @@
         "Kotlin enum / data class / custom `toString()` objects rendered as strings inside collections, `joinToString`, string templates and direct `println` (no `obj#N`)",
         "Kotlin descending-range slicing `\"hello\".slice(3 downTo 1)`, `listOf(...).slice(2 downTo 0)` and `downTo ... step`",
         "Kotlin floating-point `isNaN()` / `isFinite()` / `isInfinite()`, `Infinity` / `-Infinity` / `NaN` printing and IEEE NaN comparison (`Double.NaN == Double.NaN` is false)",
-        "Kotlin exception `message` / `toString()` for user exception subclasses, `require`/`check`/`error`/`requireNotNull` (lazy message lambdas), caught exceptions and `runCatching{}.exceptionOrNull()`"
+        "Kotlin exception `message` / `toString()` for user exception subclasses, `require`/`check`/`error`/`requireNotNull` (lazy message lambdas), caught exceptions and `runCatching{}.exceptionOrNull()`",
+        "Kotlin hexadecimal integer literals with underscores (`0x7FFF_FFFF`, `0xFF_FF`, `0x1_0`)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3446,7 +3447,8 @@
         "tests/demo_syntax_diff.rs::komo_enum_and_data_class_tostring_in_containers_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_descending_range_slice_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_float_isnan_isinfinite_infinity_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_exception_message_and_tostring_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_exception_message_and_tostring_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_hex_underscore_literals_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -5274,6 +5276,12 @@
           "feature": "Kotlin exception `message` / `toString()` for user exception subclasses, `require`/`check`/`error`/`requireNotNull` (lazy message lambdas), caught exceptions and `runCatching{}.exceptionOrNull()`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_exception_message_and_tostring_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin hexadecimal integer literals with underscores (`0x7FFF_FFFF`, `0xFF_FF`, `0x1_0`)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_hex_underscore_literals_vs_kotlinc"
           ]
         }
       ]

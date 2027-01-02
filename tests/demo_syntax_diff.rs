@@ -22543,3 +22543,36 @@ fn komo_exception_message_and_tostring_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin hexadecimal literals with underscores (`0x7FFF_FFFF`, `0xFF_FF`, `0x1_0`) alongside
+/// decimal/binary/long literals vs real `kotlinc` + `java`. Output compared line-by-line with
+/// `kotlinc` + `java`.
+#[test]
+fn komo_hex_underscore_literals_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("hex-underscore", "fun main() { println(0x7FFF_FFFF); println(0xFF_FF); println(0x1_0); println(0xFF); println(0Xff) }\n", "2147483647\n65535\n16\n255\n255"),
+        ("hex-mixed-literals", "fun main() { println(0b1010_1010); println(1_000_000); println(0x7FFF_FFFF_FFFF_FFFF); println(1_000L); println(0x00_10) }\n", "170\n1000000\n9223372036854775807\n1000\n16"),
+        ("hex-expressions", "fun main() { val m = 0xFF_00; println(m); println(m or 0x0F); println(m or 0xFF); println(0x10 and 0xFF); println(0x1_0000 / 0x100) }\n", "65280\n65295\n65535\n16\n256"),
+        ("hex-in-list", "fun main() { val xs = listOf(0x0A, 0xFF_FF, 0b101); println(xs); println(xs.sum()) }\n", "[10, 65535, 5]\n65550"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("kthex");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

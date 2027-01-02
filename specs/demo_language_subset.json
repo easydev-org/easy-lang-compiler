@@ -3179,7 +3179,8 @@
         "Kotlin regex options: `Regex(pattern, RegexOption.X)`, `Regex(pattern, setOf(...))`, `String.toRegex(RegexOption.X)` (IGNORE_CASE / MULTILINE / DOT_MATCHES_ALL)",
         "Kotlin range constructors `IntRange(a, b)`, `a.rangeTo(b)`, `a.downTo(b)`, `a.until(b)` (method forms), `IntProgression.fromClosedRange(a, b, step)` and range `.step` / `.start` / `.endInclusive` properties",
         "Kotlin `String.split(\"\")` empty delimiter ([\"\", ...chars, \"\"]) and `split(delim, ignoreCase = true, limit = N)` (limit applied after case-insensitive split)",
-        "Kotlin zero-arg `println()` emitting an empty line"
+        "Kotlin zero-arg `println()` emitting an empty line",
+        "Kotlin enum / data class / custom `toString()` objects rendered as strings inside collections, `joinToString`, string templates and direct `println` (no `obj#N`)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3438,7 +3439,8 @@
         "tests/demo_syntax_diff.rs::komo_regex_options_and_toregex_options_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_range_constructors_and_step_property_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_split_empty_delim_and_ignorecase_limit_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_println_empty_line_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_println_empty_line_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_enum_and_data_class_tostring_in_containers_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -5242,6 +5244,12 @@
           "feature": "Kotlin zero-arg `println()` emitting an empty line",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_println_empty_line_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin enum / data class / custom `toString()` objects rendered as strings inside collections, `joinToString`, string templates and direct `println` (no `obj#N`)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_enum_and_data_class_tostring_in_containers_vs_kotlinc"
           ]
         }
       ]

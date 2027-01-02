@@ -279,8 +279,10 @@ fn dart_null_show(v: &SVal) -> String {
 
 fn join_strings_in(it: &Interp, v: &SVal) -> String {
     if let Some(s) = it.host_obj_string(v) { return s; }
+    if let Some(s) = it.obj_tostr(v) { return s; }
     match it.deep_resolve(v) {
         SVal::List(xs) => { let parts: Vec<String> = xs.iter().map(|x| join_strings_in(it, x)).collect(); alloc::format!("[{}]", parts.join(", ")) }
+        SVal::Obj(i) => it.obj_tostr(&SVal::Obj(i)).unwrap_or_else(|| alloc::format!("obj#{}", i)),
         other => other.show(),
     }
 }
@@ -716,6 +718,19 @@ impl Interp {
     fn host_idx(h: &SVal) -> Option<usize> {
         match h { SVal::Int(x) if (*x & HOST_OBJ_TAG) != 0 => Some((*x & !HOST_OBJ_TAG) as usize), _ => None }
     }
+    /// Rendered `__tostr` snapshot attached to a Kotlin object that declares `toString()`.
+    fn obj_tostr(&self, v: &SVal) -> Option<String> {
+        if let SVal::Obj(i) = v {
+            if let Some(m) = self.objs.get(*i) {
+                for (k, val) in m.iter() {
+                    if k == "__tostr" {
+                        if let SVal::Str(t) = val { return Some(t.clone()); }
+                    }
+                }
+            }
+        }
+        None
+    }
     fn host_obj_string(&self, v: &SVal) -> Option<String> {
         let idx = Self::host_idx(v)?;
         match self.host_objs.get(idx) {
@@ -799,6 +814,7 @@ impl Interp {
     }
     fn val_to_string(&self, v: &SVal) -> String {
         if let Some(s) = self.host_obj_string(v) { return s; }
+        if let Some(s) = self.obj_tostr(v) { return s; }
         let v = &self.host_value(v);
         match v {
             SVal::Str(s) => s.clone(),
@@ -7447,7 +7463,7 @@ impl Interp {
                 let v = self.get(regs, *a)?.clone();
                 let s = join_strings_in(self, &v);
                 let s = match &v {
-                    SVal::Obj(i) => alloc::format!("obj#{}", i),
+                    SVal::Obj(i) => self.obj_tostr(&SVal::Obj(*i)).unwrap_or_else(|| alloc::format!("obj#{}", i)),
                     _ => s,
                 };
                 if let Some(q) = &self.shared_out { q.push(s); } else { self.output.push(s); }
@@ -9154,6 +9170,20 @@ impl Interp {
                 for a in args {
                     let v = self.get(regs, *a)?.clone();
                     vals.push(self.deep_resolve(&v));
+                }
+                if matches!(b, easy_lang_ir::B::Str) {
+                    let out = SVal::Str(join_strings_in(self, vals.first().unwrap_or(&SVal::Int(0))));
+                    return self.set(regs, r, out);
+                }
+                if matches!(b, easy_lang_ir::B::Join) {
+                    let sep = vals.first().map(|v| join_strings_in(self, v)).unwrap_or_default();
+                    let items = vals.get(1).cloned().unwrap_or(SVal::Unit);
+                    let parts: Vec<String> = match &items {
+                        SVal::Cell(i) => match self.cells.get(*i) { Some(SVal::List(xs)) => xs.iter().map(|x| join_strings_in(self, x)).collect(), Some(o) => match o { SVal::List(xs) => xs.iter().map(|x| join_strings_in(self, x)).collect(), _ => alloc::vec![] }, None => alloc::vec![] },
+                        SVal::List(xs) => xs.iter().map(|x| join_strings_in(self, x)).collect(),
+                        other => alloc::vec![join_strings_in(self, other)],
+                    };
+                    return self.set(regs, r, SVal::Str(parts.join(&sep)));
                 }
                 let out = eval_builtin(*b, &vals)?;
         self.set(regs, r, out)

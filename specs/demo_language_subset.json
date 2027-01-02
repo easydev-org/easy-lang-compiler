@@ -3193,7 +3193,8 @@
         "Kotlin `operator fun invoke(...)`: calling an object variable `c(5)` / typed parameter `f(x)` / alias `val a: Mul = m; a(2)` / call result `Mul(10)(2)` / inside lambdas and list elements dispatches to the class `invoke` method",
         "Kotlin `String.toFloat()` / `toFloatOrNull()` (and `toLong()`/`toLongOrNull()`, `toInt()`, `toDouble()`, `toBoolean()`) conversions on string / lambda receivers",
         "Kotlin `String.zipWithNext()` (no transform) yields adjacent char pairs printed as 1-char strings `[[h, e], [e, l], ...]`",
-        "Kotlin `vararg` parameters (packed on exact-arity calls), enum `Color.entries` property, `operator fun set` index assignment `b[1] = 9`"
+        "Kotlin `vararg` parameters (packed on exact-arity calls), enum `Color.entries` property, `operator fun set` index assignment `b[1] = 9`",
+        "Kotlin `Map.getOrDefault(k, d) + n` / `getOrElse(k) { d } + n` arithmetic (getOrDefault/getOrElse not classified as Dict-returning methods)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3466,7 +3467,8 @@
         "tests/demo_syntax_diff.rs::komo_operator_invoke_call_syntax_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_to_float_and_numeric_conversions_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_string_zipwithnext_pairs_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_vararg_exact_arity_enum_entries_operator_set_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_vararg_exact_arity_enum_entries_operator_set_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_map_getordefault_arithmetic_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -5354,6 +5356,12 @@
           "feature": "Kotlin `vararg` parameters (packed on exact-arity calls), enum `Color.entries` property, `operator fun set` index assignment `b[1] = 9`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_vararg_exact_arity_enum_entries_operator_set_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `Map.getOrDefault(k, d) + n` / `getOrElse(k) { d } + n` arithmetic (getOrDefault/getOrElse not classified as Dict-returning methods)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_map_getordefault_arithmetic_vs_kotlinc"
           ]
         }
       ]

@@ -9190,6 +9190,12 @@ impl Interp {
                     return self.set(regs, r, SVal::Str(parts.join(&sep)));
                 }
                 let out = eval_builtin(*b, &vals)?;
+                // List-producing builtins (`sorted`, `reversed`, `filter`…) yield a mutable cell
+                // (like `NewList`/`Concat`), so a later in-place `add`/`sort` on the result sticks.
+                let out = match out {
+                    SVal::List(v) => SVal::Cell(self.cells.push(SVal::List(v))),
+                    other => other,
+                };
         self.set(regs, r, out)
     }
 

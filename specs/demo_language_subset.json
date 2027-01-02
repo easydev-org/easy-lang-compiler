@@ -3186,7 +3186,8 @@
         "Kotlin exception `message` / `toString()` for user exception subclasses, `require`/`check`/`error`/`requireNotNull` (lazy message lambdas), caught exceptions and `runCatching{}.exceptionOrNull()`",
         "Kotlin hexadecimal integer literals with underscores (`0x7FFF_FFFF`, `0xFF_FF`, `0x1_0`)",
         "Kotlin `fold(init) { acc, x -> acc + x }` / `foldRight` with a list accumulator (dynamic runtime `+`: list+list concat, list+elem append, elem+list prepend)",
-        "Kotlin local `data class` / `class(val ...)` declarations inside a function body (hoisted; destructuring, componentN, copy, equals, toString, methods) and lambda-parameter destructuring `val (u, v) = p`"
+        "Kotlin local `data class` / `class(val ...)` declarations inside a function body (hoisted; destructuring, componentN, copy, equals, toString, methods) and lambda-parameter destructuring `val (u, v) = p`",
+        "Kotlin scope functions `also { it.sort() }` / `apply { sortBy { ... } }` performing in-place mutations on a mutable list (rebinding propagates back to the receiver variable; bare `sort`/`sortBy`/`reverse` inside `apply` dispatch on `this`)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3452,7 +3453,8 @@
         "tests/demo_syntax_diff.rs::komo_exception_message_and_tostring_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_hex_underscore_literals_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_fold_list_accumulator_and_dynamic_plus_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_local_data_class_and_class_in_function_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_local_data_class_and_class_in_function_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_scope_function_inplace_mutation_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -5298,6 +5300,12 @@
           "feature": "Kotlin local `data class` / `class(val ...)` declarations inside a function body (hoisted; destructuring, componentN, copy, equals, toString, methods) and lambda-parameter destructuring `val (u, v) = p`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_local_data_class_and_class_in_function_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin scope functions `also { it.sort() }` / `apply { sortBy { ... } }` performing in-place mutations on a mutable list (rebinding propagates back to the receiver variable; bare `sort`/`sortBy`/`reverse` inside `apply` dispatch on `this`)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_scope_function_inplace_mutation_vs_kotlinc"
           ]
         }
       ]

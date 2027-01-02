@@ -22110,3 +22110,37 @@ fn komo_when_block_arm_values_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin extension function bodies using bare receiver properties (`size`, `length`,
+/// `isEmpty()`), e.g. `fun <T> List<T>.secondOrNull() = if (size > 1) this[1] else null` and
+/// `fun String.describe() = "$this:${length}"` vs real `kotlinc` + `java`. Output compared
+/// line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_extension_body_bare_receiver_properties_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("list-ext-size", "fun <T> List<T>.secondOrNull(): T? = if (size > 1) this[1] else null\nfun main() { println(listOf(1, 2, 3).secondOrNull()); println(listOf(1).secondOrNull() ?: -1); println(listOf(\"a\", \"b\").secondOrNull()) }\n", "2\n-1\nb"),
+        ("string-ext-length", "fun String.describe() = \"$this:${length}\"\nfun main() { println(\"abc\".describe()); println(\"hello\".describe()); println(\"\".describe()) }\n", "abc:3\nhello:5\n:0"),
+        ("string-ext-isempty", "fun String.isBlankStr() = isEmpty() || this.trim().isEmpty()\nfun main() { println(\"\".isBlankStr()); println(\" \".isBlankStr()); println(\"a\".isBlankStr()) }\n", "true\ntrue\nfalse"),
+        ("list-ext-size-index", "fun List<Int>.middle() = this[size / 2]\nfun main() { println(listOf(1, 2, 3).middle()); println(listOf(10, 20, 30, 40).middle()); println(listOf(5).middle()) }\n", "2\n30\n5"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktexp");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

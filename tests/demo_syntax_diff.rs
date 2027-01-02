@@ -21681,3 +21681,36 @@ fn komo_class_method_field_increment_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin safe calls with String/List/Dict method chains (`s?.substring(1, 3)`,
+/// `s?.first()`, `l?.map { }`, `m?.keys`, `m?.entries?.size`, `s?.let { }`, `regex.find()?.value`)
+/// vs real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_safe_call_receiver_kind_method_chains_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("safe-string-methods", "fun main() { val s: String? = \"hello\"; println(s?.first() == 'h'); println(s?.last() == 'o'); println(s?.substring(1, 3)); println(s?.indexOf(\"l\")); println(s?.split(\"l\")); val n: String? = null; println(n?.substring(1) ?: \"none\") }\n", "true\ntrue\nel\n2\n[he, , o]\nnone"),
+        ("safe-list-methods", "fun main() { val l: List<Int>? = listOf(1, 2, 3); println(l?.map { it * 2 }); println(l?.filter { it > 1 }); println(l?.take(2)); println(l?.sortedByDescending { it }); val n: List<Int>? = null; println(n?.first() ?: -1) }\n", "[2, 4, 6]\n[2, 3]\n[1, 2]\n[3, 2, 1]\n-1"),
+        ("safe-map-views", "fun main() { val m: Map<String, Int>? = mapOf(\"a\" to 1, \"b\" to 2); println(m?.keys); println(m?.values); println(m?.entries?.size); val n: Map<String, Int>? = null; println(n?.keys ?: \"null\") }\n", "[a, b]\n[1, 2]\n2\nnull"),
+        ("safe-let-and-regex", "fun main() { val s: String? = \"abc\"; println(s?.let { it.length }); println(s?.let { it.uppercase() }); val t: String? = null; println(t?.let { it.length } ?: -1); println(Regex(\"(\\\\d+)\").find(\"abc123\")?.value); println(Regex(\"(\\\\d+)\").find(\"abc\")?.value ?: \"none\") }\n", "3\nABC\n-1\n123\nnone"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktsafe");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

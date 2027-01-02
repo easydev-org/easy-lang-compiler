@@ -22443,3 +22443,36 @@ fn komo_enum_and_data_class_tostring_in_containers_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin descending-range slicing `"hello".slice(3 downTo 1)`,
+/// `listOf(1, 2, 3).slice(2 downTo 0)` and `downTo ... step` vs real `kotlinc` + `java`.
+/// Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_descending_range_slice_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("string-slice-downto", "fun main() { println(\"hello\".slice(3 downTo 1)); println(\"hello\".slice(4 downTo 0 step 2)); println(\"hello\".slice(0 downTo 0)) }\n", "lle\nolh\nh"),
+        ("list-slice-downto", "fun main() { println(listOf(1, 2, 3).slice(2 downTo 0)); println(listOf(1, 2, 3, 4, 5).slice(4 downTo 1 step 2)); println(listOf(\"a\", \"b\", \"c\").slice(2 downTo 1)) }\n", "[3, 2, 1]\n[5, 3]\n[c, b]"),
+        ("downto-step-lists", "fun main() { println((10 downTo 1 step 3).toList()); println((5 downTo 1 step 1).toList()); println((1 downTo 5).toList()) }\n", "[10, 7, 4, 1]\n[5, 4, 3, 2, 1]\n[]"),
+        ("ascending-slice-intact", "fun main() { println(\"hello\".slice(1..3)); println(\"hello\".slice(1..4 step 2)); println(listOf(1, 2, 3, 4, 5).slice(1..4 step 2)); println(listOf(1, 2, 3).slice(1..2)) }\n", "ell\nel\n[2, 4]\n[2, 3]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktdsl");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

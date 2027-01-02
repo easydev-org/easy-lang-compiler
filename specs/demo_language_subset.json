@@ -3158,7 +3158,8 @@
         "Kotlin labeled loops: `outer@ for (...)`, `break@outer`, `continue@outer`, `break@inner` (label jumps across nested loops)",
         "Kotlin operator overloading: `operator fun plus/minus/times/div/rem` with `override fun toString()` (chained operator results keep the class type)",
         "Kotlin `n++` / `n--` inside a class method updating the object field (`this.n`), plus `+=`/`*=` field compound assignment and `++v` field prefix",
-        "Kotlin safe calls with String/List/Dict method chains: `s?.substring(1, 3)`, `s?.first()`, `l?.map { }`, `m?.keys`, `m?.entries?.size`, `s?.let { }`"
+        "Kotlin safe calls with String/List/Dict method chains: `s?.substring(1, 3)`, `s?.first()`, `l?.map { }`, `m?.keys`, `m?.entries?.size`, `s?.let { }`",
+        "Kotlin scope functions `let`/`run`/`apply`/`also` with typed receiver chains inside (`l.toMutableList().also { it.removeAt(0) }`, `\"abc\".let { it.substring(1) }`)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3396,7 +3397,8 @@
         "tests/demo_syntax_diff.rs::komo_labeled_loops_break_continue_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_operator_overloading_arithmetic_tostring_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_class_method_field_increment_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_safe_call_receiver_kind_method_chains_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_safe_call_receiver_kind_method_chains_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_scope_functions_receiver_kind_chains_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -5074,6 +5076,12 @@
           "feature": "Kotlin safe calls with String/List/Dict method chains: `s?.substring(1, 3)`, `s?.first()`, `l?.map { }`, `m?.keys`, `m?.entries?.size`, `s?.let { }`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_safe_call_receiver_kind_method_chains_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin scope functions `let`/`run`/`apply`/`also` with typed receiver chains inside (`l.toMutableList().also { it.removeAt(0) }`, `\"abc\".let { it.substring(1) }`)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_scope_functions_receiver_kind_chains_vs_kotlinc"
           ]
         }
       ]

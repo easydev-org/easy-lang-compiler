@@ -22476,3 +22476,36 @@ fn komo_descending_range_slice_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin floating-point `isNaN()` / `isFinite()` / `isInfinite()`, `Infinity` / `-Infinity`
+/// / `NaN` printing and IEEE NaN comparison (`Double.NaN == Double.NaN` is false) vs real
+/// `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_float_isnan_isinfinite_infinity_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("float-isnan", "fun main() { println(listOf<Int>().average()); println(listOf<Int>().average().isNaN()); println((0.0 / 0.0).isNaN()); println(1.0.isNaN()); println(Double.NaN.isNaN()) }\n", "NaN\ntrue\ntrue\nfalse\ntrue"),
+        ("float-infinity-print", "fun main() { println(Double.POSITIVE_INFINITY); println(Double.NEGATIVE_INFINITY); println(Double.NaN); println(1.0 / 0.0); println(-1.0 / 0.0) }\n", "Infinity\n-Infinity\nNaN\nInfinity\n-Infinity"),
+        ("float-isfinite-isinfinite", "fun main() { println(1.0.isFinite()); println(1.0.isInfinite()); println((1.0 / 0.0).isInfinite()); println(Double.NaN.isFinite()); println(Double.NaN.isInfinite()); println(5.toDouble().isFinite()); println(5.toDouble().isInfinite()) }\n", "true\nfalse\ntrue\nfalse\nfalse\ntrue\nfalse"),
+        ("float-nan-compare", "fun main() { println(Double.NaN == Double.NaN); println(Double.NaN != Double.NaN); println(Double.POSITIVE_INFINITY == Double.POSITIVE_INFINITY); println(1.0 == 1.0); println(1.0 < Double.POSITIVE_INFINITY) }\n", "false\ntrue\ntrue\ntrue\ntrue"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktflt");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

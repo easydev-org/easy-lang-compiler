@@ -136,6 +136,9 @@ mod mathf {
 /// Render a float the way Dart prints a `double`/`num`: a decimal point is kept for whole
 /// values (`4.0`, not `4`) and the shortest round-trip decimal expansion otherwise.
 pub(crate) fn num_to_string(f: f64) -> String {
+    if f.is_nan() { return String::from("NaN"); }
+    if f == f64::INFINITY { return String::from("Infinity"); }
+    if f == f64::NEG_INFINITY { return String::from("-Infinity"); }
     let whole = f == (f as i64) as f64;
     if whole && f == f && f < 1e18 && f > -1e18 { alloc::format!("{:.1}", f) } else { alloc::format!("{}", f) }
 }
@@ -10148,6 +10151,16 @@ fn eval_bin(op: BinOp, a: SVal, b: SVal) -> Result<SVal, SsaError> {
                     }
                     _ => match (a.as_int(), b.as_int()) { (Ok(x), Ok(y)) => x == y, _ => false },
                 };
+                // Float equality follows IEEE-754 (NaN != NaN, inf == inf); the integer fallback
+                // above truncates NaN to 0, so handle float/float and float/int here.
+                let eq = if matches!(a, SVal::Float(_)) || matches!(b, SVal::Float(_)) {
+                    match (&a, &b) {
+                        (SVal::Float(x), SVal::Float(y)) => x == y,
+                        (SVal::Float(x), SVal::Int(y)) => *x == *y as f64,
+                        (SVal::Int(x), SVal::Float(y)) => *x as f64 == *y,
+                        _ => eq,
+                    }
+                } else { eq };
                 return Ok(SVal::Bool(if matches!(op, Eq) { eq } else { !eq }));
             }
             let ord = match (&a, &b) {

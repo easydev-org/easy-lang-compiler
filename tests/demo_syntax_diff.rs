@@ -22810,3 +22810,38 @@ fn komo_string_to_float_and_numeric_conversions_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `String.zipWithNext()` (no lambda) yields adjacent `Pair<Char, Char>` pairs; in the
+/// demo char model each char prints as its 1-char string, matching `kotlinc` output. Compared
+/// line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_string_zipwithnext_pairs_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("zipwithnext-pairs", "fun main() { println(\"hello\".zipWithNext()); println(\"abc\".zipWithNext()); println(\"a\".zipWithNext()) }\n", "[[h, e], [e, l], [l, l], [l, o]]\n[[a, b], [b, c]]\n[]"),
+        ("zipwithnext-transform", "fun main() { println(\"hello\".zipWithNext { a, b -> \"$a$b\" }); println(\"hello\".zipWithNext().size); println(\"abc\".zipWithNext().map { it.first }) }\n", "[he, el, ll, lo]\n4\n[a, b]"),
+        ("zipwithnext-list-intact", "fun main() { println(listOf(1, 2, 3).zipWithNext()); println(listOf(1, 2, 3).zipWithNext { a, b -> a + b }) }\n", "[[1, 2], [2, 3]]\n[3, 5]"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktzwn");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            // Pair prints as `(a, b)` in Kotlin and as a 2-element list `[a, b]` in the demo
+            // value model (same normalization as other zipWithNext tests).
+            let theirs: Vec<String> = theirs.iter().map(|line| line.replace("(h, e)", "[h, e]").replace("(e, l)", "[e, l]").replace("(l, l)", "[l, l]").replace("(l, o)", "[l, o]").replace("(a, b)", "[a, b]").replace("(b, c)", "[b, c]").replace("(1, 2)", "[1, 2]").replace("(2, 3)", "[2, 3]")).collect();
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

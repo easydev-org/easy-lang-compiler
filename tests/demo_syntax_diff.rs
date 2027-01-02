@@ -22377,3 +22377,36 @@ fn komo_split_empty_delim_and_ignorecase_limit_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin zero-arg `println()` emitting an empty line (between non-empty outputs, and after
+/// `print` calls) vs real `kotlinc` + `java`. Our raw output retains the empty lines; the
+/// `kotlinc` comparison ignores blank lines (norm filters empty lines).
+#[test]
+fn komo_println_empty_line_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &[&str])] = &[
+        ("println-between", "fun main() { println(\"a\"); println(); println(\"b\") }\n", &["a", "", "b"]),
+        ("println-after-print", "fun main() { print(\"x\"); println(); println(\"z\") }\n", &["x", "", "z"]),
+        ("println-only", "fun main() { println(); println() }\n", &["", ""]),
+        ("println-empty-twice-between", "fun main() { println(1); println(); println(); println(2) }\n", &["1", "", "", "2"]),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        assert_eq!(mine, expect.to_vec(), "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktpnl");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            let mine_norm: Vec<String> = mine.iter().filter(|x| !x.is_empty()).cloned().collect();
+            assert_eq!(mine_norm, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

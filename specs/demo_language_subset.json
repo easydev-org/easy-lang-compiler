@@ -3163,7 +3163,8 @@
         "Kotlin `List.sorted()` / `sortedDescending()` / `sortedBy` / `sortedWith` return a new list without mutating the receiver; `MutableList.sort()` / `sortDescending()` / `sortBy` mutate in place",
         "Kotlin `MutableList.addAll` / `removeAll` / `retainAll` / `removeIf` return the changed flag (`true` only when the list actually changed)",
         "Kotlin collection `+` with an element on the left (`listOf(3) + a` / `elem + list` prepends) and `list + set` concatenation",
-        "Kotlin `as` / `as?` cast precedence (`x as Int + 1` binds tighter than arithmetic), `is` / `!is` type tests"
+        "Kotlin `as` / `as?` cast precedence (`x as Int + 1` binds tighter than arithmetic), `is` / `!is` type tests",
+        "Kotlin `for` loop variable kinds: numeric ranges/lists (`s += k` sums, `k + 1` arithmetic), string lists (`s.uppercase()`, `s.length`), map entry/value loops"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3406,7 +3407,8 @@
         "tests/demo_syntax_diff.rs::komo_sorted_non_mutating_vs_mutable_sort_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_mutable_list_bulk_ops_return_changed_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_list_plus_element_and_prepend_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_as_cast_precedence_and_type_tests_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_as_cast_precedence_and_type_tests_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_for_loop_variable_kinds_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -5114,6 +5116,12 @@
           "feature": "Kotlin `as` / `as?` cast precedence (`x as Int + 1` binds tighter than arithmetic), `is` / `!is` type tests",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_as_cast_precedence_and_type_tests_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `for` loop variable kinds: numeric ranges/lists (`s += k` sums, `k + 1` arithmetic), string lists (`s.uppercase()`, `s.length`), map entry/value loops",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_for_loop_variable_kinds_vs_kotlinc"
           ]
         }
       ]

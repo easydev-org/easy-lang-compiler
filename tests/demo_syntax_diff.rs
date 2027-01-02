@@ -22077,3 +22077,36 @@ fn komo_lambda_first_last_char_views_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `when` arms with block bodies (`else -> { val y = x * 2; "y=$y" }`) yielding the
+/// last expression vs real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` +
+/// `java`.
+#[test]
+fn komo_when_block_arm_values_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("when-else-block", "fun main() { val x = 5; val r = when (x) { 1 -> \"a\"; else -> { val y = x * 2; \"y=$y\" } }; println(r) }\n", "y=10"),
+        ("when-match-block", "fun main() { val x = 5; val a = when (x) { 1 -> \"one\"; 5 -> { val z = x + 1; \"five:$z\" }; else -> \"other\" }; println(a); val b = when (x) { 5 -> { \"block\" }; else -> \"other\" }; println(b) }\n", "five:6\nblock"),
+        ("when-expr-block", "fun main() { val x = 5; println(when (x) { else -> { val y = 3; y + 1 } }); println(when (x) { 1 -> 0; else -> { val t = x * 10; t + 5 } }) }\n", "4\n55"),
+        ("when-plain-intact", "fun main() { val x = 3; println(when (x) { 1, 2 -> \"low\"; 3, 4 -> \"mid\"; else -> \"high\" }); println(when { x > 1 -> \"gt\"; else -> \"le\" }) }\n", "mid\ngt"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktwbk");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

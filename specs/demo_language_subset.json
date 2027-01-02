@@ -3169,7 +3169,8 @@
         "Kotlin `operator fun contains` (`x in obj` / `x !in obj` dispatch to the class method)",
         "Kotlin `operator fun compareTo` (`<`, `<=`, `>`, `>=` dispatch to the class method, compare the returned Int)",
         "Kotlin `Pair.copy(...)` / `Triple.copy(...)` (named and positional component replacement, original unchanged)",
-        "Kotlin lambda-parameter `it.first()` / `it.last()` Char views (`listOf(\"abc\").map { it.first().uppercase() }`, `split(\",\").map { it.first() + it.drop(1) }`)"
+        "Kotlin lambda-parameter `it.first()` / `it.last()` Char views (`listOf(\"abc\").map { it.first().uppercase() }`, `split(\",\").map { it.first() + it.drop(1) }`)",
+        "Kotlin `when` arms with block bodies (`else -> { val y = x * 2; \"y=$y\" }`) yielding the last expression"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3418,7 +3419,8 @@
         "tests/demo_syntax_diff.rs::komo_operator_contains_in_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_operator_compareto_comparisons_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_pair_triple_copy_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_lambda_first_last_char_views_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_lambda_first_last_char_views_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_when_block_arm_values_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -5162,6 +5164,12 @@
           "feature": "Kotlin lambda-parameter `it.first()` / `it.last()` Char views (`listOf(\"abc\").map { it.first().uppercase() }`, `split(\",\").map { it.first() + it.drop(1) }`)",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_lambda_first_last_char_views_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `when` arms with block bodies (`else -> { val y = x * 2; \"y=$y\" }`) yielding the last expression",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_when_block_arm_values_vs_kotlinc"
           ]
         }
       ]

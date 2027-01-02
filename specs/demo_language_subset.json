@@ -3174,7 +3174,8 @@
         "Kotlin extension function bodies with bare receiver properties (`fun String.describe() = \"$this:${length}\"`, `fun <T> List<T>.secondOrNull() = if (size > 1) this[1] else null`, `isEmpty()`)",
         "Kotlin `substringBefore` / `substringAfter` / `substringBeforeLast` / `substringAfterLast` on lambda-parameter receivers (and `substringAfter` missing-delimiter default = receiver)",
         "Kotlin `compareValues(a, b)` / `compareValuesBy(a, b, selectors...)` (-1 / 0 / 1 for numbers and strings; used in comparators)",
-        "Kotlin `Map.maxWithOrNull` / `minWithOrNull` (selector comparator or 2-arg comparator, empty map -> null) and `emptyMap()` / `emptySet()`"
+        "Kotlin `Map.maxWithOrNull` / `minWithOrNull` (selector comparator or 2-arg comparator, empty map -> null) and `emptyMap()` / `emptySet()`",
+        "Kotlin `String.elementAtOrElse` (index in range -> 1-char string, else lambda result), `List.random()` / `String.random()` / range `.random()` and `shuffled()`"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3428,7 +3429,8 @@
         "tests/demo_syntax_diff.rs::komo_extension_body_bare_receiver_properties_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_lambda_substring_before_after_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_comparevalues_and_comparevaluesby_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_map_maxwithornull_and_empty_map_set_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_map_maxwithornull_and_empty_map_set_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_elementatorelse_and_random_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -5202,6 +5204,12 @@
           "feature": "Kotlin `Map.maxWithOrNull` / `minWithOrNull` (selector comparator or 2-arg comparator, empty map -> null) and `emptyMap()` / `emptySet()`",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_map_maxwithornull_and_empty_map_set_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `String.elementAtOrElse` (index in range -> 1-char string, else lambda result), `List.random()` / `String.random()` / range `.random()` and `shuffled()`",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_elementatorelse_and_random_vs_kotlinc"
           ]
         }
       ]

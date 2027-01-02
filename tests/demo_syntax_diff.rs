@@ -22144,3 +22144,37 @@ fn komo_extension_body_bare_receiver_properties_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `substringBefore` / `substringAfter` / `substringBeforeLast` /
+/// `substringAfterLast` on lambda-parameter receivers of unknown kind
+/// (`split("&").associate { it.substringBefore("=") to it.substringAfter("=") }`) vs real
+/// `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_lambda_substring_before_after_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("lambda-substring-before-after", "fun main() { val m = \"a=1&b=2\".split(\"&\").associate { it.substringBefore(\"=\") to it.substringAfter(\"=\") }; println(m.keys.sorted().joinToString(\",\")); println(m.values.joinToString(\",\")); println(listOf(\"a=1\", \"b=2\").map { it.substringBefore(\"=\") }); println(listOf(\"a=1\", \"b=2\").map { it.substringAfter(\"=\") }) }\n", "a,b\n1,2\n[a, b]\n[1, 2]"),
+        ("lambda-substring-last", "fun main() { println(listOf(\"x/y\", \"z/w\").map { it.substringBeforeLast(\"/\") }); println(listOf(\"x/y\", \"z/w\").map { it.substringAfterLast(\"/\") }); println(listOf(\"a-b-c\").map { it.substringBeforeLast(\"-\") + \":\" + it.substringAfterLast(\"-\") }) }\n", "[x, z]\n[y, w]\n[a-b:c]"),
+        ("lambda-substring-missing-delim", "fun main() { println(listOf(\"abc\").map { it.substringBefore(\"=\") }); println(listOf(\"abc\").map { it.substringAfter(\"=\") }); println(\"a=1\".substringBefore(\"=\")) }\n", "[abc]\n[abc]\na"),
+        ("direct-substring-intact", "fun main() { println(\"a=1\".substringBefore(\"=\")); println(\"a=1\".substringAfter(\"=\")); println(\"a=1\".substringAfter(\"=\", \"none\")) }\n", "a\n1\n1"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktsub");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

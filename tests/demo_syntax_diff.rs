@@ -22344,3 +22344,36 @@ fn komo_range_constructors_and_step_property_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `String.split("")` empty delimiter (`["", ...chars, ""]`) and multi-space
+/// `split(delim, ignoreCase = true, limit = N)` (3 spaces, quoted) vs real `kotlinc` + `java`.
+/// Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_split_empty_delim_and_ignorecase_limit_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("split-empty-delim", "fun main() { println(\"abc\".split(\"\")); println(\"abc\".split(\"\").size); println(\"\".split(\"\")); println(\"\".split(\"\").size); println(\"a\".split(\"\")) }\n", "[, a, b, c, ]\n5\n[, ]\n2\n[, a, ]"),
+        ("split-empty-limit", "fun main() { println(\"abc\".split(\"\", limit = 2)); println(\"abc\".split(\"\", limit = 1)); println(\"abc\".split(\"\", limit = 3)); println(\"abc\".split(\"\", limit = 0)) }\n", "[, abc]\n[abc]\n[, a, bc]\n[, a, b, c, ]"),
+        ("split-ignorecase-limit", "fun main() { println(\"aXbXc\".split(\"x\", ignoreCase = true)); println(\"aXbXc\".split(\"x\", ignoreCase = true, limit = 2)); println(\"a,b,c\".split(\",\", ignoreCase = true, limit = 2)); println(\"a,b,c\".split(\",\", limit = 2)) }\n", "[a, b, c]\n[a, bXc]\n[a, b,c]\n[a, b,c]"),
+        ("split-empty-ignorecase", "fun main() { println(\"abc\".split(\"\", ignoreCase = true)); println(\"abc\".split(\"\", ignoreCase = true, limit = 2)); println(\"aBc\".split(\"\").filter { it.isNotEmpty() }.map { it.lowercase() }.joinToString(\"\")) }\n", "[, a, b, c, ]\n[, abc]\nabc"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktspl");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

@@ -22576,3 +22576,36 @@ fn komo_hex_underscore_literals_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `fold(init) { acc, x -> acc + x }` / `foldRight` with a list accumulator (dynamic
+/// runtime `+` dispatch: list+list concat, list+elem append, elem+list prepend) vs real
+/// `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_fold_list_accumulator_and_dynamic_plus_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("fold-list-acc", "fun main() { println(listOf(1, 2, 3).fold(listOf<Int>()) { acc, x -> acc + x }); println(listOf(1, 2, 3).fold(listOf<Int>()) { acc, x -> acc + listOf(x * 10) }); println(listOf(\"a\", \"b\").fold(listOf<String>()) { acc, x -> acc + x }) }\n", "[1, 2, 3]\n[10, 20, 30]\n[a, b]"),
+        ("foldright-list-acc", "fun main() { println(listOf(1, 2, 3).foldRight(listOf<Int>()) { x, acc -> listOf(x) + acc }); println(listOf(1, 2, 3).foldRight(listOf<Int>()) { x, acc -> acc + x }); println(listOf(1, 2, 3).foldRight(\"\") { x, acc -> x.toString() + acc }) }\n", "[1, 2, 3]\n[3, 2, 1]\n123"),
+        ("dynamic-plus-regression", "fun main() { println(listOf(1, 2) + listOf(3)); println(listOf(1, 2) + 3); println(listOf(1, 2).map { it + 1 }); println(listOf(1.5).map { it + 1 }); println(listOf(1, 2).fold(0) { a, b -> a + b }) }\n", "[1, 2, 3]\n[1, 2, 3]\n[2, 3]\n[2.5]\n3"),
+        ("fold-numeric-intact", "fun main() { println(listOf(1, 2, 3).fold(0) { acc, x -> acc + x }); println(listOf(1, 2, 3).fold(10) { acc, x -> acc * x }); println(listOf(\"a\", \"b\").fold(\"\") { acc, x -> acc + x }) }\n", "6\n60\nab"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktfla");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

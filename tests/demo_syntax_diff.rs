@@ -22845,3 +22845,36 @@ fn komo_string_zipwithnext_pairs_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `vararg` parameters (packed into a list on exact-arity calls too), enum
+/// `Color.entries` property, and `operator fun set` / `contains` index syntax vs real
+/// `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_vararg_exact_arity_enum_entries_operator_set_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("vararg-exact-arity", "fun sum(vararg xs: Int): Int { var s = 0; for (x in xs) s += x; return s }\nfun joinAll(sep: String, vararg parts: String): String = parts.joinToString(sep)\nfun main() { println(sum(5)); println(sum(1, 2, 3)); println(sum()); println(joinAll(\"-\", \"a\")); println(joinAll(\"-\", \"a\", \"b\", \"c\")) }\n", "5\n6\n0\na\na-b-c"),
+        ("vararg-method", "class C { fun f(vararg xs: Int) = xs.sum(); fun g(vararg xs: String) = xs.joinToString(\",\") }\nfun main() { val c = C(); println(c.f(7)); println(c.f(1, 2, 3)); println(c.g(\"x\")); println(c.g(\"x\", \"y\")) }\n", "7\n6\nx\nx,y"),
+        ("enum-entries", "enum class Color { RED, GREEN, BLUE }\nfun main() { println(Color.entries); println(Color.entries.size); println(Color.entries.map { it.name }); println(Color.entries.first().ordinal); println(Color.entries.last()) }\n", "[RED, GREEN, BLUE]\n3\n[RED, GREEN, BLUE]\n0\nBLUE"),
+        ("operator-set-contains", "class Box(val xs: MutableList<Int>) { operator fun get(i: Int) = xs[i]; operator fun set(i: Int, v: Int) { xs[i] = v }; operator fun contains(v: Int) = v in xs }\nfun main() { val b = Box(mutableListOf(1, 2)); b[1] = 9; println(b.xs); println(b[1]); println(2 in b); println(9 in b); println(9 !in b) }\n", "[1, 9]\n9\nfalse\ntrue\nfalse"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktvar");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

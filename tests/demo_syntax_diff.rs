@@ -21947,3 +21947,35 @@ fn komo_regex_inline_flags_and_destructured_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin `operator fun contains` (`x in obj` / `x !in obj` dispatch to the class method)
+/// vs real `kotlinc` + `java`. Output compared line-by-line with `kotlinc` + `java`.
+#[test]
+fn komo_operator_contains_in_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("range-contains", "class Range(val lo: Int, val hi: Int) { operator fun contains(x: Int) = x >= lo && x <= hi }\nfun main() { val r = Range(1, 5); println(3 in r); println(7 in r); println(0 !in r); println(6 in r); println(1 in r); println(5 in r) }\n", "true\nfalse\ntrue\nfalse\ntrue\ntrue"),
+        ("even-contains", "class Even { operator fun contains(x: Int) = x % 2 == 0 }\nfun main() { println(4 in Even()); println(3 in Even()); println(0 in Even()); println(5 !in Even()) }\n", "true\nfalse\ntrue\ntrue"),
+        ("contains-in-when", "class Small { operator fun contains(x: Int) = x < 10 }\nfun main() { val s = Small(); println(5 in s); println(15 in s); if (3 in s) println(\"small\") else println(\"big\") }\n", "true\nfalse\nsmall"),
+        ("builtin-in-intact", "fun main() { println(3 in listOf(1, 2, 3)); println(5 in 1..9); println('b' in \"abc\"); println(4 !in 1..3) }\n", "true\ntrue\ntrue\ntrue"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktcon");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}

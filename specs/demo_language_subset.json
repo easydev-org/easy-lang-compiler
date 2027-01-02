@@ -3165,7 +3165,8 @@
         "Kotlin collection `+` with an element on the left (`listOf(3) + a` / `elem + list` prepends) and `list + set` concatenation",
         "Kotlin `as` / `as?` cast precedence (`x as Int + 1` binds tighter than arithmetic), `is` / `!is` type tests",
         "Kotlin `for` loop variable kinds: numeric ranges/lists (`s += k` sums, `k + 1` arithmetic), string lists (`s.uppercase()`, `s.length`), map entry/value loops",
-        "Kotlin regex inline flags `(?i)` and `MatchResult.destructured` (`val (a, b) = m.destructured`, `m.destructured.component1()/component2()`)"
+        "Kotlin regex inline flags `(?i)` and `MatchResult.destructured` (`val (a, b) = m.destructured`, `m.destructured.component1()/component2()`)",
+        "Kotlin `operator fun contains` (`x in obj` / `x !in obj` dispatch to the class method)"
       ],
       "unsupported": [],
       "differential_tests": [
@@ -3410,7 +3411,8 @@
         "tests/demo_syntax_diff.rs::komo_list_plus_element_and_prepend_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_as_cast_precedence_and_type_tests_vs_kotlinc",
         "tests/demo_syntax_diff.rs::komo_for_loop_variable_kinds_vs_kotlinc",
-        "tests/demo_syntax_diff.rs::komo_regex_inline_flags_and_destructured_vs_kotlinc"
+        "tests/demo_syntax_diff.rs::komo_regex_inline_flags_and_destructured_vs_kotlinc",
+        "tests/demo_syntax_diff.rs::komo_operator_contains_in_vs_kotlinc"
       ],
       "out_of_scope": [
         "full kotlinx.coroutines surface beyond the documented subset (Dispatchers.Default/IO coroutines run on a bounded shared worker pool with work stealing and lazy growth plus temporary-thread spill when saturated, rather than the JVM ForkJoinPool; the cooperative virtual-time scheduler still models deterministic ordering for the root `runBlocking` and `Dispatchers.Unconfined`, while `thread { }` and `Dispatchers.Default`/`IO` are real OS-thread parallel)"
@@ -5130,6 +5132,12 @@
           "feature": "Kotlin regex inline flags `(?i)` and `MatchResult.destructured` (`val (a, b) = m.destructured`, `m.destructured.component1()/component2()`)",
           "tests": [
             "tests/demo_syntax_diff.rs::komo_regex_inline_flags_and_destructured_vs_kotlinc"
+          ]
+        },
+        {
+          "feature": "Kotlin `operator fun contains` (`x in obj` / `x !in obj` dispatch to the class method)",
+          "tests": [
+            "tests/demo_syntax_diff.rs::komo_operator_contains_in_vs_kotlinc"
           ]
         }
       ]

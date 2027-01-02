@@ -22277,3 +22277,36 @@ fn komo_elementatorelse_and_random_vs_kotlinc() {
         }
     }
 }
+
+/// komo Kotlin regex options: `Regex(pattern, RegexOption.X)`, `Regex(pattern, setOf(...))`,
+/// `String.toRegex(RegexOption.X)` vs real `kotlinc` + `java`. Output compared line-by-line with
+/// `kotlinc` + `java`.
+#[test]
+fn komo_regex_options_and_toregex_options_vs_kotlinc() {
+    let Some(l) = load("komo", "kt") else { return; };
+    let cases: &[(&str, &str, &str)] = &[
+        ("regex-option-ignorecase", "fun main() { println(Regex(\"abc\", RegexOption.IGNORE_CASE).matches(\"ABC\")); println(Regex(\"abc\", setOf(RegexOption.IGNORE_CASE)).matches(\"ABC\")); println(Regex(\"abc\", setOf(RegexOption.IGNORE_CASE)).matches(\"abc\")); println(Regex(\"abc\").matches(\"ABC\")) }\n", "true\ntrue\ntrue\nfalse"),
+        ("toregex-option", "fun main() { println(\"ABC\".toRegex(RegexOption.IGNORE_CASE).matches(\"abc\")); println(\"abc\".toRegex().matches(\"abc\")); println(\"ABC\".toRegex().matches(\"abc\")) }\n", "true\ntrue\nfalse"),
+        ("regex-option-multiline", "fun main() { println(Regex(\"abc\", setOf(RegexOption.MULTILINE)).containsMatchIn(\"x\\nabc\")); println(Regex(\"abc\", RegexOption.MULTILINE).find(\"a\\nabc\")?.value) }\n", "true\nabc"),
+        ("regex-option-dotall", "fun main() { println(Regex(\"a.b\", RegexOption.DOT_MATCHES_ALL).matches(\"a\\nb\")); println(Regex(\"a.b\", setOf(RegexOption.DOT_MATCHES_ALL)).matches(\"a\\nb\")) }\n", "true\ntrue"),
+    ];
+    let kotlinc = have("kotlinc") && have("java");
+    for (tag, src, expect) in cases {
+        let p = l.lower_ssa(src).unwrap_or_else(|e| panic!("komo {tag}: lower: {e}"));
+        let mine = easy_lang_frontends::ssa::Interp::run_program(&p).unwrap_or_else(|e| panic!("komo {tag}: interp: {e}"));
+        let exp: Vec<&str> = expect.split('\n').collect();
+        assert_eq!(mine, exp, "komo {tag}: interpreter");
+        if kotlinc {
+            let dir = tmpdir("ktropt");
+            let kf = format!("{dir}/Main.kt");
+            std::fs::write(&kf, src).unwrap();
+            let jar = format!("{dir}/out.jar");
+            let c = std::process::Command::new("kotlinc").args([&kf, "-include-runtime", "-d", &jar]).output().unwrap();
+            assert!(c.status.success(), "kotlinc failed for {tag}: {}{}", String::from_utf8_lossy(&c.stdout), String::from_utf8_lossy(&c.stderr));
+            let o = std::process::Command::new("java").args(["-jar", &jar]).output().unwrap();
+            assert!(o.status.success(), "java failed for {tag}: {}", String::from_utf8_lossy(&o.stderr));
+            let theirs = norm(&String::from_utf8_lossy(&o.stdout));
+            assert_eq!(mine, theirs, "komo {tag}: our output != kotlinc+java");
+        }
+    }
+}
